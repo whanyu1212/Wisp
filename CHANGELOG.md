@@ -10,7 +10,10 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.17.0 — Unreleased
+<!-- Keeps links to the pre-release "0.17.0 — Unreleased" heading working. -->
+<a id="0170--unreleased"></a>
+
+## 0.17.0 — 2026-11-29
 
 - **Live workspace dashboard in the docked `Session` side panel.** Compacts the docked header to
   `Session · {cost}` with `F8 focus` (retaining full title and workspace metadata in the
