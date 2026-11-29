@@ -107,7 +107,7 @@ Consumers should:
 `wisp-ai` is the only published Wisp distribution.
 
 Package releases use semantic versioning expressed with Python's PEP 440 spelling (for example,
-`0.16.0` for the first stable release in the `0.16` minor line, `0.16.13` for a patch release, and
+`0.17.0` for the first stable release in the `0.17` minor line, `0.17.1` for a patch release, and
 `rcN` suffixes for release candidates).
 
 - Patch releases preserve the documented public API. They may correct behavior that contradicts a
@@ -183,6 +183,26 @@ migration or containment advice.
 > `create_only`, `non_empty`, and `receipt`. A `ToolContext` that sets none of the five is
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
+
+## Wisp 0.17 compatibility
+
+0.17.0 reads existing 0.16.x sessions without migration. Session `schema_version` remains 6, the
+event-envelope format remains 1, and permission/credential/trust schemas are unchanged (with
+`~/.wisp/browser-profile` remaining protected). Removed `browser_search_engine` and
+`browser_default` settings (plus `WISP_BROWSER_DEFAULT`) are dropped alongside the built-in browser
+runtime.
+
+0.17.0 introduces two breaking minor-release removals:
+
+- **Built-in browser removal:** Drops the TUI `Browser` tab, `/browser` slash command, Python
+  built-in browser backend/CLI subcommand, and browser live RPC commands/events (`terminal-browser`
+  workflow prompt guidance replaces it; system-browser OAuth sign-in and Playwright MCP tool-card
+  rendering remain supported).
+- **Python SDK removal:** Drops `wisp.sdk`, `RpcController`, `examples/sdk`, and SDK docs while
+  preserving `wisp.runtime` and the server-side `wisp.rpc` host.
+
+Backend, frontends, and external RPC clients must upgrade together to `0.17.0` and use the `0.17.0`
+schema bundle. See the [0.17.0 release checklist](../maintainers/releases/0.17.0-release.md).
 
 ## Wisp 0.16.13 compatibility
 
