@@ -10,7 +10,39 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.16.13 — Unreleased
+## 0.17.0 — Unreleased
+
+- **Live workspace dashboard in the docked `Session` side panel.** Compacts the docked header to
+  `Session · {cost}` with `F8 focus` (retaining full title and workspace metadata in the
+  undocked/expanded views), separates non-empty sections with hairline dividers, adds a 2-column
+  top-4 `Context` source breakdown legend, previews up to 5 changed files inline with wire-format
+  git status badges (`A`, `D`, `R`, `?`, `M`) and net line counts opening `/diff`, lists the 4
+  newest turns with click/`Enter` transcript jumps (`t timeline` keeps opening the turn waterfall),
+  and shows styled `Attention` warnings and clickable `MCP` / `skills` health chips.
+  [#1183](https://github.com/whanyu1212/Wisp/pull/1183)
+- **Replace the built-in browser with `terminal-browser` workflow guidance.** Removes the TUI
+  `Browser` side-panel tab, `/browser` slash command, Python built-in browser runtime/CLI
+  subcommand/settings (`browser_search_engine`, `browser_default`, `WISP_BROWSER_DEFAULT`), and
+  browser RPC commands/events (dropping the unused `websockets` and `flate2` dependencies); adds
+  `terminal-browser` workflow prompt guidance for trusted workspaces while keeping
+  `~/.wisp/browser-profile` protected-path defaults, system-browser OAuth sign-in, and Playwright
+  MCP tool-card rendering. [#1180](https://github.com/whanyu1212/Wisp/pull/1180),
+  [#1181](https://github.com/whanyu1212/Wisp/pull/1181),
+  [#1182](https://github.com/whanyu1212/Wisp/pull/1182)
+- **Remove the unused Python SDK surface.** Drops `wisp.sdk`, `RpcController`, `examples/sdk`, and
+  SDK docs so CLI, TUI, and RPC changes no longer carry a separate SDK compatibility layer.
+  `wisp.runtime` and the server-side `wisp.rpc` host stay intact.
+  [#1179](https://github.com/whanyu1212/Wisp/pull/1179)
+- **Scaffold an isolated `desktop/` workspace.** Adds a standalone `gpui-kit` Rust workspace under
+  `desktop/` excluded from the root Cargo workspace builds and CI.
+  [#1178](https://github.com/whanyu1212/Wisp/pull/1178)
+- Live RPC removes built-in browser commands and events; backend and frontend must match `0.17.0`.
+  Saved-session schemas are unchanged, so existing sessions open without migration.
+
+<!-- Keeps links to the pre-release "0.16.13 — Unreleased" heading working. -->
+<a id="01613--unreleased"></a>
+
+## 0.16.13 — 2026-11-28
 
 - **Rewind to an earlier prompt.** Press `Esc` twice in an empty, idle composer and choose a prompt
   to fork the session and edit its text and images. The original conversation stays available in

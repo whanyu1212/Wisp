@@ -34,7 +34,7 @@ you can inspect, resume, or branch at any time.
   [Crafting Coding Agents](../crafting-agents/index.md), or inspect runtime internals and evals
   under [Inside Wisp](../architecture/index.md).
 
-This guide tracks current Wisp (`0.16.x`); see
+This guide tracks current Wisp (`0.17.x`); see
 [Compatibility & versioning](../reference/compatibility.md) and the
 [changelog](https://github.com/whanyu1212/Wisp/blob/main/CHANGELOG.md) for release policy and
 per-version notes.

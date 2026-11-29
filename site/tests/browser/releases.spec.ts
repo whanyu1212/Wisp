@@ -94,6 +94,7 @@ for (const [id, heading] of [
   ["01610--unreleased", "0.16.10 — 2026-11-26"],
   ["01611--unreleased", "0.16.11 — 2026-11-27"],
   ["01612--unreleased", "0.16.12 — 2026-11-27"],
+  ["01613--unreleased", "0.16.13 — 2026-11-28"],
 ]) {
   test(`dated changelog heading keeps its old anchor ${id}`, async ({
     page,
