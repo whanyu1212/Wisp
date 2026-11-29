@@ -6,6 +6,7 @@ members = [
     "rust/wisp-search",
     "rust/wisp-tui",
 ]
+exclude = ["desktop"]
 resolver = "2"
 
 [workspace.package]

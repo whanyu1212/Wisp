@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "wisp-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui-kit = "=0.11.0"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.143"
+thiserror = "=2.0.18"
+tokio = { version = "=1.44.2", features = ["io-util", "process", "rt-multi-thread", "sync"] }
+wisp-protocol = { path = "../rust/wisp-protocol" }
+
+[profile.dev.package."*"]
+opt-level = 2
