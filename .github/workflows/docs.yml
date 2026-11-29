@@ -8,7 +8,6 @@ on:
       - "site/**"
       - "CHANGELOG.md"
       - "examples/crafting_agents/**"
-      - "examples/sdk/**"
       - "tests/docs/**"
       - "tests/repository/test_images.py"
       - "tests/support/**"
@@ -23,7 +22,6 @@ on:
       - "site/**"
       - "CHANGELOG.md"
       - "examples/crafting_agents/**"
-      - "examples/sdk/**"
       - "tests/docs/**"
       - "tests/repository/test_images.py"
       - "tests/support/**"
@@ -114,7 +112,7 @@ jobs:
           python -m examples.crafting_agents.checkpoint_05 --scenario approval-denied
           python -m examples.crafting_agents.checkpoint_05 --scenario stale-input
 
-      - name: Verify documentation contracts and SDK examples
+      - name: Verify documentation contracts
         working-directory: .
         # pytest isolates HOME, hiding checkout's global safe.directory setting.
         # Preserve trust for this checkout only across the container UID boundary.

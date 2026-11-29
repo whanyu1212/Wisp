@@ -10,6 +10,7 @@ from wisp.rpc import (
     ClearQueueCommand,
     CloneSessionCommand,
     CompactCommand,
+    ConfigureCommand,
     DisconnectProviderCommand,
     FollowUpCommand,
     ForkSessionCommand,
@@ -41,6 +42,7 @@ from wisp.rpc.commands import (
     ApprovalCommand,
     PromptCommand,
     RpcCommand,
+    RpcCommandAdapter,
     SetCodemodeCommand,
     TrustCommand,
     detach_secret_fields,
@@ -540,3 +542,41 @@ def test_codemode_rejects_invalid_presentation() -> None:
         rpc_command_from_json(
             '{"type":"set_codemode","id":"codemode","setting":"always","presentation":"invalid"}'
         )
+
+
+@pytest.mark.parametrize("value", ["/tmp/source.jsonl", "a" * 8, "A" * 32, "a" * 32 + "\n", 123])
+def test_prompt_requires_full_saved_id(value: object) -> None:
+    with pytest.raises(ValidationError, match="saved_session_id"):
+        PromptCommand.model_validate({"prompt": "hello", "saved_session_id": value})
+
+
+@pytest.mark.parametrize("command", ["steer", "follow_up"])
+def test_queue_rejects_saved_id(command: str) -> None:
+    with pytest.raises(ValidationError, match="saved_session_id"):
+        RpcCommandAdapter.validate_python(
+            {"type": command, "message": "hello", "saved_session_id": "a" * 32}
+        )
+
+
+def test_configure_command_serializes_effort_and_omits_when_unset() -> None:
+    with_effort = ConfigureCommand(id="configure-1", effort="medium")
+
+    line = with_effort.to_json_line()
+
+    assert json.loads(line) == {
+        "id": "configure-1",
+        "type": "configure",
+        "effort": "medium",
+        "clear_effort": False,
+        "persist_model_selection": False,
+    }
+    assert rpc_command_from_json(line) == with_effort
+
+    without_effort = ConfigureCommand(id="configure-2", model="gpt-5.5")
+
+    # clear_effort's default (False) must never be silently dropped the way
+    # effort=None is -- it is the only signal the server has to distinguish
+    # "leave effort untouched" from "explicitly reset effort."
+    without_effort_payload = json.loads(without_effort.to_json_line())
+    assert "effort" not in without_effort_payload
+    assert without_effort_payload["clear_effort"] is False

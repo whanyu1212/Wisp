@@ -46,7 +46,7 @@ _RPC_TRANSPORT_LIMITS = RpcTransportLimits(
 # transport memory under downstream backpressure.
 _RPC_CONTROL_STREAM_BUFFER_SIZE = 1
 # Closing the terminal sends SIGHUP to the frontend's process group, which includes
-# this backend, and supervisors such as the SDK send SIGTERM. Either would otherwise
+# this backend, and process supervisors send SIGTERM. Either would otherwise
 # end the process before it stops the managed processes it started, which run in
 # their own sessions and would keep running.
 _SHUTDOWN_SIGNALS = tuple(

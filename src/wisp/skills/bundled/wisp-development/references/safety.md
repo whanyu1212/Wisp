@@ -64,8 +64,8 @@ than creating a parallel path that skips these checks.
 
 `write` and `edit` refuse with `stale_input` when an existing file was never read in the
 conversation or changed since the model last read, wrote, or edited it. New files need no read.
-`ToolContext.from_config` turns the check on for CLI, TUI, RPC, and SDK sessions; a bare
-`ToolContext` leaves it off, so tools an embedder calls directly keep their old behavior.
+`ToolContext.from_config` turns the check on for CLI, TUI, and RPC sessions; a bare
+`ToolContext` leaves it off, so tools called directly in tests keep their old behavior.
 
 ## Process and frontend boundaries
 

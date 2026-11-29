@@ -338,7 +338,7 @@ fixes, not only accept the right one.
 
 An opt-in task may replace `prompt` with a typed `scenario`. It uses the same fixtures,
 verifier, credentials, budgets, reports and baselines as one-prompt tasks. The runner starts
-`wisp --mode rpc` through the SDK's version-checked JSONL transport. Scenario runs never
+`wisp --mode rpc` through `evals/tool_use/rpc_transport.py`'s version-checked JSONL transport. Scenario runs never
 use `--yes`; decisions below respond to actual approval requests from the command host.
 
 ```toml

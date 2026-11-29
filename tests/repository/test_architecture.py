@@ -458,8 +458,8 @@ def test_events_package_exports_every_lifecycle_module_name() -> None:
     assert union_members <= exported, sorted(union_members - exported)
 
 
-def test_config_package_keeps_sdk_import_path_and_defining_modules() -> None:
-    """``wisp.config`` stays the documented SDK path while internals live in submodules.
+def test_config_package_keeps_root_import_path_and_defining_modules() -> None:
+    """``wisp.config`` keeps its public runtime path while internals live in submodules.
 
     The package root re-exports only the runtime configuration surface. Settings
     resolution and validation helpers are imported from their defining modules so
@@ -491,11 +491,10 @@ def test_config_package_keeps_sdk_import_path_and_defining_modules() -> None:
 def test_trust_package_has_no_root_surface_and_permission_mode_lives_in_events() -> None:
     """``wisp.trust`` groups trust records, the interactive flow, and permission I/O.
 
-    Nothing here is SDK-public, so the package root re-exports nothing and callers
-    import from the defining module. ``PermissionMode`` is RPC vocabulary and is
-    defined by ``wisp.events``; the trust package may only reference it for typing,
-    because ``wisp.config`` loads ``wisp.trust.permissions`` while ``wisp.events``
-    may still be initializing.
+    The package root re-exports nothing and callers import from the defining
+    module. ``PermissionMode`` is RPC vocabulary and is defined by ``wisp.events``;
+    the trust package may only reference it for typing, because ``wisp.config``
+    loads ``wisp.trust.permissions`` while ``wisp.events`` may still be initializing.
     """
 
     import wisp.events as events

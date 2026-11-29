@@ -8,7 +8,7 @@ test("navigation, highlighted code, and controls retain readable contrast", asyn
   for (const route of [
     "",
     "guide/index.html",
-    "reference/sdk.html",
+    "reference/cli.html",
     "crafting-agents/01-core-loop.html",
   ]) {
     await page.goto(route);

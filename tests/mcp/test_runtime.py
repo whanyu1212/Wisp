@@ -17,6 +17,7 @@ from pytest import MonkeyPatch
 
 import wisp.mcp.runtime as mcp_runtime_module
 from tests.support.paths import FIXTURES_DIR
+from tests.support.rpc import InProcessRpcHost
 from wisp.cli import application as cli_module
 from wisp.cli.native_tui.launch import TuiOptions, _preflight_tui_options
 from wisp.config.runtime import WispConfig
@@ -24,13 +25,12 @@ from wisp.events import ErrorEvent, KnownWispEvent, RpcCommandFinished, RpcMcpSt
 from wisp.mcp.config import McpServerConfig
 from wisp.mcp.runtime import McpRuntime, _discover_tools
 from wisp.mcp.tool import McpTool, mcp_tool_name
-from wisp.rpc import RpcController
+from wisp.rpc.commands import GetMcpStatusCommand
 from wisp.rpc.host import InProcessOptions
 from wisp.runtime.api import ExtensionAPI
 from wisp.runtime.event_bus import EventBus
 from wisp.runtime.extensions import build_runtime
 from wisp.runtime.registry import ProviderRegistry, ToolRegistry
-from wisp.sdk import InProcessWisp
 
 
 def _fixture_server(
@@ -402,12 +402,12 @@ def test_shutdown_failure_is_generic_and_redacted(
     assert error.__cause__ is None
 
 
-def test_sdk_receives_nonfatal_startup_diagnostic(tmp_path: Path) -> None:
+def test_rpc_host_receives_nonfatal_startup_diagnostic(tmp_path: Path) -> None:
     server = McpServerConfig(name="broken", command=str(tmp_path / "missing-server"))
     config = WispConfig(provider="fake", session_dir=tmp_path, mcp_servers=(server,))
 
     async def scenario() -> ErrorEvent:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             config,
             options=InProcessOptions(
                 startup_trusted=True,
@@ -415,11 +415,11 @@ def test_sdk_receives_nonfatal_startup_diagnostic(tmp_path: Path) -> None:
             ),
         )
         try:
-            event = await anext(controller.events())
+            event = await anext(harness.events())
             assert isinstance(event, ErrorEvent)
             return event
         finally:
-            await controller.aclose()
+            await harness.close()
 
     event = anyio.run(scenario)
 
@@ -428,19 +428,19 @@ def test_sdk_receives_nonfatal_startup_diagnostic(tmp_path: Path) -> None:
     )
 
 
-def test_sdk_reports_connected_mcp_server_and_registered_tools(tmp_path: Path) -> None:
+def test_rpc_host_reports_connected_mcp_server_and_registered_tools(tmp_path: Path) -> None:
     server = _fixture_server(tmp_path)
     config = WispConfig(provider="fake", session_dir=tmp_path, mcp_servers=(server,))
 
     async def scenario() -> RpcMcpStatusReported:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             config,
             options=InProcessOptions(startup_trusted=True),
         )
         try:
-            await controller.get_mcp_status(command_id="mcp-1")
+            await harness.send(GetMcpStatusCommand(id="mcp-1"))
             report: RpcMcpStatusReported | None = None
-            async for event in controller.events():
+            async for event in harness.events():
                 if isinstance(event, RpcMcpStatusReported):
                     report = event
                 if isinstance(event, RpcCommandFinished) and event.command_id == "mcp-1":
@@ -449,7 +449,7 @@ def test_sdk_reports_connected_mcp_server_and_registered_tools(tmp_path: Path) -
                     return report
             raise AssertionError("MCP status command did not finish")
         finally:
-            await controller.aclose()
+            await harness.close()
 
     report = anyio.run(scenario)
 
@@ -557,7 +557,7 @@ def test_hint_never_makes_a_tool_read_only(
     assert safety == {remote: tool_safety.get(remote, "command") for remote in safety}
 
 
-def test_sdk_reports_read_only_tools(tmp_path: Path) -> None:
+def test_rpc_host_reports_read_only_tools(tmp_path: Path) -> None:
     """The MCP status a frontend reads names the tools `tool_safety` marks read-only."""
 
     server = _fixture_server(tmp_path).model_copy(
@@ -566,25 +566,25 @@ def test_sdk_reports_read_only_tools(tmp_path: Path) -> None:
     config = WispConfig(provider="fake", session_dir=tmp_path, mcp_servers=(server,))
 
     async def scenario() -> RpcMcpStatusReported:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             config,
             options=InProcessOptions(startup_trusted=True),
         )
         try:
-            await controller.get_mcp_status(command_id="mcp-1")
-            async for event in controller.events():
+            await harness.send(GetMcpStatusCommand(id="mcp-1"))
+            async for event in harness.events():
                 if isinstance(event, RpcMcpStatusReported):
                     return event
             raise AssertionError("MCP status was not reported")
         finally:
-            await controller.aclose()
+            await harness.close()
 
     (status,) = anyio.run(scenario).status.servers
 
     assert status.read_only_tool_names == ("mcp__fixture__runtime_environment",)
 
 
-def test_sdk_reports_zero_tool_server_as_disconnected(
+def test_rpc_host_reports_zero_tool_server_as_disconnected(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -606,14 +606,14 @@ def test_sdk_reports_zero_tool_server_as_disconnected(
     config = WispConfig(provider="fake", session_dir=tmp_path, mcp_servers=(server,))
 
     async def scenario() -> RpcMcpStatusReported:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             config,
             options=InProcessOptions(startup_trusted=True),
         )
         try:
-            await controller.get_mcp_status(command_id="mcp-1")
+            await harness.send(GetMcpStatusCommand(id="mcp-1"))
             report: RpcMcpStatusReported | None = None
-            async for event in controller.events():
+            async for event in harness.events():
                 if isinstance(event, RpcMcpStatusReported):
                     report = event
                 if isinstance(event, RpcCommandFinished) and event.command_id == "mcp-1":
@@ -621,7 +621,7 @@ def test_sdk_reports_zero_tool_server_as_disconnected(
                     return report
             raise AssertionError("MCP status command did not finish")
         finally:
-            await controller.aclose()
+            await harness.close()
 
     report = anyio.run(scenario)
 
@@ -631,7 +631,7 @@ def test_sdk_reports_zero_tool_server_as_disconnected(
     assert EmptyCatalogClient.instances[0].exit_task is not None
 
 
-def test_sdk_downgrades_mcp_status_after_transport_disconnect(
+def test_rpc_host_downgrades_mcp_status_after_transport_disconnect(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -658,11 +658,11 @@ def test_sdk_downgrades_mcp_status_after_transport_disconnect(
     config = WispConfig(provider="fake", session_dir=tmp_path, mcp_servers=(server,))
 
     async def next_report(
-        controller: RpcController,
+        harness: InProcessRpcHost,
         events: AsyncIterator[KnownWispEvent],
         command_id: str,
     ) -> RpcMcpStatusReported:
-        await controller.get_mcp_status(command_id=command_id)
+        await harness.send(GetMcpStatusCommand(id=command_id))
         report: RpcMcpStatusReported | None = None
         async for event in events:
             if isinstance(event, RpcMcpStatusReported) and event.command_id == command_id:
@@ -673,18 +673,18 @@ def test_sdk_downgrades_mcp_status_after_transport_disconnect(
         raise AssertionError("MCP status command did not finish")
 
     async def scenario() -> tuple[RpcMcpStatusReported, RpcMcpStatusReported]:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             config,
             options=InProcessOptions(startup_trusted=True),
         )
         try:
-            events = controller.events()
-            connected = await next_report(controller, events, "mcp-connected")
+            events = harness.events()
+            connected = await next_report(harness, events, "mcp-connected")
             DisconnectingClient.instances[0].disconnect()
-            disconnected = await next_report(controller, events, "mcp-disconnected")
+            disconnected = await next_report(harness, events, "mcp-disconnected")
             return connected, disconnected
         finally:
-            await controller.aclose()
+            await harness.close()
 
     connected, disconnected = anyio.run(scenario)
 

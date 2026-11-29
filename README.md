@@ -2,7 +2,7 @@
 
 # Wisp
 
-My personal terminal coding agent in Python and Rust — one typed runtime behind a Rust TUI, CLI, JSONL-RPC, and Python SDK. Built for daily work and as a playground for agent runtime engineering.
+My personal terminal coding agent in Python and Rust — one typed runtime behind a Rust TUI, CLI, and JSONL-RPC backend. Built for daily work and as a playground for agent runtime engineering.
 
 ## Try it
 
@@ -41,7 +41,7 @@ with both prompt versions. [Method and per-task results](evals/tool_use/reports/
 
 ## Explore Wisp
 
-- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files | Browser`, turn-scoped `/diff`, `!` local shell, `/permissions`), quickstart, SDK, and reference
+- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files | Browser`, turn-scoped `/diff`, `!` local shell, `/permissions`), quickstart, and reference
 - **[Build an agent — Crafting Coding Agents (Part I)](https://whanyu1212.github.io/Wisp/crafting-agents/)** — five runnable Python chapters from a minimal loop to controlled side effects, plus production case studies
 - **[Inspect the evidence — Inside Wisp](https://whanyu1212.github.io/Wisp/architecture/)** — shared runtime boundaries, [SWE-bench Pro V2 pilot & fault-injection/fuzzing receipts](https://whanyu1212.github.io/Wisp/architecture/evals-and-reliability.html), and 50k hydration benchmarks
 - **[Docs home](https://whanyu1212.github.io/Wisp/)** · **[Examples](examples/)** · **[Changelog](CHANGELOG.md)**

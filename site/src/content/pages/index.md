@@ -15,7 +15,7 @@ searchable: true
 
 Wisp is a personal terminal coding agent in Python and Rust—built for my own daily work and for the sheer fun of tinkering with agent runtimes from the loop up, shared openly under MIT so you can run it, read it, or build your own.
 
-Its fullscreen Rust TUI, print mode, JSONL RPC process, and Python SDK share one typed runtime. Sessions, approvals, cancellation, and event ordering behave consistently across those interfaces, within the controls each input model can support.
+Its fullscreen Rust TUI, print mode, and JSONL RPC process share one typed runtime. Sessions, approvals, cancellation, and event ordering behave consistently across those interfaces, within the controls each input model can support.
 
 ## Choose a starting point
 
@@ -39,6 +39,6 @@ wisp
 
 ## Start reading
 
-Begin with the [Introduction](guide/index.md) and [Quickstart](guide/quickstart.md). Then read [how Wisp stays in sync](guide/staying-in-sync.md), [embed Wisp with the Python SDK](guide/sdk.md), or browse the [Changelog](https://github.com/whanyu1212/Wisp/blob/main/CHANGELOG.md).
+Begin with the [Introduction](guide/index.md) and [Quickstart](guide/quickstart.md). Then read [how Wisp stays in sync](guide/staying-in-sync.md) or browse the [Changelog](https://github.com/whanyu1212/Wisp/blob/main/CHANGELOG.md).
 
 The later parts of this book cover the public reference, Inside Wisp's architecture and evidence, and development workflows.

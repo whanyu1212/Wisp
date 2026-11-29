@@ -5,7 +5,7 @@
 Wisp has one agent loop and a strict adapter stack:
 
 ```text
-CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarness -> run_agent_loop
+CLI / JSONL-RPC adapters -> RPC command host -> CodingSession -> AgentHarness -> run_agent_loop
 ```
 
 - `run_agent_loop` owns the provider/tool-call cycle and context estimation. It does not know about
@@ -14,7 +14,7 @@ CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarn
 - `CodingSession` owns project prompts, persistence, trust, tool policy, compaction, and cost.
 - The RPC command host owns command scheduling, approvals, selected-session state, and runtime
   transitions.
-- CLI, SDK, RPC, and TUI adapters parse input and render typed events; they do not own agent policy.
+- CLI, RPC, and TUI adapters parse input and render typed events; they do not own agent policy.
 
 Change behavior at the narrowest layer that can express it. Do not add a frontend-specific agent
 loop or move runtime behavior into an adapter.
@@ -88,4 +88,4 @@ enter RPC or session persistence.
 Keep untrusted output bounded and terminal-safe. A frontend may choose presentation, but it must not
 reconstruct runtime or safety policy from formatted output. A missing or incompatible Rust binary
 fails interactive startup with actionable installation or source-build guidance; Python print, JSON,
-RPC, and SDK interfaces remain available on pure-wheel installs.
+and RPC interfaces remain available on pure-wheel installs.

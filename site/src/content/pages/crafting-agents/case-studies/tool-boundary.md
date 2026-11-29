@@ -64,7 +64,7 @@ running,” “finished,” and “I saw only part of its log.” When a result 
 part of the log, the full streams are saved, within fixed limits, for `read_output`
 to page through, so the model does not rerun a command to see its beginning. See
 [`bash`](../02-tools/built-in-tools.md#6-bash). These concerns live beside the
-supervisor rather than in each frontend, so the TUI, SDK, and RPC clients cannot
+supervisor rather than in each frontend, so the TUI and RPC clients cannot
 disagree about them.
 
 **The cost.** Finding every process a command started is platform-specific work:

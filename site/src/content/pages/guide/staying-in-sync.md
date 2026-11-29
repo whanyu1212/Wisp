@@ -26,10 +26,9 @@ The shared runtime guarantees consistent semantics, but frontend controls differ
 |---|---|
 | Rust TUI | Steer, queue follow-ups, restore the newest queued item, cancel the active command, and answer approvals |
 | JSONL RPC | Steer, queue follow-ups, inspect/edit queues, cancel by command id, and answer approvals |
-| Python SDK | The same live queue, cancellation, and approval capabilities exposed as typed methods |
 | Print / JSON (`wisp -p`) | One prompt per process; no channel for new input while it runs |
 
-JSON mode changes print mode's output format, not its interactivity. Use RPC or the SDK when an
+JSON mode changes print mode's output format, not its interactivity. Use RPC when an
 automation needs to redirect work already in progress.
 
 ## Steering versus follow-up
@@ -50,15 +49,12 @@ draft. Queue changes are confirmed by the shared runtime before the TUI treats t
 removed.
 
 Each queue is FIFO. The default `one_at_a_time` mode injects one message at each eligible boundary;
-live RPC and SDK clients can switch a queue to `all` to inject the current batch together. They can
+live RPC clients can switch a queue to `all` to inject the current batch together. They can
 also inspect queue counts, remove the newest item, or clear one or both queues before injection. The
 Rust TUI intentionally offers only newest-item restoration rather than the complete queue API.
 
-The in-process `InProcessWisp` controller exposes these as `steer()`, `follow_up()`,
-`get_queue_state()`, `set_queue_mode()`, `pop_queue()`, and `clear_queue()`. Raw JSONL clients use
-commands with the same names over newline-delimited JSON. For an embedding walkthrough, see
-[SDK live control](sdk.md#live-control); for signatures and snapshot-token rules, see
-[Live queues and cancellation](../reference/sdk.md#live-queues-and-cancellation).
+JSONL RPC clients use `steer`, `follow_up`, `get_queue_state`, `set_queue_mode`, `pop_queue`, and
+`clear_queue` commands over newline-delimited JSON.
 
 ## Cancelling cleanly
 
@@ -70,7 +66,6 @@ state from a half-written transcript.
 - In the Rust TUI, dismiss any open overlay first, then press `Escape` or `Ctrl-C` to cancel the
   active prompt.
 - In RPC, send `{"type":"cancel","target_id":"<running-command-id>"}`.
-- In the SDK, call `InProcessWisp.cancel(target_id)` for the active command.
 
 Cancellation does not pretend that external side effects never happened. A command that already
 changed the filesystem or a remote service stays represented in the event stream; inspect its tool

@@ -30,7 +30,7 @@ in `tests/<package>/`, usually as `test_<module>.py`, and tests for a top-level 
 | -- | -- |
 | `tests/tui_e2e/` | Drive the built `wisp-tui` binary over a pseudo-terminal; skipped unless `RUST_TUI_BINARY_UNDER_TEST` is set |
 | `tests/benchmarks/` | Timing and resource-bound checks (`benchmark` marker) |
-| `tests/docs/` | Keep documentation, the book's examples, and SDK examples in sync with the code |
+| `tests/docs/` | Keep documentation and the book's examples in sync with the code |
 | `tests/scripts/` | Tests for the helpers in `scripts/` |
 | `tests/repository/` | Repository-wide rules: architecture boundaries, versions, fuzz corpus, test isolation |
 | `tests/support/` | Shared helpers imported by tests; not collected |
@@ -165,7 +165,7 @@ commits, unknown paths, CI changes, dependencies, schemas, and shared fixtures r
 | Change | Checks in the CI workflow |
 | -- | -- |
 | Documentation site or assets only | Documentation and repository contract tests |
-| README | Contract tests and package build/installed SDK verification |
+| README | Contract tests and package build verification |
 | Rust TUI source only | Linux Rust workspace, Linux TUI handoff, contract tests (macOS on nightly/manual) |
 | Python runtime (PR) | Quality, Python suite, macOS platform smoke, package, Linux TUI handoff |
 | Routine `main` push (Python/TUI) | Quality, Linux Python/Rust/handoff, package (macOS & Python 3.11 on nightly) |
@@ -220,8 +220,7 @@ uv run pytest tests -m production_fault --durations=20
 ```
 
 That contract inventories provider streams truncated before native completion, partial session and
-auth writes, stale session writers, cancellation during SDK shutdown, and bounded process-tree
-cleanup.
+auth writes, stale session writers, and bounded process-tree cleanup.
 
 A focused macOS job covers auth/session locking and durability, subprocess and MCP cleanup, RPC/stdin
 transport, secure filesystem operations, and a fake-provider CLI smoke test. The complete suite is

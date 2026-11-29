@@ -46,13 +46,13 @@ explicit session choices and CLI/environment precedence are preserved. The reloa
 changed startup-only settings that still require a restart, without printing their values.
 
 `wake_on_process_exit` lets a background process that stops while the session is idle start a run
-by itself. Left unset, it is on in the CLI and TUI and off for in-process SDK hosts.
+by itself. Left unset, it is on in the CLI and TUI.
 
 `codex_read_timeout_seconds` bounds read inactivity on Wisp-owned `openai-codex` connections,
 not the total response duration. It defaults to `300`; use `600` for longer waits. Values must be
-positive and finite. `WISP_CODEX_READ_TIMEOUT_SECONDS` overrides the user setting; an explicit SDK
-`WispConfig.from_env(codex_read_timeout_seconds=...)` argument overrides both. There is no dedicated
-CLI flag. See [Provider retry behavior](../guide/providers.md#retry-behavior) for recovery details.
+positive and finite. `WISP_CODEX_READ_TIMEOUT_SECONDS` overrides the user setting. There is no
+dedicated CLI flag. See [Provider retry behavior](../guide/providers.md#retry-behavior) for recovery
+details.
 
 ## User-only fields
 
@@ -139,7 +139,7 @@ Exact operational caps, timeouts, and storage limits referenced from [Tools & sa
 | `grep`, `find`, `ls` | `30 s` search deadline (returns partial results); fails after `5 s` extra if a filesystem call remains blocked; max `100` directory levels below start |
 | `edit` | Refuses files over `16 MiB`; requires prior read in the current conversation with no unseen modification |
 | `bash` timeouts | One-shot `timeout` ≤ `3,600 s`; started process `lifetime_seconds` ≤ `86,400 s` (24 h); `yield_seconds` / `wait_seconds` ≤ `600 s`; backgrounded via `Ctrl+B` runs up to `1 h` |
-| Auto-wake on process exit | At most `3` automatic wake runs between user prompts (`wake_on_process_exit` / `WISP_WAKE_ON_PROCESS_EXIT`; on by default in CLI/TUI, off in in-process SDK) |
+| Auto-wake on process exit | At most `3` automatic wake runs between user prompts (`wake_on_process_exit` / `WISP_WAKE_ON_PROCESS_EXIT`; on by default in CLI/TUI) |
 | Live shell progress | Starts after `0.5 s`, throttled to ≤ `4` updates/s when output changes; transient (`tool.execution.progress`), never sent to the model or saved |
 | Truncated command preview | Default tool output budget `50,000` bytes / `2,000` lines; head `64` lines (≤ `4,000` bytes) + tail `192` lines (≤ `8,000` bytes), scaled down for smaller budgets (tail-only below ~`1,000` bytes or `8` lines) |
 | Saved output (`read_output`) | First `8 MiB` per stream (stdout/stderr stored separately), max `64 MiB` and `32` saved streams per runtime in private `~/.wisp/tool-output/`, deleted on exit (or by next process after crash) |

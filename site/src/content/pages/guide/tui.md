@@ -220,7 +220,7 @@ wisp --mode tui --provider anthropic     # top-level flags such as --provider an
 ```
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle `wisp-tui` alongside the Python
-backend. Pure-wheel installs keep print, JSON, RPC, and SDK modes, and report how to obtain a
+backend. Pure-wheel installs keep print, JSON, and RPC modes, and report how to obtain a
 native wheel or build a matching Rust binary when launched interactively. From a source checkout,
 build the binary and set its absolute path in `WISP_RUST_TUI_BINARY`—see
 [Development setup](../contributing/development.md#rust-tui-scaffold) and

@@ -15,7 +15,6 @@ import wisp.cli.native_tui.launch as tui_launch
 import wisp.cli.rpc as rpc_module
 import wisp.rpc.host as host_module
 import wisp.runtime.extensions as runtime_extensions
-import wisp.sdk as sdk_module
 from wisp.cli.native_tui.launch import TuiOptions
 from wisp.config.runtime import WispConfig
 from wisp.providers.anthropic import AnthropicCacheTtl, AnthropicProvider
@@ -282,42 +281,28 @@ def test_session_runtime_uses_one_hour_anthropic_cache(
     assert build_kwargs == [{"anthropic_cache_ttl": "1h", "connect_mcp": True}]
 
 
-def test_rpc_backend_and_sdk_build_session_runtimes(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    """The RPC backend, the in-process SDK, and host rebuilds share one session builder."""
+def test_rpc_backend_builds_session_runtime(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """The RPC backend and host rebuilds share one session builder."""
 
     config = WispConfig(session_dir=tmp_path / "sessions", auth_path=tmp_path / "auth.json")
     cli_host_builders: list[object] = []
-    sdk_builds: list[WispConfig] = []
 
     async def stop_create(*_args: object, **kwargs: object) -> Any:
         cli_host_builders.append(kwargs["runtime_builder"])
         raise RuntimeError("stop after host creation")
 
-    async def record_sdk_build(selected: WispConfig) -> Any:
-        sdk_builds.append(selected)
-        raise RuntimeError("stop after SDK runtime build")
-
     monkeypatch.setattr(rpc_module.RpcHost, "create", stop_create)
-    monkeypatch.setattr(sdk_module, "build_session_runtime", record_sdk_build)
 
     with pytest.raises(RuntimeError, match="stop after host creation"):
         anyio.run(rpc_module._run_rpc_with_runtime, config, cast(WispRuntime, object()))
-    with pytest.raises(RuntimeError, match="stop after SDK runtime build"):
-        anyio.run(
-            partial(sdk_module.InProcessWisp._start, config, options=InProcessOptions()),
-            backend="asyncio",
-        )
 
     assert cli_host_builders == [host_module.build_session_runtime]
-    assert sdk_builds == [config]
 
 
 def test_rpc_host_rebuilds_with_session_runtime_by_default(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """Without an explicit builder (the in-process SDK), host rebuilds keep the 1-hour cache."""
+    """Without an explicit builder, host rebuilds keep the 1-hour cache."""
 
     config = WispConfig(session_dir=tmp_path / "sessions", auth_path=tmp_path / "auth.json")
     rebuild_builders: list[object] = []

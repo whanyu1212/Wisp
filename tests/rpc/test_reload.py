@@ -14,6 +14,7 @@ import anyio
 import pytest
 from pydantic import ValidationError
 
+from tests.support.rpc import InProcessRpcHost
 from wisp.coding import CodingSession, resolve_coding_session_configuration
 from wisp.config.runtime import WispConfig
 from wisp.config.settings import SettingsDocumentError, resolve_settings
@@ -25,12 +26,21 @@ from wisp.events import (
     wisp_event_from_json,
 )
 from wisp.mcp.config import McpServerConfig
+from wisp.rpc.commands import (
+    GetCodemodeCommand,
+    GetStateCommand,
+    GetSubagentsCommand,
+    ReloadCommand,
+    SetCodemodeCommand,
+    SetSubagentModelCommand,
+    SetSubagentsCommand,
+)
 from wisp.rpc.configuration import RpcProjectConfiguration, _ConfigOverrides
 from wisp.rpc.handlers.reload import RpcSettingsReloader
+from wisp.rpc.host import InProcessOptions
 from wisp.runtime.api import WispRuntime
 from wisp.runtime.extensions import build_runtime
 from wisp.runtime.registry import UnknownProviderError
-from wisp.sdk import InProcessOptions, InProcessWisp
 from wisp.sessions.jsonl import JsonlSessionStore
 
 
@@ -335,15 +345,16 @@ def test_reload_controller_round_trip_and_no_implicit_config_reload(tmp_path: Pa
         user_file = Path.home() / ".wisp/settings.json"
         user_file.parent.mkdir(parents=True, exist_ok=True)
         user_file.write_text('{"provider":"fake"}', encoding="utf-8")
-        controller = await InProcessWisp.from_environment(
+        harness = await InProcessRpcHost.from_environment(
             provider="fake",
             session_dir=tmp_path / "sessions",
             options=InProcessOptions(cwd=tmp_path, project_context_root=tmp_path),
         )
-        stream = controller.events()
+        stream = harness.events()
         try:
             user_file.write_text('{"provider":"fake","web_search":true}', encoding="utf-8")
-            command_id = await controller.reload(command_id="reload-test")
+            command_id = "reload-test"
+            await harness.send(ReloadCommand(id=command_id))
             events: list[WispEvent] = []
             with anyio.fail_after(10):
                 async for event in stream:
@@ -354,7 +365,7 @@ def test_reload_controller_round_trip_and_no_implicit_config_reload(tmp_path: Pa
             report = next(e for e in events if isinstance(e, RpcSettingsReloaded))
             assert report.applied == ("web_search",)
         finally:
-            await controller.aclose()
+            await harness.close()
 
     anyio.run(scenario)
 
@@ -415,20 +426,21 @@ def test_rpc_reload_failure_is_sanitized_and_does_not_apply_settings(
         user_file.write_text('{"provider":"fake"}', encoding="utf-8")
         options = InProcessOptions(cwd=tmp_path, project_context_root=tmp_path)
         if explicit_config:
-            controller = await InProcessWisp.start(
+            harness = await InProcessRpcHost.start(
                 WispConfig(provider="fake", session_dir=tmp_path / "sessions"),
                 options=options,
             )
         else:
-            controller = await InProcessWisp.from_environment(
+            harness = await InProcessRpcHost.from_environment(
                 provider="fake",
                 session_dir=tmp_path / "sessions",
                 options=options,
             )
-        stream = controller.events()
+        stream = harness.events()
         try:
             user_file.write_text('{"web_search":"SECRET_DO_NOT_PRINT"}', encoding="utf-8")
-            command_id = await controller.reload()
+            command_id = "reload-fail"
+            await harness.send(ReloadCommand(id=command_id))
             events: list[WispEvent] = []
             with anyio.fail_after(10):
                 async for event in stream:
@@ -438,7 +450,8 @@ def test_rpc_reload_failure_is_sanitized_and_does_not_apply_settings(
                         break
             assert not any(isinstance(e, RpcSettingsReloaded) for e in events)
             assert all("SECRET_DO_NOT_PRINT" not in e.model_dump_json() for e in events)
-            state_id = await controller.get_state()
+            state_id = "state-1"
+            await harness.send(GetStateCommand(id=state_id))
             with anyio.fail_after(10):
                 async for event in stream:
                     if isinstance(event, RpcStateReported) and event.command_id == state_id:
@@ -447,7 +460,7 @@ def test_rpc_reload_failure_is_sanitized_and_does_not_apply_settings(
                         assert event.ok
                         break
         finally:
-            await controller.aclose()
+            await harness.close()
 
     anyio.run(scenario)
 
@@ -553,12 +566,12 @@ def test_explicit_rpc_choices_survive_reload_over_environment_defaults(
         user_file = Path.home() / ".wisp/settings.json"
         user_file.parent.mkdir(parents=True, exist_ok=True)
         user_file.write_text('{"provider":"fake"}', encoding="utf-8")
-        controller = await InProcessWisp.from_environment(
+        harness = await InProcessRpcHost.from_environment(
             provider="fake",
             session_dir=tmp_path / "sessions",
             options=InProcessOptions(cwd=tmp_path, project_context_root=tmp_path),
         )
-        stream = controller.events()
+        stream = harness.events()
 
         async def finished(command_id: str) -> list[WispEvent]:
             events: list[WispEvent] = []
@@ -571,34 +584,40 @@ def test_explicit_rpc_choices_survive_reload_over_environment_defaults(
                         return events
 
         try:
+            command_id = "override-1"
             if choice == "codemode":
-                command_id = await controller.set_codemode("automatic")
+                await harness.send(SetCodemodeCommand(id=command_id, setting="automatic"))
             elif choice == "presentation":
-                command_id = await controller.set_codemode(
-                    "automatic", presentation="codemode_only"
+                await harness.send(
+                    SetCodemodeCommand(
+                        id=command_id, setting="automatic", presentation="codemode_only"
+                    )
                 )
             elif choice == "subagents":
-                command_id = await controller.set_subagents(False)
+                await harness.send(SetSubagentsCommand(id=command_id, enabled=False))
             else:
-                command_id = await controller.set_subagent_model(None)
+                await harness.send(SetSubagentModelCommand(id=command_id, model=None))
             await finished(command_id)
-            events = await finished(await controller.reload())
+            await harness.send(ReloadCommand(id="reload-1"))
+            events = await finished("reload-1")
             report = next(e for e in events if isinstance(e, RpcSettingsReloaded))
             assert field in report.overridden
             if choice in {"codemode", "presentation"}:
-                events = await finished(await controller.get_codemode())
+                await harness.send(GetCodemodeCommand(id="get-codemode-1"))
+                events = await finished("get-codemode-1")
                 snapshot = next(e for e in events if isinstance(e, RpcCodemodeReported))
                 assert snapshot.codemode.setting == "automatic"
                 if choice == "presentation":
                     assert snapshot.codemode.presentation == "codemode_only"
             else:
-                events = await finished(await controller.get_subagents())
+                await harness.send(GetSubagentsCommand(id="get-subagents-1"))
+                events = await finished("get-subagents-1")
                 snapshot = next(e for e in events if isinstance(e, RpcSubagentsReported))
                 if choice == "subagents":
                     assert snapshot.subagents.enabled is False
                 else:
                     assert snapshot.subagents.model is None
         finally:
-            await controller.aclose()
+            await harness.close()
 
     anyio.run(scenario)

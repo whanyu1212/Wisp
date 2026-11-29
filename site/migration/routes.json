@@ -1911,103 +1911,6 @@
       "fetch_error": null
     },
     {
-      "source": "book/src/guide/sdk.md",
-      "legacy_url": "/Wisp/guide/sdk.html",
-      "aliases": [],
-      "destination": "/Wisp/guide/sdk.html",
-      "action": "preserve",
-      "anchors": [
-        {
-          "id": "python-sdk",
-          "level": 1,
-          "text": "Python SDK",
-          "destination": "/Wisp/guide/sdk.html#python-sdk"
-        },
-        {
-          "id": "install",
-          "level": 2,
-          "text": "Install",
-          "destination": "/Wisp/guide/sdk.html#install"
-        },
-        {
-          "id": "minimal-offline-prompt",
-          "level": 2,
-          "text": "Minimal offline prompt",
-          "destination": "/Wisp/guide/sdk.html#minimal-offline-prompt"
-        },
-        {
-          "id": "choose-a-startup-path",
-          "level": 2,
-          "text": "Choose a startup path",
-          "destination": "/Wisp/guide/sdk.html#choose-a-startup-path"
-        },
-        {
-          "id": "explicit-configuration",
-          "level": 3,
-          "text": "Explicit configuration",
-          "destination": "/Wisp/guide/sdk.html#explicit-configuration"
-        },
-        {
-          "id": "environment-and-saved-settings",
-          "level": 3,
-          "text": "Environment and saved settings",
-          "destination": "/Wisp/guide/sdk.html#environment-and-saved-settings"
-        },
-        {
-          "id": "own-one-event-consumer",
-          "level": 2,
-          "text": "Own one event consumer",
-          "destination": "/Wisp/guide/sdk.html#own-one-event-consumer"
-        },
-        {
-          "id": "handle-trust-and-approvals-re-entrantly",
-          "level": 2,
-          "text": "Handle trust and approvals re-entrantly",
-          "destination": "/Wisp/guide/sdk.html#handle-trust-and-approvals-re-entrantly"
-        },
-        {
-          "id": "live-control",
-          "level": 2,
-          "text": "Live control",
-          "destination": "/Wisp/guide/sdk.html#live-control"
-        },
-        {
-          "id": "persist-and-resume-sessions",
-          "level": 2,
-          "text": "Persist and resume sessions",
-          "destination": "/Wisp/guide/sdk.html#persist-and-resume-sessions"
-        },
-        {
-          "id": "clean-up-explicitly",
-          "level": 2,
-          "text": "Clean up explicitly",
-          "destination": "/Wisp/guide/sdk.html#clean-up-explicitly"
-        },
-        {
-          "id": "in-process-or-subprocess-rpc",
-          "level": 2,
-          "text": "In-process or subprocess RPC?",
-          "destination": "/Wisp/guide/sdk.html#in-process-or-subprocess-rpc"
-        },
-        {
-          "id": "composition-and-current-limits",
-          "level": 2,
-          "text": "Composition and current limits",
-          "destination": "/Wisp/guide/sdk.html#composition-and-current-limits"
-        },
-        {
-          "id": "next-steps",
-          "level": 2,
-          "text": "Next steps",
-          "destination": "/Wisp/guide/sdk.html#next-steps"
-        }
-      ],
-      "published_status": 200,
-      "published_headings_match": true,
-      "published_headings": null,
-      "fetch_error": null
-    },
-    {
       "source": "book/src/guide/sessions.md",
       "legacy_url": "/Wisp/guide/sessions.html",
       "aliases": [],
@@ -2671,188 +2574,6 @@
       "published_headings_match": true,
       "published_headings": null,
       "fetch_error": null
-    },
-    {
-      "source": "book/src/reference/sdk-capability-audit.md",
-      "legacy_url": "/Wisp/reference/sdk-capability-audit.html",
-      "aliases": [],
-      "destination": "/Wisp/architecture/sdk-capability-audit.html",
-      "action": "relocate",
-      "anchors": [
-        {
-          "id": "sdk-capability-audit",
-          "level": 1,
-          "text": "SDK capability audit",
-          "destination": "/Wisp/architecture/sdk-capability-audit.html#sdk-capability-audit"
-        },
-        {
-          "id": "pinned-reference",
-          "level": 2,
-          "text": "Pinned reference",
-          "destination": "/Wisp/architecture/sdk-capability-audit.html#pinned-reference"
-        },
-        {
-          "id": "reading-the-matrix",
-          "level": 2,
-          "text": "Reading the matrix",
-          "destination": "/Wisp/architecture/sdk-capability-audit.html#reading-the-matrix"
-        },
-        {
-          "id": "capability-matrix",
-          "level": 2,
-          "text": "Capability matrix",
-          "destination": "/Wisp/architecture/sdk-capability-audit.html#capability-matrix"
-        },
-        {
-          "id": "conclusions",
-          "level": 2,
-          "text": "Conclusions",
-          "destination": "/Wisp/architecture/sdk-capability-audit.html#conclusions"
-        }
-      ],
-      "published_status": 200,
-      "published_headings_match": true,
-      "published_headings": null,
-      "fetch_error": null
-    },
-    {
-      "source": "book/src/reference/sdk.md",
-      "legacy_url": "/Wisp/reference/sdk.html",
-      "aliases": [],
-      "destination": "/Wisp/reference/sdk.html",
-      "action": "preserve",
-      "anchors": [
-        {
-          "id": "python-sdk-reference",
-          "level": 1,
-          "text": "Python SDK reference",
-          "destination": "/Wisp/reference/sdk.html#python-sdk-reference"
-        },
-        {
-          "id": "supported-namespaces",
-          "level": 2,
-          "text": "Supported namespaces",
-          "destination": "/Wisp/reference/sdk.html#supported-namespaces"
-        },
-        {
-          "id": "wispsdk",
-          "level": 2,
-          "text": "wisp.sdk",
-          "destination": "/Wisp/reference/sdk.html#wispsdk"
-        },
-        {
-          "id": "inprocesswisp",
-          "level": 3,
-          "text": "InProcessWisp",
-          "destination": "/Wisp/reference/sdk.html#inprocesswisp"
-        },
-        {
-          "id": "inprocessoptions",
-          "level": 3,
-          "text": "InProcessOptions",
-          "destination": "/Wisp/reference/sdk.html#inprocessoptions"
-        },
-        {
-          "id": "wisprpc",
-          "level": 2,
-          "text": "wisp.rpc",
-          "destination": "/Wisp/reference/sdk.html#wisprpc"
-        },
-        {
-          "id": "rpctransport",
-          "level": 3,
-          "text": "RpcTransport",
-          "destination": "/Wisp/reference/sdk.html#rpctransport"
-        },
-        {
-          "id": "rpccontroller",
-          "level": 3,
-          "text": "RpcController",
-          "destination": "/Wisp/reference/sdk.html#rpccontroller"
-        },
-        {
-          "id": "prompt-lifecycle-configuration-and-snapshots",
-          "level": 4,
-          "text": "Prompt, lifecycle, configuration, and snapshots",
-          "destination": "/Wisp/reference/sdk.html#prompt-lifecycle-configuration-and-snapshots"
-        },
-        {
-          "id": "live-queues-and-cancellation",
-          "level": 4,
-          "text": "Live queues and cancellation",
-          "destination": "/Wisp/reference/sdk.html#live-queues-and-cancellation"
-        },
-        {
-          "id": "trust-and-approval",
-          "level": 4,
-          "text": "Trust and approval",
-          "destination": "/Wisp/reference/sdk.html#trust-and-approval"
-        },
-        {
-          "id": "persisted-sessions",
-          "level": 4,
-          "text": "Persisted sessions",
-          "destination": "/Wisp/reference/sdk.html#persisted-sessions"
-        },
-        {
-          "id": "event-and-cleanup-methods",
-          "level": 4,
-          "text": "Event and cleanup methods",
-          "destination": "/Wisp/reference/sdk.html#event-and-cleanup-methods"
-        },
-        {
-          "id": "jsonlsubprocessrpctransport",
-          "level": 3,
-          "text": "JsonlSubprocessRpcTransport",
-          "destination": "/Wisp/reference/sdk.html#jsonlsubprocessrpctransport"
-        },
-        {
-          "id": "typed-command-models",
-          "level": 3,
-          "text": "Typed command models",
-          "destination": "/Wisp/reference/sdk.html#typed-command-models"
-        },
-        {
-          "id": "wispevents",
-          "level": 2,
-          "text": "wisp.events",
-          "destination": "/Wisp/reference/sdk.html#wispevents"
-        },
-        {
-          "id": "core-types-and-parsers",
-          "level": 3,
-          "text": "Core types and parsers",
-          "destination": "/Wisp/reference/sdk.html#core-types-and-parsers"
-        },
-        {
-          "id": "event-groups",
-          "level": 3,
-          "text": "Event groups",
-          "destination": "/Wisp/reference/sdk.html#event-groups"
-        },
-        {
-          "id": "wispconfig",
-          "level": 2,
-          "text": "wisp.config",
-          "destination": "/Wisp/reference/sdk.html#wispconfig"
-        },
-        {
-          "id": "related-public-contracts",
-          "level": 2,
-          "text": "Related public contracts",
-          "destination": "/Wisp/reference/sdk.html#related-public-contracts"
-        },
-        {
-          "id": "current-limitations",
-          "level": 2,
-          "text": "Current limitations",
-          "destination": "/Wisp/reference/sdk.html#current-limitations"
-        }
-      ],
-      "published_status": 200,
-      "published_headings_match": true,
-      "published_headings": null,
-      "fetch_error": null
     }
   ],
   "readme_urls": [
@@ -2862,13 +2583,11 @@
     "https://whanyu1212.github.io/Wisp/crafting-agents/",
     "https://whanyu1212.github.io/Wisp/guide/",
     "https://whanyu1212.github.io/Wisp/guide/installation.html",
-    "https://whanyu1212.github.io/Wisp/guide/sdk.html",
     "https://whanyu1212.github.io/Wisp/guide/staying-in-sync.html",
     "https://whanyu1212.github.io/Wisp/guide/tools-and-safety.html",
     "https://whanyu1212.github.io/Wisp/guide/tui.html",
     "https://whanyu1212.github.io/Wisp/guide/upgrading.html",
-    "https://whanyu1212.github.io/Wisp/reference/",
-    "https://whanyu1212.github.io/Wisp/reference/sdk.html"
+    "https://whanyu1212.github.io/Wisp/reference/"
   ],
   "utility_routes": [
     {
@@ -2982,20 +2701,6 @@
         "seeing-what-happened",
         "interfaces",
         "shared-semantics-different-controls",
-        "python-sdk",
-        "install",
-        "minimal-offline-prompt",
-        "choose-a-startup-path",
-        "explicit-configuration",
-        "environment-and-saved-settings",
-        "own-one-event-consumer",
-        "handle-trust-and-approvals-re-entrantly",
-        "live-control",
-        "persist-and-resume-sessions",
-        "clean-up-explicitly",
-        "in-process-or-subprocess-rpc",
-        "composition-and-current-limits",
-        "next-steps-1",
         "providers--auth",
         "deepseek-chat-completions",
         "xai-responses-api",
@@ -3061,32 +2766,6 @@
         "skills",
         "output-streams",
         "exit-status",
-        "python-sdk-reference",
-        "supported-namespaces",
-        "wispsdk",
-        "inprocesswisp",
-        "inprocessoptions",
-        "wisprpc",
-        "rpctransport",
-        "rpccontroller",
-        "prompt-lifecycle-configuration-and-snapshots",
-        "live-queues-and-cancellation",
-        "trust-and-approval",
-        "persisted-sessions",
-        "event-and-cleanup-methods",
-        "jsonlsubprocessrpctransport",
-        "typed-command-models",
-        "wispevents",
-        "core-types-and-parsers",
-        "event-groups",
-        "wispconfig",
-        "related-public-contracts",
-        "current-limitations",
-        "sdk-capability-audit",
-        "pinned-reference",
-        "reading-the-matrix",
-        "capability-matrix",
-        "conclusions",
         "project-file-discovery",
         "bounds-and-ordering",
         "policy-transitions-and-clients",
@@ -3343,20 +3022,6 @@
         "seeing-what-happened": "/Wisp/guide/staying-in-sync.html#seeing-what-happened",
         "interfaces": "/Wisp/guide/interfaces.html#interfaces",
         "shared-semantics-different-controls": "/Wisp/guide/interfaces.html#shared-semantics-different-controls",
-        "python-sdk": "/Wisp/guide/sdk.html#python-sdk",
-        "install": "/Wisp/guide/sdk.html#install",
-        "minimal-offline-prompt": "/Wisp/guide/sdk.html#minimal-offline-prompt",
-        "choose-a-startup-path": "/Wisp/guide/sdk.html#choose-a-startup-path",
-        "explicit-configuration": "/Wisp/guide/sdk.html#explicit-configuration",
-        "environment-and-saved-settings": "/Wisp/guide/sdk.html#environment-and-saved-settings",
-        "own-one-event-consumer": "/Wisp/guide/sdk.html#own-one-event-consumer",
-        "handle-trust-and-approvals-re-entrantly": "/Wisp/guide/sdk.html#handle-trust-and-approvals-re-entrantly",
-        "live-control": "/Wisp/guide/sdk.html#live-control",
-        "persist-and-resume-sessions": "/Wisp/guide/sdk.html#persist-and-resume-sessions",
-        "clean-up-explicitly": "/Wisp/guide/sdk.html#clean-up-explicitly",
-        "in-process-or-subprocess-rpc": "/Wisp/guide/sdk.html#in-process-or-subprocess-rpc",
-        "composition-and-current-limits": "/Wisp/guide/sdk.html#composition-and-current-limits",
-        "next-steps-1": "/Wisp/guide/sdk.html#next-steps",
         "providers--auth": "/Wisp/guide/providers.html#providers--auth",
         "deepseek-chat-completions": "/Wisp/guide/providers.html#deepseek-chat-completions",
         "xai-responses-api": "/Wisp/guide/providers.html#xai-responses-api",
@@ -3422,32 +3087,6 @@
         "skills": "/Wisp/reference/cli.html#skills",
         "output-streams": "/Wisp/reference/cli.html#output-streams",
         "exit-status": "/Wisp/reference/cli.html#exit-status",
-        "python-sdk-reference": "/Wisp/reference/sdk.html#python-sdk-reference",
-        "supported-namespaces": "/Wisp/reference/sdk.html#supported-namespaces",
-        "wispsdk": "/Wisp/reference/sdk.html#wispsdk",
-        "inprocesswisp": "/Wisp/reference/sdk.html#inprocesswisp",
-        "inprocessoptions": "/Wisp/reference/sdk.html#inprocessoptions",
-        "wisprpc": "/Wisp/reference/sdk.html#wisprpc",
-        "rpctransport": "/Wisp/reference/sdk.html#rpctransport",
-        "rpccontroller": "/Wisp/reference/sdk.html#rpccontroller",
-        "prompt-lifecycle-configuration-and-snapshots": "/Wisp/reference/sdk.html#prompt-lifecycle-configuration-and-snapshots",
-        "live-queues-and-cancellation": "/Wisp/reference/sdk.html#live-queues-and-cancellation",
-        "trust-and-approval": "/Wisp/reference/sdk.html#trust-and-approval",
-        "persisted-sessions": "/Wisp/reference/sdk.html#persisted-sessions",
-        "event-and-cleanup-methods": "/Wisp/reference/sdk.html#event-and-cleanup-methods",
-        "jsonlsubprocessrpctransport": "/Wisp/reference/sdk.html#jsonlsubprocessrpctransport",
-        "typed-command-models": "/Wisp/reference/sdk.html#typed-command-models",
-        "wispevents": "/Wisp/reference/sdk.html#wispevents",
-        "core-types-and-parsers": "/Wisp/reference/sdk.html#core-types-and-parsers",
-        "event-groups": "/Wisp/reference/sdk.html#event-groups",
-        "wispconfig": "/Wisp/reference/sdk.html#wispconfig",
-        "related-public-contracts": "/Wisp/reference/sdk.html#related-public-contracts",
-        "current-limitations": "/Wisp/reference/sdk.html#current-limitations",
-        "sdk-capability-audit": "/Wisp/architecture/sdk-capability-audit.html#sdk-capability-audit",
-        "pinned-reference": "/Wisp/architecture/sdk-capability-audit.html#pinned-reference",
-        "reading-the-matrix": "/Wisp/architecture/sdk-capability-audit.html#reading-the-matrix",
-        "capability-matrix": "/Wisp/architecture/sdk-capability-audit.html#capability-matrix",
-        "conclusions": "/Wisp/architecture/sdk-capability-audit.html#conclusions",
         "project-file-discovery": "/Wisp/reference/project-files.html#project-file-discovery",
         "bounds-and-ordering": "/Wisp/reference/project-files.html#bounds-and-ordering",
         "policy-transitions-and-clients": "/Wisp/reference/project-files.html#policy-transitions-and-clients",

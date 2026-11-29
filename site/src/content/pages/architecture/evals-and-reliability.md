@@ -69,7 +69,7 @@ uv run pytest tests -m production_fault --durations=20
 
 See [Testing: Harness interruption and recovery](../contributing/testing.md#harness-interruption-and-recovery)
 for the full matrix and `production_fault` inventory (truncated provider streams, partial session
-and auth writes, stale session writers, SDK shutdown cancellation, and process-tree cleanup).
+and auth writes, stale session writers, and process-tree cleanup).
 
 ## Protocol fuzzing
 

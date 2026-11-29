@@ -97,7 +97,7 @@ This is a minor release with an announced breaking API cleanup, not a patch rele
   `from wisp.messages import Message`), and history helpers from `wisp.agent.history` to
   `wisp.messages.history`, again with no re-export.
 - The SDK rejects a backend from a different Wisp release when it connects.
-- Prefer the documented [Python SDK import surface](../reference/sdk.md) when embedding Wisp.
+- Prefer the documented Python SDK import surface when embedding Wisp.
   See [Compatibility & versioning](../reference/compatibility.md) for the public API boundary and
   the early-removal exception.
 

@@ -87,7 +87,7 @@ Provider and model defaults for the dedicated command come from configuration an
 `--provider` or `--model` flags.
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 include the Rust executable. Pure-wheel
-installs retain print, JSON, RPC, and SDK use, but interactive TUI commands fail with guidance to
+installs retain print, JSON, and RPC use, but interactive TUI commands fail with guidance to
 install on a supported native target or build a matching binary from source. For source development,
 set `WISP_RUST_TUI_BINARY` to the absolute path of that binary. Missing, damaged, incompatible, or
 failed Rust launches report an error rather than starting another interface.
@@ -194,7 +194,7 @@ project is trusted; bundled and user skills remain discoverable.
 | RPC | JSONL commands are read from stdin; typed events and command results are written to stdout | Process-level diagnostics |
 | TUI | Terminal UI | Startup failures before the UI takes control |
 
-Do not parse text-mode stderr as a stable protocol. Use JSON mode, RPC, or the SDK for typed
+Do not parse text-mode stderr as a stable protocol. Use JSON mode or RPC for typed
 integration contracts.
 
 ## Exit status

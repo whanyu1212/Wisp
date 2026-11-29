@@ -79,7 +79,7 @@ These shared instructions apply to the entire repository and are tracked in vers
 Wisp has one typed, event-driven runtime shared by every interface:
 
 ```text
-CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarness -> run_agent_loop
+CLI / JSONL-RPC adapters -> RPC command host -> CodingSession -> AgentHarness -> run_agent_loop
 ```
 
 - Keep `run_agent_loop` provider-neutral and independent of persistence or frontend concerns.
@@ -90,7 +90,7 @@ CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarn
 - Keep provider-native request, replay, continuation, and usage semantics inside the corresponding
   provider adapter. Shared helpers may manage typed lifecycle state but must not flatten meaningful
   provider differences.
-- Keep CLI, TUI, RPC, and SDK behavior aligned through shared commands and typed `WispEvent` models;
+- Keep CLI, TUI, and RPC behavior aligned through shared commands and typed `WispEvent` models;
   avoid interface-specific copies of runtime policy.
 - Preserve append-only JSONL session semantics. The session reader accepts only the current entry
   and event-envelope `schema_version`; it does not upgrade older files. Bump the stamp only when
@@ -110,9 +110,8 @@ CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarn
   conformance test must reach the same one; regenerate it after an event-model change. A defaulted
   field must satisfy its own constraints, since defaults are not validated on decode.
 - A backend and a frontend must be the same Wisp release; both readers reject unknown fields, so
-  any model change can break a mixed pair. Both frontends enforce this at connect time from the
-  handshake's `backend_package_version`: the Rust TUI (`BackendVersionMismatch`) and the Python SDK
-  transport (`RpcHandshakeError` with code `backend_version_mismatch`). Keep that check when adding
+  any model change can break a mixed pair. The Rust TUI enforces this at connect time from the
+  handshake's `backend_package_version` (`BackendVersionMismatch`). Keep that check when adding
   a frontend. Supporting mixed releases would first require readers that tolerate unknown fields.
 
 ### Finding agent code
@@ -140,7 +139,7 @@ CLI / JSONL-RPC / SDK adapters -> RPC command host -> CodingSession -> AgentHarn
   in `sessions/images.py` before a message references them. `src/wisp/images.py` validates image
   headers without decoding the image. `ImagePart` belongs to `wisp.events`.
 - `config/runtime.py` defines `WispConfig` and `config/settings.py` resolves layered settings.
-  Keep `wisp.config` re-exports limited to the SDK runtime surface. Internal callers import from
+  Keep `wisp.config` re-exports limited to the public runtime surface. Internal callers import from
   defining modules. Lower-level `wisp.mcp`, `wisp.retry`, and `wisp.validation` must not import
   `wisp.config`.
 - `trust/records.py` owns project trust and the non-interactive override, `flow.py` the trust

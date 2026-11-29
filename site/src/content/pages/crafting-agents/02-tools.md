@@ -196,7 +196,7 @@ the model to reread the range rather than offering only “edit failed.”
 The richer contract costs more implementation and testing. Wisp validates event
 ordering, detaches mutable argument payloads, and separates preparing approvals
 from performing side effects. Those costs buy consistent behavior across the
-TUI, SDK, and RPC clients. A fixed, trusted batch script may not need an
+TUI and RPC clients. A fixed, trusted batch script may not need an
 interactive approval lifecycle; a developer-facing agent does.
 
 Tools also compete for model attention and context. A small surface is easier

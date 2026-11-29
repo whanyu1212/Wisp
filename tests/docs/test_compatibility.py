@@ -111,14 +111,11 @@ def test_policy_documents_current_persistence_versions() -> None:
     assert f"| Compaction record | v{max(compaction_versions)} |" in _POLICY
 
 
-def test_compatibility_reference_is_linked_from_sdk_and_navigation() -> None:
-    sdk = (DOCS_SRC_DIR / "reference" / "sdk.md").read_text(encoding="utf-8")
+def test_compatibility_reference_is_linked_from_navigation() -> None:
     reference_index = (DOCS_SRC_DIR / "reference" / "index.md").read_text(encoding="utf-8")
     sessions = (DOCS_SRC_DIR / "guide" / "sessions.md").read_text(encoding="utf-8")
     metadata = yaml.safe_load(_POLICY.split("---", 2)[1])
 
-    assert "[Compatibility & versioning](compatibility.md)" in sdk
-    assert "being documented separately as part of" not in sdk
     assert "[Compatibility & versioning](compatibility.md)" in reference_index
     assert "[Compatibility & versioning](../reference/compatibility.md)" in sessions
     assert metadata["listed"] is True

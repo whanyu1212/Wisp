@@ -70,7 +70,7 @@ automatically; execution still requires the normal command tool and approval pol
 
 The active operation keeps one immutable catalog snapshot. First-time project trust refreshes that
 snapshot before the pending provider request begins. Invoke a cataloged skill explicitly from any
-CLI, JSON/RPC, SDK, or TUI prompt flow with:
+CLI, JSON/RPC, or TUI prompt flow with:
 
 ```text
 /skill:<name> [additional instructions]
