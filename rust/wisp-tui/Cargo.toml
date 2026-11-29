@@ -17,7 +17,6 @@ caseless.workspace = true
 chrono.workspace = true
 clap.workspace = true
 crossterm.workspace = true
-flate2.workspace = true
 image.workspace = true
 nix.workspace = true
 pulldown-cmark.workspace = true

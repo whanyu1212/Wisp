@@ -20,7 +20,7 @@ from typing import Annotated, TypeAlias, TypeVar, cast, get_args, get_origin
 from pydantic import BaseModel, TypeAdapter
 
 from wisp.events import KnownWispEventAdapter
-from wisp.rpc.commands import ALLOWED_BROWSER_NAMED_KEYS, RpcCommandAdapter
+from wisp.rpc.commands import RpcCommandAdapter
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
@@ -276,8 +276,6 @@ _COMMAND_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     "get_process_output": {"process_id": "process-1"},
     "get_processes": {},
     "background_tool_call": {"call_id": "call-1"},
-    "browser_interact": {"action": "refresh"},
-    "get_browser_addresses": {},
     "clear_queue": {},
     "clone_session": {},
     "compact": {},
@@ -387,21 +385,6 @@ _RPC_PROCESS = {
 _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     "agent.completed": {"session_id": "session-1", "turns": 1, "outcome": "completed"},
     "agent.started": {"session_id": "session-1"},
-    "browser.viewport.updated": {
-        "image": {
-            "media_type": "image/png",
-            "sha256": "a" * 64,
-            "byte_size": 84,
-            "width": 1280,
-            "height": 800,
-        },
-        "url": "https://example.test/",
-        "title": "Fixture page",
-        "viewport_width": 1280,
-        "viewport_height": 800,
-        "source_tool": "mcp__playwright__browser_take_screenshot",
-        "call_id": "call-1",
-    },
     "compaction.completed": {
         "session_id": "session-1",
         "outcome": "completed",
@@ -596,11 +579,6 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     },
     "rpc.sessions": {"command_id": "command-1"},
     "rpc.skills": {"command_id": "command-1", "catalog": {}},
-    "rpc.browser_addresses": {
-        "command_id": "command-1",
-        "trusted": True,
-        "addresses": ["https://example.test/"],
-    },
     "rpc.shell.completed": {
         "command_id": "command-1",
         "command": "git status",
@@ -945,154 +923,6 @@ def _add_command_semantic_constraints(schema: JsonObject) -> None:
                 },
                 "then": {"not": {"required": ["scope"]}},
             }
-        ],
-    )
-
-    browser_interact = _named_definition(definitions, "BrowserInteractCommand")
-    browser_properties = _object_member(browser_interact, "properties")
-    modifiers = _object_member(browser_properties, "modifiers")
-    modifiers["uniqueItems"] = True
-
-    def _forbid(*names: str) -> JsonObject:
-        return {"not": {"anyOf": [{"required": [name]} for name in names]}}
-
-    browser_interact["allOf"] = cast(
-        JsonValue,
-        [
-            {
-                "if": {
-                    "properties": {"action": {"const": "live_navigate"}},
-                    "required": ["action"],
-                },
-                "then": {"required": ["url"]},
-            },
-            {
-                "if": {
-                    "properties": {
-                        "action": {"enum": ["live_open", "live_window", "live_navigate"]}
-                    },
-                    "required": ["action"],
-                },
-                "else": _forbid("url"),
-            },
-            {
-                "if": {"properties": {"action": {"const": "live_resize"}}, "required": ["action"]},
-                "then": {"required": ["viewport"]},
-                "else": _forbid("viewport"),
-            },
-            {
-                "if": {"properties": {"action": {"const": "click"}}, "required": ["action"]},
-                "then": {
-                    "allOf": [
-                        {"required": ["x", "y"]},
-                        _forbid("delta_x", "delta_y", "text", "key", "modifiers"),
-                    ]
-                },
-            },
-            {
-                "if": {"properties": {"action": {"const": "scroll"}}, "required": ["action"]},
-                "then": {
-                    "allOf": [
-                        {"required": ["x", "y"]},
-                        {
-                            "anyOf": [
-                                {
-                                    "properties": {"delta_x": {"not": {"const": 0}}},
-                                    "required": ["delta_x"],
-                                },
-                                {
-                                    "properties": {"delta_y": {"not": {"const": 0}}},
-                                    "required": ["delta_y"],
-                                },
-                            ]
-                        },
-                        _forbid("button", "double_click", "text", "key", "modifiers"),
-                    ]
-                },
-            },
-            {
-                "if": {"properties": {"action": {"const": "type"}}, "required": ["action"]},
-                "then": {
-                    "allOf": [
-                        {"required": ["text"]},
-                        {
-                            "properties": {
-                                "text": {"pattern": "^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]+$"}
-                            }
-                        },
-                        _forbid(
-                            "x",
-                            "y",
-                            "button",
-                            "double_click",
-                            "delta_x",
-                            "delta_y",
-                            "key",
-                            "modifiers",
-                        ),
-                    ]
-                },
-            },
-            {
-                "if": {"properties": {"action": {"const": "press_key"}}, "required": ["action"]},
-                "then": {
-                    "allOf": [
-                        {"required": ["key"]},
-                        {
-                            "properties": {
-                                "key": {
-                                    "anyOf": [
-                                        {
-                                            "enum": [
-                                                cast(JsonValue, name)
-                                                for name in sorted(ALLOWED_BROWSER_NAMED_KEYS)
-                                            ]
-                                        },
-                                        {
-                                            "minLength": 1,
-                                            "maxLength": 1,
-                                            "pattern": "^[^\x00-\x1f\x7f-\x9f]$",
-                                        },
-                                    ]
-                                }
-                            }
-                        },
-                        _forbid("x", "y", "button", "double_click", "delta_x", "delta_y", "text"),
-                    ]
-                },
-            },
-            {
-                "if": {
-                    "properties": {
-                        "action": {
-                            "enum": [
-                                "back",
-                                "reload",
-                                "refresh",
-                                "live_open",
-                                "live_window",
-                                "live_frame",
-                                "live_close",
-                                "live_navigate",
-                                "live_forward",
-                                "live_resize",
-                            ]
-                        }
-                    },
-                    "required": ["action"],
-                },
-                "then": _forbid(
-                    "x",
-                    "y",
-                    "button",
-                    "double_click",
-                    "delta_x",
-                    "delta_y",
-                    "text",
-                    "key",
-                    "modifiers",
-                ),
-            },
         ],
     )
 

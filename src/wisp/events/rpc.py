@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import TypeAliasType
 
-from wisp.events._base import ImagePart, ManagedProcessState, QueueMode, WispEvent
+from wisp.events._base import ManagedProcessState, QueueMode, WispEvent
 from wisp.events.tools import PROCESS_COMMAND_SUMMARY_MAX_CHARS, TOOL_PROGRESS_TAIL_MAX_BYTES
 from wisp.project_files import (
     MAX_PROJECT_FILES,
@@ -55,15 +55,6 @@ MAX_STARTUP_HISTORY_PREVIEW_LINES = 8
 MAX_STARTUP_HISTORY_PREVIEW_LINE_CHARS = 4_096
 # The most recent calls kept per file; the TUI jumps to the latest one.
 MAX_GIT_DIFF_FILE_EDITS = 16
-MAX_LIVE_BROWSER_WIDTH = 1_600
-MAX_LIVE_BROWSER_HEIGHT = 1_200
-# Includes base64 overhead for a full-size, incompressible RGBA PNG.
-MAX_LIVE_BROWSER_FRAME_CHARS = 11_000_000
-MAX_BROWSER_URL_CHARS = 2_048
-MAX_RECENT_BROWSER_ADDRESSES = 20
-MAX_BROWSER_TITLE_CHARS = 512
-MAX_BROWSER_SOURCE_TOOL_CHARS = 128
-MAX_BROWSER_VIEWPORT_SIDE = 16_384
 
 
 class CodingSessionState(BaseModel):
@@ -843,54 +834,6 @@ class SkillCatalogUpdated(WispEvent):
 
     type: Literal["skill.catalog.updated"] = "skill.catalog.updated"
     catalog: RpcSkillCatalogSnapshot
-
-
-class LiveBrowserViewport(BaseModel):
-    """CSS layout size and device pixel ratio requested for an isolated Chromium tab."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    width: int = Field(ge=1, le=MAX_LIVE_BROWSER_WIDTH)
-    height: int = Field(ge=1, le=MAX_LIVE_BROWSER_HEIGHT)
-    device_scale_factor: int = Field(ge=1, le=2)
-
-
-class BrowserViewportUpdated(WispEvent):
-    """Transient live snapshot of an agent browser session's current page and frame."""
-
-    type: Literal["browser.viewport.updated"] = "browser.viewport.updated"
-    live_png: str | None = Field(
-        default=None, min_length=1, max_length=MAX_LIVE_BROWSER_FRAME_CHARS, repr=False
-    )
-    image: ImagePart | None = None
-    url: str | None = Field(default=None, min_length=1, max_length=MAX_BROWSER_URL_CHARS)
-    title: str | None = Field(default=None, min_length=1, max_length=MAX_BROWSER_TITLE_CHARS)
-    viewport_width: int | None = Field(
-        default=None, ge=1, le=MAX_BROWSER_VIEWPORT_SIDE, strict=True
-    )
-    viewport_height: int | None = Field(
-        default=None, ge=1, le=MAX_BROWSER_VIEWPORT_SIDE, strict=True
-    )
-    live_device_scale: int | None = Field(default=None, ge=1, le=2, strict=True)
-    window_mode: bool = False
-    source_tool: str | None = Field(
-        default=None, min_length=1, max_length=MAX_BROWSER_SOURCE_TOOL_CHARS
-    )
-    call_id: str | None = Field(default=None, min_length=1, max_length=256)
-
-
-class RpcBrowserAddressesReported(WispEvent):
-    """Whether the live browser may open here, and its recently opened addresses.
-
-    ``addresses`` are newest first and always empty when ``trusted`` is false.
-    """
-
-    type: Literal["rpc.browser_addresses"] = "rpc.browser_addresses"
-    command_id: str = Field(min_length=1, max_length=256)
-    trusted: bool
-    addresses: tuple[Annotated[str, Field(min_length=1, max_length=MAX_BROWSER_URL_CHARS)], ...] = (
-        Field(max_length=MAX_RECENT_BROWSER_ADDRESSES)
-    )
 
 
 class RpcShellProgress(WispEvent):

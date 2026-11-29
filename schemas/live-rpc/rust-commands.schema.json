@@ -239,191 +239,6 @@
       "title": "BeginDeviceCodeCommand",
       "type": "object"
     },
-    "BrowserInteractAction": {
-      "enum": [
-        "click",
-        "scroll",
-        "type",
-        "press_key",
-        "back",
-        "reload",
-        "refresh",
-        "live_open",
-        "live_window",
-        "live_frame",
-        "live_navigate",
-        "live_forward",
-        "live_resize",
-        "live_close"
-      ],
-      "type": "string"
-    },
-    "BrowserInteractCommand": {
-      "additionalProperties": false,
-      "description": "Apply one bounded user interaction inside the live browser viewport.",
-      "properties": {
-        "action": {
-          "$ref": "#/$defs/BrowserInteractAction",
-          "title": "BrowserInteractCommandAction"
-        },
-        "button": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BrowserMouseButton"
-            }
-          ],
-          "title": "BrowserInteractCommandButton"
-        },
-        "delta_x": {
-          "anyOf": [
-            {
-              "maximum": 10000,
-              "minimum": -10000,
-              "type": "integer"
-            }
-          ],
-          "title": "BrowserInteractCommandDeltaX"
-        },
-        "delta_y": {
-          "anyOf": [
-            {
-              "maximum": 10000,
-              "minimum": -10000,
-              "type": "integer"
-            }
-          ],
-          "title": "BrowserInteractCommandDeltaY"
-        },
-        "double_click": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            }
-          ],
-          "title": "BrowserInteractCommandDoubleClick"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
-            }
-          ],
-          "title": "BrowserInteractCommandId"
-        },
-        "key": {
-          "anyOf": [
-            {
-              "maxLength": 64,
-              "minLength": 1,
-              "type": "string"
-            }
-          ],
-          "title": "BrowserInteractCommandKey"
-        },
-        "live": {
-          "anyOf": [
-            {
-              "const": true,
-              "type": "boolean"
-            }
-          ],
-          "title": "BrowserInteractCommandLive"
-        },
-        "modifiers": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/BrowserKeyModifier"
-              },
-              "maxItems": 4,
-              "minItems": 1,
-              "type": "array"
-            }
-          ],
-          "title": "BrowserInteractCommandModifiers"
-        },
-        "text": {
-          "anyOf": [
-            {
-              "maxLength": 1024,
-              "minLength": 1,
-              "type": "string"
-            }
-          ],
-          "title": "BrowserInteractCommandText"
-        },
-        "type": {
-          "const": "browser_interact",
-          "default": "browser_interact",
-          "title": "BrowserInteractCommandType",
-          "type": "string"
-        },
-        "url": {
-          "anyOf": [
-            {
-              "maxLength": 2048,
-              "minLength": 1,
-              "type": "string"
-            }
-          ],
-          "description": "For live_open, live_window, and live_navigate: an address or search text, resolved by the backend with the user's browser_search_engine setting.",
-          "title": "BrowserInteractCommandUrl"
-        },
-        "viewport": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LiveBrowserViewport"
-            }
-          ],
-          "title": "BrowserInteractCommandViewport"
-        },
-        "x": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 0,
-              "type": "integer"
-            }
-          ],
-          "title": "BrowserInteractCommandX"
-        },
-        "y": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 0,
-              "type": "integer"
-            }
-          ],
-          "title": "BrowserInteractCommandY"
-        }
-      },
-      "required": [
-        "type",
-        "action"
-      ],
-      "title": "BrowserInteractCommand",
-      "type": "object"
-    },
-    "BrowserKeyModifier": {
-      "enum": [
-        "Alt",
-        "Control",
-        "Meta",
-        "Shift"
-      ],
-      "type": "string"
-    },
-    "BrowserMouseButton": {
-      "enum": [
-        "left",
-        "right",
-        "middle"
-      ],
-      "type": "string"
-    },
     "CancelCommand": {
       "additionalProperties": false,
       "description": "Cancel a running prompt or compact command.",
@@ -871,33 +686,6 @@
         "entry_id"
       ],
       "title": "ForkSessionCommand",
-      "type": "object"
-    },
-    "GetBrowserAddressesCommand": {
-      "additionalProperties": false,
-      "description": "Report whether the live browser may open and its recent addresses, without starting it.",
-      "properties": {
-        "id": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
-            }
-          ],
-          "title": "GetBrowserAddressesCommandId"
-        },
-        "type": {
-          "const": "get_browser_addresses",
-          "default": "get_browser_addresses",
-          "title": "GetBrowserAddressesCommandType",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "title": "GetBrowserAddressesCommand",
       "type": "object"
     },
     "GetCodemodeCommand": {
@@ -1613,37 +1401,6 @@
         "type"
       ],
       "title": "InitCommand",
-      "type": "object"
-    },
-    "LiveBrowserViewport": {
-      "additionalProperties": false,
-      "description": "CSS layout size and device pixel ratio requested for an isolated Chromium tab.",
-      "properties": {
-        "device_scale_factor": {
-          "maximum": 2,
-          "minimum": 1,
-          "title": "LiveBrowserViewportDeviceScaleFactor",
-          "type": "integer"
-        },
-        "height": {
-          "maximum": 1200,
-          "minimum": 1,
-          "title": "LiveBrowserViewportHeight",
-          "type": "integer"
-        },
-        "width": {
-          "maximum": 1600,
-          "minimum": 1,
-          "title": "LiveBrowserViewportWidth",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "width",
-        "height",
-        "device_scale_factor"
-      ],
-      "title": "LiveBrowserViewport",
       "type": "object"
     },
     "LoginMcpServerCommand": {
@@ -2787,7 +2544,6 @@
       "approval": "#/$defs/ApprovalCommand",
       "background_tool_call": "#/$defs/BackgroundToolCallCommand",
       "begin_device_code": "#/$defs/BeginDeviceCodeCommand",
-      "browser_interact": "#/$defs/BrowserInteractCommand",
       "cancel": "#/$defs/CancelCommand",
       "cancel_process": "#/$defs/CancelProcessCommand",
       "change_directory": "#/$defs/ChangeDirectoryCommand",
@@ -2798,7 +2554,6 @@
       "disconnect_provider": "#/$defs/DisconnectProviderCommand",
       "follow_up": "#/$defs/FollowUpCommand",
       "fork_session": "#/$defs/ForkSessionCommand",
-      "get_browser_addresses": "#/$defs/GetBrowserAddressesCommand",
       "get_codemode": "#/$defs/GetCodemodeCommand",
       "get_commands": "#/$defs/GetCommandsCommand",
       "get_connection_catalog": "#/$defs/GetConnectionCatalogCommand",
@@ -3003,12 +2758,6 @@
     },
     {
       "$ref": "#/$defs/BackgroundToolCallCommand"
-    },
-    {
-      "$ref": "#/$defs/BrowserInteractCommand"
-    },
-    {
-      "$ref": "#/$defs/GetBrowserAddressesCommand"
     },
     {
       "$ref": "#/$defs/ApprovalCommand"

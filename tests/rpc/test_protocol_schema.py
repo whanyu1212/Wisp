@@ -200,7 +200,7 @@ def test_command_schema_contains_every_discriminator_once() -> None:
     variants = cast(list[dict[str, str]], schema["oneOf"])
     references = {variant["$ref"] for variant in variants}
 
-    assert len(mapping) == 61
+    assert len(mapping) == 59
     assert len(set(mapping.values())) == len(mapping)
     assert references == set(mapping.values())
 
@@ -314,26 +314,6 @@ def test_tree_view_schema_validates_output() -> None:
             "approved": False,
             "scope": "tool_session",
         },
-        {"type": "browser_interact", "action": "click", "x": 1},
-        {"type": "browser_interact", "action": "scroll", "x": 1, "y": 2},
-        {
-            "type": "browser_interact",
-            "action": "scroll",
-            "x": 1,
-            "y": 2,
-            "delta_x": 0,
-            "delta_y": 0,
-        },
-        {"type": "browser_interact", "action": "type", "text": "x", "x": 1},
-        {"type": "browser_interact", "action": "type", "text": "a\x00b"},
-        {"type": "browser_interact", "action": "press_key", "key": "NotAKey"},
-        {
-            "type": "browser_interact",
-            "action": "press_key",
-            "key": "Enter",
-            "modifiers": ["Shift", "Shift"],
-        },
-        {"type": "browser_interact", "action": "refresh", "x": 1},
     ],
 )
 def test_command_schema_rejects_semantically_invalid_typed_output(
@@ -362,103 +342,11 @@ def test_command_schema_rejects_semantically_invalid_typed_output(
             "approved": False,
             "scope": "tool_session",
         },
-        {"type": "browser_interact", "action": "click", "x": 1},
-        {"type": "browser_interact", "action": "scroll", "x": 1, "y": 2},
-        {
-            "type": "browser_interact",
-            "action": "scroll",
-            "x": 1,
-            "y": 2,
-            "delta_x": 0,
-            "delta_y": 0,
-        },
-        {"type": "browser_interact", "action": "type", "text": "x", "x": 1},
-        {"type": "browser_interact", "action": "type", "text": "a\x00b"},
-        {"type": "browser_interact", "action": "press_key", "key": "NotAKey"},
-        {
-            "type": "browser_interact",
-            "action": "press_key",
-            "key": "Enter",
-            "modifiers": ["Shift", "Shift"],
-        },
-        {"type": "browser_interact", "action": "refresh", "x": 1},
     ],
 )
 def test_typed_command_models_reject_invalid_output_states(payload: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         RpcCommandAdapter.validate_python(payload)
-
-
-@pytest.mark.parametrize(
-    ("fields", "valid"),
-    [
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1, "height": 1, "device_scale_factor": 1},
-            },
-            True,
-        ),
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1600, "height": 1200, "device_scale_factor": 2},
-            },
-            True,
-        ),
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1601, "height": 1200, "device_scale_factor": 1},
-            },
-            False,
-        ),
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1, "height": 1201, "device_scale_factor": 1},
-            },
-            False,
-        ),
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1, "height": 1, "device_scale_factor": 3},
-            },
-            False,
-        ),
-        (
-            {
-                "action": "live_resize",
-                "viewport": {"width": 1, "height": 1, "device_scale_factor": True},
-            },
-            False,
-        ),
-        ({"action": "live_resize"}, False),
-        ({"action": "live_navigate", "url": "https://example.org"}, True),
-        ({"action": "live_navigate"}, False),
-        ({"action": "live_forward"}, True),
-        ({"action": "live_forward", "url": "https://example.org"}, False),
-        (
-            {
-                "action": "live_forward",
-                "viewport": {"width": 1, "height": 1, "device_scale_factor": 1},
-            },
-            False,
-        ),
-        ({"action": "live_forward", "x": 0}, False),
-    ],
-)
-def test_live_command_contract(fields: dict[str, object], valid: bool) -> None:
-    payload = {"type": "browser_interact", **fields}
-    schema = json.loads((_REPOSITORY_SCHEMA_DIRECTORY / "commands.schema.json").read_text())
-    assert Draft202012Validator(schema).is_valid(payload) == valid
-    if valid:
-        command = RpcCommandAdapter.validate_python(payload)
-        assert json.loads(command.to_json_line()) == payload
-    else:
-        with pytest.raises(ValidationError):
-            RpcCommandAdapter.validate_python(payload)
 
 
 def test_event_schema_contains_every_current_discriminator_once() -> None:
@@ -467,9 +355,8 @@ def test_event_schema_contains_every_current_discriminator_once() -> None:
     variants = cast(list[dict[str, str]], schema["oneOf"])
     references = {variant["$ref"] for variant in variants}
 
-    assert len(mapping) == 76
+    assert len(mapping) == 74
     assert mapping["tool.approval.reviewed"] == "#/$defs/ToolApprovalReviewed"
-    assert mapping["browser.viewport.updated"] == "#/$defs/BrowserViewportUpdated"
     assert len(set(mapping.values())) == len(mapping)
     assert references == set(mapping.values())
     for name, definition in cast(dict[str, dict[str, object]], schema["$defs"]).items():

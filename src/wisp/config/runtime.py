@@ -20,7 +20,6 @@ from pydantic import (
 from wisp.config.settings import (
     BROWSER_PROFILE_SUBPATH,
     DEFAULT_PROTECTED_PATHS,
-    BrowserSearchEngine,
     ResolvedSettings,
     resolve_settings,
     user_settings_path,
@@ -35,8 +34,6 @@ from wisp.mcp.config import (
 from wisp.mcp.credentials import mcp_auth_path
 from wisp.openai_compatible import OpenAICompatibleSettings
 from wisp.retry import RetryPolicy
-from wisp.tool_types import DEFAULT_BROWSER_DEFAULT as DEFAULT_BROWSER_DEFAULT
-from wisp.tool_types import BrowserDefault as BrowserDefault
 from wisp.trust.permissions import permissions_directory
 from wisp.validation import redact_validation_error_inputs
 
@@ -49,7 +46,6 @@ DEFAULT_CONTEXT_RESERVE_TOKENS = 16_384
 DEFAULT_AUTO_COMPACTION_ENABLED = True
 DEFAULT_WEB_SEARCH_ENABLED = False
 DEFAULT_SUBAGENTS_ENABLED = False
-DEFAULT_BROWSER_SEARCH_ENGINE: BrowserSearchEngine = "google"
 OPENAI_COMPATIBLE_CONFIG_ENV = "WISP_OPENAI_COMPATIBLE_CONFIG"
 _DEFAULT_AUTH_PATH = Path("~/.wisp/auth.json")
 _DEFAULT_SESSION_DIR = Path("~/.wisp/sessions")
@@ -57,8 +53,6 @@ _CODEMODE_ENV = "WISP_CODEMODE"
 _CODEMODE_PRESENTATION_ENV = "WISP_CODEMODE_PRESENTATION"
 _SUBAGENTS_ENV = "WISP_SUBAGENTS"
 _SUBAGENT_MODEL_ENV = "WISP_SUBAGENT_MODEL"
-_BROWSER_DEFAULT_ENV = "WISP_BROWSER_DEFAULT"
-_BROWSER_DEFAULTS: tuple[BrowserDefault, ...] = ("live", "mcp", "none")
 
 
 class WispConfig(BaseModel):
@@ -95,10 +89,6 @@ class WispConfig(BaseModel):
     )
     mcp_tool_exposure: McpToolExposure = DEFAULT_MCP_TOOL_EXPOSURE
     openai_compatible: OpenAICompatibleSettings | None = None
-    # Where the live browser sends address-bar text that is not an address.
-    browser_search_engine: BrowserSearchEngine = DEFAULT_BROWSER_SEARCH_ENGINE
-    # Which browser the agent prefers when both the live browser and a browser MCP server exist.
-    browser_default: BrowserDefault = DEFAULT_BROWSER_DEFAULT
 
     @model_validator(mode="wrap")
     @classmethod
@@ -181,8 +171,6 @@ class WispConfig(BaseModel):
         mcp_servers: tuple[McpServerConfig, ...] | None = None,
         mcp_tool_exposure: McpToolExposure | None = None,
         openai_compatible: OpenAICompatibleSettings | None = None,
-        browser_search_engine: BrowserSearchEngine | None = None,
-        browser_default: BrowserDefault | None = None,
         project_dir: Path | None = None,
         trusted: bool = False,
         settings: ResolvedSettings | None = None,
@@ -254,10 +242,6 @@ class WispConfig(BaseModel):
         decides whether the model gets every MCP tool's schema or finds tools on
         demand, which changes what it sees and what each request costs. The default,
         ``auto``, finds them on demand only for a large catalog.
-
-        ``browser_search_engine`` is user-only, because it decides where the live
-        browser sends text the user typed that is not an address. It defaults to
-        ``google``.
         """
 
         if settings is None:
@@ -395,18 +379,6 @@ class WispConfig(BaseModel):
                 )
             ),
             openai_compatible=compatible_override or settings.openai_compatible,
-            browser_search_engine=(
-                browser_search_engine
-                or settings.browser_search_engine
-                or DEFAULT_BROWSER_SEARCH_ENGINE
-            ),
-            browser_default=(
-                browser_default
-                if browser_default is not None
-                else _resolve_browser_default(
-                    os.environ.get(_BROWSER_DEFAULT_ENV), settings.browser_default
-                )
-            ),
         )
 
 
@@ -489,18 +461,6 @@ def _resolve_mcp_tool_exposure(
         if normalized == exposure:
             return exposure
     raise ValueError(f"WISP_MCP_TOOL_EXPOSURE must be one of: {', '.join(MCP_TOOL_EXPOSURES)}")
-
-
-def _resolve_browser_default(
-    env_value: str | None, saved_value: BrowserDefault | None
-) -> BrowserDefault:
-    if env_value is None or not env_value.strip():
-        return saved_value or DEFAULT_BROWSER_DEFAULT
-    normalized = env_value.strip().casefold()
-    for choice in _BROWSER_DEFAULTS:
-        if normalized == choice:
-            return choice
-    raise ValueError(f"{_BROWSER_DEFAULT_ENV} must be one of: {', '.join(_BROWSER_DEFAULTS)}")
 
 
 def _resolve_bool(
