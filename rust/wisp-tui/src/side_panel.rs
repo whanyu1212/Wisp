@@ -3888,7 +3888,12 @@ mod tests {
                 message: "symlink".into(),
             }];
         let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("3 skills (1 warn)"), "{text}");
+        assert!(text.contains("3 skills ⚠ 1"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Skills") && line.contains("⚠ 1")),
+            "{text}"
+        );
 
         // Narrow inventory rows omit chips that cannot fit padding + marker (min 4 cols).
         let mut narrow_rows = PanelRows::new(3, Palette::default());

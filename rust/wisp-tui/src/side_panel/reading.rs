@@ -84,18 +84,11 @@ pub(super) fn attention_rows(
     if let Some(catalog) = state.skills.snapshot.as_ref() {
         if !catalog.diagnostics.is_empty() {
             let count = catalog.diagnostics.len();
-            let word = if count == 1 {
-                "diagnostic"
-            } else {
-                "diagnostics"
-            };
+            let badge = format!("⚠ {count}");
             entries.push((
                 attention_spread(
-                    vec![
-                        Span::styled("▲ ", Style::default().fg(palette.warning)),
-                        Span::raw("Skills"),
-                    ],
-                    &format!("{count} {word}"),
+                    vec![Span::raw("Skills")],
+                    &badge,
                     palette.warning,
                     Some("/skills"),
                     width,
@@ -604,11 +597,7 @@ pub(super) fn inventory_summary(
             let word = if count == 1 { "skill" } else { "skills" };
             let diag = catalog.diagnostics.len();
             let (mark, mark_color, label) = if diag > 0 {
-                (
-                    "▲ ",
-                    palette.warning,
-                    format!("{count} {word} ({diag} warn)"),
-                )
+                ("● ", palette.warning, format!("{count} {word} ⚠ {diag}"))
             } else {
                 ("● ", palette.accent, format!("{count} {word}"))
             };
