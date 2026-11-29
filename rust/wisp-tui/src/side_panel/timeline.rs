@@ -111,12 +111,26 @@ impl TimelineSpan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TurnTimeline {
     turn_number: usize,
+    entry_id: crate::transcript::TranscriptEntryId,
     prompt: String,
     total_ms: u64,
     parallel_batches: usize,
     tool_calls: usize,
     subagents: usize,
+    active: bool,
     spans: Vec<TimelineSpan>,
+}
+
+/// Compact summary of one turn for the `Session` side panel's `Turns` jump list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct TurnDigest {
+    pub(super) turn_number: usize,
+    pub(super) entry_id: crate::transcript::TranscriptEntryId,
+    pub(super) prompt: String,
+    pub(super) total_ms: u64,
+    pub(super) tool_calls: usize,
+    pub(super) subagents: usize,
+    pub(super) active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -394,40 +408,25 @@ impl TimelineState {
     }
 }
 
-/// One-line summary of the latest turn for the docked `Session` panel, when
-/// at least one turn has tool, subagent, script, or thinking spans.
-pub(super) fn latest_turn_summary(state: &UiState) -> Option<String> {
+/// Return total turns and up to `max` newest-first turn digests for the `Session` panel.
+pub(super) fn recent_turns(state: &UiState, max: usize) -> (usize, Vec<TurnDigest>) {
     let turns = collect_turns(state.transcript.entries());
-    let turn = turns.last()?;
-    let interesting = turn
-        .spans
-        .iter()
-        .any(|span| !matches!(span.kind, SpanKind::FinalReply { .. }));
-    if !interesting {
-        return None;
-    }
-    let mut parts = vec![format!("Turn #{}", turn.turn_number)];
-    if turn.total_ms > 0 {
-        parts.push(format_duration(turn.total_ms));
-    }
-    if turn.subagents > 0 {
-        let word = if turn.subagents == 1 {
-            "subagent"
-        } else {
-            "subagents"
-        };
-        parts.push(format!("{} {word}", turn.subagents));
-    } else if turn.parallel_batches > 0 {
-        parts.push(format!("{} // batch", turn.parallel_batches));
-    } else if turn.tool_calls > 0 {
-        let word = if turn.tool_calls == 1 {
-            "tool"
-        } else {
-            "tools"
-        };
-        parts.push(format!("{} {word}", turn.tool_calls));
-    }
-    Some(parts.join(" · "))
+    let total = turns.len();
+    let newest = turns
+        .into_iter()
+        .rev()
+        .take(max)
+        .map(|turn| TurnDigest {
+            turn_number: turn.turn_number,
+            entry_id: turn.entry_id,
+            prompt: turn.prompt,
+            total_ms: turn.total_ms,
+            tool_calls: turn.tool_calls,
+            subagents: turn.subagents,
+            active: turn.active,
+        })
+        .collect();
+    (total, newest)
 }
 
 pub(super) fn render(
@@ -1232,7 +1231,11 @@ fn build_turn(
         }
     }
 
-    if raw_spans.is_empty() && run_totals.is_none() {
+    let run_result = segment.first().and_then(TranscriptEntry::run_result);
+    let has_assistant = segment
+        .iter()
+        .any(|entry| entry.role == TranscriptRole::Assistant);
+    if raw_spans.is_empty() && run_totals.is_none() && run_result.is_none() && !has_assistant {
         return None;
     }
 
@@ -1267,23 +1270,56 @@ fn build_turn(
                 children: Vec::new(),
             });
         }
+    } else if let Some(result) = run_result {
+        let reply_dur = result.duration_ms.unwrap_or(0).saturating_sub(max_span_end);
+        if reply_dur > 0 || final_spans.is_empty() {
+            let (outcome, status) = match result.outcome {
+                crate::transcript::RunOutcome::Completed => ("completed", SpanStatus::Done),
+                crate::transcript::RunOutcome::Cancelled => ("cancelled", SpanStatus::Cancelled),
+                crate::transcript::RunOutcome::Failed => ("failed", SpanStatus::Error),
+            };
+            final_spans.push(TimelineSpan {
+                key: format!("t{turn_number}-reply"),
+                label: "Final reply".to_owned(),
+                kind: SpanKind::FinalReply {
+                    outcome: outcome.to_owned(),
+                    output_tokens: None,
+                },
+                start_ms: max_span_end,
+                duration_ms: reply_dur,
+                started_at_ms: None,
+                live_batch: false,
+                status,
+                children: Vec::new(),
+            });
+        }
     }
 
     let total_ms = run_totals
         .and_then(|t| t.duration_ms)
+        .or_else(|| run_result.and_then(|r| r.duration_ms))
         .into_iter()
         .chain(final_spans.iter().map(TimelineSpan::end_ms))
         .max()
-        .unwrap_or(0)
-        .max(1);
+        .unwrap_or(0);
+
+    let streaming = segment
+        .iter()
+        .any(|entry| entry.state == crate::transcript::TranscriptEntryState::Streaming);
+    let active = final_spans
+        .iter()
+        .any(|span| span.status == SpanStatus::Running)
+        || (streaming && run_totals.is_none() && run_result.is_none());
 
     Some(TurnTimeline {
         turn_number,
+        entry_id: segment.first()?.id,
         prompt,
         total_ms,
         parallel_batches,
         tool_calls,
         subagents: subagent_counter,
+        active,
         spans: final_spans,
     })
 }

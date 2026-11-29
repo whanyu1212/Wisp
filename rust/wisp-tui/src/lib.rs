@@ -5150,6 +5150,21 @@ impl LiveUi {
                 self.reveal_card(entry);
                 Ok(LoopControl::Continue)
             }
+            side_panel::Target::Turn(entry_id) => {
+                self.render_pending = true;
+                if self
+                    .state
+                    .transcript
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.id == entry_id)
+                {
+                    self.transcript_viewport.reveal_entry(entry_id);
+                } else {
+                    self.notice = Some("That turn is not in the transcript.".into());
+                }
+                Ok(LoopControl::Continue)
+            }
             side_panel::Target::Tree => {
                 self.dispatch_session_action_with(
                     UiAction::LoadSessionTree {
