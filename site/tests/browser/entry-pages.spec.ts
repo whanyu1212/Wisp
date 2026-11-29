@@ -92,7 +92,6 @@ test("homepage renders the v0.16.12 workspace stage with uncropped tabs and paus
 
   for (const [id, altPattern] of [
     ["files", /Files side panel/],
-    ["browser", /Browser side panel/],
     ["permissions", /Project permissions panel/],
   ] as const) {
     await page.locator(`.stage-tab[data-stage="${id}"]`).click();
@@ -174,7 +173,7 @@ test("TUI captures load responsively with accurate provenance in both themes", a
       expect(response.headers()["content-type"]).toContain("image/png");
     }
     if (route === "") {
-      await expect(figures).toHaveCount(4);
+      await expect(figures).toHaveCount(3);
       await expect(
         page.locator('.stage-panel[data-stage="editing"] img'),
       ).toHaveAttribute("alt", /live editing turn/);

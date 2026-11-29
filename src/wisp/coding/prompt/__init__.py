@@ -9,6 +9,7 @@ from .builder import (
 )
 from .git import GIT_CONTEXT_TIMEOUT_SECONDS
 from .instructions import (
+    BROWSER_WORKFLOW_GUIDANCE,
     DEFAULT_SYSTEM_PROMPT,
     INSTRUCTION_BOUNDARY_SYSTEM_PROMPT,
     PLAN_MODE_SYSTEM_PROMPT,
@@ -46,6 +47,7 @@ __all__ = [
     "build_prompt_messages",
     "extend_custom_prompt_messages",
     "DEFAULT_SYSTEM_PROMPT",
+    "BROWSER_WORKFLOW_GUIDANCE",
     "INSTRUCTION_BOUNDARY_SYSTEM_PROMPT",
     "PLAN_MODE_SYSTEM_PROMPT",
     "USER_SHELL_MODE_GUIDANCE",

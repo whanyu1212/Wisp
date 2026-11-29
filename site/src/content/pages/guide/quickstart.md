@@ -72,9 +72,9 @@ explain the architecture of this repository
   turn (comparing each file's current working tree against `HEAD`), select an individual edit card
   with `F6` and `Enter` for its retained before/after diff, or run `/diff` for the full working
   tree.
-- **Inspect the workspace side panel:** Click **`Session`**, **`Files`**, or **`Browser`** in the
-  top bar (or press `Ctrl+P`) to view live context, the turn/subagent waterfall (`t`), inline file
-  previews (`e` to edit), or the built-in browser.
+- **Inspect the workspace side panel:** Click **`Session`** or **`Files`** in the
+  top bar (or press `Ctrl+P`) to view live context, the turn/subagent waterfall (`t`), or inline
+  file previews (`e` to edit).
 - **Run quick local checks inline:** Prefix any line with `!` (such as `!git status` or `!pytest`)
   to run a shell command locally without spending a model turn. Output stays local unless you press
   `Alt+S` to attach it to your next prompt.

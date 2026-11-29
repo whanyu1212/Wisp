@@ -658,3 +658,56 @@ def test_session_includes_user_shell_mode_guidance_only_when_trusted(tmp_path: P
     )
     untrusted_prompt = untrusted_session._prompt_messages()
     assert not any("User shell mode" in msg.content for msg in untrusted_prompt.messages)
+
+
+def test_browser_workflow_guidance_gating(tmp_path: Path) -> None:
+    from tests.coding.session_support import CapturingProvider
+    from wisp.coding import CodingSession
+    from wisp.coding.prompt import BROWSER_WORKFLOW_GUIDANCE
+    from wisp.runtime.registry import ToolRegistry
+    from wisp.sessions.jsonl import JsonlSessionStore
+    from wisp.tools.shell import BashTool
+
+    sessions = JsonlSessionStore(tmp_path / "sessions")
+    with_bash = ToolRegistry()
+    with_bash.register(BashTool(None))
+    without_bash = ToolRegistry()
+
+    trusted = CodingSession(
+        provider=CapturingProvider(),
+        sessions=sessions,
+        tool_registry=with_bash,
+        trusted=True,
+    )
+    build_prompt = trusted._prompt_messages()
+    assert any(BROWSER_WORKFLOW_GUIDANCE in msg.content for msg in build_prompt.messages)
+    assert any(
+        part.source == "system_prompt" and part.label == "browser workflow"
+        for message_parts in build_prompt.parts
+        for part in message_parts
+    )
+
+    # Plan mode omits `bash` from effective tools, so browser bash workflow stays omitted.
+    trusted.mode = "plan"
+    plan_prompt = trusted._prompt_messages()
+    assert not any("Browser workflow:" in msg.content for msg in plan_prompt.messages)
+
+    no_bash = CodingSession(
+        provider=CapturingProvider(),
+        sessions=sessions,
+        tool_registry=without_bash,
+        trusted=True,
+    )
+    assert not any(
+        "Browser workflow:" in msg.content for msg in no_bash._prompt_messages().messages
+    )
+
+    untrusted = CodingSession(
+        provider=CapturingProvider(),
+        sessions=sessions,
+        tool_registry=with_bash,
+        trusted=False,
+    )
+    assert not any(
+        "Browser workflow:" in msg.content for msg in untrusted._prompt_messages().messages
+    )

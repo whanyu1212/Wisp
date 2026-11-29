@@ -48,7 +48,7 @@ the entire default keymap; other valid user settings still apply.
 | `theme.toggle` | Unbound (`/theme`) | Toggle Paper / last dark theme |
 | `panel.toggle` | Ctrl+P | Show or hide the side panel |
 | `run.background` | Ctrl+B | Move the running shell command to the background |
-| `panel.focus` | F8 | Focus the side panel (`Session`, `Files`, `Browser`, `Shortcuts`; `[` / `]` tabs, `t` turn timeline, `/` file filter); Esc returns to the composer |
+| `panel.focus` | F8 | Focus the side panel (`Session`, `Files`, `Shortcuts`; `[` / `]` tabs, `t` turn timeline, `/` file filter); Esc returns to the composer |
 | `panel.background` | Unbound (`Down`, `/ps`) | Focus the side panel's background processes |
 | `session.tree` | Ctrl+T | Open the session tree to switch branches (`/tree`) |
 | `transcript.browse` | F6 | Browse and copy transcript messages, code blocks, and cards |
@@ -155,13 +155,12 @@ characters per chord.
 | `Ctrl+T` | Open the session tree to switch branches (`/tree`) |
 | `Ctrl+P` | Hide or show the side panel on a wide terminal; open or close it as an overlay otherwise |
 | `Ctrl+B` | While the agent runs a shell command in the foreground, move it to the background (in tmux, press it twice) |
-| `F8` | Focus the side panel for keyboard navigation (`[`/`]` switches between the four tabs; `f` expands/restores; `b` jumps Browser; `i` enters browser takeover; `r` refreshes) |
+| `F8` | Focus the side panel for keyboard navigation (`[`/`]` switches between the three tabs; `f` expands/restores; `r` refreshes) |
 | `F6` | Browse transcript messages, code blocks, and cards (`Tab`/`↑`/`↓`/`j`/`k` select, `y` copies, `Right` expands, `Left` collapses, `Enter` opens retained detail) |
 | `Alt+Y` | Copy the last assistant response as raw source Markdown (with OSC 52 fallback over SSH) |
 | `Alt+G` | Open `/diff` filtered to the latest turn that edited files (click or press `Enter` on any turn's change summary in Browse for that turn's diff) |
 | `Alt+S` | Attach or detach local `!` shell output for the next prompt (`Backspace` on an empty draft detaches; `!<command>` runs a local shell command) |
 | `Ctrl+G` | Toggle contextual help for the focused Rust surface |
-| `Ctrl+L` | Edit the address of the visible live Chromium tab, or focus the `Browser` view's address bar when no page is open |
 | `Ctrl+R` | Search prompt history for this TUI run |
 | `Ctrl+F` | Find text in the session transcript, including retained tool output; Enter jumps to the selected match |
 | `Ctrl+O` | Edit the draft in `$VISUAL`, `$EDITOR`, or `vi`, then return with the saved text; while browsing cards, open the selected card's file |

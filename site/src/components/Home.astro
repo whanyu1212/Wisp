@@ -25,16 +25,6 @@ const views = [
     eager: false,
   },
   {
-    id: "browser",
-    label: "Browser",
-    capture: "sessionBrowser" as const,
-    summary:
-      "Open a live Chrome/Chromium tab right inside the terminal to inspect web apps, preview HTML mockups, or take over interactively.",
-    linkLabel: "Browser viewport & takeover",
-    route: "guide/tui/commands.html#browser-viewport-and-interactive-takeover",
-    eager: false,
-  },
-  {
     id: "permissions",
     label: "Permissions",
     capture: "sessionPermissions" as const,
@@ -51,7 +41,7 @@ const pillars = [
     eyebrow: "01 / Try Wisp",
     title: "Explore the terminal workspace",
     summary:
-      "Editing turns, turn-scoped /diff (Alt+G), Session | Files | Browser side panel, local ! shell, and live steering.",
+      "Editing turns, turn-scoped /diff (Alt+G), Session | Files side panel, local ! shell, and live steering.",
     route: "guide/tui.html",
   },
   {

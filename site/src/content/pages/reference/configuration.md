@@ -96,26 +96,9 @@ For example, this replaces the default protected-path patterns with a custom lis
 
 Bare patterns match a basename at any depth; patterns containing `/` match a path suffix. Replacing
 this list drops defaults you do not repeat. `[]` disables the configurable patterns. Wisp always
-protects its credentials, settings, permissions, and saved browser data. These rules apply to file
+protects its credentials, settings, permissions, and any leftover `~/.wisp/browser-profile`
+directory. These rules apply to file
 tools, not `bash` or MCP tools; they are not a sandbox.
-
-## Saved live browser profile
-
-Wisp's live browser keeps site sign-ins, cookies, and other browser data across launches in its
-own profile, `~/.wisp/browser-profile`. The profile is separate from your everyday Chrome, so sign
-in inside Wisp's live tab to use a site. Keeping this data also means sites that check for bots
-challenge the live tab less often, and a challenge you solve stays solved.
-
-The profile is shared across your Wisp sessions and projects. Only one Wisp instance can use it at
-a time. On macOS, Chrome may ask for Keychain access to encrypt and restore saved browser data.
-The profile's permissions protect saved data on disk, and Chrome exposes its debugger on the
-loopback network interface while the live tab is open.
-
-The profile also holds the last 20 addresses you opened in the live tab, which the Browser view
-offers again; searches are not kept.
-
-To clear the saved data, close the live browser and run `wisp browser clear`. This removes Wisp's
-local copy, including the recent addresses, and does not sign you out on the sites themselves.
 
 ## Remembered preferences
 

@@ -52,7 +52,7 @@ File tools never open common secret files: `.env` variants, keys/certificates (`
 `*.p12`, `*.pfx`, SSH keys), `credentials.json`, `.netrc`, `.pgpass`, and Wisp's own `auth.json`,
 `mcp-auth.json`, and `settings.json` (checked case- and symlink-target-insensitively). Customize
 the list with user-only `protected_paths` in `~/.wisp/settings.json`; Wisp's own credential,
-settings, permission, and browser-profile files stay protected even if you set `protected_paths` to
+settings, permission, and any leftover `~/.wisp/browser-profile` directory stay protected even if you set `protected_paths` to
 `[]`.
 
 **Protected paths are not a shell sandbox.** Outside macOS sandboxed `Auto commands`, they apply
