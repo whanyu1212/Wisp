@@ -1,11 +1,8 @@
 //! Bounded hit regions captured by the paint that users actually saw.
 
 use crate::pointer_shape::PointerShape;
-use crate::reducer::{BrowserInteractRequest, UiAction};
-use crate::{
-    BROWSER_SCROLL_MAX_DELTA, Error, Input, LiveUi, LoopControl, TranscriptViewAction, ViewStatus,
-    WriterMessage,
-};
+use crate::reducer::UiAction;
+use crate::{Error, Input, LiveUi, LoopControl, TranscriptViewAction, ViewStatus, WriterMessage};
 use crate::{OverlayKind, prompt_editor::PromptEditor};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -15,7 +12,6 @@ use ratatui::style::Modifier;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
-use wisp_protocol::commands::BrowserMouseButton;
 
 pub(crate) fn enabled(value: Option<&str>) -> bool {
     value.is_none_or(|value| {
@@ -421,10 +417,6 @@ impl LiveUi {
         // The top bar's tabs come first, so a press there never starts a transcript
         // selection or a border drag.
         if self.press_panel_tab(event) {
-            // The Browser tab opens at its start page when no page is open.
-            if self.side_panel.active_tab() == Some(crate::side_panel::PanelMode::Browser) {
-                return self.begin_browser_start(writer, limit).await;
-            }
             return Ok(LoopControl::Continue);
         }
         // Resizing answers no pending decision, and must precede sidebar clicks
@@ -444,99 +436,6 @@ impl LiveUi {
             && (self.side_panel.docked() || self.rendered_overlay == Some(OverlayKind::SidePanel))
             && self.side_panel.contains(event.column, event.row)
         {
-            if self.side_panel.mode() == crate::side_panel::PanelMode::Browser
-                && let Some((x, y)) =
-                    self.side_panel
-                        .map_viewport_point(&self.state, event.column, event.row)
-            {
-                if matches!(
-                    self.state.view_status,
-                    ViewStatus::WaitingForApproval | ViewStatus::WaitingForTrust
-                ) {
-                    return Ok(LoopControl::Continue);
-                }
-                if let Some(lines) = scroll_lines {
-                    if lines != 0 && !self.browser_interaction_blocked() {
-                        self.notice = None;
-                        self.bump_browser_refresh_deadline();
-                        if self
-                            .state
-                            .browser_viewport
-                            .as_ref()
-                            .is_some_and(|view| view.live)
-                        {
-                            let delta_y = i64::from(lines) * crate::LIVE_SCROLL_PIXELS_PER_NOTCH;
-                            return self.scroll_live_browser(x, y, delta_y, writer, limit).await;
-                        }
-                        let delta_y = i64::from(lines) * 120;
-                        if self.flush_browser_typing(writer, limit).await? == LoopControl::Exit {
-                            return Ok(LoopControl::Exit);
-                        }
-                        let delta_y =
-                            delta_y.clamp(-BROWSER_SCROLL_MAX_DELTA, BROWSER_SCROLL_MAX_DELTA);
-                        return self
-                            .dispatch(
-                                UiAction::BrowserInteract(BrowserInteractRequest::Scroll {
-                                    x,
-                                    y,
-                                    delta_x: 0,
-                                    delta_y,
-                                }),
-                                writer,
-                                limit,
-                            )
-                            .await;
-                    }
-                    self.render_pending = true;
-                    return Ok(LoopControl::Continue);
-                }
-                if let MouseEventKind::Down(button) = event.kind {
-                    if self.browser_interaction_blocked() {
-                        return Ok(LoopControl::Continue);
-                    }
-                    self.notice = None;
-                    if !self.browser_takeover_active() {
-                        self.enter_browser_takeover();
-                    }
-                    if self.flush_browser_typing(writer, limit).await? == LoopControl::Exit {
-                        return Ok(LoopControl::Exit);
-                    }
-                    let now = Instant::now();
-                    let double_click = button == MouseButton::Left
-                        && self.last_browser_click.is_some_and(|(col, row, prev)| {
-                            col == event.column
-                                && row == event.row
-                                && now.saturating_duration_since(prev)
-                                    <= crate::BROWSER_DOUBLE_CLICK
-                        });
-                    self.last_browser_click = if button == MouseButton::Left && !double_click {
-                        Some((event.column, event.row, now))
-                    } else {
-                        None
-                    };
-                    let mapped_button = match button {
-                        MouseButton::Left => BrowserMouseButton::Left,
-                        MouseButton::Right => BrowserMouseButton::Right,
-                        MouseButton::Middle => BrowserMouseButton::Middle,
-                    };
-                    self.bump_browser_refresh_deadline();
-                    self.render_pending = true;
-                    return self
-                        .dispatch(
-                            UiAction::BrowserInteract(BrowserInteractRequest::Click {
-                                x,
-                                y,
-                                button: Some(mapped_button),
-                                double_click,
-                            }),
-                            writer,
-                            limit,
-                        )
-                        .await;
-                }
-                self.render_pending = true;
-                return Ok(LoopControl::Continue);
-            }
             if let Some(lines) = scroll_lines {
                 self.side_panel.scroll_at(event.column, event.row, lines);
             } else if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
@@ -550,7 +449,6 @@ impl LiveUi {
                 match self.side_panel.click(event.column, event.row) {
                     crate::side_panel::OverlayKey::Open(target) => {
                         self.side_panel.close_overlay();
-                        self.clear_browser_takeover_buffers();
                         self.render_pending = true;
                         return self.open_from_panel(target, writer, limit).await;
                     }
@@ -570,23 +468,11 @@ impl LiveUi {
                             .dispatch(UiAction::RetryProjectFileDirectory(path), writer, limit)
                             .await;
                     }
-                    crate::side_panel::OverlayKey::BrowserControl(control) => {
-                        return self.handle_browser_control(control, writer, limit).await;
-                    }
-                    _ => self.clear_browser_address(),
-                }
-                if !self.side_panel.browser_interacting() {
-                    self.clear_browser_takeover_buffers();
+                    _ => {}
                 }
             }
             self.render_pending = true;
             return Ok(LoopControl::Continue);
-        }
-        if scroll_lines.is_none() && matches!(event.kind, MouseEventKind::Down(_)) {
-            if self.side_panel.browser_interacting() {
-                self.exit_browser_takeover();
-            }
-            self.clear_browser_address();
         }
         if matches!(
             event.kind,
@@ -873,9 +759,6 @@ impl LiveUi {
         };
         self.side_panel.forget_border_click();
         self.side_panel.click_tab(mode);
-        if !self.side_panel.browser_interacting() {
-            self.clear_browser_takeover_buffers();
-        }
         self.rendered_overlay = None;
         self.render_pending = true;
         true
@@ -896,7 +779,6 @@ impl LiveUi {
         let grab = (i32::from(event.column) - i32::from(seam_x))
             .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         self.side_panel.press_border(Instant::now(), grab);
-        self.last_browser_click = None;
         self.render_pending = true;
         true
     }

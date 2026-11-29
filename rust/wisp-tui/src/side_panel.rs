@@ -12,9 +12,8 @@ use std::time::{Duration, Instant};
 
 use crate::context_split::Split;
 use crate::keybindings::{Action as KeyAction, Bindings};
+use crate::reducer::UiState;
 use crate::reducer::git_diff::{GitDiff, GitDiffSnapshot};
-use crate::reducer::{BrowserViewport, UiState};
-use crate::terminal_images::{CellSize, ImagePreviewMeta, PaintedImage};
 use crate::theme::Palette;
 use crate::transcript::TranscriptRole;
 use crate::ui::{self, sanitize_for_terminal};
@@ -72,20 +71,18 @@ pub(crate) enum PanelMode {
     #[default]
     LiveWork,
     Files,
-    Browser,
     Shortcuts,
 }
 
 impl PanelMode {
     /// Every view, in the order the top bar lists their tabs.
-    pub(crate) const ALL: [Self; 4] = [Self::LiveWork, Self::Files, Self::Browser, Self::Shortcuts];
+    pub(crate) const ALL: [Self; 3] = [Self::LiveWork, Self::Files, Self::Shortcuts];
 
     /// The view's tab label.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::LiveWork => "Session",
             Self::Files => "Files",
-            Self::Browser => "Browser",
             Self::Shortcuts => "Shortcuts",
         }
     }
@@ -105,24 +102,13 @@ impl PanelMode {
 /// Where the panel is and whether the reducer knows it is on screen.
 #[derive(Debug, Default)]
 pub(crate) struct SidePanel {
-    /// Active view shown inside the panel (`LiveWork` vs `Browser`).
+    /// Active view shown inside the panel.
     mode: PanelMode,
-    /// Whether live interactive browser takeover owns keyboard and viewport routing.
-    browser_interacting: bool,
-    browser_address: Option<browser::AddressBar>,
-    /// Whether the docked panel already auto-switched to `Browser` on the first frame
-    /// of the current browser session, so manual switches back to `Work` are respected.
-    auto_switched_browser: bool,
-    /// Whether this session has seen any browser viewport state, so a Browser view
-    /// opened before the first frame is not reset back to `LiveWork`.
-    had_browser_viewport: bool,
-    /// Whether the last browser viewport seen was a live page.
-    had_live_page: bool,
     /// Hidden with Ctrl+P on a terminal wide enough to dock it.
     hidden: bool,
     /// Opened with Ctrl+P on a terminal too narrow to dock it.
     overlay: bool,
-    /// Temporarily expanded into a large centered overlay (for both `Work` and `Browser`).
+    /// Temporarily expanded into a large centered overlay.
     expanded: bool,
     /// Whether closing the overlay hides the panel again, because the background
     /// strip opened a panel the user had hidden.
@@ -145,9 +131,6 @@ pub(crate) struct SidePanel {
     /// terminal that shrank grows back.
     dragged_width: Option<u16>,
     resize: Option<Resize>,
-    /// A border gesture invalidates page hit targets until the final layout and
-    /// Chromium viewport have both been painted at the same size.
-    browser_resize_pending: bool,
     /// When the last click on the border that resized nothing was released.
     last_border_click: Option<Instant>,
     files: Option<FileSummary>,
@@ -187,10 +170,6 @@ struct Painted {
     area: Rect,
     total: usize,
     actions: Vec<ActionHit>,
-    viewport_image_rect: Option<Rect>,
-    browser_content_rect: Option<Rect>,
-    painted_browser_geometry: Option<wisp_protocol::commands::LiveBrowserViewport>,
-    painted_browser_revision: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -201,23 +180,10 @@ pub(crate) enum Disclosure {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PanelAction {
-    CloseBrowser,
     ToggleExpand,
     OpenTimeline,
     Toggle(Disclosure),
     Open(Target),
-    BrowserControl(BrowserControl),
-}
-
-/// User-facing controls for the live Chromium pane and its start page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BrowserControl {
-    Address,
-    Back,
-    Forward,
-    Reload,
-    /// The start page's recent address at this index, newest first.
-    Recent(usize),
 }
 
 /// A drag of the docked panel's border in progress.
@@ -237,9 +203,6 @@ struct Resize {
 enum Section {
     /// The `[Expand]` / `[Restore]` row atop the panel.
     Controls,
-    BrowserControls,
-    /// The start page's recent addresses.
-    BrowserRecents,
     Header,
     Queue,
     Running,
@@ -283,11 +246,6 @@ pub(crate) enum OverlayKey {
     Moved,
     /// Stop the background process with this id; the user confirmed it.
     Stop(String),
-    /// Enter interactive browser takeover mode.
-    EnterBrowserInteract,
-    /// Trigger a manual browser screenshot refresh.
-    RefreshBrowser,
-    BrowserControl(BrowserControl),
     /// Insert an `@path` file reference into the composer draft.
     InsertFileReference(String),
     /// Open a selected project file in the user's external editor.
@@ -333,16 +291,9 @@ impl SidePanel {
         self.mode
     }
 
-    pub(crate) fn browser_interacting(&self) -> bool {
-        self.browser_interacting
-    }
-
     /// Show the panel at `mode`: un-hide a docked panel, or open the overlay on a
     /// terminal too narrow to dock it. An expanded panel stays expanded.
     pub(crate) fn show(&mut self, mode: PanelMode) {
-        if mode != PanelMode::Browser {
-            self.browser_interacting = false;
-        }
         if mode == PanelMode::Shortcuts {
             self.expanded = false;
         }
@@ -390,157 +341,9 @@ impl SidePanel {
         }
     }
 
-    pub(crate) fn enter_browser_interact(&mut self) {
-        self.show(PanelMode::Browser);
-        self.browser_address = None;
-        self.browser_interacting = true;
-    }
-
-    pub(crate) fn focus_browser_address(&mut self, address: &str) {
-        let mut editor = crate::prompt_editor::PromptEditor::default();
-        editor.replace_range(0..0, &sanitize_for_terminal(address));
-        editor.handle_key(crossterm::event::KeyEvent::new(
-            KeyCode::Char('a'),
-            crossterm::event::KeyModifiers::ALT,
-        ));
-        self.browser_address = Some(browser::AddressBar {
-            editor,
-            recent: None,
-        });
-    }
-
-    pub(crate) fn browser_address_editor(
-        &mut self,
-    ) -> Option<&mut crate::prompt_editor::PromptEditor> {
-        self.browser_address
-            .as_mut()
-            .map(|address| &mut address.editor)
-    }
-
-    /// The start page's highlighted recent address, while the address field has
-    /// handed focus to the list.
-    pub(crate) fn browser_recent(&self) -> Option<usize> {
-        self.browser_address
-            .as_ref()
-            .and_then(|address| address.recent)
-    }
-
-    /// Highlight a recent address, or give focus back to the field with `None`.
-    pub(crate) fn select_browser_recent(&mut self, recent: Option<usize>) {
-        if let Some(address) = &mut self.browser_address {
-            address.recent = recent;
-        }
-    }
-
-    pub(crate) fn browser_address_focused(&self) -> bool {
-        self.browser_address.is_some()
-    }
-
-    pub(crate) fn dismiss_browser_address(&mut self) -> bool {
-        self.browser_address.take().is_some()
-    }
-
-    pub(crate) fn exit_browser_interact(&mut self) -> bool {
-        std::mem::take(&mut self.browser_interacting)
-    }
-
-    pub(crate) fn desired_browser_geometry(
-        &self,
-        cell_size: crate::terminal_images::CellSize,
-    ) -> Option<wisp_protocol::commands::LiveBrowserViewport> {
-        self.painted
-            .borrow()
-            .browser_content_rect
-            .map(|rect| browser::viewport_for_cells(rect, cell_size))
-    }
-
-    pub(crate) fn painted_browser_target(
-        &self,
-    ) -> Option<(wisp_protocol::commands::LiveBrowserViewport, u64)> {
-        if self.browser_resize_pending || self.resizing() {
-            return None;
-        }
-        let painted = self.painted.borrow();
-        Some((
-            painted.painted_browser_geometry?,
-            painted.painted_browser_revision,
-        ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn viewport_image_rect(&self) -> Option<Rect> {
-        self.painted.borrow().viewport_image_rect
-    }
-
     pub(crate) fn painted_left_edge(&self) -> Option<u16> {
         let surface = self.painted.borrow().surface;
         (!surface.is_empty()).then_some(surface.x)
-    }
-
-    pub(crate) fn map_viewport_point(
-        &self,
-        state: &UiState,
-        column: u16,
-        row: u16,
-    ) -> Option<(u32, u32)> {
-        const MAX_BROWSER_COORD: u32 = 16_384;
-        if !self.visible() || self.mode != PanelMode::Browser {
-            return None;
-        }
-        let vp = state.browser_viewport.as_ref()?;
-        let painted = self.painted.borrow();
-        let image_rect = painted.viewport_image_rect?;
-        if vp.live
-            && (self.browser_resize_pending
-                || self.resizing()
-                || state.browser_page_transition_in_flight()
-                || painted.painted_browser_geometry != vp.live_geometry()
-                || painted.painted_browser_revision != state.browser_page_revision)
-        {
-            return None;
-        }
-        let image_dims = vp.image.as_ref().and_then(|img| img.dimensions);
-        let vw = vp.viewport_width.or_else(|| image_dims.map(|(w, _)| w))?;
-        let vh = vp.viewport_height.or_else(|| image_dims.map(|(_, h)| h))?;
-        browser::map_cell_to_viewport(image_rect, column, row, vw, vh)
-            .map(|(x, y)| (x.min(MAX_BROWSER_COORD), y.min(MAX_BROWSER_COORD)))
-    }
-
-    /// Auto-switch a docked panel to `Browser` on the first frame of a session,
-    /// resetting back to `LiveWork` when the session clears its browser viewport.
-    /// A live page that goes away while its view is on screen leaves the Browser
-    /// view at its start page instead.
-    pub(crate) fn observe_browser_viewport(&mut self, viewport: Option<&BrowserViewport>) {
-        if !viewport.is_some_and(|view| view.live) {
-            self.browser_resize_pending = false;
-        }
-        match viewport {
-            None => {
-                self.browser_interacting = false;
-                let live_page_shown = std::mem::take(&mut self.had_live_page)
-                    && self.visible()
-                    && self.mode == PanelMode::Browser;
-                if std::mem::take(&mut self.had_browser_viewport) {
-                    self.auto_switched_browser = false;
-                    if !live_page_shown && self.mode != PanelMode::Shortcuts {
-                        self.mode = PanelMode::LiveWork;
-                    }
-                }
-            }
-            Some(view) => {
-                self.had_browser_viewport = true;
-                self.had_live_page = view.live;
-                if view.image.is_some() && !self.auto_switched_browser {
-                    self.auto_switched_browser = true;
-                    if self.docked()
-                        && !self.output_view.expanded()
-                        && self.mode != PanelMode::Shortcuts
-                    {
-                        self.mode = PanelMode::Browser;
-                    }
-                }
-            }
-        }
     }
 
     pub(crate) fn visible(&self) -> bool {
@@ -550,7 +353,6 @@ impl SidePanel {
     /// Ctrl+P: hide or show the docked panel, or open or close the overlay. An
     /// overlay opens with focus on the first row it can act on.
     pub(crate) fn toggle(&mut self) {
-        self.browser_interacting = false;
         self.expanded = false;
         self.timeline_open = false;
         if docks(self.width) {
@@ -570,7 +372,6 @@ impl SidePanel {
     }
 
     pub(crate) fn focus(&mut self) {
-        self.browser_interacting = false;
         self.hidden = false;
         self.overlay = true;
         self.rehide = false;
@@ -587,7 +388,6 @@ impl SidePanel {
         self.mode = PanelMode::LiveWork;
         self.expanded = false;
         self.timeline_open = false;
-        self.browser_interacting = false;
         self.rehide = hidden;
         self.cursor = Some(Cursor {
             section: Section::Running,
@@ -727,7 +527,7 @@ impl SidePanel {
 
     pub(crate) fn key_event(&mut self, key: KeyEvent, state: &UiState) -> OverlayKey {
         if self.mode == PanelMode::Shortcuts {
-            let panel_key = matches!(key.code, KeyCode::Char('[' | ']' | 'f' | 'b'))
+            let panel_key = matches!(key.code, KeyCode::Char('[' | ']' | 'f'))
                 && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
                 && !self.shortcuts.get_mut().filtering();
             if !panel_key {
@@ -770,21 +570,8 @@ impl SidePanel {
             return OverlayKey::Moved;
         }
         if matches!(key, KeyCode::Char('[') | KeyCode::Char(']')) {
-            self.browser_interacting = false;
             self.timeline_open = false;
             self.mode = self.mode.cycle(key == KeyCode::Char(']'));
-            self.cursor = None;
-            self.scroll.set(0);
-            self.close_peek();
-            return OverlayKey::Moved;
-        }
-        if key == KeyCode::Char('b') {
-            self.browser_interacting = false;
-            self.timeline_open = false;
-            self.mode = match self.mode {
-                PanelMode::LiveWork | PanelMode::Files | PanelMode::Shortcuts => PanelMode::Browser,
-                PanelMode::Browser => PanelMode::LiveWork,
-            };
             self.cursor = None;
             self.scroll.set(0);
             self.close_peek();
@@ -809,21 +596,6 @@ impl SidePanel {
         }
         if self.mode == PanelMode::Files {
             return self.handle_files_key(key, state);
-        }
-        if self.mode == PanelMode::Browser {
-            match key {
-                KeyCode::Char('i') => return OverlayKey::EnterBrowserInteract,
-                KeyCode::Char('r')
-                    if state
-                        .browser_viewport
-                        .as_ref()
-                        .is_some_and(|view| view.live) =>
-                {
-                    return OverlayKey::BrowserControl(BrowserControl::Reload);
-                }
-                KeyCode::Char('r') => return OverlayKey::RefreshBrowser,
-                _ => {}
-            }
         }
         if matches!(key, KeyCode::PageUp | KeyCode::PageDown) {
             let height = self.painted.borrow().area.height.max(1) as i32;
@@ -952,10 +724,6 @@ impl SidePanel {
 
     pub(crate) fn activate(&mut self, action: PanelAction) -> OverlayKey {
         match action {
-            PanelAction::CloseBrowser => {
-                self.close();
-                OverlayKey::Close
-            }
             PanelAction::ToggleExpand => {
                 self.toggle_expanded();
                 OverlayKey::Moved
@@ -968,9 +736,7 @@ impl SidePanel {
                 OverlayKey::Moved
             }
             PanelAction::Open(target) => OverlayKey::Open(target),
-            PanelAction::BrowserControl(control) => OverlayKey::BrowserControl(control),
             PanelAction::Toggle(Disclosure::Process(process_id)) => {
-                self.browser_interacting = false;
                 if self.overlay && self.peek.as_ref() == Some(&process_id) {
                     self.close_peek();
                 } else {
@@ -1147,7 +913,6 @@ impl SidePanel {
     }
 
     pub(crate) fn close_overlay(&mut self) {
-        self.browser_interacting = false;
         self.overlay = false;
         self.expanded = false;
         self.timeline_open = false;
@@ -1172,17 +937,6 @@ impl SidePanel {
             self.hidden = std::mem::take(&mut self.rehide);
         }
         self.width = width;
-        if !self.visible() || self.mode != PanelMode::Browser {
-            self.browser_interacting = false;
-        }
-    }
-
-    pub(crate) fn observe_terminal_width(&mut self, width: u16, live_browser: bool) {
-        if live_browser && self.mode == PanelMode::Browser && self.docked() && !docks(width) {
-            // Keep an open tab and its focus when a dock becomes an overlay.
-            self.overlay = true;
-        }
-        self.observe_width(width);
     }
 
     /// The docked panel's width on a terminal `total` columns wide, its border included:
@@ -1216,30 +970,10 @@ impl SidePanel {
         self.resize.is_some()
     }
 
-    pub(crate) fn browser_resize_awaiting_paint(&self) -> bool {
-        self.browser_resize_pending && self.painted.borrow().browser_content_rect.is_none()
-    }
-
-    pub(crate) fn complete_browser_resize_paint(
-        &mut self,
-        cell_size: crate::terminal_images::CellSize,
-    ) {
-        if self.browser_resize_pending
-            && let Some(desired) = self.desired_browser_geometry(cell_size)
-            && self.painted.borrow().painted_browser_geometry == Some(desired)
-        {
-            self.browser_resize_pending = false;
-        }
-    }
-
     /// A left press on the docked panel's border at `now`, `grab` columns relative to
     /// the panel's left edge (`panel.x`): start a resize, or, as the second click of a
     /// double-click, return the panel to [`auto_width`] instead.
     pub(crate) fn press_border(&mut self, now: Instant, grab: i16) {
-        if self.mode == PanelMode::Browser {
-            self.browser_resize_pending = true;
-            self.painted.get_mut().browser_content_rect = None;
-        }
         let double_click = self
             .last_border_click
             .take()
@@ -1389,7 +1123,7 @@ pub(crate) fn overlay_area(above_composer: Rect) -> Rect {
 }
 
 /// The panel's area when expanded (`f` / `[Expand]`): a large centered overlay that
-/// gives either `Work` or `Browser` generous room on any terminal size.
+/// gives the panel generous room on any terminal size.
 pub(crate) fn expanded_area(frame: Rect) -> Rect {
     let margin_x = if frame.width >= 20 { 2 } else { 0 };
     let margin_y = if frame.height >= 12 { 1 } else { 0 };
@@ -1474,19 +1208,7 @@ pub(crate) fn render(
     bindings: &Bindings,
     palette: Palette,
 ) {
-    render_with_preview(
-        frame,
-        area,
-        state,
-        panel,
-        bindings,
-        palette,
-        None,
-        CellSize::default(),
-        None,
-        false,
-        false,
-    );
+    render_panel(frame, area, state, panel, bindings, palette, false, false);
 }
 
 /// Draw the panel into `area`. A docked panel uses the raised surface tier with no
@@ -1497,16 +1219,13 @@ pub(crate) fn render(
 /// background processes, queue), hides empty sections, states attention items in
 /// words, and condenses context and inventories to single lines.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_with_preview(
+pub(crate) fn render_panel(
     frame: &mut Frame<'_>,
     area: Rect,
     state: &UiState,
     panel: &SidePanel,
     bindings: &Bindings,
     palette: Palette,
-    preview: Option<&ImagePreviewMeta>,
-    cell_size: CellSize,
-    painted_images: Option<&mut Vec<PaintedImage>>,
     ignore_overlay_rect: bool,
     border_hovered: bool,
 ) {
@@ -1521,18 +1240,13 @@ pub(crate) fn render_with_preview(
     } else {
         palette.overlay()
     };
-    let interacting = panel.mode == PanelMode::Browser && panel.browser_interacting();
     let block = if overlay {
         Block::default()
             .borders(Borders::ALL)
-            .border_style(if interacting {
-                Style::default().fg(palette.primary)
-            } else {
-                palette.border()
-            })
+            .border_style(palette.border())
             .padding(Padding::horizontal(1))
-    } else if interacting || panel.resizing() {
-        // Highlight the left edge while interacting or dragging without shifting content.
+    } else if panel.resizing() {
+        // Highlight the left edge while dragging without shifting content.
         Block::default()
             .borders(Borders::LEFT)
             .border_style(Style::default().fg(palette.primary))
@@ -1574,153 +1288,6 @@ pub(crate) fn render_with_preview(
         return;
     }
 
-    // The `[Expand]` control leads the panel in the Browser view, and in the Work view
-    // once a browser session exists. The top bar holds the view tabs.
-    let show_controls = state.browser_viewport.is_some() || panel.mode == PanelMode::Browser;
-    if panel.mode == PanelMode::Browser {
-        let live = state
-            .browser_viewport
-            .as_ref()
-            .filter(|viewport| viewport.live);
-        // With no page, the view is the start page: an address field and the recent
-        // addresses, or why the live browser cannot open in this project.
-        let start_page = state.browser_viewport.is_none();
-        let untrusted = start_page && state.live_browser_untrusted();
-        let footer_height = usize::from(
-            panel.overlay_open() || interacting || live.is_some() || (start_page && !untrusted),
-        );
-        let body = Rect {
-            height: inner.height.saturating_sub(footer_height as u16),
-            ..inner
-        };
-        let mut rows = PanelRows::default();
-        browser::push_controls(&mut rows, panel, width, palette);
-        let address = panel.browser_address.as_ref();
-        let chrome_cursor = if untrusted {
-            browser::push_untrusted(&mut rows, width, palette);
-            None
-        } else if start_page {
-            let cursor = browser::push_toolbar(&mut rows, None, address, inner.width, palette);
-            browser::push_recents(
-                &mut rows,
-                state.browser_recent_addresses(),
-                panel.browser_recent(),
-                usize::from(body.height),
-                width,
-                palette,
-            );
-            cursor
-        } else {
-            live.and_then(|viewport| {
-                browser::push_toolbar(&mut rows, Some(viewport), address, inner.width, palette)
-            })
-        };
-        panel.scroll.set(0);
-        *panel.painted.borrow_mut() = Painted {
-            surface: area,
-            area: body,
-            output_button: None,
-            total: rows.lines.len(),
-            actions: rows.actions,
-            viewport_image_rect: None,
-            browser_content_rect: None,
-            painted_browser_geometry: None,
-            painted_browser_revision: state.browser_page_revision,
-        };
-        if let Some(cursor) = panel.overlay_open().then(|| panel.focused(state)).flatten() {
-            if let Some(hit) = panel
-                .painted
-                .borrow()
-                .actions
-                .iter()
-                .filter(|hit| hit.section == cursor.section)
-                .nth(cursor.row)
-                .cloned()
-            {
-                mark_focus(&mut rows.lines, &hit, width, palette);
-            }
-        }
-        let tab_rows = if start_page {
-            body.height.min(rows.lines.len() as u16)
-        } else if live.is_some() {
-            body.height.min(rows.lines.len() as u16 + 1)
-        } else if rows.lines.is_empty() {
-            0
-        } else if body.height > 2 {
-            2
-        } else {
-            1.min(body.height)
-        };
-        let tab_rect = Rect {
-            height: tab_rows,
-            ..body
-        };
-        frame.render_widget(Paragraph::new(rows.lines), tab_rect);
-        if let Some((col, row)) =
-            chrome_cursor.filter(|&(col, row)| col < tab_rect.width && row < tab_rows)
-        {
-            frame.set_cursor_position((body.x + col, body.y + row));
-        }
-        let browser_body = Rect {
-            y: body.y + tab_rows,
-            height: body.height.saturating_sub(tab_rows),
-            ..body
-        };
-        let viewport_image_rect = state.browser_viewport.as_ref().and_then(|viewport| {
-            browser::render_browser_body(
-                frame,
-                browser_body,
-                viewport,
-                surface,
-                palette,
-                preview,
-                cell_size,
-                painted_images,
-                ignore_overlay_rect,
-            )
-        });
-        {
-            let mut painted = panel.painted.borrow_mut();
-            painted.viewport_image_rect = viewport_image_rect;
-            if live.is_some() && !browser_body.is_empty() {
-                if !panel.resizing() {
-                    painted.browser_content_rect = Some(browser_body);
-                }
-                painted.painted_browser_geometry = live.and_then(BrowserViewport::live_geometry);
-            }
-        }
-        if footer_height > 0 {
-            let footer = Rect {
-                y: body.bottom(),
-                height: footer_height as u16,
-                ..inner
-            };
-            let hints = if start_page && panel.browser_address_focused() {
-                if state.browser_recent_addresses().is_empty() {
-                    "Enter open · Esc back to prompt"
-                } else {
-                    "Enter open · ↑↓ recent · Esc back to prompt"
-                }
-            } else if panel.browser_address_focused() {
-                "Enter go · Esc cancel"
-            } else if start_page && !panel.overlay_open() {
-                "Ctrl+L address"
-            } else if live.is_some() && interacting {
-                "Esc exit · Ctrl+L address · Alt+←/→ history · Ctrl+R reload"
-            } else if live.is_some() {
-                "Ctrl+L address · Click page to interact"
-            } else if interacting {
-                "Esc exit · Click/Scroll · Type · Alt+← back · Ctrl+R reload"
-            } else if panel.expanded {
-                "Esc close · b session · i interact · f restore · r refresh"
-            } else {
-                "Esc · b session · i interact · f size · r refresh"
-            };
-            frame.render_widget(Paragraph::new(ui::keycap_hints(hints, palette)), footer);
-        }
-        return;
-    }
-
     if panel.mode == PanelMode::Files {
         files::render(frame, inner, area, state, panel, palette);
         return;
@@ -1733,9 +1300,6 @@ pub(crate) fn render_with_preview(
 
     let focus = Focus::of(state);
     let mut rows = PanelRows::default();
-    if show_controls {
-        browser::push_controls(&mut rows, panel, width, palette);
-    }
     let (header, branch_row) = header_lines(state, bindings, width, palette);
     rows.section(Section::Header, header);
     if let Some(row) = branch_row {
@@ -1839,8 +1403,6 @@ pub(crate) fn render_with_preview(
         }),
         total: rows.lines.len(),
         actions: rows.actions,
-        viewport_image_rect: None,
-        ..Painted::default()
     };
     if let Some(cursor) = panel.overlay_open().then(|| panel.focused(state)).flatten() {
         if let Some(hit) = panel
@@ -1870,13 +1432,7 @@ pub(crate) fn render_with_preview(
     };
     let hint = if panel.overlay_open() {
         let hint_text = if panel.expanded {
-            if show_controls {
-                "Esc close · Tab sections · b browser · f restore · Enter"
-            } else {
-                "Esc close · Tab sections · f restore · Enter"
-            }
-        } else if show_controls {
-            "Esc close · Tab sections · b browser · Enter"
+            "Esc close · Tab sections · f restore · Enter"
         } else {
             "Esc close · Tab sections · Enter"
         };
@@ -2282,7 +1838,27 @@ fn permission_mode(state: &UiState) -> Option<&'static str> {
         })
 }
 
-mod browser;
+fn push_controls(rows: &mut PanelRows, panel: &SidePanel, width: usize, palette: Palette) {
+    let toggle_label = if panel.expanded {
+        "[Restore]"
+    } else {
+        "[Expand]"
+    };
+    let toggle_width = toggle_label.width();
+    if toggle_width > width {
+        return;
+    }
+    let start = (width - toggle_width) as u16;
+    rows.section(
+        Section::Controls,
+        vec![Line::from(vec![
+            Span::raw(" ".repeat(width - toggle_width)),
+            Span::styled(toggle_label, Style::default().fg(palette.muted)),
+        ])],
+    );
+    rows.action_range(0, start, width as u16, PanelAction::ToggleExpand);
+}
+
 mod files;
 mod peek;
 mod plan;
@@ -3210,16 +2786,13 @@ mod tests {
                 .draw(|frame| {
                     let area = panel.split(frame.area()).1;
                     let bindings = Bindings::default();
-                    render_with_preview(
+                    render_panel(
                         frame,
                         area,
                         &session(),
                         &panel,
                         &bindings,
                         palette,
-                        None,
-                        CellSize::default(),
-                        None,
                         false,
                         true,
                     );

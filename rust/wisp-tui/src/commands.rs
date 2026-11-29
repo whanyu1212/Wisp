@@ -55,14 +55,6 @@ pub(crate) enum Command {
     ChangeDirectory(String),
     /// `/ps`: focus the running background processes in the side panel.
     Processes,
-    /// `/browser`: open and focus the Browser view (or enter takeover).
-    Browser {
-        interact: bool,
-    },
-    /// `/browser live [address or search]`: open a live page or dock back into the terminal.
-    BrowserLive(Option<String>),
-    /// `/browser window [address or search]`: open or move the live browser into a Chrome window.
-    BrowserWindow(Option<String>),
     /// `/kill`: the process to stop, by `/ps` number or id.
     KillProcess(String),
     /// `!<command>`: run one local shell command outside model history.
@@ -111,7 +103,6 @@ fn usage(name: &str) -> Option<&'static str> {
         "unrevert" => "/unrevert",
         "cd" => "/cd <path>",
         "ps" => "/ps",
-        "browser" => "/browser [interact | live [address or search] | window [address or search]]",
         "kill" => "/kill <number|process-id>",
         _ => return None,
     })
@@ -229,7 +220,6 @@ fn parse_command(canonical: &str, tail: &str, syntax: &str) -> Command {
         "cd" if tail.trim().is_empty() => Command::Invalid(format!("Usage: {syntax}")),
         "cd" => Command::ChangeDirectory(tail.trim().to_owned()),
         "ps" => Command::Processes,
-        "browser" => parse_browser(tail, syntax),
         "kill" if tail.split_whitespace().count() != 1 => {
             Command::Invalid(format!("Usage: {syntax}"))
         }
@@ -239,45 +229,6 @@ fn parse_command(canonical: &str, tail: &str, syntax: &str) -> Command {
             model_picker::command(&format!("/{canonical}{tail}")).expect("known model command"),
         ),
         _ => Command::Session(session_command(&format!("/{canonical}{tail}"))),
-    }
-}
-
-fn parse_browser(tail: &str, syntax: &str) -> Command {
-    let trimmed = tail.trim();
-    if trimmed.is_empty() {
-        Command::Browser { interact: false }
-    } else if trimmed.eq_ignore_ascii_case("interact") {
-        Command::Browser { interact: true }
-    } else if trimmed.eq_ignore_ascii_case("live") {
-        Command::BrowserLive(None)
-    } else if trimmed.eq_ignore_ascii_case("window") {
-        Command::BrowserWindow(None)
-    } else if let Some(text) = trimmed
-        .strip_prefix("live ")
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        if text.chars().count() > 2_048 {
-            Command::Invalid(
-                "Browser addresses and searches must be 2,048 characters or fewer.".into(),
-            )
-        } else {
-            Command::BrowserLive(Some(text.to_owned()))
-        }
-    } else if let Some(text) = trimmed
-        .strip_prefix("window ")
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        if text.chars().count() > 2_048 {
-            Command::Invalid(
-                "Browser addresses and searches must be 2,048 characters or fewer.".into(),
-            )
-        } else {
-            Command::BrowserWindow(Some(text.to_owned()))
-        }
-    } else {
-        Command::Invalid(format!("Usage: {syntax}"))
     }
 }
 
@@ -1778,53 +1729,6 @@ pub(crate) mod tests {
             modifiers: KeyModifiers::NONE,
         });
         assert_eq!(hit, Some(2));
-    }
-
-    #[test]
-    fn browser_command_accepts_optional_interact_argument() {
-        assert!(matches!(
-            classify("/browser", None),
-            Some(Command::Browser { interact: false })
-        ));
-        assert!(matches!(
-            classify("/browser interact", None),
-            Some(Command::Browser { interact: true })
-        ));
-        assert!(matches!(
-            classify("/browser live", None),
-            Some(Command::BrowserLive(None))
-        ));
-        assert!(matches!(
-            classify("/browser live  rust ratatui docs ", None),
-            Some(Command::BrowserLive(Some(text))) if text == "rust ratatui docs"
-        ));
-        assert!(matches!(
-            classify("/browser window", None),
-            Some(Command::BrowserWindow(None))
-        ));
-        assert!(matches!(
-            classify("/browser window https://example.com", None),
-            Some(Command::BrowserWindow(Some(text))) if text == "https://example.com"
-        ));
-        assert!(matches!(
-            classify("/browser extra", None),
-            Some(Command::Invalid(msg))
-                if msg == "Usage: /browser [interact | live [address or search] | window [address or search]]"
-        ));
-    }
-
-    #[test]
-    fn live_browser_address_length() {
-        let url = format!("https://example.test/{}", "a".repeat(2_027));
-        assert_eq!(url.len(), 2_048);
-        assert!(matches!(
-            classify(&format!("/browser live {url}"), None),
-            Some(Command::BrowserLive(Some(address))) if address == url
-        ));
-        assert!(matches!(
-            classify(&format!("/browser live {url}a"), None),
-            Some(Command::Invalid(message)) if message.contains("2,048")
-        ));
     }
 
     #[test]

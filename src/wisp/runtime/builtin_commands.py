@@ -72,23 +72,6 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
             order=22,
         ),
         CommandDescriptor(
-            name="browser",
-            title="Browser viewport",
-            description="Open the Browser view in the side panel",
-            category=CommandCategory.general,
-            arguments=(
-                CommandArgument(
-                    name="mode",
-                    description=(
-                        "Optional 'interact' to take over the browser, or "
-                        "'live <address or search>' to open a page"
-                    ),
-                ),
-            ),
-            accepts_arguments=True,
-            order=24,
-        ),
-        CommandDescriptor(
             name="history",
             title="Prompt history",
             description="Search prompts submitted in this TUI run",

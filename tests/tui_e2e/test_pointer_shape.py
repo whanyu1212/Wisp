@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
+import pty
+import struct
+import sys
+import termios
 from pathlib import Path
 
 import pytest
 
 from tests.tui_e2e.support import context_stats_ready, footer_identity_shows
-from tests.tui_e2e.test_browser_takeover import _start_wide_tui
+from tests.tui_e2e.test_readiness import _rust_binary, _TuiProcess
+from wisp import __version__
 
 _SET = b"\x1b]22;ew-resize\x1b\\"
 _RESET = b"\x1b]22;\x1b\\"
@@ -36,6 +43,60 @@ def _border_column(width: int) -> int:
 
 def _hover(column: int) -> bytes:
     return f"\x1b[<35;{column};{_ROW}M".encode()
+
+
+def _start_wide_tui(
+    tmp_path: Path,
+    home: Path,
+    *,
+    width: int = 160,
+    height: int = 36,
+    environment: dict[str, str] | None = None,
+) -> _TuiProcess:
+    backend = tmp_path / "backend.py"
+    backend.write_text(
+        """import sys
+from wisp.cli.application import main
+
+sys.argv = [
+    "wisp", "--mode", "rpc", "--provider", "fake", "--all-tools", "--session-dir", sys.argv[1]
+]
+main()
+""",
+        encoding="utf-8",
+    )
+    binary = _rust_binary()
+    child, fd = pty.fork()
+    if child == 0:
+        child_environment = {
+            **os.environ,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "WISP_TRUST": "1",
+            "WISP_TUI_IMAGES": "halfblock",
+            **(environment or {}),
+        }
+        for key in ("WISP_PROVIDER", "WISP_MODEL", "WISP_FAKE_STREAM_INTERVAL_MS"):
+            child_environment.pop(key, None)
+        os.execve(
+            str(binary),
+            [
+                str(binary),
+                "--expected-backend-version",
+                __version__,
+                "--",
+                sys.executable,
+                str(backend),
+                str(tmp_path / "sessions"),
+            ],
+            child_environment,
+        )
+    fcntl.ioctl(
+        fd,
+        termios.TIOCSWINSZ,
+        struct.pack("HHHH", height, width, 0, 0),
+    )
+    return _TuiProcess(child, fd, termios.tcgetattr(fd))
 
 
 @pytest.mark.process

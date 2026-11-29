@@ -3671,7 +3671,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
 
     // Draw once at 152x24 so docked width is established before focusing with F8.
     let initial = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&initial, 0).contains("Session   Files   Browser"));
+    assert!(buffer_row(&initial, 0).contains("Session   Files   Shortcuts"));
 
     // F8 focuses the side panel, and `]` switches from Session -> Files.
     press(&mut ui, &writer, KeyCode::F(8)).await;
@@ -3679,7 +3679,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
     assert_eq!(ui.side_panel.mode(), side_panel::PanelMode::Files);
 
     let docked = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&docked, 0).contains("Session   Files   Browser"));
+    assert!(buffer_row(&docked, 0).contains("Session   Files   Shortcuts"));
     let header = row_containing(&docked, "Project tree");
     assert!(
         buffer_row(&docked, header)

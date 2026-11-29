@@ -35,7 +35,7 @@ def test_browse_and_search_files(tmp_path: Path) -> None:
         # The startup frame may already show the tabs at the old coordinates.
         output = tui.wait_until(
             lambda out: any(
-                "Session   Files   Browser" in row and display_width(row) > 101
+                "Session   Files   Shortcuts" in row and display_width(row) > 101
                 for row in screen_rows(complete_frames(out))
             ),
             failure="The docked side panel did not render",

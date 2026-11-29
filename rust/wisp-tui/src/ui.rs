@@ -304,16 +304,13 @@ pub fn render_interactive(
             let border_hovered = pointer.is_some_and(|(col, row)| {
                 crate::side_panel::border_hit_area(panel_area).contains((col, row).into())
             });
-            side_panel::render_with_preview(
+            side_panel::render_panel(
                 frame,
                 panel_area,
                 state,
                 panel,
                 bindings,
                 palette,
-                row_cache.browser_image_preview.as_ref(),
-                row_cache.cell_size(),
-                Some(&mut row_cache.painted_images),
                 false,
                 border_hovered,
             );

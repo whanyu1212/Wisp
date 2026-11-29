@@ -38,10 +38,6 @@ pub(crate) const MAX_PREVIEW_IMAGES_PER_ENTRY: usize = 4;
 const MAX_THUMBNAIL_PX_WIDTH: u32 = 576;
 const MAX_THUMBNAIL_PX_HEIGHT: u32 = 320;
 
-/// Maximum pixel dimensions retained for the docked/overlay browser viewport frame.
-const MAX_VIEWPORT_PX_WIDTH: u32 = 1600;
-const MAX_VIEWPORT_PX_HEIGHT: u32 = 1200;
-
 /// Strict decoder safety bounds matching the backend's image ingestion limits.
 const MAX_DECODE_SIDE: u32 = 8000;
 const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
@@ -311,14 +307,6 @@ fn digest_hex(digest: &[u8]) -> String {
     hex
 }
 
-/// Read the fixed IHDR prefix to choose a cache bound before the limited decoder runs.
-fn png_header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let header = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
-    let width = u32::from_be_bytes(header.get(..4)?.try_into().ok()?);
-    let height = u32::from_be_bytes(header.get(4..8)?.try_into().ok()?);
-    Some((width, height))
-}
-
 fn image_decode_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DECODE_SIDE);
@@ -395,13 +383,11 @@ fn load_and_decode(
     }
 }
 
-/// Bounded LRU cache of decoded image thumbnails, active viewport frame, and sticky failed keys.
+/// Bounded LRU cache of decoded image thumbnails and sticky failed keys.
 #[derive(Debug, Default)]
 pub(crate) struct ImageCache {
     entries: HashMap<ImageCacheKey, Arc<DecodedThumbnail>>,
     order: VecDeque<ImageCacheKey>,
-    viewport_entry: Option<(ImageCacheKey, Arc<DecodedThumbnail>)>,
-    viewport_png: Option<TranscriptImageSource>,
     failed: HashSet<ImageCacheKey>,
     failed_order: VecDeque<ImageCacheKey>,
     last_images_dir: Option<PathBuf>,
@@ -410,31 +396,12 @@ pub(crate) struct ImageCache {
 impl ImageCache {
     /// Look up a cached decoded image without mutating LRU order.
     pub(crate) fn get(&self, key: &ImageCacheKey) -> Option<&Arc<DecodedThumbnail>> {
-        self.viewport_entry
-            .as_ref()
-            .and_then(|(viewport_key, thumb)| (viewport_key == key).then_some(thumb))
-            .or_else(|| self.entries.get(key))
-    }
-
-    fn viewport_png(&self, placement: &NativePlacement) -> Option<&[u8]> {
-        if placement.placement != PlacementKey::BrowserViewport
-            || placement.first_image_row != 0
-            || placement.rect.height != placement.total_rows
-            || self.viewport_entry.as_ref()?.0 != placement.image_key
-        {
-            return None;
-        }
-        match self.viewport_png.as_ref()? {
-            TranscriptImageSource::Inline { bytes, .. } => Some(bytes),
-            TranscriptImageSource::Stored { .. } => None,
-        }
+        self.entries.get(key)
     }
 
     fn sync_images_dir(&mut self, session_images_dir: Option<&Path>) {
         if self.last_images_dir.as_deref() != session_images_dir {
             self.last_images_dir = session_images_dir.map(Path::to_path_buf);
-            self.viewport_entry = None;
-            self.viewport_png = None;
             self.failed.clear();
             self.failed_order.clear();
         }
@@ -499,109 +466,6 @@ impl ImageCache {
         }
 
         row_cache.set_image_previews(previews, cell_size);
-    }
-
-    /// Prepare the active browser viewport frame without evicting transcript thumbnails.
-    ///
-    /// When `decode_rgba` is `false` and the frame is an inline PNG fitting the viewport
-    /// pixel budget, only the PNG header is parsed so Kitty can forward the raw PNG
-    /// bytes without decoding RGBA on the event-loop thread.
-    pub(crate) fn prepare_browser_viewport(
-        &mut self,
-        image: Option<&TranscriptImage>,
-        session_images_dir: Option<&Path>,
-        decode_rgba: bool,
-    ) -> Option<ImagePreviewMeta> {
-        self.sync_images_dir(session_images_dir);
-        let Some(image) = image else {
-            self.viewport_entry = None;
-            self.viewport_png = None;
-            return None;
-        };
-        let key = ImageCacheKey(Arc::from(format!("viewport:{}", image.cache_key())));
-        if let Some((existing_key, thumb)) = &self.viewport_entry {
-            if existing_key == &key && (!decode_rgba || !thumb.rgba.is_empty()) {
-                return Some(ImagePreviewMeta {
-                    key,
-                    pixel_width: thumb.pixel_width,
-                    pixel_height: thumb.pixel_height,
-                });
-            }
-        }
-        self.viewport_png = None;
-        if self.failed.contains(&key) {
-            self.viewport_entry = None;
-            return None;
-        }
-        // Live PNGs can spend the pixel budget on either axis. Keep their full
-        // raster for non-Kitty renderers too, but bound other browser images.
-        let png_dimensions = match &image.source {
-            TranscriptImageSource::Inline { bytes, .. } if image.media_type == "image/png" => {
-                png_header_dimensions(bytes)
-            }
-            _ => None,
-        };
-        let bounded_png = png_dimensions.filter(|&(w, h)| {
-            w > 0
-                && h > 0
-                && u64::from(w) * u64::from(h)
-                    <= u64::from(MAX_VIEWPORT_PX_WIDTH * MAX_VIEWPORT_PX_HEIGHT)
-        });
-        if !decode_rgba && let Some((w, h)) = bounded_png {
-            self.viewport_png = Some(image.source.clone());
-            self.viewport_entry = Some((
-                key.clone(),
-                Arc::new(DecodedThumbnail {
-                    pixel_width: w,
-                    pixel_height: h,
-                    rgba_width: w,
-                    rgba_height: h,
-                    rgba: Arc::from([]),
-                }),
-            ));
-            return Some(ImagePreviewMeta {
-                key,
-                pixel_width: w,
-                pixel_height: h,
-            });
-        }
-        let (max_width, max_height) =
-            bounded_png.unwrap_or((MAX_VIEWPORT_PX_WIDTH, MAX_VIEWPORT_PX_HEIGHT));
-        if let Some(thumb) = load_and_decode(image, session_images_dir, max_width, max_height) {
-            let meta = ImagePreviewMeta {
-                key: key.clone(),
-                pixel_width: thumb.pixel_width,
-                pixel_height: thumb.pixel_height,
-            };
-            // Browser frames arrive as PNG. Pass the validated original to Kitty
-            // when it still matches the decoded frame's dimensions.
-            if png_dimensions == Some((thumb.rgba_width, thumb.rgba_height)) {
-                self.viewport_png = Some(image.source.clone());
-            }
-            self.viewport_entry = Some((key, Arc::new(thumb)));
-            Some(meta)
-        } else {
-            self.viewport_entry = None;
-            self.record_failed(key);
-            None
-        }
-    }
-
-    /// Populate RGBA pixel data for a cached PNG-only viewport frame before
-    /// falling back to half-block occlusion painting.
-    pub(crate) fn ensure_viewport_rgba(&mut self) {
-        let Some((key, thumb)) = &self.viewport_entry else {
-            return;
-        };
-        if !thumb.rgba.is_empty() {
-            return;
-        }
-        let Some(TranscriptImageSource::Inline { bytes, .. }) = &self.viewport_png else {
-            return;
-        };
-        if let Some(decoded) = decode_bounded(bytes, thumb.pixel_width, thumb.pixel_height) {
-            self.viewport_entry = Some((key.clone(), Arc::new(decoded)));
-        }
     }
 
     fn ensure_loaded(
@@ -1199,59 +1063,12 @@ enum KittyImage<'a> {
         width: u32,
         height: u32,
     },
-    Png(&'a [u8]),
-    CompressedPixels {
-        data: Vec<u8>,
-        width: u32,
-        height: u32,
-        bits_per_pixel: u8,
-    },
-}
-
-/// Rex processes live frames faster when Kitty carries deflated pixels directly.
-fn compressed_kitty_pixels(png: &[u8]) -> Option<KittyImage<'_>> {
-    // Detailed photo frames usually fall back to PNG after an expensive decode and
-    // deflate. Keep the original when a substantial frame already costs a byte/pixel.
-    if png.len() >= 128 * 1024 {
-        let (width, height) = png_header_dimensions(png)?;
-        if png.len() as u64 >= u64::from(width) * u64::from(height) {
-            return None;
-        }
-    }
-    let mut reader = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
-    reader.limits(image_decode_limits());
-    let image = reader.decode().ok()?;
-    let bits_per_pixel = match image.color() {
-        image::ColorType::Rgb8 => 24,
-        image::ColorType::Rgba8 => 32,
-        _ => return None,
-    };
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    encoder.write_all(image.as_bytes()).ok()?;
-    let data = encoder.finish().ok()?;
-    // PNG's scanline filters can make gradients much smaller than deflated raw pixels.
-    if data.len() > png.len() {
-        return None;
-    }
-    Some(KittyImage::CompressedPixels {
-        data,
-        width: image.width(),
-        height: image.height(),
-        bits_per_pixel,
-    })
 }
 
 fn resolve_kitty_image<'a>(
     cache: &'a ImageCache,
     item: &NativePlacement,
-    compress_viewport_pixels: bool,
 ) -> Option<KittyImage<'a>> {
-    if let Some(png) = cache.viewport_png(item) {
-        if compress_viewport_pixels && let Some(image) = compressed_kitty_pixels(png) {
-            return Some(image);
-        }
-        return Some(KittyImage::Png(png));
-    }
     let thumb = cache.get(&item.image_key)?;
     let (width, height, data) = crop_visible_rows(
         thumb,
@@ -1274,32 +1091,12 @@ fn encode_kitty(out: &mut Vec<u8>, id: u32, rect: Rect, image: KittyImage<'_>, u
     if !unicode {
         let _ = write!(out, "\x1b[{};{}H", rect.y + 1, rect.x + 1);
     }
-    let data = match &image {
-        KittyImage::Rgba {
-            data,
-            width,
-            height,
-        } => {
-            let _ = write!(out, "\x1b_Ga=T,f=32,s={width},v={height},");
-            *data
-        }
-        KittyImage::Png(data) => {
-            out.extend_from_slice(b"\x1b_Ga=T,f=100,");
-            *data
-        }
-        KittyImage::CompressedPixels {
-            data,
-            width,
-            height,
-            bits_per_pixel,
-        } => {
-            let _ = write!(
-                out,
-                "\x1b_Ga=T,f={bits_per_pixel},o=z,s={width},v={height},"
-            );
-            data.as_slice()
-        }
-    };
+    let KittyImage::Rgba {
+        data,
+        width,
+        height,
+    } = image;
+    let _ = write!(out, "\x1b_Ga=T,f=32,s={width},v={height},");
     let encoded = base64::engine::general_purpose::STANDARD.encode(data);
     let chunks = encoded.as_bytes().chunks(KITTY_CHUNK_BYTES);
     let count = chunks.len();
@@ -1508,14 +1305,13 @@ fn encode_sixel_rle(out: &mut Vec<u8>, masks: &[u8]) {
     }
 }
 
-/// Stable identifier of one placement slot inside a transcript entry or the browser viewport.
+/// Stable identifier of one placement slot inside a transcript entry.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum PlacementKey {
     Transcript {
         entry_id: TranscriptEntryId,
         image_index: u8,
     },
-    BrowserViewport,
 }
 
 /// Desired native protocol placement for the current frame.
@@ -1538,33 +1334,6 @@ struct ActivePlacement {
 }
 
 impl ActivePlacement {
-    fn can_reuse_viewport(&self, want: &NativePlacement, unicode: bool) -> bool {
-        // The whole browser image is already resident. Cropped transcript images
-        // may transmit different pixels for the same key as they scroll.
-        self.kitty_id != 0
-            && self.unicode_placeholder == unicode
-            && self.spec.placement == PlacementKey::BrowserViewport
-            && self.spec.image_key == want.image_key
-            && self.spec.first_image_row == 0
-            && self.spec.total_rows == self.spec.rect.height
-            && want.first_image_row == 0
-            && want.total_rows == want.rect.height
-    }
-
-    fn can_replace_viewport_in_place(&self, want: &NativePlacement, unicode: bool) -> bool {
-        // Reusing one Kitty image ID across live browser frames overwrites the
-        // image in-place (`a=T,i={id}`) without deleting the old image or
-        // rewriting Unicode placeholder cells.
-        self.kitty_id != 0
-            && self.unicode_placeholder == unicode
-            && self.spec.placement == PlacementKey::BrowserViewport
-            && self.spec.image_key != want.image_key
-            && self.spec.first_image_row == 0
-            && self.spec.total_rows == self.spec.rect.height
-            && want.first_image_row == 0
-            && want.total_rows == want.rect.height
-    }
-
     fn matches_kitty_unicode(&self, want: &NativePlacement, cell_size: CellSize) -> bool {
         self.unicode_placeholder
             && self.kitty_id != 0
@@ -1580,7 +1349,6 @@ impl ActivePlacement {
 /// Diff-based native graphics placement tracker across frames.
 #[derive(Debug, Default)]
 pub(crate) struct ImagePlacementState {
-    compress_viewport_pixels: bool,
     active: HashMap<PlacementKey, ActivePlacement>,
     prepared_unicode: HashMap<PlacementKey, u32>,
     next_kitty_id: u32,
@@ -1588,15 +1356,6 @@ pub(crate) struct ImagePlacementState {
 }
 
 impl ImagePlacementState {
-    /// Use the measured Rex fast path only for a direct Kitty viewport transmission.
-    pub(crate) fn for_terminal(var: impl Fn(&str) -> Option<String>) -> Self {
-        let rex = var("TERM_PROGRAM").is_some_and(|name| name.eq_ignore_ascii_case("rex"));
-        Self {
-            compress_viewport_pixels: rex && var("TMUX").is_none_or(|value| value.is_empty()),
-            ..Self::default()
-        }
-    }
-
     /// Whether any Kitty placement is currently active on the terminal.
     pub(crate) fn has_active_kitty(&self) -> bool {
         self.active.values().any(|entry| entry.kitty_id != 0)
@@ -1625,8 +1384,7 @@ impl ImagePlacementState {
     }
 
     /// Resolve or allocate a 24-bit Kitty image ID for a `U=1` Unicode placeholder
-    /// before Ratatui flushes its cell buffer. Keep the ID when the viewport image
-    /// can be reused or overwritten in place.
+    /// before Ratatui flushes its cell buffer.
     pub(crate) fn prepare_kitty_unicode(
         &mut self,
         spec: &NativePlacement,
@@ -1634,10 +1392,7 @@ impl ImagePlacementState {
     ) -> u32 {
         if !self.force_reemit {
             if let Some(existing) = self.active.get(&spec.placement) {
-                if existing.matches_kitty_unicode(spec, cell_size)
-                    || existing.can_reuse_viewport(spec, true)
-                    || existing.can_replace_viewport_in_place(spec, true)
-                {
+                if existing.matches_kitty_unicode(spec, cell_size) {
                     return existing.kitty_id;
                 }
             }
@@ -1695,12 +1450,6 @@ impl ImagePlacementState {
                     let unicode = protocol == ImageProtocol::KittyUnicode
                         && want.rect.width <= KITTY_MAX_PLACEHOLDER_DIM
                         && want.rect.height <= KITTY_MAX_PLACEHOLDER_DIM;
-                    if matches!(protocol, ImageProtocol::Kitty | ImageProtocol::KittyUnicode)
-                        && (existing.can_reuse_viewport(want, unicode)
-                            || existing.can_replace_viewport_in_place(want, unicode))
-                    {
-                        return true;
-                    }
                     if unicode {
                         existing.matches_kitty_unicode(want, cell_size)
                     } else {
@@ -1718,38 +1467,21 @@ impl ImagePlacementState {
         // Emit any new or updated placements in stable desired order.
         for item in desired {
             if let Some(existing) = self.active.get_mut(&item.placement) {
-                if matches!(protocol, ImageProtocol::Kitty | ImageProtocol::KittyUnicode)
-                    && existing.spec.image_key != item.image_key
+                // A virtual placement follows the placeholder text when it moves.
+                // Other geometry changes require only a placement command.
+                let rect = existing.spec.rect;
+                if existing.kitty_id != 0
+                    && (existing.cell_size != cell_size
+                        || rect.width != item.rect.width
+                        || rect.height != item.rect.height
+                        || (!existing.unicode_placeholder && rect != item.rect))
                 {
-                    let Some(image) =
-                        resolve_kitty_image(cache, item, self.compress_viewport_pixels)
-                    else {
-                        continue;
-                    };
-                    encode_kitty(
+                    place_kitty_viewport(
                         out,
                         existing.kitty_id,
                         item.rect,
-                        image,
                         existing.unicode_placeholder,
                     );
-                } else {
-                    // A virtual placement follows the placeholder text when it moves.
-                    // Other geometry changes require only a placement command.
-                    let rect = existing.spec.rect;
-                    if existing.kitty_id != 0
-                        && (existing.cell_size != cell_size
-                            || rect.width != item.rect.width
-                            || rect.height != item.rect.height
-                            || (!existing.unicode_placeholder && rect != item.rect))
-                    {
-                        place_kitty_viewport(
-                            out,
-                            existing.kitty_id,
-                            item.rect,
-                            existing.unicode_placeholder,
-                        );
-                    }
                 }
                 existing.spec.clone_from(item);
                 existing.cell_size = cell_size;
@@ -1760,9 +1492,7 @@ impl ImagePlacementState {
             };
             let (kitty_id, unicode_placeholder) = match protocol {
                 ImageProtocol::Kitty | ImageProtocol::KittyUnicode => {
-                    let Some(image) =
-                        resolve_kitty_image(cache, item, self.compress_viewport_pixels)
-                    else {
+                    let Some(image) = resolve_kitty_image(cache, item) else {
                         continue;
                     };
                     let unicode = protocol == ImageProtocol::KittyUnicode
@@ -2267,175 +1997,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_viewport_uses_dedicated_slot_without_evicting_thumbnails() {
-        let mut cache = ImageCache::default();
-        let thumb_key = ImageCacheKey(Arc::from("thumb-1"));
-        cache.insert(
-            thumb_key.clone(),
-            Arc::new(decode_thumbnail(&sample_png_bytes(16, 16)).unwrap()),
-        );
-
-        let vp_png = sample_png_bytes(2304, 720);
-        let digest = digest_hex(&Sha256::digest(&vp_png));
-        let vp_image = TranscriptImage {
-            media_type: "image/png",
-            dimensions: Some((1152, 360)),
-            source: TranscriptImageSource::Inline {
-                sha256: Arc::from(digest),
-                bytes: Arc::from(vp_png),
-            },
-        };
-        let meta = cache
-            .prepare_browser_viewport(Some(&vp_image), None, true)
-            .expect("viewport frame should decode");
-        assert_eq!((meta.pixel_width, meta.pixel_height), (2304, 720));
-        let rgba = cache.get(&meta.key).unwrap();
-        assert_eq!((rgba.rgba_width, rgba.rgba_height), (2304, 720));
-        assert!(cache.get(&thumb_key).is_some());
-
-        // Clearing viewport drops only the viewport slot while preserving transcript LRU entries.
-        assert!(cache.prepare_browser_viewport(None, None, true).is_none());
-        assert!(cache.get(&meta.key).is_none());
-        assert!(cache.get(&thumb_key).is_some());
-    }
-
-    #[test]
-    fn oversized_viewport_stays_bounded() {
-        let mut cache = ImageCache::default();
-        let png = sample_png_bytes(2000, 1000);
-        let frame = TranscriptImage {
-            media_type: "image/png",
-            dimensions: None,
-            source: TranscriptImageSource::Inline {
-                sha256: digest_hex(&Sha256::digest(&png)).into(),
-                bytes: Arc::from(png),
-            },
-        };
-        let meta = cache
-            .prepare_browser_viewport(Some(&frame), None, true)
-            .unwrap();
-        let rgba = cache.get(&meta.key).unwrap();
-        assert_eq!((rgba.rgba_width, rgba.rgba_height), (1600, 800));
-        assert!(cache.viewport_png.is_none());
-    }
-
-    #[test]
-    fn kitty_viewport_skips_rgba_decode_and_upgrades_on_demand() {
-        let mut cache = ImageCache::default();
-        let png = sample_png_bytes(200, 100);
-        let frame = TranscriptImage {
-            media_type: "image/png",
-            dimensions: Some((200, 100)),
-            source: TranscriptImageSource::Inline {
-                sha256: digest_hex(&Sha256::digest(&png)).into(),
-                bytes: Arc::from(png),
-            },
-        };
-        let meta = cache
-            .prepare_browser_viewport(Some(&frame), None, false)
-            .expect("png header should satisfy Kitty metadata");
-        assert_eq!((meta.pixel_width, meta.pixel_height), (200, 100));
-        let cached = cache.get(&meta.key).unwrap();
-        assert!(cached.rgba.is_empty());
-
-        let mut placements = ImagePlacementState::default();
-        let spec = NativePlacement {
-            placement: PlacementKey::BrowserViewport,
-            image_key: meta.key.clone(),
-            rect: Rect::new(0, 0, 10, 5),
-            total_rows: 5,
-            first_image_row: 0,
-            bg: Color::Black,
-        };
-        let id = placements.prepare_kitty_unicode(&spec, CellSize::default());
-        let mut out = Vec::new();
-        placements.sync(
-            ImageProtocol::KittyUnicode,
-            &[spec],
-            &cache,
-            CellSize::default(),
-            &mut out,
-        );
-        let out_str = String::from_utf8(out).unwrap();
-        assert!(out_str.contains(&format!("\x1b_Ga=T,f=100,c=10,r=5,i={id},p=1,U=1,q=2")));
-
-        // Calling again with decode_rgba = true populates RGBA for occlusion fallback.
-        let meta_decoded = cache
-            .prepare_browser_viewport(Some(&frame), None, true)
-            .expect("rgba decode should upgrade entry");
-        assert_eq!(meta_decoded.key, meta.key);
-        let cached = cache.get(&meta_decoded.key).unwrap();
-        assert_eq!(cached.rgba.len(), 200 * 100 * 4);
-    }
-
-    #[test]
-    fn rex_preserves_viewport_pixels() {
-        use image::ExtendedColorType::{Rgb8, Rgba8};
-        for (color, pixels, format) in [
-            (Rgb8, &[37, 96, 20, 2, 188, 245][..], 24),
-            (Rgba8, &[37, 96, 20, 0, 2, 188, 245, 123][..], 32),
-        ] {
-            let mut png = Vec::new();
-            image::codecs::png::PngEncoder::new(&mut png)
-                .write_image(pixels, 2, 1, color)
-                .unwrap();
-            let image = compressed_kitty_pixels(&png).unwrap();
-            let mut bytes = Vec::new();
-            encode_kitty(&mut bytes, 7, Rect::new(0, 0, 2, 1), image, true);
-            let frame = std::str::from_utf8(&bytes).unwrap();
-            let (header, payload) = frame
-                .strip_suffix("\x1b\\")
-                .unwrap()
-                .split_once(';')
-                .unwrap();
-            assert_eq!(
-                header,
-                format!("\x1b_Ga=T,f={format},o=z,s=2,v=1,c=2,r=1,i=7,p=1,U=1,q=2,m=0")
-            );
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(payload)
-                .unwrap();
-            let mut decoded = Vec::new();
-            flate2::read::ZlibDecoder::new(&compressed[..])
-                .read_to_end(&mut decoded)
-                .unwrap();
-            assert_eq!(decoded, pixels);
-        }
-    }
-
-    #[test]
-    fn dense_viewport_skips_recompression() {
-        // Unfiltered, uncompressed PNG is a case where recompression would win on
-        // size; the density heuristic deliberately prioritizes frame latency instead.
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-        let mut png = Vec::new();
-        PngEncoder::new_with_quality(
-            &mut png,
-            CompressionType::Uncompressed,
-            FilterType::NoFilter,
-        )
-        .write_image(
-            &vec![42; 256 * 256 * 3],
-            256,
-            256,
-            image::ExtendedColorType::Rgb8,
-        )
-        .unwrap();
-        assert!(compressed_kitty_pixels(&png).is_none());
-    }
-
-    #[test]
-    fn gradients_keep_smaller_png() {
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-        let gradient = image::RgbImage::from_fn(256, 64, |x, y| image::Rgb([x as u8, y as u8, 0]));
-        let mut png = Vec::new();
-        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
-            .write_image(gradient.as_raw(), 256, 64, image::ExtendedColorType::Rgb8)
-            .unwrap();
-        assert!(compressed_kitty_pixels(&png).is_none());
-    }
-
-    #[test]
     fn degenerate_window_pixel_sizes_fall_back_to_default_cell_size() {
         assert_eq!(
             CellSize::from_window_size(100, 40, 0, 0),
@@ -2463,7 +2024,10 @@ mod tests {
 
         let mut placements = ImagePlacementState::default();
         let spec_a = NativePlacement {
-            placement: PlacementKey::BrowserViewport,
+            placement: PlacementKey::Transcript {
+                entry_id: TranscriptEntryId::from_raw(1),
+                image_index: 0,
+            },
             image_key: key,
             rect: Rect::new(4, 2, 3, 2),
             total_rows: 2,
@@ -2513,7 +2077,7 @@ mod tests {
         let mut out_move = Vec::new();
         placements.sync(
             ImageProtocol::KittyUnicode,
-            &[spec_moved],
+            &[spec_moved.clone()],
             &cache,
             CellSize::default(),
             &mut out_move,
@@ -2523,47 +2087,29 @@ mod tests {
             "moving a U=1 image should emit zero bytes"
         );
 
-        // A resized full viewport only replaces its placement; the terminal owns the PNG.
-        let spec_resized = NativePlacement {
-            rect: Rect::new(6, 3, 4, 2),
-            ..spec_a
-        };
-        let id_b = placements.prepare_kitty_unicode(&spec_resized, CellSize::default());
-        assert_eq!(id_b, id_a);
-        let mut out_resize = Vec::new();
-        placements.sync(
-            ImageProtocol::KittyUnicode,
-            std::slice::from_ref(&spec_resized),
-            &cache,
-            CellSize::default(),
-            &mut out_resize,
-        );
-        let resize_str = String::from_utf8(out_resize).unwrap();
-        assert_eq!(
-            resize_str,
-            format!("\x1b_Ga=p,c=4,r=2,i={id_b},p=1,U=1,q=2\x1b\\")
-        );
-
         // A terminal reset invalidates its stored pixels even with unchanged geometry.
         placements.request_reemit();
-        let fresh = placements.prepare_kitty_unicode(&spec_resized, CellSize::default());
-        assert_ne!(fresh, id_b);
+        let fresh = placements.prepare_kitty_unicode(&spec_moved, CellSize::default());
+        assert_ne!(fresh, id_a);
         let mut retransmit = Vec::new();
         placements.sync(
             ImageProtocol::KittyUnicode,
-            &[spec_resized],
+            &[spec_moved],
             &cache,
             CellSize::default(),
             &mut retransmit,
         );
         let retransmit = String::from_utf8(retransmit).unwrap();
-        assert!(retransmit.contains(&format!("a=d,d=i,i={id_b},")));
+        assert!(retransmit.contains(&format!("a=d,d=i,i={id_a},")));
         assert!(retransmit.contains("a=T,f=32,"));
         assert!(retransmit.contains(&format!("i={fresh},p=1,U=1,")));
 
         // Oversized rects (>297 cols) fall back to classic Kitty and report steady state.
         let oversized = NativePlacement {
-            placement: PlacementKey::BrowserViewport,
+            placement: PlacementKey::Transcript {
+                entry_id: TranscriptEntryId::from_raw(1),
+                image_index: 1,
+            },
             image_key: ImageCacheKey(Arc::from("u1-frame-1")),
             rect: Rect::new(0, 0, KITTY_MAX_PLACEHOLDER_DIM + 1, 2),
             total_rows: 2,
@@ -2585,70 +2131,5 @@ mod tests {
             &oversized,
             CellSize::default()
         ));
-    }
-
-    #[test]
-    fn kitty_viewport_reuses_id_in_place_across_new_frames() {
-        let mut cache = ImageCache::default();
-        let png1 = sample_png_bytes(32, 32);
-        let png2 = sample_png_bytes(32, 32);
-        let frame1 = TranscriptImage {
-            media_type: "image/png",
-            dimensions: Some((32, 32)),
-            source: TranscriptImageSource::Inline {
-                sha256: Arc::from("viewport-hash-1"),
-                bytes: Arc::from(png1),
-            },
-        };
-        let frame2 = TranscriptImage {
-            media_type: "image/png",
-            dimensions: Some((32, 32)),
-            source: TranscriptImageSource::Inline {
-                sha256: Arc::from("viewport-hash-2"),
-                bytes: Arc::from(png2),
-            },
-        };
-        let meta1 = cache
-            .prepare_browser_viewport(Some(&frame1), None, false)
-            .unwrap();
-        let mut placements = ImagePlacementState::default();
-        let spec1 = NativePlacement {
-            placement: PlacementKey::BrowserViewport,
-            image_key: meta1.key,
-            rect: Rect::new(4, 2, 3, 2),
-            total_rows: 2,
-            first_image_row: 0,
-            bg: Color::Rgb(16, 16, 20),
-        };
-        let id1 = placements.prepare_kitty_unicode(&spec1, CellSize::default());
-        let mut out1 = Vec::new();
-        placements.sync(
-            ImageProtocol::KittyUnicode,
-            &[spec1.clone()],
-            &cache,
-            CellSize::default(),
-            &mut out1,
-        );
-
-        let meta2 = cache
-            .prepare_browser_viewport(Some(&frame2), None, false)
-            .unwrap();
-        let spec2 = NativePlacement {
-            image_key: meta2.key,
-            ..spec1
-        };
-        let id2 = placements.prepare_kitty_unicode(&spec2, CellSize::default());
-        assert_eq!(id2, id1);
-        let mut out2 = Vec::new();
-        placements.sync(
-            ImageProtocol::KittyUnicode,
-            &[spec2],
-            &cache,
-            CellSize::default(),
-            &mut out2,
-        );
-        let out2_str = String::from_utf8(out2).unwrap();
-        assert!(!out2_str.contains("a=d,"), "{out2_str}");
-        assert!(out2_str.contains(&format!("\x1b_Ga=T,f=100,c=3,r=2,i={id1},p=1,U=1,q=2")));
     }
 }

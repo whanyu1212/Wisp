@@ -791,7 +791,7 @@ fn render_tree_pane(
 
     let mut top_rows = PanelRows::default();
     if panel.overlay_open() || panel.expanded() {
-        browser::push_controls(&mut top_rows, panel, width, palette);
+        super::push_controls(&mut top_rows, panel, width, palette);
     }
     let controls_lines_len = top_rows.lines.len();
     let controls_rect = Rect {
