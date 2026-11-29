@@ -253,12 +253,6 @@ impl BackendEvent {
                     .map(|error| super::bounded_session_text(error, 1024));
                 Ok(Self::CompactionCompleted(completed))
             }
-            WireEvent::RpcBrowserAddressesReported(_) => Ok(Self::Other {
-                event_type: "rpc.browser_addresses".into(),
-            }),
-            WireEvent::BrowserViewportUpdated(_) => Ok(Self::Other {
-                event_type: "browser.viewport.updated".into(),
-            }),
             WireEvent::RpcCommandsReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.commands", "command_id", 256)?;
                 let mut catalog = event.command_catalog(&command_id).ok_or(
@@ -1180,9 +1174,7 @@ impl BackendEvent {
             | "session.stats"
             | "context.estimated"
             | "compaction.started"
-            | "compaction.completed"
-            | "rpc.browser_addresses"
-            | "browser.viewport.updated" => {
+            | "compaction.completed" => {
                 let event = wisp_protocol::events::deserialize(value.clone()).map_err(|_| {
                     EventProjectionError::InvalidField {
                         event_type: event_type.clone(),

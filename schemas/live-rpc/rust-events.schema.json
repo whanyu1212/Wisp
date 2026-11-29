@@ -265,170 +265,6 @@
       "title": "BillableTokenUsage",
       "type": "object"
     },
-    "BrowserViewportUpdated": {
-      "additionalProperties": false,
-      "description": "Transient live snapshot of an agent browser session's current page and frame.",
-      "properties": {
-        "call_id": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedCallId"
-        },
-        "image": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ImagePart"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedImage"
-        },
-        "live_device_scale": {
-          "anyOf": [
-            {
-              "maximum": 2,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedLiveDeviceScale"
-        },
-        "live_png": {
-          "anyOf": [
-            {
-              "maxLength": 11000000,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedLivePng"
-        },
-        "source_tool": {
-          "anyOf": [
-            {
-              "maxLength": 128,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedSourceTool"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "BrowserViewportUpdatedTimestamp",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 512,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedTitle"
-        },
-        "type": {
-          "default": "browser.viewport.updated",
-          "enum": [
-            "browser.viewport.updated"
-          ],
-          "title": "BrowserViewportUpdatedType",
-          "type": "string"
-        },
-        "url": {
-          "anyOf": [
-            {
-              "maxLength": 2048,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedUrl"
-        },
-        "viewport_height": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedViewportHeight"
-        },
-        "viewport_width": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "BrowserViewportUpdatedViewportWidth"
-        },
-        "window_mode": {
-          "default": false,
-          "title": "BrowserViewportUpdatedWindowMode",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "type",
-        "timestamp",
-        "live_png",
-        "image",
-        "url",
-        "title",
-        "viewport_width",
-        "viewport_height",
-        "live_device_scale",
-        "window_mode",
-        "source_tool",
-        "call_id"
-      ],
-      "title": "BrowserViewportUpdated",
-      "type": "object"
-    },
     "CodemodePresentation": {
       "enum": [
         "direct_and_codemode",
@@ -2637,54 +2473,6 @@
       "minLength": 1,
       "pattern": "^[a-z_]+$",
       "type": "string"
-    },
-    "RpcBrowserAddressesReported": {
-      "additionalProperties": false,
-      "description": "Whether the live browser may open here, and its recently opened addresses.\n\n``addresses`` are newest first and always empty when ``trusted`` is false.",
-      "properties": {
-        "addresses": {
-          "items": {
-            "maxLength": 2048,
-            "minLength": 1,
-            "type": "string"
-          },
-          "maxItems": 20,
-          "title": "RpcBrowserAddressesReportedAddresses",
-          "type": "array"
-        },
-        "command_id": {
-          "maxLength": 256,
-          "minLength": 1,
-          "title": "RpcBrowserAddressesReportedCommandId",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "RpcBrowserAddressesReportedTimestamp",
-          "type": "string"
-        },
-        "trusted": {
-          "title": "RpcBrowserAddressesReportedTrusted",
-          "type": "boolean"
-        },
-        "type": {
-          "default": "rpc.browser_addresses",
-          "enum": [
-            "rpc.browser_addresses"
-          ],
-          "title": "RpcBrowserAddressesReportedType",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "timestamp",
-        "command_id",
-        "trusted",
-        "addresses"
-      ],
-      "title": "RpcBrowserAddressesReported",
-      "type": "object"
     },
     "RpcCodemodeReported": {
       "additionalProperties": false,
@@ -9382,7 +9170,6 @@
     "mapping": {
       "agent.completed": "#/$defs/AgentCompleted",
       "agent.started": "#/$defs/AgentStarted",
-      "browser.viewport.updated": "#/$defs/BrowserViewportUpdated",
       "compaction.completed": "#/$defs/CompactionCompleted",
       "compaction.started": "#/$defs/CompactionStarted",
       "context.estimated": "#/$defs/ContextEstimated",
@@ -9401,7 +9188,6 @@
       "queue.items.removed": "#/$defs/QueueItemsRemoved",
       "queue.message.injected": "#/$defs/QueueMessageInjected",
       "queue.updated": "#/$defs/QueueUpdated",
-      "rpc.browser_addresses": "#/$defs/RpcBrowserAddressesReported",
       "rpc.codemode": "#/$defs/RpcCodemodeReported",
       "rpc.command.finished": "#/$defs/RpcCommandFinished",
       "rpc.command.started": "#/$defs/RpcCommandStarted",
@@ -9672,12 +9458,6 @@
     },
     {
       "$ref": "#/$defs/ToolApprovalReviewed"
-    },
-    {
-      "$ref": "#/$defs/BrowserViewportUpdated"
-    },
-    {
-      "$ref": "#/$defs/RpcBrowserAddressesReported"
     },
     {
       "$ref": "#/$defs/RpcShellProgress"

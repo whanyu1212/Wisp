@@ -88,13 +88,6 @@ fn secret_commands_redact_debug_output() {
 
     assert!(!debug.contains("sentinel-secret"));
     assert!(debug.contains("<redacted>"));
-
-    let typed =
-        commands::WispTypedClientRpcCommands::browser_interact_type("bi-1", "my-secret-password")
-            .unwrap();
-    let typed_debug = format!("{typed:?}");
-    assert!(!typed_debug.contains("my-secret-password"));
-    assert!(typed_debug.contains("<redacted>"));
 }
 
 #[test]
@@ -572,7 +565,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 76);
+    assert_eq!(fixtures.len(), 74);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -580,7 +573,6 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         let matched = match event.payload() {
             Wire::AgentCompleted(_) => "agent.completed",
             Wire::AgentStarted(_) => "agent.started",
-            Wire::BrowserViewportUpdated(_) => "browser.viewport.updated",
             Wire::CompactionCompleted(_) => "compaction.completed",
             Wire::CompactionStarted(_) => "compaction.started",
             Wire::ContextEstimated(_) => "context.estimated",
@@ -599,7 +591,6 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::QueueItemsRemoved(_) => "queue.items.removed",
             Wire::QueueMessageInjected(_) => "queue.message.injected",
             Wire::QueueUpdated(_) => "queue.updated",
-            Wire::RpcBrowserAddressesReported(_) => "rpc.browser_addresses",
             Wire::RpcCodemodeReported(_) => "rpc.codemode",
             Wire::RpcCommandFinished(_) => "rpc.command.finished",
             Wire::RpcCommandStarted(_) => "rpc.command.started",
@@ -783,52 +774,6 @@ fn canonical_command_cross_field_constraints_fail_closed() {
             "type": "configure",
             "effort": "high",
             "clear_effort": true
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "click",
-            "x": 10
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "scroll",
-            "x": 10,
-            "y": 20
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "scroll",
-            "x": 10,
-            "y": 20,
-            "delta_x": 0,
-            "delta_y": 0
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "type",
-            "text": "hi",
-            "x": 1
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "type",
-            "text": "a\u{0000}b"
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "press_key",
-            "key": "NotAKey"
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "press_key",
-            "key": "Enter",
-            "modifiers": ["Control", "Control"]
-        }),
-        serde_json::json!({
-            "type": "browser_interact",
-            "action": "refresh",
-            "x": 5
         }),
     ];
 
@@ -1194,143 +1139,5 @@ fn startup_preview_projects_lines() {
         serde_json::json!("one line"),
     ] {
         assert!(preview(invalid).is_err());
-    }
-}
-
-#[test]
-fn browser_viewport_updated_projects_and_validates_fields() {
-    let raw = serde_json::json!({
-        "type": "browser.viewport.updated",
-        "timestamp": "2026-11-20T00:00:00Z",
-        "image": {
-            "media_type": "image/png",
-            "sha256": "a".repeat(64),
-            "byte_size": 84,
-            "width": 1280,
-            "height": 800,
-        },
-        "url": "https://example.test/",
-        "title": "Example",
-        "viewport_width": 1280,
-        "viewport_height": 800,
-        "source_tool": "mcp__playwright__browser_take_screenshot",
-        "call_id": "call-1",
-    });
-    let event = events::deserialize(raw).expect("valid browser.viewport.updated");
-    let update = event
-        .browser_viewport_updated()
-        .expect("projection must match");
-    assert_eq!(update.url.as_deref(), Some("https://example.test/"));
-    assert_eq!(update.title.as_deref(), Some("Example"));
-    assert_eq!(update.viewport_width, Some(1280));
-    assert_eq!(update.viewport_height, Some(800));
-    assert_eq!(update.image.as_ref().map(|img| img.sha256.len()), Some(64));
-
-    // Non-positive dimensions fail schema validation cleanly.
-    let bad = serde_json::json!({
-        "type": "browser.viewport.updated",
-        "timestamp": "2026-11-20T00:00:00Z",
-        "viewport_width": 0,
-    });
-    assert!(events::deserialize(bad).is_err());
-}
-
-#[test]
-fn browser_interact_builders_serialize_and_validate_canonical_shapes() {
-    use commands::{
-        BrowserKeyModifier, BrowserMouseButton, BrowserNavAction, WispTypedClientRpcCommands,
-    };
-
-    let click = WispTypedClientRpcCommands::browser_interact_click(
-        "bi-click",
-        120,
-        240,
-        Some(BrowserMouseButton::Right),
-        true,
-    )
-    .unwrap()
-    .into_value()
-    .unwrap();
-    assert_eq!(
-        click,
-        serde_json::json!({
-            "type": "browser_interact",
-            "id": "bi-click",
-            "action": "click",
-            "x": 120,
-            "y": 240,
-            "button": "right",
-            "double_click": true,
-        })
-    );
-
-    let scroll = WispTypedClientRpcCommands::browser_interact_scroll("bi-scroll", 50, 60, 0, -240)
-        .unwrap()
-        .into_value()
-        .unwrap();
-    assert_eq!(
-        scroll,
-        serde_json::json!({
-            "type": "browser_interact",
-            "id": "bi-scroll",
-            "action": "scroll",
-            "x": 50,
-            "y": 60,
-            "delta_x": 0,
-            "delta_y": -240,
-        })
-    );
-
-    let typed = WispTypedClientRpcCommands::browser_interact_type("bi-type", "hello")
-        .unwrap()
-        .into_value()
-        .unwrap();
-    assert_eq!(
-        typed,
-        serde_json::json!({
-            "type": "browser_interact",
-            "id": "bi-type",
-            "action": "type",
-            "text": "hello",
-        })
-    );
-    assert!(WispTypedClientRpcCommands::browser_interact_type("bi-empty", "").is_err());
-
-    let key = WispTypedClientRpcCommands::browser_interact_press_key(
-        "bi-key",
-        "Enter",
-        &[BrowserKeyModifier::Control],
-    )
-    .unwrap()
-    .into_value()
-    .unwrap();
-    assert_eq!(
-        key,
-        serde_json::json!({
-            "type": "browser_interact",
-            "id": "bi-key",
-            "action": "press_key",
-            "key": "Enter",
-            "modifiers": ["Control"],
-        })
-    );
-
-    for (action, expected) in [
-        (BrowserNavAction::Back, "back"),
-        (BrowserNavAction::Reload, "reload"),
-        (BrowserNavAction::Refresh, "refresh"),
-    ] {
-        let nav = WispTypedClientRpcCommands::browser_interact_nav("bi-nav", action)
-            .unwrap()
-            .into_value()
-            .unwrap();
-        assert_eq!(
-            nav,
-            serde_json::json!({
-                "type": "browser_interact",
-                "id": "bi-nav",
-                "action": expected,
-            })
-        );
     }
 }

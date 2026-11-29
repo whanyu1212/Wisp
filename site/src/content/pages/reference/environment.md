@@ -23,7 +23,6 @@ searchable: true
 | `WISP_TUI_MOTION` | Live indicator/glow/startup-logo motion; set to `off`, `0`, or `false` to disable |
 | `WISP_TUI_NOTIFY` | Background-terminal attention alerts: OSC 9 desktop notifications by default, `bell` for terminal bell, or `off` |
 | `WISP_TUI_STREAM_PACING` | Word-paced assistant text reveal; set to `0` to render streamed deltas immediately |
-| `WISP_BROWSER_DEFAULT` | Preferred browser when both Wisp's live browser and a browser MCP server are available: `live` (default), `mcp`, or `none`; overrides `browser_default` |
 | `NO_COLOR` | Deterministic Rec.709 grayscale TUI rendering with a 4.5:1 contrast floor and reverse-video selections |
 | `WISP_SESSION_DIR` | Session storage directory; defaults to `~/.wisp/sessions` |
 | `WISP_AUTH_FILE` | Auth file path; defaults to `~/.wisp/auth.json` |

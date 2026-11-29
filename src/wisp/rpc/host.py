@@ -21,12 +21,10 @@ from anyio.streams.memory import MemoryObjectSendStream
 from typing_extensions import TypeAliasType
 
 from wisp.coding import CodingSession, resolve_coding_session_configuration
-from wisp.coding.browser_live import LiveBrowser
 from wisp.coding.prompt import resolve_project_context_root
-from wisp.config.runtime import DEFAULT_BROWSER_SEARCH_ENGINE, WispConfig
+from wisp.config.runtime import WispConfig
 from wisp.config.settings import resolve_settings
 from wisp.events import (
-    BrowserViewportUpdated,
     ErrorEvent,
     McpStatusUpdated,
     PermissionMode,
@@ -760,8 +758,6 @@ class RpcHost:
         self._outbound_frame_limit = outbound_frame_limit
         self._event_render_lock = anyio.Lock()
         self._event_task_group: TaskGroup | None = None
-        # The user's live browser while the host serves a control stream.
-        self._live_browser: LiveBrowser | None = None
         self._pending_published_events = 0
         self._published_events_drained = anyio.Event()
         self._published_events_drained.set()
@@ -953,16 +949,14 @@ class RpcHost:
 
         async def end_session_scope() -> None:
             assert host is not None
-            # The live page, tool grants, and background processes belong to the
-            # session that was left: none is inherited by another one.
-            host._end_live_browser()
+            # Tool grants and background processes belong to the session that was left:
+            # neither is inherited by another one.
             approval_policy.reset_session_grants()
             failed = await runtime.process_supervisor.cancel_all()
             # Frontends list and read only the new session's processes.
             runtime.process_supervisor.unlist_all()
             # After the cancel, so an exit that lands during it is dropped too.
             process_exits.clear()
-            agent.clear_browser_state()
             if failed:
                 processes = "process" if len(failed) == 1 else "processes"
                 process_ids = ", ".join(update.process_id for update in failed)
@@ -1088,12 +1082,6 @@ class RpcHost:
     ) -> bool:
         """Serve a bidirectional control stream until it is closed or shut down."""
 
-        live_browser = LiveBrowser(task_group)
-        previous_live_browser = self._live_browser
-        self._live_browser = live_browser
-        if hasattr(self.agent, "set_live_browser"):
-            self.agent.set_live_browser(live_browser)
-
         async def dispatch(
             command: ParsedRpcCommand,
             running_command: _RpcRunningCommand | None,
@@ -1132,13 +1120,6 @@ class RpcHost:
                 outbound_frame_limit=self._outbound_frame_limit,
                 change_directory=self._change_directory,
                 settings_reloader=self.settings_reloader,
-                live_browser=live_browser,
-                publish_live_frame=self._publish_live_frame,
-                browser_search_engine=(
-                    self.project_configuration.active_config.browser_search_engine
-                    if self.project_configuration is not None
-                    else DEFAULT_BROWSER_SEARCH_ENGINE
-                ),
             )
             try:
                 result = await executor.dispatch_parsed(command, running_command)
@@ -1200,10 +1181,6 @@ class RpcHost:
         finally:
             if self._process_exits is not None:
                 self._process_exits.set_wake_listener(None)
-            await live_browser.close()
-            self._live_browser = previous_live_browser
-            if hasattr(self.agent, "set_live_browser"):
-                self.agent.set_live_browser(previous_live_browser)
             await self._wait_for_published_events()
             self._event_task_group = previous_event_task_group
 
@@ -1270,55 +1247,12 @@ class RpcHost:
             )
         )
 
-    def _end_live_browser(self) -> None:
-        """Close the live page, ending its pending frame reads, when the session or folder changes.
-
-        The page belongs to the session and project it was opened in, which may be
-        trusted where the next one is not. Its frames are published only while its
-        tab is current (see ``_publish_live_frame``), so none reaches the next one.
-        """
-
-        if self._live_browser is not None:
-            self._live_browser.request_close()
-
-    async def _publish_live_frame(
-        self, frame: BrowserViewportUpdated, is_current: Callable[[], bool]
-    ) -> bool:
-        """Write a live browser frame if ``is_current`` still holds as it is written.
-
-        The check runs under the publication lock, so a session or folder change,
-        which closes the page before it publishes anything of its own, is either
-        preceded by the frame or prevents it.
-
-        Args:
-            frame (BrowserViewportUpdated): The frame a read returned.
-            is_current (Callable[[], bool]): Whether the frame's tab is still open
-                and its project still trusted.
-
-        Returns:
-            bool: Whether the frame was written.
-        """
-
-        async with self._event_render_lock:
-            if not is_current():
-                return False
-
-            async def events() -> AsyncIterator[WispEvent]:
-                yield frame
-
-            # Once bytes can reach the client, finish the frame even if cancelled.
-            with anyio.CancelScope(shield=True):
-                await self._render_events(events())
-            return True
-
     async def _refresh_working_directory(self, change: Callable[[], Awaitable[T]]) -> T:
         """Run ``change``, which may move the agent's working directory, and re-index.
 
-        The live page is closed first: a page opened in one folder or project is
-        not carried into another. The project-file index is built from the working
-        directory, so it is invalidated next, under the publication lock like a
-        trust change, and settled with the agent's tool context afterwards, whether
-        or not the folder changed.
+        The project-file index is built from the working directory, so it is invalidated
+        under the publication lock like a trust change, and settled with the agent's
+        tool context afterwards, whether or not the folder changed.
 
         Args:
             change (Callable[[], Awaitable[T]]): The agent call that moves the folder.
@@ -1327,7 +1261,6 @@ class RpcHost:
             T: What ``change`` returned.
         """
 
-        self._end_live_browser()
         try:
             async with self._event_render_lock:
                 invalidated = self.project_files.begin_policy_transition()

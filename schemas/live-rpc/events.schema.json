@@ -259,167 +259,6 @@
       "title": "BillableTokenUsage",
       "type": "object"
     },
-    "BrowserViewportUpdated": {
-      "additionalProperties": false,
-      "description": "Transient live snapshot of an agent browser session's current page and frame.",
-      "properties": {
-        "call_id": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Call Id"
-        },
-        "image": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ImagePart"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "live_device_scale": {
-          "anyOf": [
-            {
-              "maximum": 2,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Live Device Scale"
-        },
-        "live_png": {
-          "anyOf": [
-            {
-              "maxLength": 11000000,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Live Png"
-        },
-        "source_tool": {
-          "anyOf": [
-            {
-              "maxLength": 128,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Source Tool"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 512,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Title"
-        },
-        "type": {
-          "const": "browser.viewport.updated",
-          "default": "browser.viewport.updated",
-          "title": "Type",
-          "type": "string"
-        },
-        "url": {
-          "anyOf": [
-            {
-              "maxLength": 2048,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Url"
-        },
-        "viewport_height": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Viewport Height"
-        },
-        "viewport_width": {
-          "anyOf": [
-            {
-              "maximum": 16384,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Viewport Width"
-        },
-        "window_mode": {
-          "default": false,
-          "title": "Window Mode",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "type",
-        "timestamp",
-        "live_png",
-        "image",
-        "url",
-        "title",
-        "viewport_width",
-        "viewport_height",
-        "live_device_scale",
-        "window_mode",
-        "source_tool",
-        "call_id"
-      ],
-      "title": "BrowserViewportUpdated",
-      "type": "object"
-    },
     "CodemodePresentation": {
       "enum": [
         "direct_and_codemode",
@@ -2750,52 +2589,6 @@
       "minLength": 1,
       "pattern": "^[a-z_]+$",
       "type": "string"
-    },
-    "RpcBrowserAddressesReported": {
-      "additionalProperties": false,
-      "description": "Whether the live browser may open here, and its recently opened addresses.\n\n``addresses`` are newest first and always empty when ``trusted`` is false.",
-      "properties": {
-        "addresses": {
-          "items": {
-            "maxLength": 2048,
-            "minLength": 1,
-            "type": "string"
-          },
-          "maxItems": 20,
-          "title": "Addresses",
-          "type": "array"
-        },
-        "command_id": {
-          "maxLength": 256,
-          "minLength": 1,
-          "title": "Command Id",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "trusted": {
-          "title": "Trusted",
-          "type": "boolean"
-        },
-        "type": {
-          "const": "rpc.browser_addresses",
-          "default": "rpc.browser_addresses",
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "timestamp",
-        "command_id",
-        "trusted",
-        "addresses"
-      ],
-      "title": "RpcBrowserAddressesReported",
-      "type": "object"
     },
     "RpcCodemodeReported": {
       "additionalProperties": false,
@@ -9769,7 +9562,6 @@
     "mapping": {
       "agent.completed": "#/$defs/AgentCompleted",
       "agent.started": "#/$defs/AgentStarted",
-      "browser.viewport.updated": "#/$defs/BrowserViewportUpdated",
       "compaction.completed": "#/$defs/CompactionCompleted",
       "compaction.started": "#/$defs/CompactionStarted",
       "context.estimated": "#/$defs/ContextEstimated",
@@ -9788,7 +9580,6 @@
       "queue.items.removed": "#/$defs/QueueItemsRemoved",
       "queue.message.injected": "#/$defs/QueueMessageInjected",
       "queue.updated": "#/$defs/QueueUpdated",
-      "rpc.browser_addresses": "#/$defs/RpcBrowserAddressesReported",
       "rpc.codemode": "#/$defs/RpcCodemodeReported",
       "rpc.command.finished": "#/$defs/RpcCommandFinished",
       "rpc.command.started": "#/$defs/RpcCommandStarted",
@@ -10061,12 +9852,6 @@
       "$ref": "#/$defs/ToolApprovalReviewed"
     },
     {
-      "$ref": "#/$defs/BrowserViewportUpdated"
-    },
-    {
-      "$ref": "#/$defs/RpcBrowserAddressesReported"
-    },
-    {
       "$ref": "#/$defs/RpcShellProgress"
     },
     {
@@ -10098,26 +9883,6 @@
       "setup": null,
       "timestamp": "2026-01-02T03:04:05Z",
       "type": "agent.started"
-    },
-    "browser.viewport.updated": {
-      "call_id": "call-1",
-      "image": {
-        "byte_size": 84,
-        "height": 800,
-        "media_type": "image/png",
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "width": 1280
-      },
-      "live_device_scale": null,
-      "live_png": null,
-      "source_tool": "mcp__playwright__browser_take_screenshot",
-      "timestamp": "2026-01-02T03:04:05Z",
-      "title": "Fixture page",
-      "type": "browser.viewport.updated",
-      "url": "https://example.test/",
-      "viewport_height": 800,
-      "viewport_width": 1280,
-      "window_mode": false
     },
     "compaction.completed": {
       "compaction_id": null,
@@ -10303,15 +10068,6 @@
       "timestamp": "2026-01-02T03:04:05Z",
       "token": null,
       "type": "queue.updated"
-    },
-    "rpc.browser_addresses": {
-      "addresses": [
-        "https://example.test/"
-      ],
-      "command_id": "command-1",
-      "timestamp": "2026-01-02T03:04:05Z",
-      "trusted": true,
-      "type": "rpc.browser_addresses"
     },
     "rpc.codemode": {
       "codemode": {

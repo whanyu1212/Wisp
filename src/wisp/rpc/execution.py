@@ -11,17 +11,14 @@ from anyio.streams.memory import MemoryObjectSendStream
 from typing_extensions import TypeAliasType
 
 from wisp.coding import CodingSession
-from wisp.coding.browser_live import LiveBrowser
 from wisp.coding.session import DirectoryChangeError
-from wisp.config.runtime import DEFAULT_BROWSER_SEARCH_ENGINE
-from wisp.config.settings import BrowserSearchEngine, SettingsDocumentError
+from wisp.config.settings import SettingsDocumentError
 from wisp.events import RpcPermissionsReported, WispEvent
 from wisp.rpc.commands import (
     AddMcpServerCommand,
     ApprovalCommand,
     BackgroundToolCallCommand,
     BeginDeviceCodeCommand,
-    BrowserInteractCommand,
     CancelCommand,
     CancelProcessCommand,
     ChangeDirectoryCommand,
@@ -32,7 +29,6 @@ from wisp.rpc.commands import (
     DisconnectProviderCommand,
     FollowUpCommand,
     ForkSessionCommand,
-    GetBrowserAddressesCommand,
     GetCodemodeCommand,
     GetCommandsCommand,
     GetConnectionCatalogCommand,
@@ -80,11 +76,6 @@ from wisp.rpc.commands import (
     StoreApiKeyCommand,
     TrustCommand,
     UnrevertSessionTreeCommand,
-)
-from wisp.rpc.handlers.browser import (
-    LiveFramePublisher,
-    handle_rpc_browser_addresses_command,
-    start_rpc_browser_interact_command,
 )
 from wisp.rpc.handlers.inspection import rpc_workspace_report
 from wisp.rpc.handlers.mcp import (
@@ -210,13 +201,7 @@ class RpcCommandExecutor:
         outbound_frame_limit: int | None = None,
         change_directory: DirectoryChanger | None = None,
         settings_reloader: RpcSettingsReloader | None = None,
-        live_browser: LiveBrowser | None = None,
-        browser_search_engine: BrowserSearchEngine = DEFAULT_BROWSER_SEARCH_ENGINE,
-        publish_live_frame: LiveFramePublisher | None = None,
     ) -> None:
-        self.live_browser = live_browser
-        self.publish_live_frame = publish_live_frame
-        self.browser_search_engine = browser_search_engine
         self.settings_reloader = settings_reloader
         self.change_directory = change_directory
         self.project_files = project_files
@@ -373,18 +358,6 @@ class RpcCommandExecutor:
         if isinstance(known, BackgroundToolCallCommand):
             self.coordinator.running_command = running_command
             handle_background_tool_call(known, agent=self.agent, write_event=self.write_event)
-            return _RpcDispatchResult(running_command=running_command)
-        if isinstance(known, BrowserInteractCommand):
-            self.coordinator.running_command = running_command
-            return self._dispatch_browser_interact(known, running_command)
-        if isinstance(known, GetBrowserAddressesCommand):
-            self.coordinator.running_command = running_command
-            await handle_rpc_browser_addresses_command(
-                known,
-                agent=self.agent,
-                live_browser=self.live_browser,
-                write_event=self.write_event,
-            )
             return _RpcDispatchResult(running_command=running_command)
         if isinstance(known, CancelProcessCommand):
             self.coordinator.running_command = running_command
@@ -1003,37 +976,6 @@ class RpcCommandExecutor:
             write_event=self.write_event,
         )
         return _RpcDispatchResult(running_command=running_command)
-
-    def _dispatch_browser_interact(
-        self,
-        command: BrowserInteractCommand,
-        running_command: _RpcRunningCommand | None,
-    ) -> _RpcDispatchResult:
-        # A live frame read runs beside the running command; the coordinator tracks
-        # it as auxiliary work instead.
-        if running_command is not None and command.action != "live_frame":
-            RpcCommandLifecycle.for_command(command, write_event=self.write_event).fail(
-                "Finish or cancel the active operation before interacting with the browser"
-            )
-            return _RpcDispatchResult(running_command=running_command)
-        return _RpcDispatchResult(
-            running_command=start_rpc_browser_interact_command(
-                command,
-                live_browser=self.live_browser,
-                search_engine=self.browser_search_engine,
-                publish_live_frame=self.publish_live_frame,
-                agent=self.agent,
-                runtime=self.runtime,
-                sessions=self.sessions,
-                session_state=self.session_state,
-                mcp_servers=self.mcp_servers,
-                task_group=self.task_group,
-                send=self.send,
-                write_event=self.write_event,
-                running_command_factory=self.running_command_factory,
-                command_completed_factory=self.command_completed_factory,
-            )
-        )
 
     def _dispatch_run_shell(
         self,

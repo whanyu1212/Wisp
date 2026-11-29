@@ -371,19 +371,6 @@ macro_rules! validated_wire_wrapper {
                     Some("preview_mcp_snippet") => {
                         value["snippet"] = serde_json::Value::String("<redacted>".into());
                     }
-                    Some("browser.viewport.updated") => {
-                        if value.get("live_png").is_some_and(|v| !v.is_null()) {
-                            value["live_png"] = serde_json::Value::String("<redacted>".into());
-                        }
-                    }
-                    Some("browser_interact") => {
-                        if value.get("url").is_some_and(|v| !v.is_null()) {
-                            value["url"] = serde_json::Value::String("<redacted>".into());
-                        }
-                        if value.get("text").is_some_and(|v| !v.is_null()) {
-                            value["text"] = serde_json::Value::String("<redacted>".into());
-                        }
-                    }
                     _ => {}
                 }
                 formatter
@@ -563,44 +550,6 @@ pub mod commands {
         AllSession,
         AllProject,
         CommandPrefixProject,
-    }
-
-    /// Mouse button forwarded during live browser takeover.
-    #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
-    #[serde(rename_all = "lowercase")]
-    pub enum BrowserMouseButton {
-        Left,
-        Right,
-        Middle,
-    }
-
-    /// Key modifier forwarded during live browser takeover.
-    #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
-    pub enum BrowserKeyModifier {
-        Alt,
-        Control,
-        Meta,
-        Shift,
-    }
-
-    /// Navigation or screenshot refresh action in the live browser viewport.
-    #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
-    #[serde(rename_all = "snake_case")]
-    pub enum BrowserNavAction {
-        Back,
-        Reload,
-        Refresh,
-        LiveForward,
-        LiveFrame,
-        LiveClose,
-    }
-
-    /// CSS dimensions and device pixel scale for the manual browser tab.
-    #[derive(Clone, Copy, Debug, serde::Serialize, Eq, PartialEq)]
-    pub struct LiveBrowserViewport {
-        pub width: u32,
-        pub height: u32,
-        pub device_scale_factor: u32,
     }
 
     /// Backend execution mode, shared by command builders and frontend state.
@@ -1563,161 +1512,6 @@ pub mod commands {
             deserialize(serde_json::json!({"type": "shutdown", "id": id}))
         }
 
-        /// Click inside the live browser viewport at viewport-pixel coordinates `(x, y)`.
-        pub fn browser_interact_click(
-            id: &str,
-            x: u32,
-            y: u32,
-            button: Option<BrowserMouseButton>,
-            double_click: bool,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            let mut value = serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "click",
-                "x": x,
-                "y": y,
-            });
-            if let Some(button) = button {
-                value["button"] =
-                    serde_json::to_value(button).expect("mouse button enum serializes cleanly");
-            }
-            if double_click {
-                value["double_click"] = serde_json::Value::Bool(true);
-            }
-            deserialize(value)
-        }
-
-        /// Scroll the live browser viewport anchored at `(x, y)` pixels.
-        pub fn browser_interact_scroll(
-            id: &str,
-            x: u32,
-            y: u32,
-            delta_x: i64,
-            delta_y: i64,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "scroll",
-                "x": x,
-                "y": y,
-                "delta_x": delta_x,
-                "delta_y": delta_y,
-            }))
-        }
-
-        /// Type or paste bounded text into the focused element in the live browser.
-        pub fn browser_interact_type(
-            id: &str,
-            text: &str,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "type",
-                "text": text,
-            }))
-        }
-
-        /// Press a key or shortcut in the live browser viewport.
-        pub fn browser_interact_press_key(
-            id: &str,
-            key: &str,
-            modifiers: &[BrowserKeyModifier],
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            let mut value = serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "press_key",
-                "key": key,
-            });
-            if !modifiers.is_empty() {
-                value["modifiers"] =
-                    serde_json::to_value(modifiers).expect("key modifiers serialize cleanly");
-            }
-            deserialize(value)
-        }
-
-        /// Ask whether the live browser may open here and for its recent addresses.
-        pub fn get_browser_addresses(id: &str) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({"type": "get_browser_addresses", "id": id}))
-        }
-
-        /// Open a user-controlled Chromium tab at the supplied address.
-        pub fn browser_live_open(id: &str, url: &str) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "live_open",
-                "url": url,
-            }))
-        }
-
-        /// Dock an open live browser back into the terminal pane without changing its URL.
-        pub fn browser_live_dock(id: &str) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "live_open",
-            }))
-        }
-
-        /// Open or switch the live browser to a visible Chrome window on Wisp's profile.
-        pub fn browser_live_window(
-            id: &str,
-            url: Option<&str>,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            let mut value = serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": "live_window",
-            });
-            if let Some(url) = url {
-                value["url"] = serde_json::Value::String(url.to_owned());
-            }
-            deserialize(value)
-        }
-
-        pub fn browser_live_navigate(
-            id: &str,
-            url: &str,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact", "id": id, "action": "live_navigate", "url": url,
-            }))
-        }
-
-        pub fn browser_live_resize(
-            id: &str,
-            viewport: LiveBrowserViewport,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact", "id": id, "action": "live_resize", "viewport": viewport,
-            }))
-        }
-
-        /// Route the interaction to the isolated Chromium tab.
-        pub fn for_live_browser(self) -> Result<Self, super::ProtocolDecodeError> {
-            let mut value = self
-                .to_value()
-                .expect("validated commands serialize cleanly");
-            value["live"] = serde_json::Value::Bool(true);
-            deserialize(value)
-        }
-
-        /// Trigger browser navigation, frame retrieval, or closure.
-        pub fn browser_interact_nav(
-            id: &str,
-            action: BrowserNavAction,
-        ) -> Result<Self, super::ProtocolDecodeError> {
-            deserialize(serde_json::json!({
-                "type": "browser_interact",
-                "id": id,
-                "action": action,
-            }))
-        }
-
         /// Run one user-initiated `!` shell command without persisting it to model history.
         pub fn run_shell(id: &str, command: &str) -> Result<Self, super::ProtocolDecodeError> {
             deserialize(serde_json::json!({
@@ -1973,33 +1767,6 @@ pub mod events {
         pub attempt: u32,
     }
 
-    /// Stored image reference carried on [`BrowserViewportUpdate`].
-    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
-    pub struct BrowserViewportImage {
-        pub media_type: String,
-        pub sha256: String,
-        pub byte_size: u64,
-        pub width: u32,
-        pub height: u32,
-    }
-
-    /// Transient live snapshot of an agent browser session's current page and frame.
-    #[derive(Clone, serde::Deserialize, Eq, PartialEq)]
-    pub struct BrowserViewportUpdate {
-        pub live_png: Option<String>,
-        pub live_device_scale: Option<u32>,
-        #[serde(default)]
-        pub window_mode: bool,
-        pub image: Option<BrowserViewportImage>,
-        pub url: Option<String>,
-        pub title: Option<String>,
-        pub viewport_width: Option<u32>,
-        pub viewport_height: Option<u32>,
-        pub source_tool: Option<String>,
-        pub call_id: Option<String>,
-        pub timestamp: String,
-    }
-
     fn owned_str(value: &str) -> String {
         value.to_owned()
     }
@@ -2140,58 +1907,6 @@ pub mod events {
             }
         }
 
-        /// Project a transient live browser viewport frame and metadata update.
-        pub fn browser_viewport_updated(&self) -> Option<BrowserViewportUpdate> {
-            let wire::WispCurrentLiveEventOutput::BrowserViewportUpdated(event) = self.payload()
-            else {
-                return None;
-            };
-            let live_device_scale = event
-                .live_device_scale
-                .map(|scale| u32::try_from(u64::from(scale)))
-                .transpose()
-                .ok()?;
-            let viewport_width = event
-                .viewport_width
-                .map(|width| u32::try_from(u64::from(width)))
-                .transpose()
-                .ok()?;
-            let viewport_height = event
-                .viewport_height
-                .map(|height| u32::try_from(u64::from(height)))
-                .transpose()
-                .ok()?;
-            let image = event
-                .image
-                .as_ref()
-                .map(|image| {
-                    Ok::<_, std::num::TryFromIntError>(BrowserViewportImage {
-                        media_type: image.media_type.to_string(),
-                        sha256: owned_str(&image.sha256),
-                        byte_size: image.byte_size.get(),
-                        width: u32::try_from(image.width.get())?,
-                        height: u32::try_from(image.height.get())?,
-                    })
-                })
-                .transpose()
-                .ok()?;
-            Some(BrowserViewportUpdate {
-                live_png: event.live_png.as_deref().cloned(),
-                live_device_scale,
-                window_mode: event.window_mode,
-                image,
-                url: event.url.as_deref().cloned(),
-                title: event.title.as_deref().cloned(),
-                viewport_width,
-                viewport_height,
-                source_tool: event.source_tool.as_deref().cloned(),
-                call_id: event.call_id.as_deref().cloned(),
-                timestamp: event
-                    .timestamp
-                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-            })
-        }
-
         pub fn compaction_started(&self) -> Option<CompactionStarted> {
             match self.payload() {
                 wire::WispCurrentLiveEventOutput::CompactionStarted(event) => {
@@ -2216,7 +1931,6 @@ pub mod events {
             match self.payload() {
                 Wire::AgentCompleted(_) => "agent.completed",
                 Wire::AgentStarted(_) => "agent.started",
-                Wire::BrowserViewportUpdated(_) => "browser.viewport.updated",
                 Wire::CompactionCompleted(_) => "compaction.completed",
                 Wire::CompactionStarted(_) => "compaction.started",
                 Wire::ContextEstimated(_) => "context.estimated",
@@ -2235,7 +1949,6 @@ pub mod events {
                 Wire::QueueItemsRemoved(_) => "queue.items.removed",
                 Wire::QueueMessageInjected(_) => "queue.message.injected",
                 Wire::QueueUpdated(_) => "queue.updated",
-                Wire::RpcBrowserAddressesReported(_) => "rpc.browser_addresses",
                 Wire::RpcCodemodeReported(_) => "rpc.codemode",
                 Wire::RpcCommandFinished(_) => "rpc.command.finished",
                 Wire::RpcCommandStarted(_) => "rpc.command.started",
