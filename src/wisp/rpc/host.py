@@ -31,7 +31,6 @@ from wisp.events import (
     McpStatusUpdated,
     PermissionMode,
     PermissionState,
-    RpcCommandFinished,
     RpcGitDiffReported,
     RpcProjectFilesReported,
     SkillCatalogUpdated,
@@ -724,8 +723,6 @@ class RpcHost:
         coordinator: RpcCoordinator,
         write_event: RpcEventWriter,
         render_events: RpcEventRenderer,
-        on_shutdown_dispatched: Callable[[], None] | None = None,
-        on_shutdown_abandoned: Callable[[], None] | None = None,
         outbound_frame_limit: int | None = None,
         tool_selection: RpcToolSelection | None = None,
         working_directory: RpcWorkingDirectory | None = None,
@@ -761,8 +758,6 @@ class RpcHost:
         self._write_event = write_event
         self._render_events = render_events
         self._outbound_frame_limit = outbound_frame_limit
-        self._on_shutdown_dispatched = on_shutdown_dispatched
-        self._on_shutdown_abandoned = on_shutdown_abandoned
         self._event_render_lock = anyio.Lock()
         self._event_task_group: TaskGroup | None = None
         # The user's live browser while the host serves a control stream.
@@ -784,8 +779,6 @@ class RpcHost:
         config_overrides: _ConfigOverrides | None = None,
         runtime_builder: RuntimeBuilder | None = None,
         max_queued_commands: int | None = None,
-        on_shutdown_dispatched: Callable[[], None] | None = None,
-        on_shutdown_abandoned: Callable[[], None] | None = None,
         outbound_frame_limit: int | None = None,
         _on_session_selected: Callable[[Path, str], Awaitable[None]] | None = None,
     ) -> RpcHost:
@@ -1063,8 +1056,6 @@ class RpcHost:
             coordinator=coordinator,
             write_event=write_event,
             render_events=render_events,
-            on_shutdown_dispatched=on_shutdown_dispatched,
-            on_shutdown_abandoned=on_shutdown_abandoned,
             outbound_frame_limit=outbound_frame_limit,
             working_directory=working_directory,
             tool_selection=RpcToolSelection(
@@ -1151,20 +1142,10 @@ class RpcHost:
             )
             try:
                 result = await executor.dispatch_parsed(command, running_command)
-                if result.should_shutdown and self._on_shutdown_dispatched is not None:
-                    self._on_shutdown_dispatched()
-                shutdown_abandoned = any(
-                    isinstance(event, RpcCommandFinished)
-                    and event.command_type == "shutdown"
-                    and not event.ok
-                    for event in buffered_events
-                )
                 if buffered_events:
                     await self._render_event_batch(tuple(buffered_events))
                     buffered_events.clear()
                 capturing = False
-                if shutdown_abandoned and self._on_shutdown_abandoned is not None:
-                    self._on_shutdown_abandoned()
                 for release in after_flush:
                     release()
                 return result
@@ -1193,8 +1174,6 @@ class RpcHost:
             if buffered_events:
                 await self._render_event_batch(tuple(buffered_events))
                 buffered_events.clear()
-            if command.command_type == "shutdown" and self._on_shutdown_abandoned is not None:
-                self._on_shutdown_abandoned()
 
         def post_wake() -> None:
             try:
@@ -1439,11 +1418,11 @@ async def build_runtime_for_config(
 async def build_session_runtime(config: WispConfig, *, connect_mcp: bool = True) -> WispRuntime:
     """Build the runtime for a session hosted by `RpcHost`, with a 1-hour Anthropic cache.
 
-    Hosted sessions (the JSONL-RPC backend, which the TUI drives, and the
-    in-process SDK) stay open between prompts, and the next prompt often arrives
-    more than five minutes later, after a 5-minute cache entry would have
-    expired. `RpcHost` uses this builder by default for trust-time and
-    configuration rebuilds, so they keep the same lifetime.
+    Hosted sessions (such as the JSONL-RPC backend driven by the TUI) stay open
+    between prompts, and the next prompt often arrives more than five minutes
+    later, after a 5-minute cache entry would have expired. `RpcHost` uses this
+    builder by default for trust-time and configuration rebuilds, so they keep
+    the same lifetime.
 
     Args:
         config (WispConfig): Runtime configuration.

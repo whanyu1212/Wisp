@@ -1,6 +1,6 @@
 """Runtime configuration package.
 
-The package root keeps the SDK-facing import path ``wisp.config.WispConfig`` stable.
+The package root keeps the public ``wisp.config.WispConfig`` import path stable.
 Internal code imports from the defining module: ``runtime.py`` builds the immutable
 ``WispConfig`` and ``settings.py`` resolves layered user and project settings.
 

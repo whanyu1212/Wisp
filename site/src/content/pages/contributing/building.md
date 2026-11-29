@@ -35,7 +35,7 @@ The native pieces come from two crates in `rust/`:
   per platform covers Python 3.11 and later.
 
 Installers choose a native wheel on a matching platform and the pure wheel everywhere else. A pure
-install keeps print, JSON, RPC and SDK use. Interactive `wisp` stops with a message naming the
+install keeps print, JSON, and RPC use. Interactive `wisp` stops with a message naming the
 supported platforms. Grep and process-output retention fall back to their Python implementations,
 which the conformance fixtures hold to the same results.
 
@@ -83,16 +83,15 @@ for another platform.
 
 ## Which workflow builds what
 
-- **`ci.yml`, "Build and verify package"** runs `uv build --no-sources` on every pull request, then
-  checks the metadata with `twine` and runs the SDK verifier and an example against the installed
-  pure wheel.
+- **`ci.yml`, "Build and verify package"** runs `uv build --no-sources` on every pull request and
+  checks the metadata with `twine`.
 - **`rust-tui-wheels.yml`** builds each native target next to a pure reference wheel. It then:
   - checks the candidate with `scripts/verify_rust_tui_wheel.py`: tag, non-pure metadata, one
     executable script, a complete `RECORD`, no debug artifacts, and Python files identical to the
     reference;
   - writes SHA-256 sums and CycloneDX SBOMs;
-  - installs the wheel in a clean environment without Cargo, and runs the native conformance tests,
-    the SDK verifier and a version-mismatch check against it;
+  - installs the wheel in a clean environment without Cargo, and runs the native conformance tests
+    and a version-mismatch check against it;
   - checks the platform: `auditwheel` on Linux; on macOS, the minimum OS, linkage and signing;
   - runs the install, replace and uninstall lifecycle script.
 

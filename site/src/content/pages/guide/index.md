@@ -21,7 +21,7 @@ with a live built-in browser and turn waterfall, local `!` shell runs you can se
 with `Alt+S`, and live steering or follow-up queues so you can redirect an active run without
 cancelling it.
 
-Underneath, the Rust TUI, one-shot print/JSON CLI, JSONL-RPC backend, and Python SDK all drive the
+Underneath, the Rust TUI, one-shot print/JSON CLI, and JSONL-RPC backend all drive the
 same typed Python runtime—with separate project trust and per-call tool approvals (including
 saved command-prefix allow rules and macOS sandboxed Auto commands) and append-only JSONL sessions
 you can inspect, resume, or branch at any time.
@@ -30,9 +30,9 @@ you can inspect, resume, or branch at any time.
   skim [TUI basics](tui.md) for the workspace workflow.
 - **Tuning daily use?** Read [Tools & safety](tools-and-safety.md), [MCP & codemode](mcp.md), and
   [Sessions](sessions.md).
-- **Embedding or going deeper?** Try the [Python SDK](sdk.md), build a tool-using agent from
-  scratch in [Crafting Coding Agents](../crafting-agents/index.md), or inspect runtime internals
-  and evals under [Inside Wisp](../architecture/index.md).
+- **Going deeper?** Build a tool-using agent from scratch in
+  [Crafting Coding Agents](../crafting-agents/index.md), or inspect runtime internals and evals
+  under [Inside Wisp](../architecture/index.md).
 
 This guide tracks current Wisp (`0.16.x`); see
 [Compatibility & versioning](../reference/compatibility.md) and the

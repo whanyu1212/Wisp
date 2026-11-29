@@ -40,7 +40,7 @@ Check the installed version with `wisp --version`.
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle the Rust TUI with the Python
 backend in one install. Every other platform, including Intel macOS, gets a pure wheel: print, JSON,
-RPC, and SDK use work, but interactive `wisp` and `wisp tui` report how to obtain or build a
+and RPC use work, but interactive `wisp` and `wisp tui` report how to obtain or build a
 matching Rust binary. Source checkouts build the binary separately; see
 [Development setup](../contributing/development.md#rust-tui-scaffold). For release-to-release
 compatibility notes, see [Compatibility & versioning](../reference/compatibility.md).
@@ -51,7 +51,7 @@ Wisp publishes native wheels (with the Rust TUI) for macOS arm64 and Linux glibc
 a pure wheel without it. When uv's default Python is older than 3.11, `uv tool install` and `uvx`
 can select the pure wheel even on a supported platform: uv resolves for its default interpreter
 first, where the native wheels don't apply, and keeps that choice after switching to a Python that
-meets Wisp's minimum. `wisp --version` and print, JSON, RPC, and SDK use still work, but `wisp-tui`
+meets Wisp's minimum. `wisp --version` and print, JSON, and RPC use still work, but `wisp-tui`
 is missing and interactive `wisp` reports that no Rust binary is available.
 
 Name the Python version when installing:
@@ -79,7 +79,6 @@ Run `wisp update --check` or `wisp update` outside the TUI; `/update` displays t
 ## Next steps
 
 - [Quickstart](quickstart.md) — connect a provider and run your first prompt.
-- [Python SDK](sdk.md) — embed Wisp and consume typed events.
 - [Providers & auth](providers.md) — credentials, custom endpoints, and the model catalog.
 - [Troubleshooting & FAQ](troubleshooting.md) — provider failures, MCP connections, terminal controls,
   and session diagnostics.

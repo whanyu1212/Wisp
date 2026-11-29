@@ -70,11 +70,7 @@ def test_docs_has_one_verified_serialized_deployment_path() -> None:
     assert "npm run build" in commands
     assert "npm run test:browser" in commands
     assert "pytest tests/docs tests/repository/test_images.py" in commands
-    contracts = next(
-        step
-        for step in steps
-        if step.get("name") == "Verify documentation contracts and SDK examples"
-    )
+    contracts = next(step for step in steps if step.get("name") == "Verify documentation contracts")
     # HOME isolation must not lose the container checkout's narrowly scoped Git trust.
     assert contracts["env"] == {
         "GIT_CONFIG_COUNT": "1",

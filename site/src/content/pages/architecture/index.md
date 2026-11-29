@@ -24,7 +24,6 @@ flowchart LR
   CLI[CLI] --> Host
   Rust[Rust TUI] --> Host
   RPC[JSONL RPC] --> Host
-  SDK[SDK] --> Host
   Host[RPC command host] --> Session[CodingSession]
   Session --> Harness[AgentHarness]
   Harness --> Loop[run_agent_loop]
@@ -36,7 +35,7 @@ Each layer adds one concern:
 - `AgentHarness` owns the in-memory transcript, queues, and continuation of a run.
 - `CodingSession` adds durable state, compaction, trust, and safety policy.
 - The RPC command host exposes those capabilities as typed commands.
-- CLI, JSONL-RPC, SDK, and TUI adapters translate their transports into the shared commands and
+- CLI, JSONL-RPC, and TUI adapters translate their transports into the shared commands and
   render typed events back to users.
 
 This boundary keeps persistence and frontend concerns out of the provider loop, while allowing
@@ -50,13 +49,6 @@ request-boundary handshake, and source navigation.
 Read [Evals and reliability](evals-and-reliability.md) for Wisp's pinned SWE-bench Pro V2 pilot
 results, deterministic harness interruption and fault-injection invariants, and AddressSanitizer
 JSONL-RPC protocol fuzzing targets.
-
-## SDK design evidence
-
-The [SDK capability audit](sdk-capability-audit.md) records a comparison against pinned
-Pi and Wisp revisions. It preserves historical evidence and intentional differences, not a live
-API inventory. Use the [SDK guide](../guide/sdk.md) to build an integration and the
-[SDK reference](../reference/sdk.md) to look up current contracts.
 
 ## Terminal frontend boundary
 

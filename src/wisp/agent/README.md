@@ -1,7 +1,7 @@
 # Agent runtime
 
 `wisp.agent` contains the provider-neutral core of Wisp's agent runtime. It keeps an in-memory
-conversation across requests and runs the model/tool cycle. The CLI, TUI, RPC, and SDK all reach
+conversation across requests and runs the model/tool cycle. The CLI, TUI, and RPC interfaces all reach
 this code through the same `CodingSession` path. The model's instructions are built by the coding
 layer, in [`wisp.coding.prompt`](../coding/prompt/).
 
@@ -14,7 +14,7 @@ compaction records it exchanges with providers live one layer below, in
 
 ```mermaid
 flowchart LR
-  Interfaces["CLI / TUI / RPC / SDK"] --> Host["RPC command host"]
+  Interfaces["CLI / TUI / RPC"] --> Host["RPC command host"]
   Host --> Session["CodingSession<br/>persistence and policy"]
   Prompt["wisp.coding.prompt<br/>instructions and project context"]
 

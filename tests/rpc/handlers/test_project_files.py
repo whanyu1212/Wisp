@@ -421,19 +421,6 @@ def test_cross_language_project_files_fixture() -> None:
     assert ProjectFilesInvalidated.model_validate(fixtures["invalidated"]).generation == 2
 
 
-def test_controller_uses_injected_command_id_factory() -> None:
-    from tests.support.rpc import RecordingTransport
-    from wisp.rpc.client import RpcController
-
-    async def scenario() -> None:
-        transport = RecordingTransport()
-        controller = RpcController(transport, command_id_factory=lambda prefix: f"{prefix}-id")
-        assert await controller.get_project_files() == "get_project_files-id"
-        assert transport.commands == [GetProjectFilesCommand(id="get_project_files-id")]
-
-    anyio.run(scenario)
-
-
 @pytest.mark.parametrize("failure", ["exception", "cancel"])
 def test_candidate_credentials_are_reserved_before_interrupted_adoption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str

@@ -82,7 +82,7 @@ For an environment-only deployment, set the same inner object as JSON. It overri
 export WISP_OPENAI_COMPATIBLE_CONFIG='{"provider_name":"openrouter","base_url":"https://openrouter.ai/api/v1","default_model":"anthropic/claude-sonnet-4"}'
 ```
 
-An explicit `OpenAICompatibleSettings` value supplied by an SDK embedder has precedence over the
+An explicit `OpenAICompatibleSettings` value supplied directly in `WispConfig` has precedence over the
 environment variable, which in turn has precedence over user settings.
 
 Set `OPENROUTER_API_KEY`, use the optional `OPENAI_COMPATIBLE_API_KEY` fallback, or enter the key
@@ -203,7 +203,7 @@ writes to 30 seconds, and response-header or between-chunk read inactivity to 30
 This is an **idle timeout**, not a total response deadline: a response can run longer while data
 continues arriving. For long-reasoning workloads, opt into 600 seconds with
 `WISP_CODEX_READ_TIMEOUT_SECONDS=600` or `"codex_read_timeout_seconds": 600` in your user settings.
-The value must be positive and finite; project settings cannot override it. SDK callers can pass
+The value must be positive and finite; project settings cannot override it. Direct callers can pass
 `read_timeout_seconds=600` to `OpenAICodexProvider`. Caller-injected HTTP clients retain their
 caller-selected timeout policy, which is also used in timeout diagnostics.
 

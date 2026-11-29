@@ -22,8 +22,8 @@ def test_configure_model_auto_switches_provider_when_unambiguous(
     # prompt failing with the openai provider's specific missing-API-key error
     # (the fake provider never raises this) -- direct evidence the switch
     # actually happened, not just that the configure command reported ok.
-    # Regression test: a raw JSONL client (not the typed RpcController, which
-    # omits None fields via exclude_none=True) can reasonably serialize an
+    # Regression test: a raw JSONL client (not a typed client that omits
+    # None fields via exclude_none=True) can reasonably serialize an
     # omitted provider as "provider": null. The auto-switch gate must treat
     # that the same as omission, not as "an explicit provider was given".
     runner = CliRunner()

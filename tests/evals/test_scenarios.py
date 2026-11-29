@@ -13,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 from pytest import MonkeyPatch
 
-import wisp.sdk as sdk_module
+from evals.tool_use.rpc_transport import JsonlSubprocessRpcTransport, RpcTransport
 from evals.tool_use.scenario import (
     ApprovalDecision,
     CheckpointStep,
@@ -25,6 +25,7 @@ from evals.tool_use.scenario import (
 )
 from evals.tool_use.scenario_driver import ScenarioConfig, execute_scenario
 from tests.cli.rpc_mode_support import VALID_COMPACTION_SUMMARY, runtime_with_provider
+from tests.support.rpc import InProcessRpcHost
 from wisp.config.runtime import WispConfig
 from wisp.events import (
     AgentCompleted,
@@ -46,10 +47,8 @@ from wisp.providers.events import (
     ToolCall,
 )
 from wisp.providers.fake import ScriptedProvider
-from wisp.rpc.client import JsonlSubprocessRpcTransport, RpcTransport
 from wisp.rpc.commands import RpcCommand
-from wisp.runtime.api import WispRuntime
-from wisp.sdk import InProcessOptions, InProcessWisp
+from wisp.rpc.host import InProcessOptions
 from wisp.sessions.jsonl import JsonlSession
 from wisp.sessions.replay import HISTORICAL_CONTEXT_SUMMARY_LABEL
 from wisp.tools.base import ToolArguments
@@ -78,35 +77,33 @@ class _RecordTool:
 
 def _host_factory(
     tmp_path: Path,
-    monkeypatch: MonkeyPatch,
     provider: ScriptedProvider,
     tool: _RecordTool,
     *,
     max_tool_iterations: int | None = None,
 ) -> Callable[[], Awaitable[RpcTransport]]:
-    async def build(config: WispConfig) -> WispRuntime:
+    async def start() -> RpcTransport:
         runtime = await runtime_with_provider(provider)
         runtime.tools.register(tool)
-        return runtime
-
-    monkeypatch.setattr(sdk_module, "build_session_runtime", build)
-
-    async def start() -> RpcTransport:
-        controller = await InProcessWisp.start(
-            WispConfig(
-                provider="scripted",
-                session_dir=tmp_path / "sessions",
-                auto_compaction_enabled=False,
-            ),
-            options=InProcessOptions(
-                startup_trusted=True,
-                cwd=tmp_path,
-                project_context_root=tmp_path,
-                all_tools=True,
-                max_tool_iterations=max_tool_iterations,
-            ),
-        )
-        return controller._in_process_transport
+        try:
+            return await InProcessRpcHost.start(
+                WispConfig(
+                    provider="scripted",
+                    session_dir=tmp_path / "sessions",
+                    auto_compaction_enabled=False,
+                ),
+                options=InProcessOptions(
+                    startup_trusted=True,
+                    cwd=tmp_path,
+                    project_context_root=tmp_path,
+                    all_tools=True,
+                    max_tool_iterations=max_tool_iterations,
+                ),
+                runtime=runtime,
+            )
+        except BaseException:
+            await runtime.aclose()
+            raise
 
     return start
 
@@ -206,7 +203,7 @@ def test_branches_survive_fresh_backend(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("approved", [True, False])
-def test_once_or_denied_approval(tmp_path: Path, monkeypatch: MonkeyPatch, approved: bool) -> None:
+def test_once_or_denied_approval(tmp_path: Path, approved: bool) -> None:
     tool = _RecordTool()
     provider = ScriptedProvider([_call("call-1", "first"), _answer("finished")])
     events: list[WispEvent] = []
@@ -225,7 +222,7 @@ def test_once_or_denied_approval(tmp_path: Path, monkeypatch: MonkeyPatch, appro
     result = anyio.run(
         execute_scenario,
         scenario,
-        _host_factory(tmp_path, monkeypatch, provider, tool),
+        _host_factory(tmp_path, provider, tool),
         events.append,
     )
     assert result.error is None
@@ -237,7 +234,7 @@ def test_once_or_denied_approval(tmp_path: Path, monkeypatch: MonkeyPatch, appro
 
 @pytest.mark.parametrize("scope", ["once", "tool_session"])
 def test_session_grant_avoids_second_request(
-    tmp_path: Path, monkeypatch: MonkeyPatch, scope: Literal["once", "tool_session"]
+    tmp_path: Path, scope: Literal["once", "tool_session"]
 ) -> None:
     tool = _RecordTool()
     provider = ScriptedProvider(
@@ -265,7 +262,7 @@ def test_session_grant_avoids_second_request(
     result = anyio.run(
         execute_scenario,
         scenario,
-        _host_factory(tmp_path, monkeypatch, provider, tool),
+        _host_factory(tmp_path, provider, tool),
         events.append,
     )
     assert result.error is None
@@ -277,9 +274,7 @@ def test_session_grant_avoids_second_request(
 
 
 @pytest.mark.parametrize("expectation", ["unexpected", "mismatch", "missing", "extra"])
-def test_approval_expectations_fail(
-    tmp_path: Path, monkeypatch: MonkeyPatch, expectation: str
-) -> None:
+def test_approval_expectations_fail(tmp_path: Path, expectation: str) -> None:
     tool = _RecordTool()
     decision = ApprovalDecision(name="record", arguments={"value": "first"}, approved=True)
     approvals = () if expectation == "unexpected" else (decision,)
@@ -296,7 +291,7 @@ def test_approval_expectations_fail(
     result = anyio.run(
         execute_scenario,
         scenario,
-        _host_factory(tmp_path, monkeypatch, ScriptedProvider(streams), tool),
+        _host_factory(tmp_path, ScriptedProvider(streams), tool),
         lambda event: None,
     )
     assert result.error is None
@@ -304,7 +299,7 @@ def test_approval_expectations_fail(
     assert tool.values == (["first"] if expectation == "extra" else [])
 
 
-def test_compaction_emits_completion(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+def test_compaction_emits_completion(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [_answer("one"), _answer("two"), _answer(VALID_COMPACTION_SUMMARY), _answer("after")]
     )
@@ -321,7 +316,7 @@ def test_compaction_emits_completion(tmp_path: Path, monkeypatch: MonkeyPatch) -
     result = anyio.run(
         execute_scenario,
         scenario,
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         events.append,
     )
     assert result.error is None
@@ -342,7 +337,7 @@ def test_compaction_emits_completion(tmp_path: Path, monkeypatch: MonkeyPatch) -
     )
 
 
-def test_failed_prompt_stops_scenario(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+def test_failed_prompt_stops_scenario(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [
             (
@@ -356,7 +351,7 @@ def test_failed_prompt_stops_scenario(tmp_path: Path, monkeypatch: MonkeyPatch) 
     result = anyio.run(
         execute_scenario,
         scenario,
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         lambda event: None,
     )
     assert result.error is None
@@ -519,9 +514,7 @@ def test_exact_approval_argument_types() -> None:
 
 
 @pytest.mark.parametrize("failure", ["provider", "network", "auth"])
-def test_compaction_failure_is_infrastructure(
-    tmp_path: Path, monkeypatch: MonkeyPatch, failure: str
-) -> None:
+def test_compaction_failure_is_infrastructure(tmp_path: Path, failure: str) -> None:
     errors = {
         "provider": ProviderResponseFailed(message="provider unavailable"),
         "network": OSError("connection reset"),
@@ -538,7 +531,7 @@ def test_compaction_failure_is_infrastructure(
     result = anyio.run(
         execute_scenario,
         Scenario(steps=(PromptStep(prompt="one"), PromptStep(prompt="two"), CompactStep())),
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         events.append,
     )
     assert result.error is not None
@@ -551,14 +544,12 @@ def test_compaction_failure_is_infrastructure(
 @pytest.mark.parametrize(
     "summary", ["", "invalid summary", "## Goal\n## Constraints & Preferences"]
 )
-def test_invalid_summary_is_task_failure(
-    tmp_path: Path, monkeypatch: MonkeyPatch, summary: str
-) -> None:
+def test_invalid_summary_is_task_failure(tmp_path: Path, summary: str) -> None:
     provider = ScriptedProvider([_answer("one"), _answer("two"), _answer(summary)])
     result = anyio.run(
         execute_scenario,
         Scenario(steps=(PromptStep(prompt="one"), PromptStep(prompt="two"), CompactStep())),
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         lambda event: None,
     )
     assert result.error is None
@@ -576,7 +567,7 @@ def test_session_failure_is_infrastructure(tmp_path: Path, monkeypatch: MonkeyPa
     result = anyio.run(
         execute_scenario,
         Scenario(steps=(PromptStep(prompt="one"), CheckpointStep(name="one"))),
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         events.append,
     )
     assert result.error is not None
@@ -668,7 +659,7 @@ def test_prompt_backend_failure_is_infrastructure(
         Scenario(
             steps=(PromptStep(prompt="one"), PromptStep(prompt="two"), PromptStep(prompt="three"))
         ),
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool()),
+        _host_factory(tmp_path, provider, _RecordTool()),
         events.append,
     )
     assert "prompt command failed: prompt " in (result.error or "")
@@ -680,7 +671,7 @@ def test_prompt_backend_failure_is_infrastructure(
     assert len(provider.calls) == len(completions)
 
 
-def test_prompt_iteration_limit_is_task_failure(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+def test_prompt_iteration_limit_is_task_failure(tmp_path: Path) -> None:
     from evals.tool_use.metrics import measure
     from evals.tool_use.runner import classify
 
@@ -689,7 +680,7 @@ def test_prompt_iteration_limit_is_task_failure(tmp_path: Path, monkeypatch: Mon
     result = anyio.run(
         execute_scenario,
         Scenario(steps=(PromptStep(prompt="one"), PromptStep(prompt="two"))),
-        _host_factory(tmp_path, monkeypatch, provider, _RecordTool(), max_tool_iterations=0),
+        _host_factory(tmp_path, provider, _RecordTool(), max_tool_iterations=0),
         events.append,
     )
     assert result.error is None

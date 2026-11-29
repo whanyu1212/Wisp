@@ -17,7 +17,7 @@ interface the same runtime behavior.
 
 ```mermaid
 flowchart TD
-  Interface["CLI, TUI, JSONL-RPC, or SDK"] --> Host["RPC command host"]
+  Interface["CLI, TUI, or JSONL-RPC"] --> Host["RPC command host"]
   Host --> Session["CodingSession"]
   Session --> Harness["AgentHarness"]
   Harness --> Loop["run_agent_loop"]
@@ -184,7 +184,7 @@ with local change and test maps.
 
 ## Contracts to preserve
 
-Runtime event order is observable through the SDK, RPC, persistence, and frontends. In particular:
+Runtime event order is observable through RPC, persistence, and frontends. In particular:
 
 - every started turn has exactly one terminal `TurnCompleted`, across the loop, harness, and
   session (all three track turns with `wisp.agent.turn_lifecycle.TurnLifecycle`);

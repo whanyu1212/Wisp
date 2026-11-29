@@ -1,7 +1,7 @@
 [project]
 name = "wisp-ai"
 version = "0.16.13"
-description = "Terminal-first coding agent with typed CLI, TUI, RPC, and SDK interfaces"
+description = "Terminal-first coding agent with typed CLI, TUI, and RPC interfaces"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -125,10 +125,4 @@ files = [
     "src/wisp",
     "evals",
     "examples/crafting_agents",
-    "examples/sdk/common.py",
-    "examples/sdk/control_requests.py",
-    "examples/sdk/minimal.py",
-    "examples/sdk/persisted_sessions.py",
-    "examples/sdk/safety_requests.py",
-    "examples/sdk/subprocess_rpc.py",
 ]

@@ -130,7 +130,7 @@ class WispConfig(BaseModel):
         """Ensure Wisp's sensitive local data is always protected.
 
         Enforced as a model invariant — on *every* construction path, not just
-        ``from_env`` — so embedding/SDK code that builds ``WispConfig`` directly
+        ``from_env`` — so callers that build ``WispConfig`` directly
         (e.g. ``WispConfig(auth_path=Path("codex-auth.json"))``) still protects the
         sensitive files that ``ToolContext.from_config`` will honor. These files are
         protected even when ``protected_paths`` is otherwise empty.
@@ -227,7 +227,7 @@ class WispConfig(BaseModel):
         away. When on, a background process started with ``notify_on_exit`` that
         stops while the session is idle starts a run, at most three times between the
         user's prompts. Unset, it resolves to None and the frontend decides: on for
-        the CLI and TUI, off for the in-process SDK.
+        the CLI and TUI, off when a host opts out.
 
         ``codemode`` (``WISP_CODEMODE``) is user-only. It offers the experimental
         codemode tool, which runs model-written scripts that call the run's permitted

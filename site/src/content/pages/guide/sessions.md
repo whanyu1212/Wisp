@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: Persist, resume, branch, and inspect append-only JSONL session transcripts across CLI, TUI, and SDK workflows.
+description: Persist, resume, branch, and inspect append-only JSONL session transcripts across CLI, TUI, and RPC workflows.
 route: guide/sessions.html
 section: using
 order: 9
@@ -30,8 +30,7 @@ the entire catalog. Search matches current names or session IDs, not prompt or a
 Sessions are newest-first by file modification time, with filename descending breaking ties.
 Unnamed and duplicate-name sessions remain distinct; the picker displays an ID prefix, while
 selection uses the full ID. Refresh after renaming, deleting, or otherwise changing the catalog
-if a page cursor becomes stale. See [TUI controls](tui.md) and the
-[SDK catalog contract](../reference/sdk.md#persisted-sessions) for navigation and error handling.
+if a page cursor becomes stale. See [TUI controls](tui.md) for navigation and error handling.
 
 ## What a session file contains
 
@@ -85,8 +84,8 @@ restore the editable prompt only after the authoritative target history loads. T
 restarts at the first page whenever `/tree` is reopened.
 
 The Rust TUI also supports `/name <display name>` and `/name --clear`. The direct CLI does
-not currently expose these direct session commands; they remain available through the typed RPC and
-SDK surfaces.
+not currently expose these direct session commands; they remain available through the typed RPC
+surface.
 
 > [!WARNING]
 > **Unreleased Python API change**

@@ -73,8 +73,7 @@ storage and precedence details.
 `WISP_OPENAI_COMPATIBLE_CONFIG` accepts `provider_name`, `base_url`, `default_model`, optional
 `requires_api_key`, and optional absolute `ca_bundle` fields. The value must be a JSON object; invalid
 JSON or unknown fields fail configuration instead of being ignored. It overrides the structured
-endpoint in `~/.wisp/settings.json`, while an explicit SDK configuration value overrides the
-environment.
+endpoint in `~/.wisp/settings.json`.
 
 `WISP_TRUST` and `WISP_TRUST_FILE` are read only from the real process environment, never from
 project files, and `WISP_TRUST` is never persisted — see
@@ -85,7 +84,7 @@ example, `WISP_MODE=json wisp -p "hello"` still uses text output; write
 `wisp -p "hello" --mode json` for a machine-readable prompt run.
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle the Rust TUI. Pure-wheel installs
-retain print, JSON, RPC, and SDK use; an interactive TUI command instead reports how to obtain a
+retain print, JSON, and RPC use; an interactive TUI command instead reports how to obtain a
 native wheel or build a matching Rust binary from source. There is no Python terminal renderer.
 
 `WISP_RUST_TUI_BINARY` is a source-development override, not a general executable search path. It

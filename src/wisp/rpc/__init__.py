@@ -1,12 +1,5 @@
-"""Typed client/controller helpers for Wisp JSONL RPC."""
+"""Typed command models for Wisp JSONL RPC."""
 
-from wisp.rpc.client import (
-    JsonlSubprocessRpcTransport,
-    RpcController,
-    RpcHandshakeError,
-    RpcProtocolError,
-    RpcTransport,
-)
 from wisp.rpc.commands import (
     AddMcpServerCommand,
     ApprovalCommand,
@@ -105,17 +98,12 @@ __all__ = [
     "GetSkillsCommand",
     "GetStateCommand",
     "InitCommand",
-    "JsonlSubprocessRpcTransport",
     "NavigateSessionTreeCommand",
     "NewSessionCommand",
     "PopQueueCommand",
     "PreviewMcpSnippetCommand",
     "PromptCommand",
     "RpcCommand",
-    "RpcController",
-    "RpcHandshakeError",
-    "RpcProtocolError",
-    "RpcTransport",
     "SelectSessionCommand",
     "SetSessionNameCommand",
     "SetQueueModeCommand",

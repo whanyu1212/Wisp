@@ -4,12 +4,7 @@ import { href } from "../../src/content/paths";
 
 for (const [query, title, route, section] of [
   ["Quickstart", "Quickstart", "guide/quickstart.html", "Using Wisp"],
-  [
-    "InProcessOptions",
-    "Python SDK reference",
-    "reference/sdk.html",
-    "Reference",
-  ],
+  ["max-tool-iterations", "CLI", "reference/cli.html", "Reference"],
   [
     "smallest coding agent",
     "1. The smallest coding agent",
@@ -72,7 +67,7 @@ test("the built index contains exactly searchable canonical pages and excludes n
   page,
   request,
 }) => {
-  await page.goto("reference/sdk.html");
+  await page.goto("reference/cli.html");
   const indexed = await page.evaluate(async () => {
     const bundle = "/Wisp/pagefind/pagefind.js";
     const api = await import(/* @vite-ignore */ bundle);
@@ -203,7 +198,7 @@ test("search reports loading and ignores a stale query after clearing, closing, 
     await gate;
     await route.continue();
   });
-  await page.goto("reference/sdk.html");
+  await page.goto("reference/cli.html");
   const opener = page.getByRole("button", {
     name: "Search documentation",
     exact: true,
@@ -219,15 +214,15 @@ test("search reports loading and ignores a stale query after clearing, closing, 
   await input.fill("");
   await page.keyboard.press("Escape");
   await opener.click();
-  await input.fill("InProcessOptions");
+  await input.fill("max-tool-iterations");
   release();
   await expect(
-    dialog.getByRole("link", { name: "Python SDK reference", exact: true }),
+    dialog.getByRole("link", { name: "CLI", exact: true }),
   ).toBeVisible();
   await expect(
     dialog.getByRole("link", { name: "Quickstart", exact: true }),
   ).toHaveCount(0);
-  await expect(dialog.getByRole("status")).toContainText("InProcessOptions");
+  await expect(dialog.getByRole("status")).toContainText("max-tool-iterations");
 });
 
 for (const failure of [
@@ -274,17 +269,13 @@ test("search is not a dead control when JavaScript is disabled", async ({
   });
   try {
     const page = await context.newPage();
-    await page.goto("http://127.0.0.1:4322/Wisp/reference/sdk.html");
+    await page.goto("http://127.0.0.1:4322/Wisp/reference/cli.html");
     await expect(
       page.getByRole("button", { name: "Search documentation", exact: true }),
     ).toBeHidden();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-      "Python SDK reference",
-    );
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("CLI");
     await page.locator('.previous-next [rel="next"]').click();
-    await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(
-      "Python SDK reference",
-    );
+    await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("CLI");
   } finally {
     await context.close();
   }

@@ -836,8 +836,8 @@ The store bounds itself and cleans up after itself:
 A build can run for minutes, and without progress a frontend shows only that it
 is running. While a one-shot command runs, the supervisor samples the same tails
 every 250 ms and, when either stream has grown, reports them to the call's
-progress handle (`ToolContext.progress`). A tool called without a handle, from
-an SDK test for example, reports nothing.
+progress handle (`ToolContext.progress`). A tool called directly in a unit test
+without a handle reports nothing.
 
 Delivery belongs to the coding layer, in
 [`coding/tool_progress.py`](https://github.com/whanyu1212/Wisp/blob/main/src/wisp/coding/tool_progress.py).
@@ -869,7 +869,7 @@ Three properties follow from that shape:
 
 Progress is not persisted and never reaches the model. `CodingSession.run()`
 takes the frontend's sink as `live_event_sink`; the RPC host passes its own
-event rendering, so progress reaches the TUI and SDK in order with the run's
+event rendering, so progress reaches the TUI and RPC clients in order with the run's
 other events, and JSON mode passes its writer.
 
 ### `start`, `poll`, and `cancel`

@@ -53,7 +53,6 @@ try {
       "contributing/",
       "print.html",
       "guide/quickstart.html",
-      "architecture/sdk-capability-audit.html",
       "maintainers/releases/",
     ]) {
       const response = await page.goto(new URL(route, base).href);
@@ -65,11 +64,6 @@ try {
         "guide/tui.html#rust-keybinding-preferences",
         "guide/tui/keybindings.html",
         "keybinding-preferences",
-      ],
-      [
-        "reference/sdk-capability-audit.html#sdk-capability-audit",
-        "architecture/sdk-capability-audit.html",
-        "sdk-capability-audit",
       ],
       [
         "contributing/0.2.4-release.html",
@@ -93,11 +87,9 @@ try {
       .getByRole("button", { name: "Search documentation", exact: true })
       .click();
     const dialog = page.getByRole("dialog", { name: "Search documentation" });
-    await dialog.getByRole("searchbox").fill("InProcessOptions");
-    await dialog
-      .getByRole("link", { name: "Python SDK reference", exact: true })
-      .click();
-    await expect(page).toHaveURL(new URL("reference/sdk.html", base).href);
+    await dialog.getByRole("searchbox").fill("max-tool-iterations");
+    await dialog.getByRole("link", { name: "CLI", exact: true }).click();
+    await expect(page).toHaveURL(new URL("reference/cli.html", base).href);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

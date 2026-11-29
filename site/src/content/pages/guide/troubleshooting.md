@@ -18,7 +18,7 @@ personal paths: session files and command output can contain sensitive data.
 
 If your shell cannot find `wisp`, run `uv tool update-shell` and restart the shell. If
 `wisp --version` works but interactive startup reports that no Rust TUI binary is available, you
-may have installed the pure wheel, which supports print, JSON, RPC, and SDK use but has no TUI.
+may have installed the pure wheel, which supports print, JSON, and RPC use but has no TUI.
 
 Native wheels bundle the TUI only for macOS arm64 and Linux glibc 2.28+ x86_64. Even on those
 platforms, uv can choose the pure wheel when its default Python is older than Wisp's 3.11 minimum.

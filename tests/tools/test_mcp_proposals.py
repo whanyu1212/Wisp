@@ -11,6 +11,7 @@ import pytest
 
 from tests.support.cli import DangerTool
 from tests.support.paths import FIXTURES_DIR
+from tests.support.rpc import InProcessRpcHost
 from wisp.config.mcp_servers import add_user_mcp_servers, load_user_mcp_servers
 from wisp.config.runtime import WispConfig
 from wisp.events import (
@@ -28,8 +29,8 @@ from wisp.providers.events import (
     ProviderTextDelta,
     ProviderToolCallCompleted,
 )
-from wisp.rpc.host import RpcToolApprovalPolicy
-from wisp.sdk import InProcessOptions, InProcessWisp
+from wisp.rpc.commands import ApprovalCommand, GetMcpStatusCommand, PromptCommand
+from wisp.rpc.host import InProcessOptions, RpcToolApprovalPolicy
 from wisp.tools.approval import ToolApprovalPolicy
 from wisp.tools.context import ToolContext
 from wisp.tools.mcp_servers import (
@@ -243,26 +244,33 @@ def test_a_confirmed_proposal_is_saved_and_connected_after_the_reply(tmp_path: P
     }
 
     async def scenario() -> tuple[list[object], str]:
-        controller = await InProcessWisp.start(
+        harness = await InProcessRpcHost.start(
             WispConfig(provider="fake", session_dir=tmp_path / "sessions"),
             options=InProcessOptions(startup_trusted=True, all_tools=True),
         )
-        host = controller._in_process_transport._host
-        host.agent.provider = _ProposingProvider(arguments)
+        harness.host.agent.provider = _ProposingProvider(arguments)
         events: list[object] = []
+        prompt_id = "prompt-1"
         status_id = ""
         try:
-            prompt_id = await controller.prompt("add the fixture server", command_id="prompt-1")
-            async for event in controller.events():
+            await harness.send(PromptCommand(id=prompt_id, prompt="add the fixture server"))
+            async for event in harness.events():
                 events.append(event)
                 if isinstance(event, ToolApprovalRequested):
-                    await controller.approve(event.call_id)
+                    await harness.send(
+                        ApprovalCommand(
+                            id=f"approval-{event.call_id}",
+                            call_id=event.call_id,
+                            approved=True,
+                        )
+                    )
                 elif isinstance(event, RpcCommandFinished) and event.command_id == prompt_id:
-                    status_id = await controller.get_mcp_status(command_id="status-1")
+                    status_id = "status-1"
+                    await harness.send(GetMcpStatusCommand(id=status_id))
                 elif isinstance(event, RpcCommandFinished) and event.command_id == status_id:
                     break
         finally:
-            await controller.aclose()
+            await harness.close()
         return events, status_id
 
     events, status_id = anyio.run(scenario)

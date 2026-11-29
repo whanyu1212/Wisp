@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 const routes = [
   "",
   "guide/quickstart.html",
-  "reference/sdk.html",
+  "reference/cli.html",
   "crafting-agents/01-core-loop.html",
   "crafting-agents/case-studies/tool-boundary.html",
 ];
@@ -142,7 +142,7 @@ test("system theme follows live changes; explicit overrides persist and can be r
   page,
 }) => {
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.goto("reference/sdk.html");
+  await page.goto("reference/cli.html");
   const select = page.getByRole("combobox", { name: "Theme" });
   await expect(select).toBeEnabled();
   await expect(select).toHaveValue("system");
@@ -258,7 +258,7 @@ test("wide code and tables scroll locally and copy reports success or failure", 
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("reference/sdk.html");
+  await page.goto("reference/cli.html");
   const pre = page.locator("article pre").first();
   await expect(
     page.getByRole("button", { name: "Copy code" }).first(),

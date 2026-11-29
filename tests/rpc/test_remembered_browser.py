@@ -12,9 +12,9 @@ from pathlib import Path
 import anyio
 import pytest
 
+from evals.tool_use.rpc_transport import JsonlSubprocessRpcTransport
 from tests.support.live_browser import keychain_safe_chrome_path
 from wisp.events import KnownWispEvent, RpcCommandFinished
-from wisp.rpc.client import JsonlSubprocessRpcTransport
 from wisp.rpc.commands import BrowserInteractCommand
 
 

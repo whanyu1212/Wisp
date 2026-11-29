@@ -270,12 +270,6 @@ print(RpcHandshakeRequest(
     if "rpc.handshake.accepted" not in rpc_types or "rpc.command.finished" not in rpc_types:
         raise RuntimeError(f"pure wheel RPC mode did not complete shutdown: {rpc_types!r}")
 
-    root = Path(__file__).resolve().parents[1]
-    _run(python, root / "scripts/verify_sdk_install.py", env=consumer)
-    sdk_run = _run(python, root / "examples/sdk/minimal.py", env=consumer)
-    if "fake response to: hello from the SDK" not in sdk_run.stdout:
-        raise RuntimeError(f"pure wheel SDK returned unexpected output: {sdk_run.stdout!r}")
-
 
 def _expect_corrupt_launch_failure(wisp: Path, rust_tui: Path, environment: Path) -> None:
     rust_tui.write_bytes(b"not a native executable")

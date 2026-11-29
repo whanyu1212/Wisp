@@ -18,8 +18,8 @@ release, and saved sessions use strict append-only schema versions that are neve
 ## Live JSONL-RPC protocol
 
 **A backend and a frontend must be the same Wisp release.** Both readers reject unknown fields, so
-two releases can disagree about any event. The Rust TUI and the Python SDK transport compare the
-handshake's `backend_package_version` with their own release and refuse to connect on a mismatch.
+two releases can disagree about any event. The Rust TUI compares the handshake's
+`backend_package_version` with its own release and refuses to connect on a mismatch.
 The handshake carries no protocol version, and there are no historical bundles.
 
 The external frontend protocol is generated from the Python models, which remain its source of
@@ -47,8 +47,7 @@ hash-mismatched artifacts.
 
 The external JSONL adapter requires `rpc.handshake.request` as its first frame and emits
 exactly one `rpc.handshake.accepted` or `rpc.handshake.rejected` response before ordinary events.
-Capabilities and directional frame limits are negotiated before the RPC host is constructed. The
-in-process Python SDK does not negotiate because it has no serialization boundary.
+Capabilities and directional frame limits are negotiated before the RPC host is constructed.
 
 Handshake frames are limited to 64 KiB. Negotiated application frames are limited to the directional
 limits in the accepted response, currently 64 MiB. Frames are UTF-8 JSON objects terminated by LF;
@@ -120,11 +119,8 @@ Package releases use semantic versioning expressed with Python's PEP 440 spellin
 - Persistence schemas advance only when their own contracts change. A package release does not
   reset them.
 
-The supported Python API is the import surface documented in [Python SDK](sdk.md). Imports not listed
-there, and modules or names marked internal, are not covered by this compatibility policy. Additive
-exports, optional parameters with defaults, and new event models are compatible changes. Removing or
-renaming a supported export, adding a required argument, narrowing an accepted value, or changing
-documented behavior is a breaking change.
+Internal Python modules are not covered by this compatibility policy; the CLI, live RPC schema
+bundle, and persisted session schemas above define the supported external interfaces.
 
 ## Deprecation and removal
 

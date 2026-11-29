@@ -7,10 +7,12 @@ import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
+from uuid import uuid4
 
 import anyio
 from pydantic import Field
 
+from evals.tool_use.rpc_transport import JsonlSubprocessRpcTransport, RpcTransport
 from evals.tool_use.scenario import (
     ApprovalDecision,
     CheckpointStep,
@@ -33,7 +35,15 @@ from wisp.events import (
     ToolApprovalRequested,
     WispEvent,
 )
-from wisp.rpc.client import JsonlSubprocessRpcTransport, RpcController, RpcTransport
+from wisp.rpc.commands import (
+    ApprovalCommand,
+    CompactCommand,
+    GetSessionTreeCommand,
+    NavigateSessionTreeCommand,
+    PromptCommand,
+    RpcCommand,
+    SelectSessionCommand,
+)
 
 
 class ScenarioConfig(ScenarioModel):
@@ -59,7 +69,6 @@ class _ScenarioDriver:
         self.transport_factory = transport_factory
         self.event_sink = event_sink
         self.transport: RpcTransport | None = None
-        self.controller: RpcController
         self.events: AsyncIterator[KnownWispEvent]
         self.checkpoints: dict[str, tuple[str, str]] = {}
         self.failed_checks: list[str] = []
@@ -67,8 +76,13 @@ class _ScenarioDriver:
 
     async def start(self) -> None:
         self.transport = await self.transport_factory()
-        self.controller = RpcController(self.transport)
         self.events = self.transport.events()
+
+    async def _send(self, command: RpcCommand) -> str:
+        assert self.transport is not None
+        assert command.id is not None
+        await self.transport.send(command)
+        return command.id
 
     async def close(self) -> None:
         if self.transport is not None:
@@ -128,10 +142,13 @@ class _ScenarioDriver:
             self.failed_checks.append(
                 f"unexpected or mismatched approval for {event.target or event.name!r}"
             )
-        approval_id = await self.controller.approve(
-            event.call_id,
-            approved=decision.approved if matches and decision is not None else False,
-            scope=decision.scope if matches and decision is not None else None,
+        approval_id = await self._send(
+            ApprovalCommand(
+                id=_command_id("approval"),
+                call_id=event.call_id,
+                approved=decision.approved if matches and decision is not None else False,
+                scope=decision.scope if matches and decision is not None else None,
+            )
         )
         return approval_id, matches
 
@@ -156,7 +173,7 @@ class _ScenarioDriver:
         raise RuntimeError(message)
 
     async def tree(self) -> RpcSessionTreeReported:
-        command_id = await self.controller.get_session_tree()
+        command_id = await self._send(GetSessionTreeCommand(id=_command_id("session-tree")))
         events = await self.wait(command_id)
         for event in events:
             if isinstance(event, RpcSessionTreeReported) and event.command_id == command_id:
@@ -165,7 +182,10 @@ class _ScenarioDriver:
 
     async def prompt(self, step: PromptStep) -> None:
         """Require successful prompt completion and any expected assistant text."""
-        events = await self.wait(await self.controller.prompt(step.prompt), step)
+        events = await self.wait(
+            await self._send(PromptCommand(id=_command_id("prompt"), prompt=step.prompt)),
+            step,
+        )
         terminals = [event for event in events if isinstance(event, AgentCompleted)]
         if len(terminals) != 1 or terminals[0].outcome != "completed":
             self.failed_checks.append("prompt did not emit one successful agent.completed")
@@ -190,7 +210,14 @@ class _ScenarioDriver:
             session_id, leaf = self.checkpoints[step.checkpoint]
             if (await self.tree()).session_id != session_id:
                 raise _CheckFailed(f"checkpoint {step.checkpoint!r} belongs to another session")
-            await self.wait(await self.controller.navigate_session_tree(leaf))
+            await self.wait(
+                await self._send(
+                    NavigateSessionTreeCommand(
+                        id=_command_id("navigate-session-tree"),
+                        entry_id=leaf,
+                    )
+                )
+            )
             restored = await self.tree()
             if (restored.session_id, restored.active_leaf_id) != (session_id, leaf):
                 raise _CheckFailed(f"navigation did not restore checkpoint {step.checkpoint!r}")
@@ -200,7 +227,14 @@ class _ScenarioDriver:
                 raise _CheckFailed("cannot resume before a session exists")
             await self.close()
             await self.start()
-            await self.wait(await self.controller.select_session(previous.session_id))
+            await self.wait(
+                await self._send(
+                    SelectSessionCommand(
+                        id=_command_id("select-session"),
+                        session_id=previous.session_id,
+                    )
+                )
+            )
             restored = await self.tree()
             if (restored.session_id, restored.active_leaf_id) != (
                 previous.session_id,
@@ -208,12 +242,23 @@ class _ScenarioDriver:
             ):
                 raise _CheckFailed("resume did not restore the session and active leaf")
         elif isinstance(step, CompactStep):
-            events = await self.wait(await self.controller.compact(step.instructions))
+            events = await self.wait(
+                await self._send(
+                    CompactCommand(
+                        id=_command_id("compact"),
+                        instructions=step.instructions,
+                    )
+                )
+            )
             compactions = [event for event in events if isinstance(event, CompactionCompleted)]
             if len(compactions) != 1 or compactions[0].outcome != "completed":
                 self.failed_checks.append(
                     "compact did not emit one successful compaction.completed"
                 )
+
+
+def _command_id(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex}"
 
 
 def _invalid_compaction_summary(message: str) -> bool:

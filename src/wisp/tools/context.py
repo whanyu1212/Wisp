@@ -82,7 +82,7 @@ class ToolContext:
     process_owner: object = field(default_factory=object, kw_only=True, repr=False, compare=False)
     process_authority: ProcessAuthority | None = field(default=None, kw_only=True, repr=False)
     # Secure by default: every construction path (including a bare
-    # ``ToolContext(cwd=...)`` from embedding/SDK code) protects secrets unless a
+    # ``ToolContext(cwd=...)``) protects secrets unless a
     # caller explicitly passes ``protected_paths=()`` to opt out.
     protected_paths: tuple[str, ...] = field(default_factory=lambda: DEFAULT_PROTECTED_PATHS)
     # Environment variables commands do not inherit. Like ``protected_paths``, a bare

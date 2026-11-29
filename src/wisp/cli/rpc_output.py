@@ -20,7 +20,7 @@ class RpcEventWriter:
     The host calls this writer only after it has serialized event order. Keeping
     the pending delta here lets timer flushes preserve that order: any following
     event synchronously flushes pending text before writing itself. The agent
-    loop, in-process SDK, and ordinary JSON output retain their event granularity.
+    loop and ordinary JSON output retain their event granularity.
 
     Args:
         write_event: Immediate event sink for encoded JSONL output.

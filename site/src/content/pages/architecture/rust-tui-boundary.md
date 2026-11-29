@@ -20,7 +20,7 @@ navTitle: Rust TUI boundary
 
 `wisp`, `wisp tui`, and `wisp --mode tui` launch Rust.
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle the binary. Pure-wheel installs
-retain print, JSON, RPC, and SDK interfaces but report an actionable missing-binary error for
+retain print, JSON, and RPC interfaces but report an actionable missing-binary error for
 interactive startup. Source development uses a matching binary selected by an absolute
 `WISP_RUST_TUI_BINARY` path.
 
@@ -56,7 +56,7 @@ guidance; the launcher does not select another terminal renderer.
 | Trust, protected paths, approvals, and credentials | Python | Rust collects input and presents decisions, but Python validates and stores them. |
 | Model catalog, configuration, project-file discovery, and updates | Python | Rust renders backend-provided state and sends typed requests. |
 | Terminal input, composer, overlays, layout, scrollback, and themes | Rust TUI | Presentation state is disposable and cannot change backend policy. |
-| CLI print/JSON, RPC, and SDK interfaces | Python | These interfaces use the same runtime without depending on Rust presentation. |
+| CLI print/JSON and RPC interfaces | Python | These interfaces use the same runtime without depending on Rust presentation. |
 | Binary selection and fail-safe process cleanup | Python launcher | Rust attempts graceful cleanup; the launcher enforces the process boundary. |
 
 ## Wire boundary and compatibility

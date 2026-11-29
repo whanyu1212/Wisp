@@ -30,8 +30,8 @@ test("navigation projects sibling hierarchy once, without sorting children into 
   };
   const tail = {
     ...root,
-    source: "guide/sdk.md",
-    route: "guide/sdk.html",
+    source: "guide/troubleshooting.md",
+    route: "guide/troubleshooting.html",
     order: 2,
   };
   const pages = [child, tail, parent, root];
@@ -98,14 +98,10 @@ test("the real collections expose the same section order, course sequence, and n
   assert.equal(using[mcpIndex - 1]!.source, "guide/tools-and-safety.md");
   assert.equal(using[mcpIndex + 1]!.source, "guide/sessions.md");
   assert.deepEqual(
-    using.slice(-3).map((page) => page.source),
-    ["guide/skills.md", "guide/sdk.md", "guide/troubleshooting.md"],
+    using.slice(-2).map((page) => page.source),
+    ["guide/skills.md", "guide/troubleshooting.md"],
   );
-  for (const retired of [
-    "guide/upgrading-to-0.3.md",
-    "guide/upgrading.md",
-    "architecture/sdk-capability-audit.md",
-  ]) {
+  for (const retired of ["guide/upgrading-to-0.3.md", "guide/upgrading.md"]) {
     const entry = metadata.find((page) => page.source === retired);
     assert.ok(entry, `Expected retired page in metadata: ${retired}`);
     assert.equal(entry.layout, "docs");
