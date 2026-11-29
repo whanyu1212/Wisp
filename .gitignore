@@ -19,6 +19,7 @@ dist/
 
 # Rust
 /target/
+/desktop/target/
 
 # Private local notes and design docs (never published; the site lives elsewhere)
 /docs/
