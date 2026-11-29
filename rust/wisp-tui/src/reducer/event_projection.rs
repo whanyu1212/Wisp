@@ -2,13 +2,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::{
-    BackendEvent, BrowserAddresses, BrowserViewportInput, CatalogNavigation, MessageContentKind,
-    PendingApproval, QUEUE_CONTENT_BYTES_LIMIT, QUEUE_MESSAGE_LIMIT, QueueRemovalOperation,
-    SESSION_CATALOG_LIMIT, SESSION_ENTRY_COUNT_MAX, SESSION_ID_MAX_BYTES, SESSION_LABEL_MAX_BYTES,
-    SESSION_PATH_MAX_BYTES, SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES,
-    SessionDerivation, SessionIdentity, SessionMessages, SessionNameChange, SessionSummary,
-    SessionTreeNavigation, SessionTreeNode, SessionTreeNodeKind, SessionTreePage,
-    SessionTreeUnrevert,
+    BackendEvent, CatalogNavigation, MessageContentKind, PendingApproval,
+    QUEUE_CONTENT_BYTES_LIMIT, QUEUE_MESSAGE_LIMIT, QueueRemovalOperation, SESSION_CATALOG_LIMIT,
+    SESSION_ENTRY_COUNT_MAX, SESSION_ID_MAX_BYTES, SESSION_LABEL_MAX_BYTES, SESSION_PATH_MAX_BYTES,
+    SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES, SessionDerivation, SessionIdentity,
+    SessionMessages, SessionNameChange, SessionSummary, SessionTreeNavigation, SessionTreeNode,
+    SessionTreeNodeKind, SessionTreePage, SessionTreeUnrevert,
 };
 use crate::composer_images::{self, AttachedImage, ComposerImages};
 use crate::history::project_rpc_message_page_with_origins;
@@ -254,62 +253,12 @@ impl BackendEvent {
                     .map(|error| super::bounded_session_text(error, 1024));
                 Ok(Self::CompactionCompleted(completed))
             }
-            WireEvent::RpcBrowserAddressesReported(payload) => {
-                Ok(Self::BrowserAddressesReported(BrowserAddresses {
-                    trusted: payload.trusted,
-                    addresses: payload
-                        .addresses
-                        .iter()
-                        .map(|address| address.as_str().to_owned())
-                        .collect(),
-                }))
-            }
-            WireEvent::BrowserViewportUpdated(_) => {
-                let update = event.browser_viewport_updated().ok_or_else(|| {
-                    EventProjectionError::InvalidField {
-                        event_type: "browser.viewport.updated".into(),
-                        field: "browser.viewport.updated",
-                    }
-                })?;
-                let live = update.live_png.is_some() || update.window_mode;
-                let live_image = update.live_png.as_deref().and_then(|png| {
-                    composer_images::transcript_image_from_live_png(
-                        png,
-                        update.viewport_width.zip(update.viewport_height),
-                    )
-                });
-                if update.live_png.is_some() && live_image.is_none() {
-                    return Err(EventProjectionError::InvalidField {
-                        event_type: "browser.viewport.updated".into(),
-                        field: "live_png",
-                    });
-                }
-                let image = live_image.or_else(|| {
-                    update.image.as_ref().and_then(|img| {
-                        composer_images::transcript_image_from_stored(
-                            &img.media_type,
-                            &img.sha256,
-                            img.byte_size,
-                            img.width,
-                            img.height,
-                        )
-                    })
-                });
-                Ok(Self::BrowserViewportUpdated(Box::new(
-                    BrowserViewportInput {
-                        live,
-                        window_mode: update.window_mode,
-                        live_device_scale: update.live_device_scale,
-                        image,
-                        url: update.url,
-                        title: update.title,
-                        viewport_width: update.viewport_width,
-                        viewport_height: update.viewport_height,
-                        source_tool: update.source_tool,
-                        timestamp: update.timestamp,
-                    },
-                )))
-            }
+            WireEvent::RpcBrowserAddressesReported(_) => Ok(Self::Other {
+                event_type: "rpc.browser_addresses".into(),
+            }),
+            WireEvent::BrowserViewportUpdated(_) => Ok(Self::Other {
+                event_type: "browser.viewport.updated".into(),
+            }),
             WireEvent::RpcCommandsReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.commands", "command_id", 256)?;
                 let mut catalog = event.command_catalog(&command_id).ok_or(

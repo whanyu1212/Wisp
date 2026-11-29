@@ -14,8 +14,7 @@ use crate::tool_cards::{
 pub use crate::tool_detail::ToolDetailSource;
 use crate::transcript::SharedTranscript;
 use wisp_protocol::commands::{
-    ApprovalScope, BrowserKeyModifier, BrowserMouseButton, BrowserNavAction, LiveBrowserViewport,
-    ModelConfiguration, QueueKind, WispTypedClientRpcCommands,
+    ApprovalScope, ModelConfiguration, QueueKind, WispTypedClientRpcCommands,
 };
 
 pub use wisp_protocol::commands::{AgentMode, SessionTreeView};
@@ -894,158 +893,6 @@ impl RunProgress {
     }
 }
 
-/// Whether the live browser may open in this project, and its recent addresses.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BrowserAddresses {
-    pub trusted: bool,
-    /// Newest first; always empty in an untrusted project.
-    pub addresses: Vec<String>,
-}
-
-/// Transient browser viewport snapshot shown in the side panel's Browser tab.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BrowserViewport {
-    pub live: bool,
-    pub window_mode: bool,
-    pub live_device_scale: Option<u32>,
-    pub image: Option<composer_images::TranscriptImage>,
-    pub url: Option<String>,
-    pub title: Option<String>,
-    pub viewport_width: Option<u32>,
-    pub viewport_height: Option<u32>,
-    pub source_tool: Option<String>,
-    pub updated_at: Option<String>,
-    pub updated_at_ms: Option<i64>,
-    pub generation: u64,
-}
-
-impl BrowserViewport {
-    pub(crate) fn live_geometry(&self) -> Option<LiveBrowserViewport> {
-        (self.live && !self.window_mode).then_some(LiveBrowserViewport {
-            width: self.viewport_width?,
-            height: self.viewport_height?,
-            device_scale_factor: self.live_device_scale.unwrap_or(1),
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct BrowserViewportInput {
-    pub live: bool,
-    pub window_mode: bool,
-    pub live_device_scale: Option<u32>,
-    pub image: Option<composer_images::TranscriptImage>,
-    pub url: Option<String>,
-    pub title: Option<String>,
-    pub viewport_width: Option<u32>,
-    pub viewport_height: Option<u32>,
-    pub source_tool: Option<String>,
-    pub timestamp: String,
-}
-
-#[derive(Clone, Eq, PartialEq)]
-pub enum BrowserInteractRequest {
-    Click {
-        x: u32,
-        y: u32,
-        button: Option<BrowserMouseButton>,
-        double_click: bool,
-    },
-    Scroll {
-        x: u32,
-        y: u32,
-        delta_x: i64,
-        delta_y: i64,
-    },
-    Type {
-        text: String,
-    },
-    PressKey {
-        key: String,
-        modifiers: Vec<BrowserKeyModifier>,
-    },
-    Nav(BrowserNavAction),
-    LiveOpen {
-        url: String,
-    },
-    LiveDock,
-    LiveWindow {
-        url: Option<String>,
-    },
-    LiveNavigate {
-        url: String,
-    },
-    LiveResize(LiveBrowserViewport),
-}
-
-impl std::fmt::Debug for BrowserInteractRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Click {
-                x,
-                y,
-                button,
-                double_click,
-            } => f
-                .debug_struct("Click")
-                .field("x", x)
-                .field("y", y)
-                .field("button", button)
-                .field("double_click", double_click)
-                .finish(),
-            Self::Scroll {
-                x,
-                y,
-                delta_x,
-                delta_y,
-            } => f
-                .debug_struct("Scroll")
-                .field("x", x)
-                .field("y", y)
-                .field("delta_x", delta_x)
-                .field("delta_y", delta_y)
-                .finish(),
-            Self::Type { text } => f
-                .debug_struct("Type")
-                .field("text_len", &text.len())
-                .field("text", &"[REDACTED]")
-                .finish(),
-            Self::PressKey { key, modifiers } => f
-                .debug_struct("PressKey")
-                .field("key", key)
-                .field("modifiers", modifiers)
-                .finish(),
-            Self::Nav(action) => f.debug_tuple("Nav").field(action).finish(),
-            Self::LiveOpen { .. } => f.write_str("LiveOpen([REDACTED])"),
-            Self::LiveDock => f.write_str("LiveDock"),
-            Self::LiveWindow { .. } => f.write_str("LiveWindow([REDACTED])"),
-            Self::LiveNavigate { .. } => f.write_str("LiveNavigate([REDACTED])"),
-            Self::LiveResize(viewport) => f.debug_tuple("LiveResize").field(viewport).finish(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BrowserCommandCompletion {
-    Input,
-    Scroll,
-    Frame,
-    Resize,
-    Navigation,
-    /// A live page opening, which replaces any page on screen.
-    Open,
-    Close,
-}
-
-/// Errors with which the backend turns a browser command away before running it.
-/// The browser is unaffected, so the command can simply be sent again later.
-const BROWSER_ADMISSION_REFUSALS: [&str; 4] = [
-    "Finish or cancel the active operation before interacting with the browser",
-    "RPC command queue is full while another RPC command is running",
-    "RPC command queue byte limit exceeded while another RPC command is running",
-    "A live browser frame read is already waiting",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
     pub view_status: ViewStatus,
@@ -1135,15 +982,6 @@ pub struct UiState {
     /// Whether the `/codemode` picker is open, which shows the codemode snapshot.
     pub(crate) codemode_picker_open: bool,
     pub(crate) project_files: project_files::ProjectFiles,
-    pub browser_viewport: Option<BrowserViewport>,
-    /// The latest `rpc.browser_addresses` report.
-    pub browser_addresses: Option<BrowserAddresses>,
-    pub(crate) browser_requested_geometry: Option<LiveBrowserViewport>,
-    pub(crate) browser_page_revision: u64,
-    /// The backend turned the last live frame read away at admission; the loop
-    /// clears this as it schedules the retry.
-    pub(crate) live_frame_refused: bool,
-    browser_interact_pending: std::collections::BTreeMap<String, BrowserCommandCompletion>,
     pending_queue_submissions: std::collections::BTreeMap<String, PendingQueueSubmission>,
     pending_queue_restore: Option<PendingQueueRestore>,
     next_queue_order: u64,
@@ -1260,12 +1098,6 @@ impl UiState {
             git_diff: git_diff::GitDiff::default(),
             side_panel_visible: false,
             codemode_picker_open: false,
-            browser_viewport: None,
-            browser_addresses: None,
-            browser_requested_geometry: None,
-            browser_page_revision: 0,
-            live_frame_refused: false,
-            browser_interact_pending: std::collections::BTreeMap::new(),
             pending_queue_submissions: std::collections::BTreeMap::new(),
             pending_queue_restore: None,
             next_queue_order: 0,
@@ -1274,63 +1106,6 @@ impl UiState {
 
     pub(crate) fn queue_management_pending(&self) -> bool {
         self.pending_queue_restore.is_some() || self.queue.management.pending.is_some()
-    }
-
-    /// Whether a browser command other than a live frame read is waiting for its result.
-    pub fn browser_interact_in_flight(&self) -> bool {
-        self.browser_interact_pending
-            .values()
-            .any(|pending| *pending != BrowserCommandCompletion::Frame)
-    }
-
-    /// Whether a browser scroll is waiting for its result.
-    pub(crate) fn browser_scroll_in_flight(&self) -> bool {
-        self.browser_interact_pending
-            .values()
-            .any(|pending| *pending == BrowserCommandCompletion::Scroll)
-    }
-
-    /// Whether a live frame read is waiting for the backend's next frame. At most
-    /// one is sent at a time; the backend answers when Chromium paints something new.
-    pub(crate) fn live_frame_in_flight(&self) -> bool {
-        self.browser_interact_pending
-            .values()
-            .any(|pending| *pending == BrowserCommandCompletion::Frame)
-    }
-
-    /// The live browser's recent addresses from the last report, newest first.
-    pub(crate) fn browser_recent_addresses(&self) -> &[String] {
-        self.browser_addresses
-            .as_ref()
-            .map_or(&[], |report| report.addresses.as_slice())
-    }
-
-    /// Whether the last report said this project is not trusted, so the backend
-    /// refuses to open the live browser. Before any report this is `false`.
-    pub(crate) fn live_browser_untrusted(&self) -> bool {
-        self.browser_addresses
-            .as_ref()
-            .is_some_and(|report| !report.trusted)
-    }
-
-    /// Whether a command that replaces or ends the page on screen is on its way:
-    /// a resize, a navigation, or a live page opening or closing.
-    pub(crate) fn browser_page_transition_in_flight(&self) -> bool {
-        self.browser_interact_pending.values().any(|pending| {
-            matches!(
-                pending,
-                BrowserCommandCompletion::Resize
-                    | BrowserCommandCompletion::Navigation
-                    | BrowserCommandCompletion::Open
-                    | BrowserCommandCompletion::Close
-            )
-        })
-    }
-
-    pub(crate) fn browser_navigation_in_flight(&self) -> bool {
-        self.browser_interact_pending
-            .values()
-            .any(|pending| *pending == BrowserCommandCompletion::Navigation)
     }
 
     pub(crate) fn queue_management_available(&self, token: &str) -> bool {
@@ -1604,8 +1379,6 @@ pub enum CommandKind {
     BackgroundToolCall,
     GetProcesses,
     GetProcessOutput,
-    BrowserInteract,
-    GetBrowserAddresses,
     StoreApiKey,
     DisconnectProvider,
     BeginDeviceCode,
@@ -1658,8 +1431,6 @@ impl CommandKind {
             Self::BackgroundToolCall => "background_tool_call",
             Self::GetProcesses => "get_processes",
             Self::GetProcessOutput => "get_process_output",
-            Self::BrowserInteract => "browser_interact",
-            Self::GetBrowserAddresses => "get_browser_addresses",
             Self::StoreApiKey => "store_api_key",
             Self::DisconnectProvider => "disconnect_provider",
             Self::BeginDeviceCode => "begin_device_code",
@@ -1861,8 +1632,6 @@ pub enum BackendEvent {
         background_processes: Vec<background_processes::BackgroundProcess>,
     },
     Diagnostic(String),
-    BrowserViewportUpdated(Box<BrowserViewportInput>),
-    BrowserAddressesReported(BrowserAddresses),
     DeviceCodeReported {
         command_id: String,
         challenge: DeviceCodeChallenge,
@@ -2145,10 +1914,6 @@ pub enum UiAction {
         transient: Option<bool>,
     },
     Cancel,
-    BrowserInteract(BrowserInteractRequest),
-    /// Ask whether the live browser may open in this project, and for its recent
-    /// addresses. Never starts Chrome.
-    LoadBrowserAddresses,
     BackendEvent(BackendEvent),
     TransportClosed {
         error: Option<String>,
@@ -2459,13 +2224,6 @@ pub fn reduce(
             transient,
         } => answer_trust(state, request_id, trusted, reason, transient, ids),
         UiAction::Cancel => cancel(state, ids),
-        UiAction::BrowserInteract(request) => handle_browser_interact(state, request, ids),
-        UiAction::LoadBrowserAddresses => {
-            let id = ids.next_id(CommandKind::GetBrowserAddresses);
-            Ok(vec![UiEffect::SendCommand(
-                WispTypedClientRpcCommands::get_browser_addresses(&id)?,
-            )])
-        }
         UiAction::BackendEvent(event) => Ok(handle_backend_event(state, event, ids)?),
         UiAction::TransportClosed { .. } => Ok(close_transport(state)),
     }?;
@@ -2495,7 +2253,6 @@ fn close_transport(state: &mut UiState) -> Vec<UiEffect> {
     state.search_change = None;
     state.directory_change = None;
     state.command_catalog_read = None;
-    state.browser_interact_pending.clear();
     state.active_user_shell = None;
     state.clear_attached_shell_outputs();
     state.recent_shell_outputs.clear();
@@ -3910,7 +3667,6 @@ fn commit_session_and_hydrate(
     state.transcript = SharedTranscript::default();
     state.run_progress = None;
     state.finished_run_cost = None;
-    clear_browser_viewport(state);
     state.history = HistoryWindow::default();
     clear_queue_cache(state);
     state.history_request = None;
@@ -4338,7 +4094,6 @@ fn finish_startup_hydration(
                 .as_ref()
                 .map(|session| session.session_id.clone());
             clear_queue_cache(state);
-            clear_browser_viewport(state);
             state.last_command_error = None;
             state.last_command_failed = false;
             install_history_snapshot(state, report);
@@ -5083,7 +4838,6 @@ fn finish_new_session(
             state.active_user_shell = None;
             state.clear_attached_shell_outputs();
             state.recent_shell_outputs.clear();
-            clear_browser_viewport(state);
             state.last_session = None;
             state.history = HistoryWindow::default();
             clear_queue_cache(state);
@@ -6226,7 +5980,6 @@ fn handle_backend_event(
                 .is_some_and(|previous| previous != &cwd)
             {
                 state.saved_session_attachment = None;
-                clear_browser_viewport(state);
             }
             if let Some(dir) = session_images_dir {
                 state.default_session_images_dir = Some(dir);
@@ -6234,69 +5987,6 @@ fn handle_backend_event(
             state.transcript.set_tool_cwd(&cwd);
             state.workspace_cwd = Some(cwd);
             state.git_branch = git_branch;
-            Ok(vec![UiEffect::RequestRender])
-        }
-        BackendEvent::BrowserAddressesReported(addresses) => {
-            state.browser_addresses = Some(addresses);
-            Ok(vec![UiEffect::RequestRender])
-        }
-        BackendEvent::BrowserViewportUpdated(update) => {
-            if !update.live
-                && state
-                    .browser_viewport
-                    .as_ref()
-                    .is_some_and(|view| view.live)
-            {
-                return Ok(Vec::new());
-            }
-            if update.live
-                && state
-                    .browser_viewport
-                    .as_ref()
-                    .and_then(|view| view.url.as_ref())
-                    != update.url.as_ref()
-            {
-                state.browser_page_revision = state.browser_page_revision.wrapping_add(1);
-            }
-            let generation = state
-                .browser_viewport
-                .as_ref()
-                .map_or(1, |prev| prev.generation.saturating_add(1));
-            let previous = state
-                .browser_viewport
-                .take()
-                .filter(|view| view.live == update.live);
-            let updated_at_ms = crate::tool_cards::timestamp_ms(&update.timestamp);
-            state.browser_viewport = Some(BrowserViewport {
-                live: update.live,
-                window_mode: update.window_mode,
-                live_device_scale: update.live_device_scale,
-                image: if update.window_mode {
-                    None
-                } else {
-                    update
-                        .image
-                        .or_else(|| previous.as_ref().and_then(|prev| prev.image.clone()))
-                },
-                url: update
-                    .url
-                    .or_else(|| previous.as_ref().and_then(|prev| prev.url.clone())),
-                title: update
-                    .title
-                    .or_else(|| previous.as_ref().and_then(|prev| prev.title.clone())),
-                viewport_width: update
-                    .viewport_width
-                    .or_else(|| previous.as_ref().and_then(|prev| prev.viewport_width)),
-                viewport_height: update
-                    .viewport_height
-                    .or_else(|| previous.as_ref().and_then(|prev| prev.viewport_height)),
-                source_tool: update
-                    .source_tool
-                    .or_else(|| previous.as_ref().and_then(|prev| prev.source_tool.clone())),
-                updated_at: Some(update.timestamp),
-                updated_at_ms,
-                generation,
-            });
             Ok(vec![UiEffect::RequestRender])
         }
         BackendEvent::RunCompleted(totals) => Ok(finish_run(state, totals)),
@@ -6995,110 +6685,7 @@ fn apply_project_config(
     Ok(effects)
 }
 
-fn clear_browser_viewport(state: &mut UiState) {
-    state.browser_viewport = None;
-    state.browser_page_revision = state.browser_page_revision.wrapping_add(1);
-    state.browser_requested_geometry = None;
-    state.live_frame_refused = false;
-    state.browser_interact_pending.clear();
-}
-
-fn handle_browser_interact(
-    state: &mut UiState,
-    request: BrowserInteractRequest,
-    ids: &mut impl CommandIdSource,
-) -> Result<Vec<UiEffect>, ReduceError> {
-    if state.view_status != ViewStatus::Idle || state.current_command.is_some() {
-        return Ok(vec![
-            UiEffect::Notice(
-                "Wait for the active run to finish before controlling the browser.".into(),
-            ),
-            UiEffect::RequestRender,
-        ]);
-    }
-    let id = ids.next_id(CommandKind::BrowserInteract);
-    let live = state
-        .browser_viewport
-        .as_ref()
-        .is_some_and(|view| view.live);
-    let completion = match request {
-        BrowserInteractRequest::Nav(BrowserNavAction::LiveFrame) => BrowserCommandCompletion::Frame,
-        BrowserInteractRequest::Nav(BrowserNavAction::LiveClose) => BrowserCommandCompletion::Close,
-        BrowserInteractRequest::LiveOpen { .. }
-        | BrowserInteractRequest::LiveDock
-        | BrowserInteractRequest::LiveWindow { .. } => BrowserCommandCompletion::Open,
-        BrowserInteractRequest::LiveResize(_) => BrowserCommandCompletion::Resize,
-        BrowserInteractRequest::LiveNavigate { .. }
-        | BrowserInteractRequest::Nav(BrowserNavAction::LiveForward) => {
-            BrowserCommandCompletion::Navigation
-        }
-        BrowserInteractRequest::Nav(BrowserNavAction::Back | BrowserNavAction::Reload) if live => {
-            BrowserCommandCompletion::Navigation
-        }
-        BrowserInteractRequest::Scroll { .. } => BrowserCommandCompletion::Scroll,
-        _ => BrowserCommandCompletion::Input,
-    };
-    let command = match request {
-        BrowserInteractRequest::Click {
-            x,
-            y,
-            button,
-            double_click,
-        } => WispTypedClientRpcCommands::browser_interact_click(&id, x, y, button, double_click)?,
-        BrowserInteractRequest::Scroll {
-            x,
-            y,
-            delta_x,
-            delta_y,
-        } => WispTypedClientRpcCommands::browser_interact_scroll(&id, x, y, delta_x, delta_y)?,
-        BrowserInteractRequest::Type { text } => {
-            WispTypedClientRpcCommands::browser_interact_type(&id, &text)?
-        }
-        BrowserInteractRequest::PressKey { key, modifiers } => {
-            WispTypedClientRpcCommands::browser_interact_press_key(&id, &key, &modifiers)?
-        }
-        BrowserInteractRequest::Nav(action) => {
-            WispTypedClientRpcCommands::browser_interact_nav(&id, action)?
-        }
-        BrowserInteractRequest::LiveOpen { url } => {
-            state.browser_requested_geometry = None;
-            WispTypedClientRpcCommands::browser_live_open(&id, &url)?
-        }
-        BrowserInteractRequest::LiveDock => {
-            state.browser_requested_geometry = None;
-            WispTypedClientRpcCommands::browser_live_dock(&id)?
-        }
-        BrowserInteractRequest::LiveWindow { url } => {
-            state.browser_requested_geometry = None;
-            WispTypedClientRpcCommands::browser_live_window(&id, url.as_deref())?
-        }
-        BrowserInteractRequest::LiveNavigate { url } => {
-            WispTypedClientRpcCommands::browser_live_navigate(&id, &url)?
-        }
-        BrowserInteractRequest::LiveResize(viewport) => {
-            let command = WispTypedClientRpcCommands::browser_live_resize(&id, viewport)?;
-            state.browser_requested_geometry = Some(viewport);
-            command
-        }
-    };
-    let command = if live {
-        command.for_live_browser()?
-    } else {
-        command
-    };
-    if matches!(
-        completion,
-        BrowserCommandCompletion::Navigation | BrowserCommandCompletion::Open
-    ) {
-        // The page on screen is on its way out; input held back for it, such as
-        // summed wheel input, must not reach the next one.
-        state.browser_page_revision = state.browser_page_revision.wrapping_add(1);
-    }
-    state.browser_interact_pending.insert(id, completion);
-    Ok(vec![UiEffect::SendCommand(command)])
-}
-
-/// Finishes a queue command, a browser interaction, or the current prompt, init or compaction run.
+/// Finishes a queue command, or the current prompt, init or compaction run.
 /// A finish for any other command changes nothing.
 fn finish_command(
     state: &mut UiState,
@@ -7108,52 +6695,6 @@ fn finish_command(
     error: Option<String>,
     ids: &mut impl CommandIdSource,
 ) -> Result<Vec<UiEffect>, ProtocolDecodeError> {
-    if command_type == CommandKind::BrowserInteract.prefix() {
-        let Some(completion) = state.browser_interact_pending.remove(&command_id) else {
-            return Ok(Vec::new());
-        };
-        if ok && completion == BrowserCommandCompletion::Close {
-            clear_browser_viewport(state);
-            return Ok(vec![UiEffect::RequestRender]);
-        }
-        if ok && completion == BrowserCommandCompletion::Navigation {
-            state.browser_page_revision = state.browser_page_revision.wrapping_add(1);
-            return Ok(vec![UiEffect::RequestRender]);
-        }
-        if !ok {
-            let detail = error.unwrap_or_else(|| "browser interaction failed".into());
-            // Turned away before it ran: the page is unaffected, and the loop sends
-            // the command again at its own pace.
-            if matches!(
-                completion,
-                BrowserCommandCompletion::Frame
-                    | BrowserCommandCompletion::Close
-                    | BrowserCommandCompletion::Resize
-            ) && BROWSER_ADMISSION_REFUSALS.contains(&detail.as_str())
-            {
-                match completion {
-                    BrowserCommandCompletion::Resize => state.browser_requested_geometry = None,
-                    BrowserCommandCompletion::Frame => state.live_frame_refused = true,
-                    _ => {}
-                }
-                return Ok(Vec::new());
-            }
-            if matches!(
-                completion,
-                BrowserCommandCompletion::Frame | BrowserCommandCompletion::Resize
-            ) {
-                clear_browser_viewport(state);
-            }
-            return Ok(vec![
-                UiEffect::Notice(bounded_session_text(
-                    &format!("Browser interaction failed: {detail}"),
-                    SESSION_NOTICE_MAX_BYTES,
-                )),
-                UiEffect::RequestRender,
-            ]);
-        }
-        return Ok(Vec::new());
-    }
     if let Some(mut effects) =
         handle_queue_command_finished(state, command_id.clone(), command_type.clone(), ok)
     {
@@ -10120,47 +9661,6 @@ mod tests {
             BackendEvent::from_live(&failed_msgs).unwrap(),
             BackendEvent::MessagesProjectionFailed { ref command_id, .. } if command_id == "msgs-fail"
         ));
-    }
-
-    #[test]
-    fn browser_addresses_report_lands_in_state() {
-        let mut state = UiState::new("fake".into(), None, None);
-        let mut ids = DeterministicIds::default();
-        for (trusted, addresses) in [
-            (true, vec!["https://example.test/", "http://localhost:3000"]),
-            (false, vec![]),
-        ] {
-            let live = wisp_protocol::events::deserialize(serde_json::json!({
-                "type": "rpc.browser_addresses",
-                "timestamp": "2026-01-02T03:04:05Z",
-                "command_id": "addresses-1",
-                "trusted": trusted,
-                "addresses": addresses,
-            }))
-            .unwrap();
-            let event = BackendEvent::from_live(&live).unwrap();
-
-            let effects = reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
-
-            assert!(matches!(effects.as_slice(), [UiEffect::RequestRender]));
-            assert_eq!(
-                state.browser_addresses,
-                Some(BrowserAddresses {
-                    trusted,
-                    addresses: addresses.into_iter().map(str::to_owned).collect(),
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn browser_addresses_command_round_trips() {
-        let command = WispTypedClientRpcCommands::get_browser_addresses("addresses-1").unwrap();
-        let wire = serde_json::to_value(&command).unwrap();
-        assert_eq!(
-            wire,
-            serde_json::json!({"type": "get_browser_addresses", "id": "addresses-1"})
-        );
     }
 
     fn wake_started(command_id: &str) -> BackendEvent {

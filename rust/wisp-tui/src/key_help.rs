@@ -157,8 +157,8 @@ impl KeyHelp {
                 &["Up/Down/Page/Home/End scroll; r refreshes; Esc/Ctrl+C closes."]
             }
             Owner::Overlay(OverlayKind::SidePanel) => &[
-                "Side panel: Session (status, context, turns), Files (repo tree & preview), Browser, and Shortcuts.",
-                "Press [ or ] to switch tabs (b jumps to Browser); Tab/Shift+Tab move sections; Up/Down/Home/End select.",
+                "Side panel: Session (status, context, turns), Files (repo tree & preview), and Shortcuts.",
+                "Press [ or ] to switch tabs; Tab/Shift+Tab move sections; Up/Down/Home/End select.",
                 "In Files: click or Enter previews, e opens your editor, / filters, @ attaches path to prompt.",
                 "Files: d opens /diff, f expands/restores, r refreshes.",
                 "In Session: f/t open turn waterfall (< > turns, ←/→ fold, Enter inspects); Enter opens /queue, /diff, or /mcp.",

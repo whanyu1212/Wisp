@@ -2,10 +2,9 @@
 
 use crate::{
     ACTIVITY_INTERVAL, BackendEvent, CommandKind, ConnectionInfo, DIFF_AGE_INTERVAL, Error,
-    FRAME_INTERVAL, Input, LIVE_FRAME_MIN_PAINT_INTERVAL, LiveUi, LoopControl, OverlayKind,
-    PEEK_POLL_INTERVAL, QueuedEvent, ReaderTermination, RenderedDecisionContext, UiAction, UiState,
-    WriterMessage, is_ctrl_c, is_escape, mouse, printable_char, receive_reader_outcome,
-    terminal::FrameBackend,
+    FRAME_INTERVAL, Input, LiveUi, LoopControl, OverlayKind, PEEK_POLL_INTERVAL, QueuedEvent,
+    ReaderTermination, RenderedDecisionContext, UiAction, UiState, WriterMessage, is_ctrl_c,
+    is_escape, mouse, printable_char, receive_reader_outcome, terminal::FrameBackend,
 };
 use ratatui::Terminal;
 use std::sync::Arc;
@@ -65,9 +64,6 @@ struct ActivationTarget {
     rendered_session: Option<String>,
     session_query: Option<(String, String)>,
     composer_copy: bool,
-    browser_interacting: bool,
-    browser_address: bool,
-    browser_pointer_target: Option<(wisp_protocol::commands::LiveBrowserViewport, u64)>,
     mouse_frame: Option<mouse::Frame>,
 }
 
@@ -120,15 +116,8 @@ impl ActivationTarget {
                 .as_ref()
                 .and_then(|picker| picker.editing_identity()),
             composer_copy: matches!(input, Input::Key(key) if is_ctrl_c(*key)
-                && !ui.browser_takeover_active()
-                && !ui.browser_address_active()
                 && ui.composer_clipboard_action(*key)
                     == Some(crate::clipboard::ClipboardAction::Copy)),
-            browser_interacting: ui.browser_takeover_active(),
-            browser_address: ui.browser_address_active(),
-            browser_pointer_target: matches!(input, Input::Mouse(_) | Input::Scroll(_))
-                .then(|| ui.side_panel.painted_browser_target())
-                .flatten(),
             mouse_frame: matches!(input, Input::Mouse(_) | Input::Scroll(_))
                 .then(|| ui.mouse_frame.clone())
                 .flatten(),
@@ -150,18 +139,11 @@ pub(super) struct PendingInput {
 }
 
 impl PendingInput {
-    #[cfg(test)]
-    pub(super) fn is_editor_input(&self) -> bool {
-        self.editor_input
-    }
-
     pub fn capture(input: Input, ui: &LiveUi, remaining: usize) -> Self {
         let target = ActivationTarget::capture(ui, &input);
         // Ordinary draft editing must survive tool output and status changes.
         // Submission and rendered selections retain the stronger activation guard.
-        let editor_input = !target.browser_interacting
-            && !target.browser_address
-            && target.help_owner.is_none()
+        let editor_input = target.help_owner.is_none()
             && target.overlay.is_none()
             && target.decision.is_none()
             && target.browse_entry.is_none()
@@ -278,19 +260,13 @@ impl PendingInput {
         limit: usize,
     ) -> Result<LoopControl, Error> {
         let current = ActivationTarget::capture(ui, &self.input);
-        let stale_takeover_exit = (self.target.browser_interacting && !current.browser_interacting)
-            || (self.target.browser_address && !current.browser_address);
         // A negative decision may deny a replacement decision, but must never
-        // become literal text after the waiting workflow has finished. And a
-        // Ctrl+C/Esc captured to leave takeover must not cancel or deny what exited it.
-        let recovery = !stale_takeover_exit
-            && matches!(&self.input, Input::Key(key) if (is_ctrl_c(*key)
+        // become literal text after the waiting workflow has finished.
+        let recovery = matches!(&self.input, Input::Key(key) if (is_ctrl_c(*key)
                 && !self.target.composer_copy) || is_escape(*key)
                 || (self.target.decision.is_some() && current.decision.is_some()
                     && printable_char(*key).is_some_and(|c| c.eq_ignore_ascii_case(&'n'))));
         let same_editor = self.editor_input
-            && !current.browser_interacting
-            && !current.browser_address
             && self.target.help_owner == current.help_owner
             && self.target.overlay == current.overlay
             && self.target.decision == current.decision
@@ -317,8 +293,7 @@ impl PendingInput {
             // Focus belongs to no view, so no event between capture and apply makes it stale.
             || matches!(self.input, Input::Redraw | Input::Focus(_) | Input::Error(_))
             || same_editor
-            || (self.wheel_input
-                && self.target.browser_pointer_target == current.browser_pointer_target)
+            || self.wheel_input
             || self.selection_input
             || self.hover_input
             || same_stop_click
@@ -344,8 +319,7 @@ pub(super) fn changes_activation_target(action: &UiAction, state: &UiState) -> b
         // post-prompt history read, which refreshes only session metadata.
         // Neither replaces a picker, decision or draft.
         BackendEvent::CommandFinished { command_type, .. }
-            if command_type == CommandKind::GetSessionStats.prefix()
-                || command_type == CommandKind::BrowserInteract.prefix() =>
+            if command_type == CommandKind::GetSessionStats.prefix() =>
         {
             false
         }
@@ -363,8 +337,6 @@ pub(super) fn changes_activation_target(action: &UiAction, state: &UiState) -> b
                 | BackendEvent::DeviceCodeProgress { .. }
                 | BackendEvent::RunCompleted(_)
                 | BackendEvent::WorkspaceReported { .. }
-                | BackendEvent::BrowserViewportUpdated(_)
-                | BackendEvent::BrowserAddressesReported(_)
                 | BackendEvent::Other { .. }
         ),
     }
@@ -466,7 +438,6 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
     let mut eof = false;
     let mut events_open = true;
     let mut next_paint = Instant::now();
-    let mut last_paint = Instant::now();
     let mut next_activity = Instant::now() + ACTIVITY_INTERVAL;
     let mut next_age_tick = Instant::now() + DIFF_AGE_INTERVAL;
     let mut next_peek_poll = Instant::now() + PEEK_POLL_INTERVAL;
@@ -559,14 +530,6 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             ui.poll_session_catalog(writer, limit).await?;
         }
         let now = Instant::now();
-        if !eof
-            && ui
-                .flush_due_browser_typing(now.into_std(), writer, limit)
-                .await?
-                == LoopControl::Exit
-        {
-            return Ok(Exit::User);
-        }
         ui.expire_notice(now.into_std());
         if now >= next_activity {
             ui.advance_activity_animation();
@@ -591,17 +554,11 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             }
             next_peek_poll = now + PEEK_POLL_INTERVAL;
         }
-        // A live browser frame paints as soon as it arrives rather than at the next
-        // tick, which would add latency and beat against Chromium's own cadence.
-        let live_frame_due = ui.live_frame_awaiting_paint
-            && ui.render_pending
-            && now >= last_paint + LIVE_FRAME_MIN_PAINT_INTERVAL;
-        if now >= next_paint || live_frame_due {
+        if now >= next_paint {
             ui.advance_stream_reveal(now.into_std());
             let painted = ui.render_pending;
             if painted {
                 ui.draw(terminal, connection)?;
-                last_paint = now;
             }
             next_paint = now + FRAME_INTERVAL;
             // A frame learns the terminal's width, which decides whether the panel
@@ -611,22 +568,6 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
                 if painted && ui.sync_files_view(writer, limit).await? == LoopControl::Exit {
                     return Ok(Exit::User);
                 }
-            }
-        }
-        // A released border drag can supply its final Chromium geometry only
-        // after paint. Poll here so it can be sent on the same turn. Queued input
-        // keeps its order against scroll, resize, and close, which wait for it to
-        // drain; a frame read changes nothing, so it goes out regardless and the
-        // picture keeps up with sustained input.
-        if !eof {
-            let control = if pending_input.is_none() && sources.inputs.is_empty() {
-                ui.poll_browser_viewport(now.into_std(), writer, limit)
-                    .await?
-            } else {
-                ui.request_live_frame(now.into_std(), writer, limit).await?
-            };
-            if control == LoopControl::Exit {
-                return Ok(Exit::User);
             }
         }
         if eof && sources.ready_event.is_none() && sources.events.is_empty() {
@@ -646,7 +587,6 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
                     && !ui.state.configuration_active()
             });
         let notice_deadline = ui.notice_deadline().map(Instant::from_std);
-        let browser_deadline = ui.next_browser_timer_deadline().map(Instant::from_std);
         tokio::select! {
             biased;
             result = receive_writer(sources.writer) => {
@@ -673,11 +613,9 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
                 match event { Some(event) => *sources.ready_event = Some(event), None => events_open = false }
             }
             _ = tokio::time::sleep_until(next_paint), if ui.render_pending || ui.stream_reveal_pending() => {}
-            _ = tokio::time::sleep_until(last_paint + LIVE_FRAME_MIN_PAINT_INTERVAL), if ui.live_frame_awaiting_paint && ui.render_pending => {}
             _ = tokio::time::sleep_until(next_activity), if ui.activity_animation_active() || ui.notice_scrolling => {}
             // An idle UI has no other timer, so a notice's deadline needs its own.
             _ = tokio::time::sleep_until(notice_deadline.unwrap_or(next_paint)), if notice_deadline.is_some() => {}
-            _ = tokio::time::sleep_until(browser_deadline.unwrap_or(next_paint)), if browser_deadline.is_some() => {}
             _ = tokio::time::sleep_until(next_age_tick), if ui.diff_age_shown() => {}
             _ = tokio::time::sleep_until(next_peek_poll), if ui.state.background_processes.peek_polling() => {}
             _ = tokio::time::sleep_until(catalog_deadline.unwrap_or(next_paint).max(Instant::now() + FRAME_INTERVAL)), if catalog_deadline.is_some() => {}

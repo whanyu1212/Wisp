@@ -91,13 +91,10 @@ fn closed_panel_shows_bar() {
         let buffer = draw(&mut ui, width);
         let row = row_text(&buffer, 0);
         assert!(row.starts_with(" fix-login-redirect "), "{row:?}");
-        assert!(
-            row.ends_with(" Session   Files   Browser   Shortcuts  "),
-            "{row:?}"
-        );
+        assert!(row.ends_with(" Session   Files   Shortcuts  "), "{row:?}");
         assert!(!tab_active(&ui, &buffer, "Session"));
         assert!(!tab_active(&ui, &buffer, "Files"));
-        assert!(!tab_active(&ui, &buffer, "Browser"));
+        assert!(!tab_active(&ui, &buffer, "Shortcuts"));
         // The conversation starts beneath the bar.
         assert!(!row.contains("and keep the session"));
     }
@@ -109,43 +106,47 @@ fn active_tab_follows_panel() {
     let buffer = draw(&mut docked, DOCKED);
     assert!(tab_active(&docked, &buffer, "Session"));
     assert!(!tab_active(&docked, &buffer, "Files"));
-    assert!(!tab_active(&docked, &buffer, "Browser"));
+    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
     docked.side_panel.show(PanelMode::Files);
     let buffer = draw(&mut docked, DOCKED);
     assert!(!tab_active(&docked, &buffer, "Session"));
     assert!(tab_active(&docked, &buffer, "Files"));
-    assert!(!tab_active(&docked, &buffer, "Browser"));
-    docked.side_panel.show(PanelMode::Browser);
+    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
+    docked.side_panel.show(PanelMode::Shortcuts);
     let buffer = draw(&mut docked, DOCKED);
     assert!(!tab_active(&docked, &buffer, "Session"));
-    assert!(tab_active(&docked, &buffer, "Browser"));
+    assert!(tab_active(&docked, &buffer, "Shortcuts"));
     docked.side_panel.toggle();
     let buffer = draw(&mut docked, DOCKED);
-    assert!(!tab_active(&docked, &buffer, "Browser"));
+    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
 
     let mut narrow = closed(NARROW);
     narrow.side_panel.toggle();
     let buffer = draw(&mut narrow, NARROW);
     assert!(tab_active(&narrow, &buffer, "Session"));
-    assert!(!tab_active(&narrow, &buffer, "Browser"));
+    assert!(!tab_active(&narrow, &buffer, "Shortcuts"));
 }
 
 #[tokio::test]
 async fn inactive_tab_opens_panel() {
     for width in [NARROW, DOCKED] {
         let mut ui = closed(width);
-        click_tab(&mut ui, width, "Browser").await;
-        assert!(ui.side_panel.visible(), "width {width}");
-        assert_eq!(ui.side_panel.mode(), PanelMode::Browser);
-        assert_eq!(ui.side_panel.overlay_open(), width == NARROW);
         click_tab(&mut ui, width, "Files").await;
         assert!(ui.side_panel.visible(), "width {width}");
         assert_eq!(ui.side_panel.mode(), PanelMode::Files);
+        assert_eq!(ui.side_panel.overlay_open(), width == NARROW);
         let buffer = draw(&mut ui, width);
         assert!(tab_active(&ui, &buffer, "Files"));
+        click_tab(&mut ui, width, "Shortcuts").await;
+        assert!(ui.side_panel.visible(), "width {width}");
+        assert_eq!(ui.side_panel.mode(), PanelMode::Shortcuts);
+        assert!(ui.side_panel.overlay_open());
+        let buffer = draw(&mut ui, width);
+        assert!(tab_active(&ui, &buffer, "Shortcuts"));
         click_tab(&mut ui, width, "Session").await;
         assert!(ui.side_panel.visible(), "width {width}");
         assert_eq!(ui.side_panel.mode(), PanelMode::LiveWork);
+        assert_eq!(ui.side_panel.overlay_open(), width == NARROW);
         let buffer = draw(&mut ui, width);
         assert!(tab_active(&ui, &buffer, "Session"));
     }
@@ -191,7 +192,7 @@ fn long_title_keeps_tabs() {
     )
     .unwrap();
     let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.ends_with(" Session   Files   Browser  "), "{row:?}");
+    assert!(row.ends_with(" Session   Files  "), "{row:?}");
     assert!(!row.contains('\u{1b}'));
     assert_eq!(row.chars().count(), 30);
 }
@@ -222,7 +223,7 @@ async fn blocked_tab_click_ignored() {
             ui.theme_picker = Some(ThemePicker::new(ui.theme.active));
         }
         let buffer = draw(&mut ui, NARROW);
-        ui.handle_input(click(tab_column(&buffer, "Browser"), 0), &writer, 8192)
+        ui.handle_input(click(tab_column(&buffer, "Files"), 0), &writer, 8192)
             .await
             .unwrap();
         assert!(!ui.side_panel.visible(), "{blocker}");
