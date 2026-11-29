@@ -6,13 +6,12 @@ import showcase from "../../../assets/docs/tui-showcase.png";
 import sessionWelcome from "../../../assets/docs/tui-session-welcome.png";
 import sessionEditing from "../../../assets/docs/tui-session-editing.png";
 import sessionFiles from "../../../assets/docs/tui-session-files.png";
-import sessionBrowser from "../../../assets/docs/tui-session-browser.png";
 import sessionPermissions from "../../../assets/docs/tui-session-permissions.png";
 
 export const tuiCaptures = {
   sessionWelcome: {
     image: sessionWelcome,
-    alt: "Wisp 0.16.12 welcome screen with the Braille mascot, session shortcuts, prompt composer, two-row telemetry deck, and Session | Files | Browser side panel.",
+    alt: "Wisp 0.16.12 welcome screen with the Braille mascot, session shortcuts, prompt composer, two-row telemetry deck, and Session | Files side panel.",
     caption:
       "Start a task in your terminal, resume a session, or browse available commands.",
     provenance: "Real session screenshot (v0.16.12) · full interface.",
@@ -29,13 +28,6 @@ export const tuiCaptures = {
     alt: "Wisp 0.16.12 workspace with the Files side panel open, showing a project file tree with Nerd Font Material Design file and folder icons and an inline filter bar.",
     caption:
       "Browse and filter the project tree with Nerd Font icons, inline file previews, and quick editor handoff (e).",
-    provenance: "Real session screenshot (v0.16.12) · full workspace.",
-  },
-  sessionBrowser: {
-    image: sessionBrowser,
-    alt: "Wisp 0.16.12 workspace with the Browser side panel rendering a live Chrome/Chromium page inside the terminal alongside navigation buttons and address bar.",
-    caption:
-      "Open a live Chrome/Chromium tab right inside the terminal side panel with click-to-interact takeover.",
     provenance: "Real session screenshot (v0.16.12) · full workspace.",
   },
   sessionPermissions: {

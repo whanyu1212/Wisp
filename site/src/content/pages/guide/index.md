@@ -16,8 +16,8 @@ Wisp is a personal terminal coding agent written in Python and Rust, built for d
 work and for tinkering with agent runtimes from the loop up.
 
 In the terminal, it gives you a fast Rust workspace designed to stay in sync while you work:
-inline diffs and turn-scoped `/diff` (`Alt+G`), a docked `Session | Files | Browser` side panel
-with a live built-in browser and turn waterfall, local `!` shell runs you can selectively share
+inline diffs and turn-scoped `/diff` (`Alt+G`), a docked `Session | Files` side panel
+with a turn waterfall, local `!` shell runs you can selectively share
 with `Alt+S`, and live steering or follow-up queues so you can redirect an active run without
 cancelling it.
 

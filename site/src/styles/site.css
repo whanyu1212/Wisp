@@ -938,7 +938,6 @@ svg {
 }
 #stage-editing:checked ~ .stage-bar .stage-tab[data-stage="editing"],
 #stage-files:checked ~ .stage-bar .stage-tab[data-stage="files"],
-#stage-browser:checked ~ .stage-bar .stage-tab[data-stage="browser"],
 #stage-permissions:checked ~ .stage-bar .stage-tab[data-stage="permissions"] {
   color: var(--paper);
   background: var(--accent);
@@ -955,11 +954,6 @@ svg {
   .stage-tab[data-stage="files"]
   .stage-tab-progress,
 .workspace-stage[data-autoplay="true"][data-paused="false"]
-  #stage-browser:checked
-  ~ .stage-bar
-  .stage-tab[data-stage="browser"]
-  .stage-tab-progress,
-.workspace-stage[data-autoplay="true"][data-paused="false"]
   #stage-permissions:checked
   ~ .stage-bar
   .stage-tab[data-stage="permissions"]
@@ -969,7 +963,6 @@ svg {
 }
 #stage-editing:focus-visible ~ .stage-bar .stage-tab[data-stage="editing"],
 #stage-files:focus-visible ~ .stage-bar .stage-tab[data-stage="files"],
-#stage-browser:focus-visible ~ .stage-bar .stage-tab[data-stage="browser"],
 #stage-permissions:focus-visible
   ~ .stage-bar
   .stage-tab[data-stage="permissions"] {
@@ -993,7 +986,6 @@ svg {
 }
 #stage-editing:checked ~ .stage-panels .stage-panel[data-stage="editing"],
 #stage-files:checked ~ .stage-panels .stage-panel[data-stage="files"],
-#stage-browser:checked ~ .stage-panels .stage-panel[data-stage="browser"],
 #stage-permissions:checked
   ~ .stage-panels
   .stage-panel[data-stage="permissions"] {

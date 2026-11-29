@@ -118,6 +118,16 @@ appears inline in their transcript and stays local unless they attach it to a pr
 - When `bash` is already available to you, run routine commands yourself instead of asking the user
   to run them with `!`."""
 
+BROWSER_WORKFLOW_GUIDANCE = """Browser workflow: when opening a web page or local HTML file for the
+user, or inspecting a page via `bash`, try `terminal-browser` first (`terminal-browser open <url>
+--split right`; drive open tabs with `terminal-browser action -- ...` and finish with
+`terminal-browser action done`, following the `terminal-browser` skill when available).
+- If `terminal-browser` is not installed or `--split` fails (for example, in a terminal without
+  split panes), fall back: for viewing a page locally, open the system browser (`open <url>` on
+  macOS, `xdg-open <url>` on Linux) or share the URL over SSH without a display; for interactive
+  browser automation, use any connected browser MCP server (such as Playwright MCP) or
+  `agent-browser` if available."""
+
 PLAN_MODE_SYSTEM_PROMPT = """You are in plan mode. Inspect the project using available read-only
 tools.
 Do not modify files or execute shell commands. Identify the files inspected, distinguish confirmed

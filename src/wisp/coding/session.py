@@ -76,6 +76,7 @@ from wisp.coding.configuration import CodingSessionConfiguration
 from wisp.coding.costs import CostEstimator
 from wisp.coding.persistence import PendingSessionEntry, RunPersistence
 from wisp.coding.prompt import (
+    BROWSER_WORKFLOW_GUIDANCE,
     DEFAULT_CONTEXT_MAX_CHARS,
     PROJECT_CONTEXT_HEADER,
     USER_SHELL_MODE_GUIDANCE,
@@ -3863,6 +3864,11 @@ class CodingSession:
                 "system_prompt",
                 "shell mode",
                 USER_SHELL_MODE_GUIDANCE if self.trusted else "",
+            ),
+            PromptPart(
+                "system_prompt",
+                "browser workflow",
+                BROWSER_WORKFLOW_GUIDANCE if self.trusted and "bash" in callable_names else "",
             ),
         )
         if self.prompt_messages is not None:

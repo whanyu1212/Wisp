@@ -252,60 +252,35 @@ suggestion, then `Enter` submits. `/mcp` shows server status, registered tools a
 errors. In both browsers `r` refreshes and `Esc` or `Ctrl+C` closes; both stay available while a
 prompt is running.
 
-## Browser viewport and interactive takeover
+## Browsing with terminal-browser
 
-Click the `Browser` tab in the top bar to open the live browser. With no page open, the view
-shows an address bar, ready for typing. Type an address or a search and press `Enter`. Wisp
-starts installed Chrome or Chromium only then, and only in a trusted project. In an untrusted
-project the view says the live browser is unavailable. Text that is not an address goes to your
-search engine, set with
-[`browser_search_engine`](../../reference/configuration.md#structured-user-settings).
+For side-by-side browsing beside Wisp in split-capable terminals (Ghostty, Rex, Kitty, WezTerm,
+iTerm2, or `tmux`), install `terminal-browser` and run `terminal-browser setup` so its Agent Skill
+is available under `~/.agents/skills/`:
 
-Below the address bar, **Recent** lists the last addresses you opened, newest first. Press `Down`
-to move into the list and `Up` to move back, then `Enter` to open the highlighted address, or
-click one. Typing returns to the address bar. `Esc` returns focus to the prompt and leaves the
-view open; `Ctrl+L` focuses the address bar again. Wisp keeps recent addresses with its
-[saved browser profile](../../reference/configuration.md#saved-live-browser-profile), and
-`wisp browser clear` removes them. Searches are not remembered.
+```text
+!terminal-browser open http://localhost:3000 --split right
+```
 
-`/browser live <address or search>` opens a page the same way from the prompt. Drag the dock
-border to adjust its width. Wisp holds the last page image while you drag, then Chromium reflows
-the page to the width where you release it. Use Kitty or Ghostty graphics in true color for
-high-resolution page images.
+When opening a page for you or inspecting a web app via `bash`, Wisp follows a **try-and-fallback**
+workflow:
 
-- Click the address bar or press `Ctrl+L` to edit the address. Type an address or a search and
-  press `Enter` to load it in the current tab, or `Esc` to cancel. Use the toolbar buttons to go
-  back, go forward, or reload.
-- Click the page or use `/browser interact` to type while Wisp is idle. While the page has focus,
-  `Alt+Left` and `Alt+Right` move through history, `Ctrl+R` reloads, and `Esc` returns focus to Wisp.
-- Switch to `Session` or `Files`, or hide the pane, to close the tab; the `Browser` view then shows
-  its address bar again. Wisp keeps site sign-ins in its saved browser profile for the next launch.
-  The live tab is for manual browsing, and MCP tools continue to use their own browser.
-
-The top bar always shows the `Session`, `Files`, and `Browser` tabs. Click a tab to open the side panel on
-that view, or click the highlighted tab to close the panel. When a browser MCP server such as
-Playwright (`@playwright/mcp`) or Chrome DevTools (`chrome-devtools-mcp`) is connected, Wisp updates
-the `Browser` view whenever the agent captures a page screenshot.
-
-- `/browser` opens the `Browser` view (as an overlay on narrow terminals) and focuses its address
-  bar when no page is open. Running it again keeps the view open; click the highlighted tab to
-  close it.
-- `/browser interact`, pressing `i` while the `Browser` tab has focus (`F8`), or clicking inside
-  the viewport image enters **interactive takeover** (`INTERACT`) while the session is idle:
-  - Clicks and wheel scrolls map from terminal cells onto the browser viewport.
-  - Typed text and pasted snippets are forwarded to the active page without echoing typed values
-    into the transcript or session history.
-  - Navigation and editing keys (`Enter`, `Tab`, `Backspace`, `Delete`, arrows, `Home`/`End`,
-    `PageUp`/`PageDown`, `Alt+Left` back, `Ctrl+R` reload) control the page directly.
-  - Press `Esc` or `Ctrl+C` (or click outside the panel) to leave takeover. On your next prompt,
-    Wisp attaches a brief, secret-free summary of the takeover so the model knows to re-inspect the
-    page before acting.
+- **Split-capable terminals:** Wisp opens the page beside your session with
+  `terminal-browser open <url> --split right` and drives the open tab via
+  `terminal-browser action -- ...` (`snapshot`, `click`, `fill`, `eval`, ending with
+  `terminal-browser action done`). When the split narrows Wisp below 148 columns, Wisp's side
+  panel automatically tucks away so the transcript stays readable.
+- **Terminals without split panes (or without `terminal-browser`):** When `terminal-browser` is
+  unavailable or `--split` fails, Wisp falls back to opening your system browser (`open <url>` on
+  macOS, `xdg-open <url>` on Linux, or sharing the URL over SSH) for viewing, and uses any connected
+  browser MCP server (such as `@playwright/mcp`) or `agent-browser` for automated browser work.
 - **Side-panel sizing:** Drag the left border of a docked side panel wider (up to 60% of the
   terminal width), or focus the side panel (`F8`) and press `f` (or click `[Expand]` / `[Restore]`
-  at the top of the panel) to expand `Session`, `Files`, or `Browser` into a large centered overlay
-  on any terminal size.
+  at the top of the panel) to expand `Session` or `Files` into a large centered overlay on any
+  terminal size.
 - **Terminal image protocols:** Wisp auto-detects Kitty `U=1` Unicode placeholders (Kitty and
   Ghostty in true-color mode), classic Kitty graphics (WezTerm or 256-color), iTerm2 inline
-  images, Sixel, and Unicode half-blocks (`tmux`, `NO_COLOR`, 16-color, or fallback terminals).
-  Set `WISP_TUI_IMAGES` to `kitty-unicode`, `kitty`, `iterm2`, `sixel`, or `halfblock` to override
-  detection.
+  images, Sixel, and Unicode half-blocks (`tmux`, `NO_COLOR`, 16-color, or fallback terminals). Set
+  `WISP_TUI_IMAGES` to `kitty-unicode`, `kitty`, `iterm2`, `sixel`, or `halfblock` (or
+  `tui_images` in `~/.wisp/settings.json`) to override detection for pasted images and tool
+  screenshots.

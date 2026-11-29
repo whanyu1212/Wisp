@@ -31,8 +31,6 @@ WISP_RUST_TUI_BINARY="$(pwd)/target/debug/wisp-tui" uv run wisp tui
 
 Supports OpenAI (including ChatGPT Plus/Pro via `/connect`), Anthropic, Google, xAI, DeepSeek, and the offline `fake` provider.
 
-The TUI’s built-in browser is **experimental**. Most testing so far has been in Ghostty and Rex.
-
 ## Benchmark result
 
 Wisp passed **all 32 attempts on an eight-task SWE-bench Pro V2 pilot**, including two Hard-51
@@ -41,7 +39,7 @@ with both prompt versions. [Method and per-task results](evals/tool_use/reports/
 
 ## Explore Wisp
 
-- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files | Browser`, turn-scoped `/diff`, `!` local shell, `/permissions`), quickstart, and reference
+- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files`, turn-scoped `/diff`, `!` local shell, `/permissions`), quickstart, and reference
 - **[Build an agent — Crafting Coding Agents (Part I)](https://whanyu1212.github.io/Wisp/crafting-agents/)** — five runnable Python chapters from a minimal loop to controlled side effects, plus production case studies
 - **[Inspect the evidence — Inside Wisp](https://whanyu1212.github.io/Wisp/architecture/)** — shared runtime boundaries, [SWE-bench Pro V2 pilot & fault-injection/fuzzing receipts](https://whanyu1212.github.io/Wisp/architecture/evals-and-reliability.html), and 50k hydration benchmarks
 - **[Docs home](https://whanyu1212.github.io/Wisp/)** · **[Examples](examples/)** · **[Changelog](CHANGELOG.md)**

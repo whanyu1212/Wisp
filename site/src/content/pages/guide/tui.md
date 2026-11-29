@@ -1,6 +1,6 @@
 ---
 title: TUI basics
-description: Work in Wisp's Rust terminal workspace—editing turns, per-turn /diff, Session | Files | Browser side panel, local ! shell, docked approvals, and live steering.
+description: Work in Wisp's Rust terminal workspace—editing turns, per-turn /diff, Session | Files side panel, local ! shell, docked approvals, and live steering.
 route: guide/tui.html
 section: using
 order: 4
@@ -22,7 +22,7 @@ wisp
 Jump to a focused TUI page for full command and key tables:
 
 - [TUI keys and keybindings](./tui/keybindings.md) — Keyboard shortcuts, composer editing keys, external editor (`Ctrl+O`), and `tui_keybindings` customization.
-- [TUI commands](./tui/commands.md) — Slash commands, `/connect`, `/model`, `/permissions`, `/codemode`, `/subagents`, `/mcp`, and live `/browser` takeover.
+- [TUI commands](./tui/commands.md) — Slash commands, `/connect`, `/model`, `/permissions`, `/codemode`, `/subagents`, `/mcp`, and side-by-side browsing with `terminal-browser`.
 - [TUI sessions and scrollback](./tui/sessions.md) — Inline and working-tree `/diff`, tool detail browsing (`F6`), `/resume`, `/tree`, `/cd`, mouse controls, and prompt history.
 
 ## An editing turn in the workspace {#rust-tui}
@@ -92,8 +92,8 @@ from per-call tool approval.
 
 ## Side panel and keyboard shortcuts {#side-panel}
 
-A one-row top bar keeps the session name on the left and the **`Session`**, **`Files`**, and
-**`Browser`** tabs on the right, followed by **Shortcuts** when space permits. Click any tab to open or close the panel, press `Ctrl+P` to toggle
+A one-row top bar keeps the session name on the left and the **`Session`** and
+**`Files`** tabs on the right, followed by **Shortcuts** when space permits. Click any tab to open or close the panel, press `Ctrl+P` to toggle
 it, `F8` to focus it (`[` / `]` switch tabs, `Esc` returns to the composer), or `f` to expand the
 active tab into a centered overlay.
 
@@ -111,18 +111,15 @@ wider (double-click to reset). Narrow terminals open it as a `44`-column overlay
   or press `Enter` for a read-only inline preview, press `e` to open it in `$VISUAL` / `$EDITOR` /
   `vi` (returning with an updated preview on save), `/` for a project-wide filename filter, and `r`
   to refresh.
-- **`Browser`:** Built-in live Chrome/Chromium tab in trusted projects with an address bar, search,
-  and recent addresses, plus automatic previews when Wisp renders an HTML mockup or a browser MCP
-  server captures a page. Click the viewport or run `/browser interact` (`i` when focused) for
-  interactive takeover. See
-  [Browser viewport and interactive takeover](./tui/commands.md#browser-viewport-and-interactive-takeover).
-
 - **Shortcuts:** Open the keyboard reference from the top bar, or press `Ctrl+G` then `k` from the
   composer. Expand groups with `Enter`, or press `/` and filter by action or key. The reference
   shows your configured bindings. With the reference focused on a wide terminal, press `Ctrl+C`
   or click the composer to keep writing with the reference beside the conversation. On narrow
   terminals the reference opens as an overlay.
   `Esc` clears the filter, then closes the reference and returns to your draft.
+
+For side-by-side browsing in split-capable terminals and system-browser fallback, see
+[Browsing with terminal-browser](./tui/commands.md#browsing-with-terminal-browser).
 
 ## Local shell mode (`!`) and background processes
 

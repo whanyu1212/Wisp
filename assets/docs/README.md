@@ -2,7 +2,7 @@
 
 ## Real-session screenshots
 
-The landing page uses four user-supplied screenshots captured on the **`v0.16.12`** release baseline
+The landing page uses three user-supplied screenshots captured on the **`v0.16.12`** release baseline
 (macOS, Vapor theme, window chrome removed, `3404 × 1946` full workspace frames) inside the tabbed
 workspace stage, plus an updated `v0.16.12` welcome master:
 
@@ -10,7 +10,6 @@ workspace stage, plus an updated `v0.16.12` welcome master:
 | --- | --- | --- | --- |
 | `tui-session-editing.png` | `v0.16.12` · Vapor | 3404 × 1946 | Default homepage workspace view — live editing turn with inline diffs, codemode, inline browser thumbnail, `Session` sparkline + `Timeline`, and two-row telemetry deck |
 | `tui-session-files.png` | `v0.16.12` · Vapor | 3404 × 1946 | Homepage `Files` tab — docked project tree with Nerd Font Material Design icons and `/ filter files...` |
-| `tui-session-browser.png` | `v0.16.12` · Vapor | 3404 × 1946 | Homepage `Browser` tab — live built-in Chrome/Chromium viewport inside the terminal side panel |
 | `tui-session-permissions.png` | `v0.16.12` · Vapor | 3404 × 1946 | Homepage `Permissions` tab — docked `/permissions` panel (Ask, Auto edits, macOS sandboxed Auto commands, YOLO) above the composer and two-row telemetry deck |
 | `tui-session-welcome.png` | `v0.16.12` · Vapor | 3404 × 1946 | Updated `v0.16.12` welcome screen master (not shown on the landing page) |
 

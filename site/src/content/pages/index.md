@@ -20,7 +20,7 @@ Its fullscreen Rust TUI, print mode, and JSONL RPC process share one typed runti
 ## Choose a starting point
 
 - **[Try Wisp](guide/tui.md):** explore the Rust terminal workspace—editing turns,
-  turn-scoped `/diff` (`Alt+G`), `Session | Files | Browser` side panel, local `!`
+  turn-scoped `/diff` (`Alt+G`), `Session | Files` side panel, local `!`
   shell, and live steering.
 - **[Build an agent](crafting-agents/index.md):** follow *Crafting Coding Agents*
   Part I—five runnable stdlib-only Python chapters from a minimal loop to
