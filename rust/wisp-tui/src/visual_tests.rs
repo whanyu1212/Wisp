@@ -1926,8 +1926,12 @@ fn showcase_capture_docks_panel() {
         "Cap the retries at three and run the client tests.",
         "demo-docs/search_docs",
         "for attempt in range(MAX_RETRIES):",
-        "context",
-        "2 MCP · 2 skills · 2 changed",
+        "Context",
+        "Changed files · 2",
+        "M src/demo_app/client.py",
+        "Turns · 2",
+        "2 MCP",
+        "2 skills",
         "Ctrl+T tree",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
@@ -3894,9 +3898,9 @@ async fn session_timeline_waterfall_shows_parallel_batches_and_subagents() {
         .transcript
         .attach_run_summary(crate::transcript::RunTotals::finished(8_000, 3));
 
-    // Initial wide render establishes docked width and shows the compact Timeline summary row.
+    // Initial wide render establishes docked width and shows the Turns section header.
     let docked = draw(&mut ui, 152, 26);
-    row_containing(&docked, "Timeline");
+    row_containing(&docked, "Turns · 1");
     row_containing(&docked, "t timeline");
 
     // Focus Session panel and expand (`F8` -> `f`) to open the full swimlane waterfall.

@@ -208,8 +208,9 @@ enum Section {
     Running,
     Attention,
     Context,
-    Inventory,
+    ChangedFiles,
     Timeline,
+    Inventory,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,6 +235,8 @@ pub(crate) enum Target {
     Subagent(String),
     /// The transcript card of a tool call, by its call id.
     ToolCall(String),
+    /// A conversation turn in the transcript, by its prompt entry id.
+    Turn(crate::transcript::TranscriptEntryId),
 }
 
 /// What a key in the overlay asks of the app.
@@ -1164,14 +1167,44 @@ pub(crate) fn border_hit_area(panel: Rect) -> Rect {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ChangedFileEntry {
+    pub(super) path: String,
+    pub(super) status: char,
+    pub(super) added: u64,
+    pub(super) deleted: u64,
+}
+
 #[derive(Debug)]
 struct FileSummary {
     snapshot: Arc<GitDiffSnapshot>,
+    entries: Vec<ChangedFileEntry>,
+    total_added: u64,
+    total_deleted: u64,
 }
 
 impl FileSummary {
     fn new(snapshot: Arc<GitDiffSnapshot>) -> Self {
-        Self { snapshot }
+        let mut entries = Vec::with_capacity(snapshot.files.len());
+        let mut total_added = 0u64;
+        let mut total_deleted = 0u64;
+        for file in &snapshot.files {
+            let badge = files::compute_git_badge(file);
+            total_added = total_added.saturating_add(badge.added);
+            total_deleted = total_deleted.saturating_add(badge.deleted);
+            entries.push(ChangedFileEntry {
+                path: file.path.clone(),
+                status: badge.status,
+                added: badge.added,
+                deleted: badge.deleted,
+            });
+        }
+        Self {
+            snapshot,
+            entries,
+            total_added,
+            total_deleted,
+        }
     }
 }
 
@@ -1298,9 +1331,17 @@ pub(crate) fn render_panel(
         return;
     }
 
+    let docked = panel.docked() && !panel.expanded();
     let focus = Focus::of(state);
-    let mut rows = PanelRows::default();
-    let (header, branch_row) = header_lines(state, bindings, width, palette);
+    let mut rows = PanelRows::new(width, palette);
+    let (header, branch_row) = header_lines(
+        state,
+        bindings,
+        docked,
+        panel.overlay_open(),
+        width,
+        palette,
+    );
     rows.section(Section::Header, header);
     if let Some(row) = branch_row {
         rows.action(row, PanelAction::Open(Target::Tree));
@@ -1343,29 +1384,10 @@ pub(crate) fn render_panel(
         }
     }
     reading::attention_rows(&mut rows, state, panel, width, palette);
-    reading::context_line(&mut rows, state, width, palette);
-    reading::inventory_summary(&mut rows, state, panel, width, palette);
-    if let Some(summary) = timeline::latest_turn_summary(state) {
-        let label_right = "t timeline";
-        rows.section(
-            Section::Timeline,
-            vec![
-                Line::from(heading("Timeline", palette)),
-                spread(
-                    vec![Span::styled(
-                        ui::clip_columns(&summary, width.saturating_sub(label_right.len() + 1)),
-                        Style::default().fg(palette.foreground),
-                    )],
-                    vec![Span::styled(
-                        label_right,
-                        Style::default().fg(palette.muted),
-                    )],
-                    width,
-                ),
-            ],
-        );
-        rows.action(1, PanelAction::OpenTimeline);
-    }
+    reading::context_line(&mut rows, state, docked, width, palette);
+    reading::changed_files_rows(&mut rows, panel, width, palette);
+    reading::recent_turns_rows(&mut rows, state, width, palette);
+    reading::inventory_summary(&mut rows, state, width, palette);
 
     // The bottom row stays anchored while the panel scrolls. A focused panel
     // names its keys there; otherwise the row appears only to show the scroll
@@ -1517,7 +1539,7 @@ fn heading(title: &str, palette: Palette) -> Span<'static> {
     Span::styled(
         title.to_owned(),
         Style::default()
-            .fg(palette.muted)
+            .fg(palette.heading_1)
             .add_modifier(Modifier::BOLD),
     )
 }
@@ -1541,27 +1563,52 @@ pub(crate) fn session_title(state: &UiState) -> String {
         .unwrap_or_else(|| "New session".to_owned())
 }
 
-/// The session's title and where it works. Returns the header lines and the row index
-/// of the branch link when present.
+/// Header lines for the `Session` tab. When docked, omit the session title (already
+/// in the top bar) and workspace path (already in the footer) to keep the top of the
+/// dashboard compact. Returns the header lines and the branch row index when present.
 fn header_lines(
     state: &UiState,
     bindings: &Bindings,
+    docked: bool,
+    focused: bool,
     width: usize,
     palette: Palette,
 ) -> (Vec<Line<'static>>, Option<usize>) {
-    let title = session_title(state);
-    // Run state stays in the footer and status line, which show with or without the panel.
-    let mut lines = vec![Line::styled(
-        ui::clip_columns(&title, width),
-        Style::default().add_modifier(Modifier::BOLD),
-    )];
-    let workspace = ui::footer_workspace_parts(state);
-    if !workspace.is_empty() {
-        lines.push(Line::styled(
-            ui::clip_columns(&workspace.join(" · "), width),
-            Style::default().fg(palette.muted),
-        ));
-    }
+    let muted = Style::default().fg(palette.muted);
+    let mut lines = if docked {
+        let mut left = vec![Span::styled(
+            "Session",
+            Style::default()
+                .fg(palette.foreground)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if let Some(cost) = crate::context_view::session_cost(state) {
+            left.push(Span::styled(format!(" · {cost}"), muted));
+        }
+        let right = if !focused {
+            match ui::primary_label(bindings, KeyAction::FocusPanel).as_str() {
+                "Unbound" => Vec::new(),
+                key => vec![Span::styled(format!("{key} focus"), palette.keycap())],
+            }
+        } else {
+            Vec::new()
+        };
+        vec![spread(left, right, width)]
+    } else {
+        let title = session_title(state);
+        let mut overlay_lines = vec![Line::styled(
+            ui::clip_columns(&title, width),
+            Style::default().add_modifier(Modifier::BOLD),
+        )];
+        let workspace = ui::footer_workspace_parts(state);
+        if !workspace.is_empty() {
+            overlay_lines.push(Line::styled(
+                ui::clip_columns(&workspace.join(" · "), width),
+                muted,
+            ));
+        }
+        overlay_lines
+    };
     lines.extend(codemode_line(state, width, palette));
     let mut branch_row = None;
     if let Some(branch) = state
@@ -1576,10 +1623,7 @@ fn header_lines(
         };
         branch_row = Some(lines.len());
         lines.push(spread(
-            vec![
-                Span::styled("⑂ ", Style::default().fg(palette.muted)),
-                Span::styled(branch, Style::default().fg(palette.muted)),
-            ],
+            vec![Span::styled("⑂ ", muted), Span::styled(branch, muted)],
             vec![Span::styled(key, palette.keycap())],
             width,
         ));
@@ -1873,12 +1917,31 @@ struct PanelRows {
     lines: Vec<Line<'static>>,
     actions: Vec<ActionHit>,
     current: Option<(usize, Section)>,
+    width: usize,
+    palette: Palette,
 }
 
 impl PanelRows {
+    fn new(width: usize, palette: Palette) -> Self {
+        Self {
+            lines: Vec::new(),
+            actions: Vec::new(),
+            current: None,
+            width,
+            palette,
+        }
+    }
+
     fn section(&mut self, kind: Section, lines: Vec<Line<'static>>) {
         if !self.lines.is_empty() {
-            self.lines.push(Line::default());
+            if kind != Section::Controls && self.width > 0 {
+                self.lines.push(Line::styled(
+                    "─".repeat(self.width),
+                    Style::default().fg(self.palette.rail()),
+                ));
+            } else {
+                self.lines.push(Line::default());
+            }
         }
         self.current = Some((self.lines.len(), kind));
         self.lines.extend(lines);
@@ -2128,27 +2191,29 @@ mod tests {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
         for expected in [
-            "why does codex time out",
-            "/srv/wisp · fix/timeouts",
-            "198.8K · 73% context",
+            "Session · $1.84",
+            "F8 focus",
+            "Context · 198.8K / 272K (73%)",
             "/context",
-            "2 MCP · 2 changed",
+            "Changed files · 2",
+            "M src/lib.rs",
+            "? notes.md",
+            "Turns · 2",
+            "2 MCP",
         ] {
             assert!(panel.contains(expected), "{expected}\n{panel}");
         }
-        // Static inventories, turn lists, and composer/footer facts stay out of the panel.
-        for moved in [
+        // Docked panel drops duplicated title/workspace and keeps static inventories compact.
+        for omitted in [
+            "/srv/wisp · fix/timeouts",
             "Permissions",
             "Ctrl+P panel",
-            "add a read timeout setting",
             "MCP servers",
-            "Changed files",
-            "Recent turns",
             "Breakdown",
             "No changes",
             "reading…",
         ] {
-            assert!(!panel.contains(moved), "{moved}\n{panel}");
+            assert!(!panel.contains(omitted), "{omitted}\n{panel}");
         }
         assert!(
             rows.iter().any(|row| row.contains("Ctrl+P panel")),
@@ -2208,20 +2273,22 @@ mod tests {
         lone.git_diff.snapshot = Some(changes(Vec::new()));
         let docked = panel_text(&screen(&lone, &mut SidePanel::default(), 200), 200);
         let focused = overlay_text(&lone);
+        assert!(docked.contains("Session"), "{docked}");
+        assert!(!docked.contains("why does codex time out"), "{docked}");
+        assert!(focused.contains("why does codex time out"), "{focused}");
         for text in [&docked, &focused] {
-            assert!(text.contains("why does codex time out"), "{text}");
             for absent in [
                 "Plan",
                 "Running",
                 "Queue",
                 "Attention",
-                "context",
+                "Context",
+                "Changed files",
                 "MCP",
                 "skills",
-                "changed",
                 "No changes",
                 "reading…",
-                "Recent turns",
+                "Turns",
             ] {
                 assert!(!text.contains(absent), "{absent}\n{text}");
             }
@@ -2360,10 +2427,13 @@ mod tests {
                     (0..52)
                         .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>()
-                        .contains("context")
+                        .contains("/context")
                 })
                 .expect("context line");
-            buffer[(2, y)].fg
+            let pct_x = (0..52)
+                .find(|&x| buffer[(x, y)].symbol() == "%")
+                .expect("percent symbol");
+            buffer[(pct_x, y)].fg
         };
         assert_eq!(color_for(14_000), palette.muted);
         assert_eq!(color_for(75_000), palette.warning);
@@ -2376,7 +2446,7 @@ mod tests {
         state.context.budget.as_mut().unwrap().reserve_tokens = 20_000;
         // Without turns or run totals, only summary + segmented bar render.
         let basic = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(basic.contains("198.8K · 73% context"), "{basic}");
+        assert!(basic.contains("Context · 198.8K / 272K (73%)"), "{basic}");
         assert!(basic.contains('━'), "{basic}");
         assert!(basic.contains('┃'), "{basic}");
         assert!(basic.contains('╍'), "{basic}");
@@ -2440,9 +2510,10 @@ mod tests {
     fn inventory_summary_links_open_dialogs() {
         let state = reading_session();
         let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("2 MCP · 3 skills · 2 changed"), "{text}");
+        assert!(text.contains("2 MCP"), "{text}");
+        assert!(text.contains("3 skills"), "{text}");
 
-        // Keyboard navigation reaches each part on the single summary line.
+        // Keyboard navigation reaches each chip on the bottom inventory row.
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Inventory);
         assert_eq!(
@@ -2453,11 +2524,6 @@ mod tests {
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Skills)
-        );
-        panel.key(KeyCode::Right, &state);
-        assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Diff(None))
         );
     }
 
@@ -2829,14 +2895,16 @@ mod tests {
         Arc::get_mut(&mut snapshot).unwrap().truncated = true;
         state.git_diff.snapshot = Some(snapshot);
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(panel.contains("1+ changed"), "{panel}");
+        assert!(panel.contains("Changed files · 1+"), "{panel}");
+        assert!(panel.contains("partial snapshot · /diff"), "{panel}");
 
         let mut empty = changes(Vec::new());
         Arc::get_mut(&mut empty).unwrap().truncated = true;
         state.git_diff.snapshot = Some(empty);
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(!panel.contains("No changes"), "{panel}");
-        assert!(panel.contains("0+ changed"), "{panel}");
+        assert!(panel.contains("Changed files · 0+"), "{panel}");
+        assert!(panel.contains("partial snapshot · /diff"), "{panel}");
     }
 
     #[test]
@@ -3328,20 +3396,22 @@ mod tests {
         for section in [
             Section::Queue,
             Section::Context,
-            Section::Inventory,
+            Section::ChangedFiles,
             Section::Timeline,
+            Section::Inventory,
             Section::Header,
         ] {
             panel.key(KeyCode::Tab, &state);
             assert_eq!(panel.focused(&state).unwrap().section, section);
         }
         panel.key(KeyCode::BackTab, &state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Timeline);
-        panel.key(KeyCode::BackTab, &state);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Inventory);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Mcp)
         );
+        panel.key(KeyCode::BackTab, &state);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Timeline);
         assert_eq!(panel.key(KeyCode::Char('x'), &state), OverlayKey::Ignored);
         assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
     }
@@ -3423,11 +3493,15 @@ mod tests {
         queue(&mut state, &[], &[]);
         paint_overlay(&state, &panel);
         assert_eq!(panel.focused(&state).unwrap().section, Section::Context);
-        focus_section(&mut panel, &state, Section::Inventory);
-        panel.key(KeyCode::End, &state);
+        focus_section(&mut panel, &state, Section::ChangedFiles);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Diff(None))
+        );
+        panel.key(KeyCode::End, &state);
+        assert_eq!(
+            panel.key(KeyCode::Enter, &state),
+            OverlayKey::Open(Target::Diff(Some("notes.md".into())))
         );
     }
 
@@ -3638,5 +3712,221 @@ mod tests {
         panel.toggle();
         assert!(panel.overlay_open());
         assert_eq!(panel.take_visibility_change(), Some(true));
+    }
+
+    #[test]
+    fn context_legend_shows_top_four_sources_and_stacks_narrowly() {
+        let mut state = with_split(session());
+        state.context.stats.as_mut().unwrap().context_breakdown = Some(ContextBreakdown {
+            sources: vec![
+                ContextSourceUsage {
+                    source: ContextSource::Messages,
+                    tokens: 148_000,
+                    count: None,
+                    children: Vec::new(),
+                },
+                ContextSourceUsage {
+                    source: ContextSource::BuiltInTools,
+                    tokens: 46_000,
+                    count: None,
+                    children: Vec::new(),
+                },
+                ContextSourceUsage {
+                    source: ContextSource::SystemPrompt,
+                    tokens: 28_000,
+                    count: None,
+                    children: Vec::new(),
+                },
+                ContextSourceUsage {
+                    source: ContextSource::McpTools,
+                    tokens: 12_000,
+                    count: None,
+                    children: Vec::new(),
+                },
+                ContextSourceUsage {
+                    source: ContextSource::Skills,
+                    tokens: 1_500,
+                    count: None,
+                    children: Vec::new(),
+                },
+            ],
+            scaled: false,
+            turns: Vec::new(),
+            largest: Vec::new(),
+        });
+        let wide = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        for expected in [
+            "■ messages",
+            "148K",
+            "■ tools",
+            "46K",
+            "■ system",
+            "28K",
+            "■ mcp",
+            "12K",
+        ] {
+            assert!(wide.contains(expected), "{expected}\n{wide}");
+        }
+        assert!(!wide.contains("■ skills"), "{wide}");
+
+        // Narrow overlays (< 36 cols inner) stack one legend entry per row without panicking.
+        let mut narrow_panel = SidePanel::default();
+        narrow_panel.observe_width(34);
+        narrow_panel.focus();
+        let mut terminal = Terminal::new(TestBackend::new(34, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_panel(
+                    frame,
+                    frame.area(),
+                    &state,
+                    &narrow_panel,
+                    &Bindings::default(),
+                    Palette::default(),
+                    true,
+                    false,
+                )
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let narrow_text: String = (0..30)
+            .map(|y| (0..34).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(narrow_text.contains("■ messages"), "{narrow_text}");
+    }
+
+    #[test]
+    fn changed_files_sanitizes_tail_clips_and_overflows() {
+        let mut state = session();
+        let mut list = (1..=6)
+            .map(|idx| {
+                file(
+                    &format!("crates/very/deeply/nested/module_{idx}/implementation_file.rs"),
+                    "modified",
+                    "old\n",
+                    "old\nadded\n",
+                )
+            })
+            .collect::<Vec<_>>();
+        list[0].path = "src/\x1b[31mevil\x07/long_nested_module/target_name.rs".into();
+        state.git_diff.snapshot = Some(changes(list));
+
+        let panel_txt = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(
+            panel_txt.contains("Changed files · 6 · +6 −0"),
+            "{panel_txt}"
+        );
+        assert!(panel_txt.contains("+1 more · /diff"), "{panel_txt}");
+        assert!(panel_txt.contains("target_name.rs"), "{panel_txt}");
+        assert!(!panel_txt.contains('\x1b'), "{panel_txt}");
+        assert!(!panel_txt.contains("module_6"), "{panel_txt}");
+
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::ChangedFiles);
+        panel.key(KeyCode::Down, &state);
+        assert_eq!(
+            panel.key(KeyCode::Enter, &state),
+            OverlayKey::Open(Target::Diff(Some(
+                "src/\x1b[31mevil\x07/long_nested_module/target_name.rs".into()
+            )))
+        );
+        panel.key(KeyCode::End, &state);
+        assert_eq!(
+            panel.key(KeyCode::Enter, &state),
+            OverlayKey::Open(Target::Diff(None))
+        );
+    }
+
+    #[test]
+    fn recent_turns_list_newest_first_with_jump_and_timeline_targets() {
+        let mut state = session();
+        let second_prompt = state
+            .transcript
+            .entries()
+            .iter()
+            .rfind(|entry| entry.role == TranscriptRole::User)
+            .unwrap()
+            .id;
+        state.transcript.append_prompt("third \x1b[31mturn".into());
+        let _ = state.transcript.start_message(3);
+        let _ = state.transcript.complete_message(3, "Done.".into());
+
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(text.contains("Turns · 3"), "{text}");
+        assert!(text.contains("t timeline"), "{text}");
+        assert!(!text.contains('\x1b'), "{text}");
+        assert!(
+            row_of(&text, "#3 third") < row_of(&text, "#2 add a read timeout"),
+            "{text}"
+        );
+
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Timeline);
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
+        assert!(panel.timeline_active());
+
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Timeline);
+        panel.key(KeyCode::Down, &state);
+        panel.key(KeyCode::Down, &state);
+        assert_eq!(
+            panel.key(KeyCode::Enter, &state),
+            OverlayKey::Open(Target::Turn(second_prompt))
+        );
+    }
+
+    #[test]
+    fn inventory_chips_reflect_skill_warnings() {
+        let mut state = reading_session();
+        Arc::make_mut(state.skills.snapshot.as_mut().unwrap()).diagnostics =
+            vec![wisp_protocol::events::SkillDiagnostic {
+                code: "symlink".into(),
+                severity: wisp_protocol::events::SkillDiagnosticSeverity::Error,
+                source: wisp_protocol::events::SkillSource::UserAgents,
+                path: Some("/home/.agents/skills/tb".into()),
+                message: "symlink".into(),
+            }];
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(text.contains("3 skills (1 warn)"), "{text}");
+
+        // Narrow inventory rows omit chips that cannot fit padding + marker (min 4 cols).
+        let mut narrow_rows = PanelRows::new(3, Palette::default());
+        reading::inventory_summary(&mut narrow_rows, &state, 3, Palette::default());
+        assert!(narrow_rows.lines.is_empty());
+    }
+
+    #[test]
+    fn changed_files_show_distinct_wire_status_badges_and_grapheme_safe_tail_clipping() {
+        let mut state = running();
+        state.git_diff.snapshot = Some(changes(vec![
+            file("new.rs", "added", "", "a\n"),
+            file("old.rs", "deleted", "a\n", ""),
+            file("notes.md", "untracked", "", "b\n"),
+            file("long/dir/re\u{0301}sume.rs", "modified", "x\n", "y\n"),
+        ]));
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(text.contains("A new.rs"), "{text}");
+        assert!(text.contains("D old.rs"), "{text}");
+        assert!(text.contains("? notes.md"), "{text}");
+
+        // Narrow clip that runs out of budget right before a decomposed `e\u{0301}` cluster
+        // never emits an orphaned combining mark attached to the ellipsis (`…\u{0301}...`).
+        let clipped = reading::clip_path_tail("long/re\u{0301}sume.rs", 8);
+        assert!(!clipped.starts_with("…\u{0301}"), "{clipped:?}");
+        assert!(unicode_width::UnicodeWidthStr::width(clipped.as_str()) <= 8);
+    }
+
+    #[test]
+    fn streaming_plain_text_turn_reports_running_in_turns() {
+        let mut state = UiState::new("fake".into(), None, None);
+        state.transcript.append_prompt("streaming question".into());
+        let _ = state.transcript.start_message(1);
+        let _ = state.transcript.append_message_delta(1, "partial answer");
+
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(text.contains("Turns · 1"), "{text}");
+        assert!(text.contains("#1 streaming question"), "{text}");
+        assert!(text.contains("running"), "{text}");
     }
 }

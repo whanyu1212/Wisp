@@ -28,11 +28,11 @@ fn sanitize_single_line(text: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct GitBadge {
-    status: char,
-    added: u64,
-    deleted: u64,
-    edited_by_wisp: bool,
+pub(super) struct GitBadge {
+    pub(super) status: char,
+    pub(super) added: u64,
+    pub(super) deleted: u64,
+    pub(super) edited_by_wisp: bool,
 }
 
 #[derive(Debug)]
@@ -2124,8 +2124,12 @@ fn collect_touched_files(state: &UiState) -> Vec<String> {
     touched
 }
 
-fn compute_git_badge(file: &GitDiffFile) -> GitBadge {
+pub(super) fn compute_git_badge(file: &GitDiffFile) -> GitBadge {
     let status = match file.status.trim() {
+        "added" | "A" => 'A',
+        "deleted" | "D" => 'D',
+        "renamed" | "R" => 'R',
+        "untracked" | "?" | "U" => '?',
         s if s.starts_with('A') => 'A',
         s if s.starts_with('D') => 'D',
         s if s.starts_with('R') => 'R',
@@ -2141,7 +2145,7 @@ fn compute_git_badge(file: &GitDiffFile) -> GitBadge {
     }
 }
 
-fn status_color(status: char, palette: Palette) -> ratatui::style::Color {
+pub(super) fn status_color(status: char, palette: Palette) -> ratatui::style::Color {
     match status {
         'A' | '?' => palette.success,
         'D' => palette.error,

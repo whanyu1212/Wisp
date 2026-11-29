@@ -1173,7 +1173,7 @@ async fn changed_file_click_shows_diff() {
                 (panel.x..panel.right())
                     .map(|column| buffer[(column, *row)].symbol())
                     .collect::<String>()
-                    .contains("1 changed")
+                    .contains("Changed files")
             })
             .expect("changed summary row");
         ui.handle_mouse(
@@ -2544,4 +2544,80 @@ async fn esc_closing_key_help_clears_stale_mouse_frame_and_diff_detail_keeps_esc
             .key_at(nx, ny),
         Some(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
     );
+}
+
+#[tokio::test]
+async fn turn_row_click_reveals_turn_and_keeps_draft() {
+    let mut ui = LiveUi {
+        state: UiState::new("fake".into(), None, None),
+        ..LiveUi::default()
+    };
+    ui.mouse_enabled = true;
+    let draft = "keep this\ndraft 👩‍💻";
+    ui.editor.insert_paste(draft);
+    ui.state.transcript.append_prompt("first turn".into());
+    let _ = ui.state.transcript.start_message(1);
+    let _ = ui
+        .state
+        .transcript
+        .complete_message(1, "older line\n".repeat(60));
+    ui.state.transcript.append_prompt("second turn".into());
+    let _ = ui.state.transcript.start_message(2);
+    let _ = ui
+        .state
+        .transcript
+        .complete_message(2, "newer line\n".repeat(40));
+
+    assert!(ui.transcript_viewport.follows_tail());
+
+    let (writer, _receiver) = mpsc::channel(WRITER_CHANNEL_CAPACITY);
+    let mut terminal = Terminal::new(TestBackend::new(160, 42)).unwrap();
+    draw(&mut ui, &mut terminal);
+    assert!(ui.side_panel.docked());
+    let buffer = terminal.backend().buffer();
+    let panel = ui.side_panel.split(buffer.area).1;
+    let row = (panel.y..panel.bottom())
+        .find(|row| {
+            (panel.x..panel.right())
+                .map(|column| buffer[(column, *row)].symbol())
+                .collect::<String>()
+                .contains("first turn")
+        })
+        .expect("first turn row in side panel");
+
+    ui.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: panel.x + 4,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+
+    assert!(ui.notice.is_none(), "{:?}", ui.notice);
+    assert_eq!(ui.editor.text(), draft);
+    assert!(
+        !ui.transcript_viewport.follows_tail(),
+        "clicking an older turn row should scroll the transcript away from the tail"
+    );
+
+    // Clicking or opening a turn whose entry has been evicted/missing surfaces a clear notice.
+    let mut other = crate::transcript::Transcript::default();
+    let _ = other.append_prompt("a".into());
+    let _ = other.append_prompt("b".into());
+    let _ = other.append_prompt("c".into());
+    let _ = other.append_prompt("d".into());
+    let missing_id = other.append_prompt("missing".into());
+    ui.open_from_panel(side_panel::Target::Turn(missing_id), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(
+        ui.notice.as_deref(),
+        Some("That turn is not in the transcript.")
+    );
+    assert_eq!(ui.editor.text(), draft);
 }
