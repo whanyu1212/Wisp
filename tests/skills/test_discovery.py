@@ -404,6 +404,41 @@ def test_home_resolution_failure_does_not_hide_valid_project_skills(tmp_path: Pa
     ]
 
 
+@pytest.mark.parametrize("alias_source", [".agents", ".wisp"])
+@pytest.mark.parametrize("relative", [False, True])
+def test_direct_alias_to_selected_skill_is_quiet(
+    tmp_path: Path, alias_source: str, relative: bool
+) -> None:
+    source = ".agents" if alias_source == ".wisp" else ".wisp"
+    skill = _write_skill(tmp_path / source / "skills", "shared")
+    alias = tmp_path / alias_source / "skills" / "shared"
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(
+        os.path.relpath(skill, alias.parent) if relative else skill, target_is_directory=True
+    )
+
+    catalog = _discover(tmp_path)
+
+    assert [entry.root for entry in catalog.entries] == [skill]
+    assert catalog.diagnostics == ()
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_same_name_link_elsewhere_still_reported(tmp_path: Path, broken: bool) -> None:
+    skill = _write_skill(tmp_path / ".wisp" / "skills", "shared")
+    other = tmp_path / "external" / "shared"
+    if not broken:
+        _write_skill(other.parent, other.name)
+    alias = tmp_path / ".agents" / "skills" / "shared"
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(other, target_is_directory=True)
+
+    catalog = _discover(tmp_path)
+
+    assert [entry.root for entry in catalog.entries] == [skill]
+    assert [(d.code, d.path) for d in catalog.diagnostics] == [("entry-symlink", alias)]
+
+
 def test_rejects_symlinked_roots_directories_and_files(tmp_path: Path) -> None:
     home = tmp_path / "home"
     external = tmp_path / "external"

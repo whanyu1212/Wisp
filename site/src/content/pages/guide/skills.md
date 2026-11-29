@@ -32,7 +32,8 @@ wisp skills [project-path]
 Each `SKILL.md` must begin with bounded YAML frontmatter containing a specification-valid `name` and
 `description`; the declared name must match its parent directory. Invalid skills are skipped
 individually and reported without hiding valid entries. Symlinked, protected, out-of-root, and
-oversized metadata is rejected.
+oversized metadata is rejected. A same-name directory symlink pointing directly to the selected
+skill directory is skipped without a diagnostic. Wisp never loads a skill through that link.
 
 Project locations are not scanned until project trust is granted; user locations remain available in
 untrusted projects.
