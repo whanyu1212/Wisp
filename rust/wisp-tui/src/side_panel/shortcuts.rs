@@ -108,6 +108,13 @@ fn catalog(bindings: &Bindings) -> [Vec<Shortcut>; Group::ALL.len()] {
         ));
     }
     groups[Essentials as usize].push((1, Shortcut::fixed("Contextual help", "Ctrl+G")));
+    groups[Conversation as usize].push((
+        11,
+        Shortcut::fixed(
+            "Rewind to a prompt (when idle with an empty composer)",
+            "Esc twice",
+        ),
+    ));
     groups[Panels as usize].extend([
         (1, Shortcut::fixed("Switch panel tabs", "[ / ]")),
         (2, Shortcut::fixed("Expand or restore panel", "f")),
@@ -709,7 +716,7 @@ mod tests {
         for (name, count) in [
             ("▾ Essentials", "4"),
             ("▸ Input", "6"),
-            ("▸ Conversation", "11"),
+            ("▸ Conversation", "12"),
             ("▸ Panels", "4"),
             ("▸ Background processes", "5"),
         ] {
