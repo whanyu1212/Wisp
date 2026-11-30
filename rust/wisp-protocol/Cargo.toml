@@ -9,11 +9,17 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-typify.workspace = true
 regress.workspace = true
 chrono.workspace = true
-jsonschema.workspace = true
+
+[build-dependencies]
+typify.workspace = true
+serde_json.workspace = true
+schemars = "=0.8.22"
+syn = { version = "=2.0.119", features = ["full"] }
+quote = "=1.0.47"
 
 [dev-dependencies]
 serde_json.workspace = true
+jsonschema.workspace = true
 proptest = { version = "=1.7.0", default-features = false, features = ["std"] }
