@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::{Instant, sleep};
 
-use crate::Error;
+use crate::ClientError;
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const CLEANUP_STAGE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -26,7 +26,7 @@ pub struct BackendProcess {
 
 /// Only the launcher can transfer ownership of an open, inheritable read pipe. Never
 /// close a descriptor allocated by this process or one that aliases an RPC stdio stream.
-fn validate_preview_pipe(fd: i32) -> Result<(), Error> {
+fn validate_preview_pipe(fd: i32) -> Result<(), ClientError> {
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use nix::sys::stat::{SFlag, fstat};
     let valid = fd >= 3
@@ -48,7 +48,7 @@ fn validate_preview_pipe(fd: i32) -> Result<(), Error> {
     if valid {
         Ok(())
     } else {
-        Err(Error::Io(std::io::Error::new(
+        Err(ClientError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "expected an inherited backend read pipe",
         )))
@@ -56,19 +56,25 @@ fn validate_preview_pipe(fd: i32) -> Result<(), Error> {
 }
 
 impl BackendProcess {
+    /// Spawn the backend subprocess with piped stdio and optional preview-pipe transfer.
     pub fn spawn(
         argv: &[OsString],
         preview_pipe: Option<i32>,
-    ) -> Result<(Self, ChildStdin, ChildStdout, ChildStderr), Error> {
-        let (program, arguments) = argv.split_first().ok_or(Error::MissingBackendCommand)?;
+        removed_env_vars: &[&str],
+    ) -> Result<(Self, ChildStdin, ChildStdout, ChildStderr), ClientError> {
+        let (program, arguments) = argv
+            .split_first()
+            .ok_or(ClientError::MissingBackendCommand)?;
         let mut command = Command::new(program);
         command
             .args(arguments)
-            .env_remove("WISP_RUST_TUI_BINDINGS_JSON")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for var in removed_env_vars {
+            command.env_remove(var);
+        }
         if let Some(fd) = preview_pipe {
             validate_preview_pipe(fd)?;
         }
@@ -77,24 +83,24 @@ impl BackendProcess {
             // The backend inherited its reader. Do not retain it or pass it on to an editor.
             nix::unistd::close(fd).map_err(std::io::Error::from)?;
         }
-        let mut child = child.map_err(|source| Error::Spawn {
+        let mut child = child.map_err(|source| ClientError::Spawn {
             program: program.clone(),
             source,
         })?;
-        let raw_pid = child.id().ok_or(Error::MissingProcessId)?;
-        let pid = i32::try_from(raw_pid).map_err(|_| Error::MissingProcessId)?;
+        let raw_pid = child.id().ok_or(ClientError::MissingProcessId)?;
+        let pid = i32::try_from(raw_pid).map_err(|_| ClientError::MissingProcessId)?;
         let stdin = child
             .stdin
             .take()
-            .ok_or(Error::MissingProcessPipe("stdin"))?;
+            .ok_or(ClientError::MissingProcessPipe("stdin"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or(Error::MissingProcessPipe("stdout"))?;
+            .ok_or(ClientError::MissingProcessPipe("stdout"))?;
         let stderr = child
             .stderr
             .take()
-            .ok_or(Error::MissingProcessPipe("stderr"))?;
+            .ok_or(ClientError::MissingProcessPipe("stderr"))?;
         Ok((
             Self {
                 child,
@@ -106,11 +112,11 @@ impl BackendProcess {
         ))
     }
 
-    pub fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, Error> {
-        self.child.try_wait().map_err(Error::Io)
+    pub fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, ClientError> {
+        self.child.try_wait().map_err(ClientError::Io)
     }
 
-    pub async fn wait_gracefully(&mut self, timeout: Duration) -> Result<bool, Error> {
+    pub async fn wait_gracefully(&mut self, timeout: Duration) -> Result<bool, ClientError> {
         let deadline = Instant::now() + timeout;
         loop {
             if self.try_wait()?.is_some() {
@@ -123,7 +129,7 @@ impl BackendProcess {
         }
     }
 
-    pub async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, Error> {
+    pub async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, ClientError> {
         if self.try_wait()?.is_some() {
             return Ok(CleanupOutcome::AlreadyExited);
         }
@@ -135,13 +141,13 @@ impl BackendProcess {
         if self.wait_gracefully(CLEANUP_STAGE_TIMEOUT).await? {
             return Ok(CleanupOutcome::Killed);
         }
-        Err(Error::CleanupTimeout)
+        Err(ClientError::CleanupTimeout)
     }
 
-    fn signal_backend(&self, signal: Signal) -> Result<(), Error> {
+    fn signal_backend(&self, signal: Signal) -> Result<(), ClientError> {
         match kill(self.backend_pid, signal) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            Err(source) => Err(Error::Signal { signal, source }),
+            Err(source) => Err(ClientError::Signal { signal, source }),
         }
     }
 }
@@ -175,7 +181,7 @@ mod tests {
     #[tokio::test]
     async fn terminate_stage_signals_only_the_backend_pid() {
         let argv = [OsString::from("/bin/sleep"), OsString::from("30")];
-        let (mut backend, stdin, stdout, stderr) = BackendProcess::spawn(&argv, None).unwrap();
+        let (mut backend, stdin, stdout, stderr) = BackendProcess::spawn(&argv, None, &[]).unwrap();
         drop((stdin, stdout, stderr));
         assert_eq!(
             backend.terminate_then_kill().await.unwrap(),
@@ -194,7 +200,8 @@ mod tests {
             OsString::from("-c"),
             OsString::from("ps -o pgid= -p $$"),
         ];
-        let (mut backend, stdin, mut stdout, stderr) = BackendProcess::spawn(&argv, None).unwrap();
+        let (mut backend, stdin, mut stdout, stderr) =
+            BackendProcess::spawn(&argv, None, &[]).unwrap();
         drop((stdin, stderr));
         let mut output = String::new();
         stdout.read_to_string(&mut output).await.unwrap();
@@ -205,5 +212,28 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(output.trim().parse::<i32>().unwrap(), getpgrp().as_raw());
+    }
+
+    #[tokio::test]
+    async fn spawn_strips_configured_env_vars() {
+        use tokio::io::AsyncReadExt;
+
+        let (removed_key, _) = std::env::vars()
+            .find(|(key, _)| !key.is_empty() && !key.contains('='))
+            .expect("test process should have at least one environment variable");
+        let env_argv = [OsString::from("/usr/bin/env")];
+        let (mut backend, stdin, mut stdout, stderr) =
+            BackendProcess::spawn(&env_argv, None, &[removed_key.as_str()]).unwrap();
+        drop((stdin, stderr));
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).await.unwrap();
+        assert!(
+            backend
+                .wait_gracefully(Duration::from_secs(1))
+                .await
+                .unwrap()
+        );
+        let prefix = format!("{removed_key}=");
+        assert!(!output.lines().any(|line| line.starts_with(&prefix)));
     }
 }

@@ -193,7 +193,7 @@ struct ProcessState {
 struct FakeProcess(Arc<ProcessState>);
 
 impl Process for FakeProcess {
-    fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, Error> {
+    fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, wisp_client::ClientError> {
         Ok(self
             .0
             .exited
@@ -201,13 +201,15 @@ impl Process for FakeProcess {
             .then(|| std::process::ExitStatus::from_raw(0)))
     }
 
-    async fn wait_gracefully(&mut self, _: Duration) -> Result<bool, Error> {
+    async fn wait_gracefully(&mut self, _: Duration) -> Result<bool, wisp_client::ClientError> {
         Ok(self.0.exited.load(Ordering::SeqCst))
     }
 
-    async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, Error> {
+    async fn terminate_then_kill(
+        &mut self,
+    ) -> Result<wisp_client::process::CleanupOutcome, wisp_client::ClientError> {
         self.0.escalated.store(true, Ordering::SeqCst);
-        Ok(CleanupOutcome::Killed)
+        Ok(wisp_client::process::CleanupOutcome::Killed)
     }
 }
 

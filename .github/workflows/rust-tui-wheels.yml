@@ -27,6 +27,7 @@ on:
       - "pyproject.toml"
       - "README.md"
       - "LICENSE"
+      - "rust/wisp-client/**"
       - "rust/wisp-process-text/**"
       - "rust/wisp-protocol/**"
       - "rust/wisp-python/**"

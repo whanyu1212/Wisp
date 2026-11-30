@@ -16,7 +16,7 @@ use proptest::{
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::FrameReader;
-use crate::Error;
+use crate::ClientError;
 
 const CASES: u32 = 256;
 const MAX_INPUT: usize = 8 * 1024;
@@ -222,11 +222,11 @@ async fn observe(input: Vec<u8>, chunk_sizes: Vec<usize>, limit: usize) -> Obser
                 outcomes.push(Outcome::End);
                 true
             }
-            Err(Error::FrameTooLarge { limit }) => {
+            Err(ClientError::FrameTooLarge { limit }) => {
                 outcomes.push(Outcome::TooLarge(limit));
                 true
             }
-            Err(Error::IncompleteFrame) => {
+            Err(ClientError::IncompleteFrame) => {
                 outcomes.push(Outcome::Incomplete);
                 true
             }

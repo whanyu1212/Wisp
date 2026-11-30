@@ -1,42 +1,14 @@
 //! External resources used by the startup and shutdown orchestration.
 
-use std::{io, process::ExitStatus, time::Duration};
+use std::io;
+use std::time::Duration;
 
 use crossterm::event::{self, Event};
 use ratatui::Terminal;
 
-use crate::{
-    Error,
-    process::{BackendProcess, CleanupOutcome},
-    terminal::{FrameBackend, TerminalGuard},
-};
+use crate::terminal::{FrameBackend, TerminalGuard};
 
-pub(super) struct BackendIo<P, W, R, E> {
-    pub process: P,
-    pub stdin: W,
-    pub stdout: R,
-    pub stderr: E,
-}
-
-pub(super) trait Process {
-    fn try_wait(&mut self) -> Result<Option<ExitStatus>, Error>;
-    async fn wait_gracefully(&mut self, timeout: Duration) -> Result<bool, Error>;
-    async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, Error>;
-}
-
-impl Process for BackendProcess {
-    fn try_wait(&mut self) -> Result<Option<ExitStatus>, Error> {
-        self.try_wait()
-    }
-
-    async fn wait_gracefully(&mut self, timeout: Duration) -> Result<bool, Error> {
-        self.wait_gracefully(timeout).await
-    }
-
-    async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, Error> {
-        self.terminate_then_kill().await
-    }
-}
+pub(super) use wisp_client::runtime::{BackendIo, Process};
 
 /// Owns terminal restoration until the input worker has stopped.
 pub(super) trait TerminalSession {
