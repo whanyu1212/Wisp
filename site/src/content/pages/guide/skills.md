@@ -32,7 +32,8 @@ wisp skills [project-path]
 Each `SKILL.md` must begin with bounded YAML frontmatter containing a specification-valid `name` and
 `description`; the declared name must match its parent directory. Invalid skills are skipped
 individually and reported without hiding valid entries. Symlinked, protected, out-of-root, and
-oversized metadata is rejected.
+oversized metadata is rejected. A same-name directory symlink pointing directly to the selected
+skill directory is skipped without a diagnostic. Wisp never loads a skill through that link.
 
 Project locations are not scanned until project trust is granted; user locations remain available in
 untrusted projects.
@@ -86,7 +87,9 @@ access or approval.
 
 The TUI fetches the active immutable snapshot at startup. Type `/skill:` to see deterministic prefix
 completions for the available names, or run `/skills` to inspect the cached catalog and its discovery
-diagnostics without rescanning the filesystem. Package and user skills are always available; project
+diagnostics without rescanning the filesystem. In the session side panel, `⚠ 1` next to Skills
+means one discovery issue; select the row or skill count to open `/skills` for details.
+Package and user skills are always available; project
 skills refresh after first-time project trust is applied. Both surfaces remain available while a
 prompt is running. Skill descriptions, diagnostics, paths, and requests are displayed as literal text
 rather than terminal markup.

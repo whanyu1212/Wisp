@@ -69,6 +69,7 @@ class _SkillRoot:
 class _RootScan:
     entries: tuple[SkillEntry, ...] = ()
     diagnostics: tuple[SkillDiagnostic, ...] = ()
+    directory_links: tuple[tuple[Path, Path], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,9 +132,11 @@ def discover_skills(
         protected_paths=protected_paths,
     )
     selected: dict[str, SkillEntry] = {}
+    directory_links: dict[Path, Path] = {}
     catalog_limit_reported = False
     for root in roots:
         scan = _scan_root(root, context=context)
+        directory_links.update(scan.directory_links)
         diagnostics.extend(scan.diagnostics)
         for entry in scan.entries:
             winner = selected.get(entry.name)
@@ -166,9 +169,28 @@ def discover_skills(
                 continue
             selected[entry.name] = entry
 
+    # Compare link text only, after precedence and limits have selected the catalog.
+    # Never resolve an alias or open metadata through it, even for this comparison.
+    redundant = set()
+    for path, target in directory_links.items():
+        winner = selected.get(path.name)
+        if winner is None or path == winner.root:
+            continue
+        if target.is_absolute():
+            matches = target == winner.root
+        else:
+            try:
+                matches = target == Path(os.path.relpath(winner.root, path.parent))
+            except ValueError:  # Relative paths cannot cross Windows drives.
+                matches = False
+        if matches:
+            redundant.add(path)
+
     return SkillCatalog(
         entries=tuple(selected[name] for name in sorted(selected)),
-        diagnostics=tuple(diagnostics),
+        diagnostics=tuple(
+            d for d in diagnostics if d.code != "entry-symlink" or d.path not in redundant
+        ),
     )
 
 
@@ -237,10 +259,21 @@ def _scan_root(root: _SkillRoot, *, context: ToolContext) -> _RootScan:
         resolved_root = path
         entries: list[SkillEntry] = []
         diagnostics: list[SkillDiagnostic] = []
+        directory_links: list[tuple[Path, Path]] = []
         frontmatter_bytes = 0
         for name, is_directory, is_symlink in root_names:
             candidate = path / name
             if is_symlink:
+                try:
+                    target = (
+                        os.readlink(name, dir_fd=root_fd)
+                        if root_fd is not None
+                        else os.readlink(candidate)
+                    )
+                except OSError:
+                    pass  # An unreadable or replaced link keeps its diagnostic.
+                else:
+                    directory_links.append((candidate, Path(target)))
                 diagnostics.append(
                     _diagnostic(
                         "entry-symlink",
@@ -290,7 +323,7 @@ def _scan_root(root: _SkillRoot, *, context: ToolContext) -> _RootScan:
             diagnostics.extend(entry_diagnostics)
             if result is not None:
                 entries.append(result)
-        return _RootScan(entries=tuple(entries), diagnostics=tuple(diagnostics))
+        return _RootScan(tuple(entries), tuple(diagnostics), tuple(directory_links))
     finally:
         if root_fd is not None:
             os.close(root_fd)
