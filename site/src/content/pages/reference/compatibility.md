@@ -184,6 +184,13 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.17.2 compatibility
+
+Use matching 0.17.2 backend and TUI versions. This patch upgrades the `Session` side panel layout
+and adds the top-bar close button and docked slide transition; the live RPC contract and
+saved-session format are unchanged from 0.17.1. See the
+[0.17.2 release checklist](../maintainers/releases/0.17.2-release.md).
+
 ## Wisp 0.17.1 compatibility
 
 Use matching 0.17.1 backend and TUI versions. This patch changes skill diagnostics and the in-app
