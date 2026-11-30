@@ -1560,8 +1560,11 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
         wisp_protocol::events::McpStatusSnapshot { servers },
     ));
     let screen = draw(&mut ui, 200, 30);
-    // The panel's bottom row shows its scroll position.
-    let (x, y) = cell_of(&screen, " 1/");
+    // Overflowing docked panels draw a thin right-edge scrollbar and scroll on wheel
+    // anywhere inside the sidebar, including its bottom row.
+    let panel_x = 200 - side_panel::auto_width(200);
+    assert!(row_text(&screen, 2).trim_end().ends_with('┃'));
+    let (x, y) = (panel_x + 4, 29);
     let viewport = ui.transcript_viewport.clone();
     ui.handle_input(
         Input::Scroll(mouse::Scroll {

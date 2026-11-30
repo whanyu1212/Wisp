@@ -737,7 +737,7 @@ impl LiveUi {
         {
             return false;
         }
-        let Some(mode) = self
+        let Some(action) = self
             .mouse_frame
             .as_ref()
             .filter(|frame| {
@@ -753,12 +753,12 @@ impl LiveUi {
                     .iter()
                     .find(|tab| contains(tab.area, event))
             })
-            .map(|tab| tab.mode)
+            .map(|tab| tab.action)
         else {
             return false;
         };
         self.side_panel.forget_border_click();
-        self.side_panel.click_tab(mode);
+        self.click_panel_tab_action(action);
         self.rendered_overlay = None;
         self.render_pending = true;
         true

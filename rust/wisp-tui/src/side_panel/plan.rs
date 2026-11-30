@@ -63,8 +63,11 @@ pub(super) fn extract(state: &UiState) -> Option<Plan> {
 }
 
 /// Render the `Plan` section, or `None` when the session has no active checklist.
+/// When `compact` is true (while live work is running), shows only the active or
+/// next pending step alongside the overall progress count.
 pub(super) fn plan_lines(
     state: &UiState,
+    compact: bool,
     width: usize,
     palette: Palette,
 ) -> Option<Vec<Line<'static>>> {
@@ -76,21 +79,55 @@ pub(super) fn plan_lines(
         vec![Span::styled(progress, muted)],
         width,
     )];
-    let text_room = width.saturating_sub(2);
-    for item in plan.items.iter().take(MAX_PLAN_ROWS) {
+    let render_item = |item: &PlanItem, right: Option<String>, room: usize| {
         let (mark, mark_style, text_style) = match item.status {
             PlanItemStatus::Done => ("✓ ", Style::default().fg(palette.success), muted),
             PlanItemStatus::InProgress => (
                 "● ",
-                Style::default().fg(palette.secondary),
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
                 Style::default(),
             ),
             PlanItemStatus::Pending => ("○ ", muted, Style::default()),
         };
-        lines.push(Line::from(vec![
+        let left = vec![
             Span::styled(mark, mark_style),
-            Span::styled(ui::clip_columns(&item.text, text_room), text_style),
-        ]));
+            Span::styled(ui::clip_columns(&item.text, room), text_style),
+        ];
+        if let Some(right_text) = right {
+            spread(left, vec![Span::styled(right_text, muted)], width)
+        } else {
+            Line::from(left)
+        }
+    };
+    if compact {
+        let focus = plan
+            .items
+            .iter()
+            .find(|item| item.status == PlanItemStatus::InProgress)
+            .or_else(|| {
+                plan.items
+                    .iter()
+                    .find(|item| item.status == PlanItemStatus::Pending)
+            })
+            .or_else(|| plan.items.last())?;
+        let remaining = plan
+            .items
+            .iter()
+            .filter(|item| item.status != PlanItemStatus::Done)
+            .count()
+            .saturating_sub(1);
+        let right = (remaining > 0).then(|| format!("+{remaining} next"));
+        let room = width
+            .saturating_sub(2)
+            .saturating_sub(right.as_ref().map_or(0, |text| text.width() + 1));
+        lines.push(render_item(focus, right, room));
+        return Some(lines);
+    }
+    let text_room = width.saturating_sub(2);
+    for item in plan.items.iter().take(MAX_PLAN_ROWS) {
+        lines.push(render_item(item, None, text_room));
     }
     if plan.items.len() > MAX_PLAN_ROWS {
         lines.push(Line::styled(

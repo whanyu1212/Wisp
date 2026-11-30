@@ -22,7 +22,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Padding, Paragraph};
+use ratatui::widgets::{
+    Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use unicode_width::UnicodeWidthStr;
 use wisp_protocol::commands::{CodemodePresentation, CodemodeSetting, PermissionMode};
 use wisp_protocol::events::{McpServerStatus, SessionBranchSummary};
@@ -99,6 +101,24 @@ impl PanelMode {
     }
 }
 
+/// Duration of the docked side panel's right-edge slide transition.
+pub(crate) const SLIDE_DURATION: Duration = Duration::from_millis(120);
+
+/// Direction of an active docked side-panel slide transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SlideDirection {
+    Opening,
+    Closing,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SlideTransition {
+    direction: SlideDirection,
+    started: Instant,
+    progress: f32,
+    full_width: u16,
+}
+
 /// Where the panel is and whether the reducer knows it is on screen.
 #[derive(Debug, Default)]
 pub(crate) struct SidePanel {
@@ -133,6 +153,8 @@ pub(crate) struct SidePanel {
     resize: Option<Resize>,
     /// When the last click on the border that resized nothing was released.
     last_border_click: Option<Instant>,
+    /// Active docked slide-out or slide-in transition.
+    slide: Option<SlideTransition>,
     files: Option<FileSummary>,
     /// The overlay's keyboard focus, when it has moved off the first row it can act
     /// on. Clamped to what the panel shows, since queues drain and files refresh.
@@ -278,6 +300,7 @@ impl SidePanel {
     }
 
     pub(crate) fn toggle_expanded(&mut self) {
+        self.slide = None;
         self.expanded = !self.expanded;
         self.scroll.set(0);
         self.close_peek();
@@ -375,6 +398,7 @@ impl SidePanel {
     }
 
     pub(crate) fn focus(&mut self) {
+        self.slide = None;
         self.hidden = false;
         self.overlay = true;
         self.rehide = false;
@@ -386,6 +410,7 @@ impl SidePanel {
     /// row the panel can act on. A panel the user hid hides again when focus leaves.
     pub(crate) fn focus_background(&mut self) {
         let hidden = self.hidden;
+        self.slide = None;
         self.close_peek();
         self.focus();
         self.mode = PanelMode::LiveWork;
@@ -419,8 +444,11 @@ impl SidePanel {
                     .finished()
                     .iter()
                     .any(|process| process.process_id == *process_id);
+            let closing_slide = self
+                .slide
+                .is_some_and(|slide| slide.direction == SlideDirection::Closing);
             if !listed
-                || !self.visible()
+                || (!self.visible() && !closing_slide)
                 || self.mode != PanelMode::LiveWork
                 || self.timeline_active()
             {
@@ -928,6 +956,9 @@ impl SidePanel {
     /// Follow the terminal's width. An overlay open when the terminal grows wide
     /// enough becomes the docked panel, unless the user explicitly expanded it.
     pub(crate) fn observe_width(&mut self, width: u16) {
+        if self.width != width {
+            self.slide = None;
+        }
         if self.overlay
             && self.peek.is_none()
             && self.mode != PanelMode::Shortcuts
@@ -940,6 +971,76 @@ impl SidePanel {
             self.hidden = std::mem::take(&mut self.rehide);
         }
         self.width = width;
+    }
+
+    /// Starts a right-edge slide transition for the docked panel.
+    pub(crate) fn start_slide(&mut self, direction: SlideDirection, full_width: u16, now: Instant) {
+        if full_width == 0 {
+            self.slide = None;
+            return;
+        }
+        let progress = match direction {
+            SlideDirection::Closing => 0.12,
+            SlideDirection::Opening => 0.18,
+        };
+        self.slide = Some(SlideTransition {
+            direction,
+            started: now,
+            progress,
+            full_width,
+        });
+    }
+
+    /// Cancels any in-flight slide transition so the panel snaps to its target state.
+    pub(crate) fn cancel_slide(&mut self) {
+        self.slide = None;
+    }
+
+    /// Whether a docked slide transition is currently running.
+    pub(crate) fn slide_active(&self) -> bool {
+        self.slide.is_some()
+    }
+
+    /// Advances an active slide transition to `now`. Returns `true` while the frame
+    /// should repaint (including the final completion frame).
+    pub(crate) fn advance_slide(&mut self, now: Instant) -> bool {
+        let Some(mut slide) = self.slide else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(slide.started);
+        let t = (elapsed.as_secs_f32() / SLIDE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        slide.progress = slide.progress.max(t);
+        if t >= 1.0 {
+            self.slide = None;
+        } else {
+            self.slide = Some(slide);
+        }
+        true
+    }
+
+    /// The `(direction, full_width, visible_width)` of an active docked slide, or `None`
+    /// when no slide is visible on `body_width`.
+    pub(crate) fn slide_geometry(&self, body_width: u16) -> Option<(SlideDirection, u16, u16)> {
+        let slide = self.slide?;
+        let full_width = slide.full_width.min(body_width);
+        if full_width == 0 {
+            return None;
+        }
+        let ease = 1.0 - (1.0 - slide.progress).powi(3);
+        let visible_width = match slide.direction {
+            SlideDirection::Closing => ((1.0 - ease) * f32::from(full_width)).round() as u16,
+            SlideDirection::Opening => (ease * f32::from(full_width)).round().max(1.0) as u16,
+        };
+        match slide.direction {
+            SlideDirection::Closing if visible_width == 0 => None,
+            SlideDirection::Opening if visible_width >= full_width => None,
+            _ => Some((slide.direction, full_width, visible_width)),
+        }
+    }
+
+    /// The docked panel's width at the last observed terminal width.
+    pub(crate) fn current_docked_width(&self) -> u16 {
+        self.docked_width(self.width)
     }
 
     /// The docked panel's width on a terminal `total` columns wide, its border included:
@@ -977,6 +1078,7 @@ impl SidePanel {
     /// the panel's left edge (`panel.x`): start a resize, or, as the second click of a
     /// double-click, return the panel to [`auto_width`] instead.
     pub(crate) fn press_border(&mut self, now: Instant, grab: i16) {
+        self.slide = None;
         let double_click = self
             .last_border_click
             .take()
@@ -1248,9 +1350,9 @@ pub(crate) fn render(
 /// divider line (showing a subtle left edge on hover and a primary edge while dragged);
 /// an overlay is boxed so it reads as lying over the transcript.
 ///
-/// The layout leads with live work (pending decision, plan, running subagents and
-/// background processes, queue), hides empty sections, states attention items in
-/// words, and condenses context and inventories to single lines.
+/// The layout leads with live work (pending decision, running items, compact plan,
+/// queue) while work is active, then separates workspace telemetry with one subtle
+/// hairline and condenses lower sections when running work needs room.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_panel(
     frame: &mut Frame<'_>,
@@ -1262,12 +1364,132 @@ pub(crate) fn render_panel(
     ignore_overlay_rect: bool,
     border_hovered: bool,
 ) {
+    render_panel_with_surface(
+        frame,
+        area,
+        state,
+        panel,
+        bindings,
+        palette,
+        ignore_overlay_rect,
+        border_hovered,
+        false,
+    );
+}
+
+/// Paints the docked panel sliding over the right edge of `body` without reflowing
+/// the settled conversation column underneath.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_sliding_panel(
+    frame: &mut Frame<'_>,
+    body: Rect,
+    full_width: u16,
+    visible_width: u16,
+    direction: SlideDirection,
+    state: &UiState,
+    panel: &SidePanel,
+    bindings: &Bindings,
+    palette: Palette,
+) {
+    let full_width = full_width.min(body.width);
+    let visible_width = visible_width.min(full_width);
+    if visible_width == 0 || full_width == 0 || body.height == 0 {
+        return;
+    }
+    let full_rect = Rect {
+        x: body.right().saturating_sub(full_width),
+        y: body.y,
+        width: full_width,
+        height: body.height,
+    };
+    let visible_x = body.right().saturating_sub(visible_width);
+    let uncovered_width = full_width.saturating_sub(visible_width);
+    let uncovered_rect = Rect {
+        x: full_rect.x,
+        y: full_rect.y,
+        width: uncovered_width,
+        height: full_rect.height,
+    };
+
+    let mut saved =
+        Vec::with_capacity(usize::from(uncovered_width) * usize::from(full_rect.height));
+    {
+        let buf = frame.buffer_mut();
+        for y in uncovered_rect.y..uncovered_rect.bottom() {
+            for x in uncovered_rect.x..uncovered_rect.right() {
+                saved.push(buf[(x, y)].clone());
+            }
+        }
+    }
+
+    frame.render_widget(Clear, full_rect);
+    render_panel_with_surface(
+        frame, full_rect, state, panel, bindings, palette, true, false, true,
+    );
+
+    let buf = frame.buffer_mut();
+    for y in full_rect.y..full_rect.bottom() {
+        for col in (0..visible_width).rev() {
+            let src_x = full_rect.x + col;
+            let dst_x = visible_x + col;
+            if dst_x != src_x {
+                buf[(dst_x, y)] = buf[(src_x, y)].clone();
+            }
+        }
+        let last_x = body.right() - 1;
+        if buf[(last_x, y)].symbol().width() > 1 {
+            buf[(last_x, y)].set_symbol(" ");
+        }
+    }
+
+    let mut edge_style = palette.border();
+    if palette.shows_bands() {
+        edge_style = edge_style.bg(palette.surface);
+    }
+    for y in full_rect.y..full_rect.bottom() {
+        let cell = &mut buf[(visible_x, y)];
+        cell.set_symbol("│");
+        cell.set_style(edge_style);
+    }
+
+    let mut idx = 0usize;
+    for y in uncovered_rect.y..uncovered_rect.bottom() {
+        for x in uncovered_rect.x..uncovered_rect.right() {
+            buf[(x, y)] = saved[idx].clone();
+            idx += 1;
+        }
+        if uncovered_width > 0 && visible_x > uncovered_rect.x {
+            let seam_left = visible_x - 1;
+            if buf[(seam_left, y)].symbol().width() > 1 {
+                buf[(seam_left, y)].set_symbol(" ");
+            }
+        }
+    }
+
+    // Slide renders at shifted coordinates, so never leave unshifted `full_rect`
+    // hit regions over the live transcript or misaligned panel rows.
+    let _ = direction;
+    panel.clear_paint();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_panel_with_surface(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &UiState,
+    panel: &SidePanel,
+    bindings: &Bindings,
+    palette: Palette,
+    ignore_overlay_rect: bool,
+    border_hovered: bool,
+    force_docked_surface: bool,
+) {
     // A docked panel is also painted behind the centered overlay. Only the
     // foreground pass owns the output viewport, cache, and mouse geometry.
     if panel.output_view.expanded() && !ignore_overlay_rect {
         return;
     }
-    let overlay = !panel.docked() || panel.expanded();
+    let overlay = !force_docked_surface && (!panel.docked() || panel.expanded());
     let surface = if palette.shows_bands() {
         palette.base().bg(palette.surface)
     } else {
@@ -1331,79 +1553,168 @@ pub(crate) fn render_panel(
         return;
     }
 
-    let docked = panel.docked() && !panel.expanded();
+    let docked = force_docked_surface || (panel.docked() && !panel.expanded());
     let focus = Focus::of(state);
-    let mut rows = PanelRows::new(width, palette);
+    let footer_height = usize::from(panel.overlay_open());
+    let body_rect = Rect {
+        height: inner.height.saturating_sub(footer_height as u16),
+        ..inner
+    };
+    // Reserve a steady 1-column scrollbar gutter so overflow never shifts row clipping.
+    let gutter = u16::from(body_rect.width > 1);
+    let row_rect = Rect {
+        width: body_rect.width - gutter,
+        ..body_rect
+    };
+    let body_width = usize::from(row_rect.width);
+    let body_height = usize::from(row_rect.height);
+
+    let live_active = running::has_running_items(state);
     let (header, branch_row) = header_lines(
         state,
         bindings,
         docked,
         panel.overlay_open(),
-        width,
+        body_width,
         palette,
     );
+    let approval = (focus == Focus::Approval)
+        .then(|| approval_lines(state, body_width, palette))
+        .flatten();
+    let plan = plan::plan_lines(state, live_active, body_width, palette);
+    let queue = (focus != Focus::Idle)
+        .then(|| {
+            queue_lines(
+                state,
+                focus == Focus::Approval,
+                bindings,
+                body_width,
+                palette,
+            )
+        })
+        .flatten();
+
+    let mut workspace = PanelRows::new(body_width, palette);
+    reading::attention_rows(&mut workspace, state, panel, body_width, palette);
+    reading::context_line(
+        &mut workspace,
+        state,
+        docked,
+        live_active,
+        body_width,
+        palette,
+    );
+    let (max_changed_files, max_recent_turns) = if live_active {
+        (
+            reading::COMPACT_CHANGED_FILE_ROWS,
+            reading::COMPACT_RECENT_TURNS,
+        )
+    } else {
+        (reading::MAX_CHANGED_FILE_ROWS, reading::MAX_RECENT_TURNS)
+    };
+    reading::changed_files_rows(
+        &mut workspace,
+        panel,
+        max_changed_files,
+        body_width,
+        palette,
+    );
+    reading::recent_turns_rows(&mut workspace, state, max_recent_turns, body_width, palette);
+    reading::inventory_summary(&mut workspace, state, body_width, palette);
+
+    // With focus, as `/ps` and the background strip open it, every running/finished
+    // item is listed so each can be selected; the docked panel bounds each bucket.
+    let (shown_active, shown_finished) = if panel.overlay_open() {
+        (usize::MAX, usize::MAX)
+    } else {
+        (running::MAX_RUNNING_ROWS, running::MAX_FINISHED_ROWS)
+    };
+    let mut running = running::running_lines(
+        state,
+        panel,
+        shown_active,
+        shown_finished,
+        peek::MIN_PEEK_LINES,
+        body_width,
+        palette,
+    );
+    if let Some(base_running) = &running
+        && base_running.peek.is_some()
+    {
+        let non_running_rows = header.len()
+            + approval.as_ref().map_or(0, |lines| 1 + lines.len())
+            + plan.as_ref().map_or(0, |lines| 1 + lines.len())
+            + queue.as_ref().map_or(0, |lines| 1 + lines.len())
+            + usize::from(!workspace.lines.is_empty())
+            + workspace.lines.len();
+        let baseline_rows = non_running_rows + 1 + base_running.lines.len();
+        let spare = body_height.saturating_sub(baseline_rows);
+        let expanded_peek = (usize::from(peek::MIN_PEEK_LINES) + spare)
+            .min(usize::from(peek::MAX_PEEK_LINES)) as u16;
+        if expanded_peek > peek::MIN_PEEK_LINES {
+            running = running::running_lines(
+                state,
+                panel,
+                shown_active,
+                shown_finished,
+                expanded_peek,
+                body_width,
+                palette,
+            );
+        }
+    }
+
+    let mut rows = PanelRows::new(body_width, palette);
     rows.section(Section::Header, header);
     if let Some(row) = branch_row {
         rows.action(row, PanelAction::Open(Target::Tree));
     }
-    if focus == Focus::Approval {
-        if let Some(lines) = approval_lines(state, width, palette) {
-            rows.section(Section::Queue, lines);
-        }
+    if let Some(lines) = approval {
+        rows.section(Section::Queue, lines);
     }
-    if let Some(plan) = plan::plan_lines(state, width, palette) {
-        rows.section(Section::Running, plan);
-    }
-    // With focus, as `/ps` and the background strip open it, every running/finished
-    // item is listed so each can be selected; the docked panel alone shows the first few.
-    let shown = if panel.overlay_open() {
-        usize::MAX
-    } else {
-        running::MAX_RUNNING_ROWS
-    };
-    let mut peek_span = None;
-    if let Some(running) = running::running_lines(state, panel, shown, width, palette) {
+
+    let push_running = |rows: &mut PanelRows, running: Option<running::RunningRows>| {
+        let running = running?;
         rows.section(Section::Running, running.lines);
         let start = rows.current.map_or(0, |(start, _)| start);
-        peek_span = running
+        let span = running
             .peek
             .map(|(first, last)| (start + first, start + last));
         for (line, action) in running.actions {
             rows.action(line, action);
         }
-    }
-    if focus != Focus::Idle {
-        if let Some(lines) = queue_lines(state, focus == Focus::Approval, bindings, width, palette)
-        {
-            let count =
-                (state.queued_steering() + state.queued_follow_ups()).min(MAX_QUEUE_ROWS + 1);
-            rows.section(Section::Queue, lines);
-            for index in 1..=count {
-                rows.action(index, PanelAction::Open(Target::Queue));
-            }
+        Some((span, running.peek_confirming))
+    };
+
+    let (peek_span, peek_confirming) = if live_active {
+        let pushed = push_running(&mut rows, running);
+        if let Some(plan) = plan {
+            rows.section(Section::Running, plan);
+        }
+        pushed.unwrap_or((None, false))
+    } else {
+        if let Some(plan) = plan {
+            rows.section(Section::Running, plan);
+        }
+        push_running(&mut rows, running).unwrap_or((None, false))
+    };
+
+    if let Some(lines) = queue {
+        let count = (state.queued_steering() + state.queued_follow_ups()).min(MAX_QUEUE_ROWS + 1);
+        rows.section(Section::Queue, lines);
+        for index in 1..=count {
+            rows.action(index, PanelAction::Open(Target::Queue));
         }
     }
-    reading::attention_rows(&mut rows, state, panel, width, palette);
-    reading::context_line(&mut rows, state, docked, width, palette);
-    reading::changed_files_rows(&mut rows, panel, width, palette);
-    reading::recent_turns_rows(&mut rows, state, width, palette);
-    reading::inventory_summary(&mut rows, state, width, palette);
+    rows.append_with_divider(workspace);
 
-    // The bottom row stays anchored while the panel scrolls. A focused panel
-    // names its keys there; otherwise the row appears only to show the scroll
-    // position, since the main footer carries the panel's keys.
-    let footer_height = usize::from(panel.overlay_open() || rows.lines.len() > height);
-    let body = Rect {
-        height: inner.height.saturating_sub(footer_height as u16),
-        ..inner
-    };
-    let max_scroll = rows.lines.len().saturating_sub(usize::from(body.height));
+    let max_scroll = rows.lines.len().saturating_sub(body_height);
     let mut offset = panel.scroll.get().min(max_scroll);
     // A peek that just opened scrolls into view, its process row first if it must.
     if let Some((first, last)) = peek_span.filter(|_| panel.reveal_peek.take()) {
-        let height = usize::from(body.height).max(1);
-        if last >= offset + height {
-            offset = (last + 1 - height).min(first);
+        let view_h = body_height.max(1);
+        if last >= offset + view_h {
+            offset = (last + 1 - view_h).min(first);
         } else if first < offset {
             offset = first;
         }
@@ -1411,15 +1722,15 @@ pub(crate) fn render_panel(
     panel.scroll.set(offset);
     *panel.painted.borrow_mut() = Painted {
         surface: area,
-        area: body,
+        area: row_rect,
         output_button: peek_span.and_then(|(_, hint)| {
             let y = hint.checked_sub(offset)?;
-            if y >= usize::from(body.height) || panel.confirm_stop {
+            if y >= body_height || peek_confirming {
                 return None;
             }
             Some(peek::expand_button(
-                body,
-                body.y + y as u16,
+                row_rect,
+                row_rect.y + y as u16,
                 panel.overlay_open(),
             ))
         }),
@@ -1436,41 +1747,53 @@ pub(crate) fn render_panel(
             .nth(cursor.row)
             .cloned()
         {
-            mark_focus(&mut rows.lines, &hit, width, palette);
+            mark_focus(&mut rows.lines, &hit, body_width, palette);
         }
     }
     let visible: Vec<_> = rows
         .lines
         .into_iter()
         .skip(offset)
-        .take(usize::from(body.height))
+        .take(body_height)
         .collect();
-    frame.render_widget(Paragraph::new(visible), body);
-    let muted = Style::default().fg(palette.muted);
-    let footer = Rect {
-        y: body.bottom(),
-        height: footer_height as u16,
-        ..inner
-    };
-    let hint = if panel.overlay_open() {
+    frame.render_widget(Paragraph::new(visible), row_rect);
+    if gutter > 0 && max_scroll > 0 && body_height > 0 {
+        let mut scrollbar_state = ScrollbarState::new(max_scroll + 1)
+            .position(offset)
+            .viewport_content_length(body_height);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(Style::default().fg(palette.dim()))
+            .thumb_symbol("┃")
+            .thumb_style(Style::default().fg(palette.muted));
+        frame.render_stateful_widget(scrollbar, body_rect, &mut scrollbar_state);
+    }
+
+    if footer_height > 0 {
+        let muted = Style::default().fg(palette.muted);
+        let footer = Rect {
+            y: body_rect.bottom(),
+            height: footer_height as u16,
+            ..inner
+        };
         let hint_text = if panel.expanded {
             "Esc close · Tab sections · f restore · Enter"
         } else {
             "Esc close · Tab sections · Enter"
         };
-        ui::keycap_hints(hint_text, palette).spans
-    } else {
-        Vec::new()
-    };
-    let more = if max_scroll > 0 {
-        format!(" {}/{}", offset + 1, max_scroll + 1)
-    } else {
-        String::new()
-    };
-    frame.render_widget(
-        Paragraph::new(spread(hint, vec![Span::styled(more, muted)], width)),
-        footer,
-    );
+        let hint = ui::keycap_hints(hint_text, palette).spans;
+        let more = if max_scroll > 0 {
+            format!(" {}/{}", offset + 1, max_scroll + 1)
+        } else {
+            String::new()
+        };
+        frame.render_widget(
+            Paragraph::new(spread(hint, vec![Span::styled(more, muted)], width)),
+            footer,
+        );
+    }
 }
 
 /// A row with `left` at the start and `right` against the end; the left side is
@@ -1934,7 +2257,18 @@ impl PanelRows {
 
     fn section(&mut self, kind: Section, lines: Vec<Line<'static>>) {
         if !self.lines.is_empty() {
-            if kind != Section::Controls && self.width > 0 {
+            self.lines.push(Line::default());
+        }
+        self.current = Some((self.lines.len(), kind));
+        self.lines.extend(lines);
+    }
+
+    fn append_with_divider(&mut self, mut other: PanelRows) {
+        if other.lines.is_empty() {
+            return;
+        }
+        if !self.lines.is_empty() {
+            if self.width > 0 {
                 self.lines.push(Line::styled(
                     "─".repeat(self.width),
                     Style::default().fg(self.palette.rail()),
@@ -1943,8 +2277,12 @@ impl PanelRows {
                 self.lines.push(Line::default());
             }
         }
-        self.current = Some((self.lines.len(), kind));
-        self.lines.extend(lines);
+        let offset = self.lines.len();
+        self.lines.extend(other.lines);
+        for hit in &mut other.actions {
+            hit.line += offset;
+        }
+        self.actions.extend(other.actions);
     }
 
     fn action(&mut self, row: usize, action: PanelAction) {
@@ -2339,22 +2677,19 @@ mod tests {
         let focused = overlay_text(&state);
         for panel in [&docked, &focused] {
             for expected in [
+                "Running",
+                "1 ● cargo watch -x test",
+                "● audit side panel tests",
+                "1 call",
+                "Reading side_panel.rs",
                 "Plan",
                 "2 of 3",
-                "✓ Inspect side panel",
                 "○ Verify tests",
-                "Running",
-                "● audit side panel tests",
-                "read",
-                "1 ● cargo watch -x test",
             ] {
                 assert!(panel.contains(expected), "{expected}\n{panel}");
             }
-            assert!(row_of(panel, "Plan") < row_of(panel, "Running"), "{panel}");
-            assert!(
-                row_of(panel, "Running") < row_of(panel, "context"),
-                "{panel}"
-            );
+            assert!(row_of(panel, "Running") < row_of(panel, "Plan"), "{panel}");
+            assert!(row_of(panel, "Plan") < row_of(panel, "context"), "{panel}");
         }
 
         // First row in Running is the background process (so focus_background lands on it);
@@ -3219,10 +3554,11 @@ mod tests {
         assert!(!docked.contains("make lint"), "{docked}");
         assert!(docked.contains("+1 more · /ps"), "{docked}");
 
-        // Opened over the conversation, as `/ps` opens it, both are listed with [done].
+        // Opened over the conversation, as `/ps` opens it, both are listed cleanly.
         let focused = overlay_text(&state);
         assert!(focused.contains("✓ make lint"), "{focused}");
-        assert!(focused.contains("[done]"), "{focused}");
+        assert!(focused.contains("done"), "{focused}");
+        assert!(!focused.contains("[done]"), "{focused}");
         assert!(focused.contains("✗ make tests"), "{focused}");
         assert!(!focused.contains("more · /ps"), "{focused}");
     }
@@ -3933,5 +4269,249 @@ mod tests {
         assert!(text.contains("Turns · 1"), "{text}");
         assert!(text.contains("#1 streaming question"), "{text}");
         assert!(text.contains("running"), "{text}");
+    }
+
+    #[test]
+    fn tall_viewport_expands_peek_well() {
+        let mut state = running();
+        backend(
+            &mut state,
+            crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "rpc.state", "command_id": "get_state-1",
+                "timestamp": "2026-11-15T09:00:00Z",
+                "state": {
+                    "provider": "fake", "auto_compaction_enabled": true,
+                    "steering_mode": "one_at_a_time", "follow_up_mode": "one_at_a_time",
+                    "pending_steering_count": 0, "pending_follow_up_count": 0,
+                    "background_processes": [
+                        {"process_id": "server", "command": "cargo watch -x test", "started_at_ms": 0}
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+        let effects = crate::reducer::reduce(
+            &mut state,
+            crate::reducer::UiAction::PeekProcess(Some("server".into())),
+            &mut Ids,
+        )
+        .unwrap();
+        let command_id = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                crate::reducer::UiEffect::SendCommand(command) => {
+                    let value = serde_json::to_value(&command).ok()?;
+                    value["id"].as_str().map(str::to_owned)
+                }
+                _ => None,
+            })
+            .expect("get_process_output command");
+        let output: String = (0..18).map(|i| format!("output-row-{i:02}\n")).collect();
+        backend(
+            &mut state,
+            crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "rpc.process_output", "command_id": command_id,
+                "timestamp": "2026-11-15T09:00:01Z",
+                "process": {
+                    "process_id": "server", "command": "cargo watch -x test",
+                    "state": "running", "exit_code": null,
+                    "started_at_ms": 0, "ended_at_ms": null,
+                    "stopped_by_user": false, "notify": false
+                },
+                "chunks": [{"stream": "stdout", "text": output}],
+                "omitted_bytes": 0
+            }))
+            .unwrap(),
+        );
+
+        let mut panel = SidePanel::default();
+        panel.observe_width(200);
+        panel.peek_change(&state);
+        assert_eq!(panel.peek.as_deref(), Some("server"));
+        let short = panel_text(&screen_of_height(&state, &mut panel, 200, 22), 200);
+        let tall = panel_text(&screen_of_height(&state, &mut panel, 200, 50), 200);
+        let short_count = (0..18)
+            .filter(|i| short.contains(&format!("output-row-{i:02}")))
+            .count();
+        let tall_count = (0..18)
+            .filter(|i| tall.contains(&format!("output-row-{i:02}")))
+            .count();
+        assert_eq!(short_count, usize::from(peek::MIN_PEEK_LINES), "{short}");
+        assert_eq!(tall_count, usize::from(peek::MAX_PEEK_LINES), "{tall}");
+        assert!(tall.contains("↗ Expand output"), "{tall}");
+        // Recessed peek well uses palette.background instead of palette.surface.
+        assert_eq!(
+            row_background(&panel, &state, 200, "output-row-17"),
+            Some(Palette::default().background)
+        );
+    }
+
+    #[test]
+    fn adaptive_layout_condenses_while_running_and_expands_when_idle() {
+        let mut state = with_split(running());
+        state.current_command = Some(crate::reducer::ActiveCommand {
+            id: "prompt-1".into(),
+            command_type: crate::reducer::ActiveCommandType::Prompt,
+        });
+        state.git_diff.snapshot = Some(changes(vec![
+            file("a.rs", "modified", "1\n", "2\n"),
+            file("b.rs", "modified", "1\n", "2\n"),
+            file("c.rs", "modified", "1\n", "2\n"),
+            file("d.rs", "modified", "1\n", "2\n"),
+        ]));
+        backend(
+            &mut state,
+            crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "tool.call",
+                "call_id": "sub-1",
+                "name": "spawn_agent",
+                "arguments": {"task": "audit side panel"}
+            }))
+            .unwrap(),
+        );
+        assert!(state.transcript.observe_script_call(
+            &crate::tool_cards::bounded_identity("sub-1"),
+            |script| {
+                let mut changed =
+                    script.call_started("nested-1", "read", serde_json::json!({"path": "a.rs"}));
+                changed |= script.call_ended(crate::script_card::ScriptCall {
+                    call_id: "nested-1".into(),
+                    tool: "read".into(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                    state: crate::script_card::ScriptCallState::Done,
+                    failure_code: None,
+                    auto_approved: false,
+                    approval_note: None,
+                    error: None,
+                    duration_ms: Some(400),
+                });
+                changed |= script.call_started(
+                    "nested-2",
+                    "grep",
+                    serde_json::json!({"pattern": "PEEK_LINES"}),
+                );
+                changed
+            }
+        ));
+
+        let active = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(active.contains("2 calls"), "{active}");
+        assert!(active.contains("Read a.rs"), "{active}");
+        assert!(
+            active.contains("Searching text for “PEEK_LINES”"),
+            "{active}"
+        );
+        assert!(!active.contains("■ messages"), "{active}");
+        assert!(active.contains("c.rs"), "{active}");
+        assert!(!active.contains("d.rs"), "{active}");
+        assert!(active.contains("+1 more · /diff"), "{active}");
+
+        // Once the subagent completes, full context legend and file rows return.
+        backend(
+            &mut state,
+            crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "tool.result",
+                "call_id": "sub-1",
+                "name": "spawn_agent",
+                "output": "done",
+                "is_error": false
+            }))
+            .unwrap(),
+        );
+        let idle = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(idle.contains("■ messages"), "{idle}");
+        assert!(idle.contains("d.rs"), "{idle}");
+    }
+
+    #[test]
+    fn running_markers_use_accent_contrast() {
+        let mut state = running();
+        state
+            .transcript
+            .observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: "sub-1".into(),
+                name: "spawn_agent".into(),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+                arguments: serde_json::json!({"task": "check accent dot"}),
+            });
+        let palette = Palette::default();
+        let mut panel = SidePanel::default();
+        panel.observe_width(200);
+        let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = panel.split(frame.area()).1;
+                render(frame, area, &state, &panel, &Bindings::default(), palette);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let y = (0..40)
+            .find(|&y| {
+                (0..200)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("check accent dot")
+            })
+            .expect("subagent row");
+        let dot_x = (0..200)
+            .find(|&x| buffer[(x, y)].symbol() == "●")
+            .expect("running dot");
+        assert_eq!(buffer[(dot_x, y)].fg, palette.accent);
+        assert_ne!(palette.accent, palette.secondary);
+    }
+
+    #[test]
+    fn slide_transition_keeps_transcript_unwrapped_and_completes() {
+        let state = session();
+        let start = Instant::now();
+        let mut panel = SidePanel::default();
+        panel.observe_width(200);
+        let full_width = panel.current_docked_width();
+        panel.toggle();
+        panel.start_slide(SlideDirection::Closing, full_width, start);
+        assert!(panel.slide_active());
+        assert!(!panel.visible());
+
+        // Mid-slide at half duration: visible width shrinks, border `│` appears, and
+        // the settled transcript on the left keeps its cells intact.
+        assert!(panel.advance_slide(start + SLIDE_DURATION / 2));
+        let (_, _, visible_width) = panel.slide_geometry(200).expect("mid-slide geometry");
+        assert!(visible_width > 0 && visible_width < full_width);
+
+        let mut terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let buf = frame.buffer_mut();
+                for x in 0..area.width {
+                    buf[(x, 5)].set_symbol("T");
+                }
+                render_sliding_panel(
+                    frame,
+                    area,
+                    full_width,
+                    visible_width,
+                    SlideDirection::Closing,
+                    &state,
+                    &panel,
+                    &Bindings::default(),
+                    Palette::default(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let seam_x = 200 - visible_width;
+        assert_eq!(buffer[(seam_x - 1, 5)].symbol(), "T");
+        assert_eq!(buffer[(seam_x, 5)].symbol(), "│");
+        assert_eq!(buffer[(seam_x + 1, 5)].bg, Palette::default().surface);
+
+        // Resizing cancels an active slide cleanly.
+        panel.observe_width(180);
+        assert!(!panel.slide_active());
+
+        // Completing past SLIDE_DURATION clears the slide.
+        panel.start_slide(SlideDirection::Closing, full_width, start);
+        assert!(panel.advance_slide(start + SLIDE_DURATION));
+        assert!(!panel.slide_active());
     }
 }

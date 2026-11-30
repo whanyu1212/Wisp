@@ -296,30 +296,53 @@ pub fn render_interactive(
     }
     frame.render_widget(Block::default().style(palette.base()), area);
 
+    let body_area = area;
+    let slide = side_panel.and_then(|panel| panel.slide_geometry(body_area.width));
     // A wide terminal docks the side panel at its right; the conversation lays out in
-    // the column beside it.
-    let column = match side_panel.filter(|panel| panel.docked()) {
-        Some(panel) => {
-            let (column, panel_area) = panel.split(area);
-            let border_hovered = pointer.is_some_and(|(col, row)| {
-                crate::side_panel::border_hit_area(panel_area).contains((col, row).into())
-            });
-            side_panel::render_panel(
+    // the column beside it. While sliding, the conversation stays at full width so
+    // prose does not reflow on every animation frame.
+    let column = if slide.is_some() {
+        body_area
+    } else {
+        match side_panel.filter(|panel| panel.docked()) {
+            Some(panel) => {
+                let (column, panel_area) = panel.split(body_area);
+                let border_hovered = pointer.is_some_and(|(col, row)| {
+                    crate::side_panel::border_hit_area(panel_area).contains((col, row).into())
+                });
+                side_panel::render_panel(
+                    frame,
+                    panel_area,
+                    state,
+                    panel,
+                    bindings,
+                    palette,
+                    false,
+                    border_hovered,
+                );
+                column
+            }
+            None => body_area,
+        }
+    };
+    let panel_docked = column.width < body_area.width;
+    let area = conversation_surface(column);
+
+    let finish_slide = |frame: &mut Frame<'_>| {
+        if let (Some(panel), Some((direction, full_width, visible_width))) = (side_panel, slide) {
+            side_panel::render_sliding_panel(
                 frame,
-                panel_area,
+                body_area,
+                full_width,
+                visible_width,
+                direction,
                 state,
                 panel,
                 bindings,
                 palette,
-                false,
-                border_hovered,
             );
-            column
         }
-        None => area,
     };
-    let panel_docked = column.width < area.width;
-    let area = conversation_surface(column);
 
     // A pending approval or trust decision docks above the footer in place of the
     // composer (the draft is kept). Approval choices are clickable once painted.
@@ -334,6 +357,7 @@ pub fn render_interactive(
                 motion.decision_pulse().then_some(activity_frame),
                 palette,
             );
+            finish_slide(frame);
             return mouse::Conversation {
                 decision_choices,
                 ..mouse::Conversation::default()
@@ -387,6 +411,7 @@ pub fn render_interactive(
             column.width,
             verbosity,
         );
+        finish_slide(frame);
         // The jump label is drawn but not clickable: only painted approval choices respond.
         return mouse::Conversation {
             decision_choices,
@@ -493,7 +518,7 @@ pub fn render_interactive(
         column.width,
         verbosity,
     );
-    mouse::Conversation {
+    let conversation = mouse::Conversation {
         transcript: if state.history_preview().is_some() {
             Rect::default()
         } else {
@@ -523,7 +548,9 @@ pub fn render_interactive(
         welcome_rows,
         decision_choices: Vec::new(),
         notice_scrolls,
-    }
+    };
+    finish_slide(frame);
+    conversation
 }
 
 pub(crate) fn status_label(state: &UiState) -> String {

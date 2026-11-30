@@ -6,11 +6,12 @@ use super::*;
 use crate::reducer::background_processes::{Peek, ProcessOutput, ProcessReport};
 use crate::tool_cards::ProcessDisplayState;
 
-/// Output lines a peek shows, the latest last.
-const PEEK_LINES: u16 = 6;
+/// Output lines a peek shows when space is tight, and the most it expands to.
+pub(super) const MIN_PEEK_LINES: u16 = 6;
+pub(super) const MAX_PEEK_LINES: u16 = 14;
 /// What leads each peek row, so the output reads as belonging to the row above.
-const GUTTER: &str = "  │ ";
-const DOCK_EXPAND: &str = "Expand output";
+const GUTTER: &str = "│ ";
+const DOCK_EXPAND: &str = "↗ Expand output";
 const BACK: &str = "Esc back";
 
 /// Only the painted expand label responds to a click.
@@ -34,14 +35,28 @@ pub(super) fn peek_lines(
     ended: Option<&ProcessReport>,
     panel: &SidePanel,
     command: &str,
+    max_lines: u16,
     width: usize,
     palette: Palette,
 ) -> Vec<Line<'static>> {
+    let max_lines = max_lines.clamp(MIN_PEEK_LINES, MAX_PEEK_LINES);
     let muted = Style::default().fg(palette.muted);
+    let ended = peek
+        .and_then(|peek| peek.output.as_ref())
+        .map(|output| &output.process)
+        .filter(|process| process.state != ProcessDisplayState::Running)
+        .or(ended);
+    let running = ended.is_none() && !peek.is_some_and(|peek| peek.gone);
+    let rail = Style::default().fg(if running {
+        palette.accent
+    } else {
+        palette.muted
+    });
+    let well_bg = palette.shows_bands().then_some(palette.background);
     let room = width.saturating_sub(GUTTER.width());
     let row = |text: String, style: Style| {
         Line::from(vec![
-            Span::styled(GUTTER, muted),
+            Span::styled(GUTTER, rail),
             Span::styled(ui::clip_columns(&text, room), style),
         ])
     };
@@ -56,31 +71,25 @@ pub(super) fn peek_lines(
         }) => {
             let screen = panel
                 .output_view
-                .screen(output, room as u16, PEEK_LINES, palette);
+                .screen(output, room as u16, max_lines, palette);
             let printed = &screen.lines;
             if printed.is_empty() {
                 lines.push(row("No output yet".into(), muted));
             }
-            for line in &printed[printed.len().saturating_sub(usize::from(PEEK_LINES))..] {
+            for line in &printed[printed.len().saturating_sub(usize::from(max_lines))..] {
                 let mut line = line.clone();
-                line.spans.insert(0, Span::styled(GUTTER, muted));
+                line.spans.insert(0, Span::styled(GUTTER, rail));
                 lines.push(line);
             }
         }
         _ => lines.push(row("reading…".into(), muted)),
     }
-    let ended = peek
-        .and_then(|peek| peek.output.as_ref())
-        .map(|output| &output.process)
-        .filter(|process| process.state != ProcessDisplayState::Running)
-        .or(ended);
     if let Some(ended) = ended {
         lines.push(row(outcome(ended), muted));
     }
-    let running = ended.is_none() && !peek.is_some_and(|peek| peek.gone);
     let hint = if panel.confirm_stop && running {
         let mut spans = vec![
-            Span::styled(GUTTER, muted),
+            Span::styled(GUTTER, rail),
             Span::styled(
                 ui::clip_columns(
                     &format!("Stop {}? ", first_line(command)),
@@ -92,18 +101,39 @@ pub(super) fn peek_lines(
         spans.extend(ui::keycap_hints("y stop · n keep", palette).spans);
         Line::from(spans)
     } else if !panel.overlay_open() {
-        row(DOCK_EXPAND.into(), Style::default().fg(palette.accent))
+        row(
+            DOCK_EXPAND.into(),
+            Style::default()
+                .fg(palette.primary)
+                .add_modifier(Modifier::BOLD),
+        )
     } else {
         let keys = if running {
             "f expand · x stop · Enter card"
         } else {
             "f expand · Enter card"
         };
-        let mut spans = vec![Span::styled(GUTTER, muted)];
+        let mut spans = vec![Span::styled(GUTTER, rail)];
         spans.extend(ui::keycap_hints(keys, palette).spans);
         Line::from(clip_spans(spans, width))
     };
     lines.push(hint);
+    if let Some(bg) = well_bg {
+        for line in &mut lines {
+            for span in &mut line.spans {
+                if span.style.bg.is_none() {
+                    span.style = span.style.bg(bg);
+                }
+            }
+            let used = line.width();
+            if used < width {
+                line.spans.push(Span::styled(
+                    " ".repeat(width - used),
+                    Style::default().bg(bg),
+                ));
+            }
+        }
+    }
     lines
 }
 

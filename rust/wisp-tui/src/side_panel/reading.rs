@@ -8,8 +8,10 @@ use crate::tool_cards::format_duration;
 use unicode_segmentation::UnicodeSegmentation;
 use wisp_protocol::events::ContextSource;
 
-const MAX_CHANGED_FILE_ROWS: usize = 5;
-const MAX_RECENT_TURNS: usize = 4;
+pub(super) const MAX_CHANGED_FILE_ROWS: usize = 5;
+pub(super) const COMPACT_CHANGED_FILE_ROWS: usize = 3;
+pub(super) const MAX_RECENT_TURNS: usize = 4;
+pub(super) const COMPACT_RECENT_TURNS: usize = 2;
 
 /// Items that need attention, stated in words (`Disconnected · /mcp`), right-aligned.
 /// Emits nothing when every server, skill catalog, and diff snapshot is healthy.
@@ -169,12 +171,13 @@ fn attention_spread(
     spread(left, right, width)
 }
 
-/// Context summary, segmented gauge, top-source breakdown legend, and compact turn
-/// sparkline + throughput/duration telemetry. Hidden until context stats are known.
+/// Context summary, segmented gauge, optional top-source breakdown legend, and compact
+/// turn sparkline + throughput/duration telemetry. Hidden until context stats are known.
 pub(super) fn context_line(
     rows: &mut PanelRows,
     state: &UiState,
     docked: bool,
+    compact: bool,
     width: usize,
     palette: Palette,
 ) {
@@ -223,7 +226,7 @@ pub(super) fn context_line(
         rows.push(crate::context_split::bar(&split, width, palette), None);
     }
 
-    if width > 0 {
+    if !compact && width > 0 {
         for line in legend_lines(&split, width, palette) {
             rows.push(line, None);
         }
@@ -345,6 +348,7 @@ fn legend_lines(split: &Split<'_>, width: usize, palette: Palette) -> Vec<Line<'
 pub(super) fn changed_files_rows(
     rows: &mut PanelRows,
     panel: &SidePanel,
+    max_rows: usize,
     width: usize,
     palette: Palette,
 ) {
@@ -385,7 +389,7 @@ pub(super) fn changed_files_rows(
     );
     rows.action(0, PanelAction::Open(Target::Diff(None)));
 
-    for entry in summary.entries.iter().take(MAX_CHANGED_FILE_ROWS) {
+    for entry in summary.entries.iter().take(max_rows) {
         let mut right = Vec::new();
         if entry.added > 0 {
             right.push(Span::styled(
@@ -420,8 +424,8 @@ pub(super) fn changed_files_rows(
         );
     }
 
-    if count > MAX_CHANGED_FILE_ROWS {
-        let remaining = count - MAX_CHANGED_FILE_ROWS;
+    if count > max_rows {
+        let remaining = count - max_rows;
         rows.push(
             Line::styled(
                 ui::clip_columns(&format!("+{remaining} more · /diff"), width),
@@ -442,10 +446,11 @@ pub(super) fn changed_files_rows(
 pub(super) fn recent_turns_rows(
     rows: &mut PanelRows,
     state: &UiState,
+    max_rows: usize,
     width: usize,
     palette: Palette,
 ) {
-    let (total, turns) = timeline::recent_turns(state, MAX_RECENT_TURNS);
+    let (total, turns) = timeline::recent_turns(state, max_rows);
     if turns.is_empty() {
         return;
     }

@@ -556,6 +556,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
         }
         if now >= next_paint {
             ui.advance_stream_reveal(now.into_std());
+            ui.advance_panel_slide(now.into_std());
             let painted = ui.render_pending;
             if painted {
                 ui.draw(terminal, connection)?;
@@ -612,7 +613,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             event = sources.events.recv(), if events_open => {
                 match event { Some(event) => *sources.ready_event = Some(event), None => events_open = false }
             }
-            _ = tokio::time::sleep_until(next_paint), if ui.render_pending || ui.stream_reveal_pending() => {}
+            _ = tokio::time::sleep_until(next_paint), if ui.render_pending || ui.stream_reveal_pending() || ui.panel_slide_active() => {}
             _ = tokio::time::sleep_until(next_activity), if ui.activity_animation_active() || ui.notice_scrolling => {}
             // An idle UI has no other timer, so a notice's deadline needs its own.
             _ = tokio::time::sleep_until(notice_deadline.unwrap_or(next_paint)), if notice_deadline.is_some() => {}
