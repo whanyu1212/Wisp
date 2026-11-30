@@ -5,49 +5,47 @@ from __future__ import annotations
 import sys
 from functools import partial
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
-import anyio
 import typer
 from rich.console import Console
 
 from wisp import __version__
 from wisp.cli.auth import auth_app
-from wisp.cli.deadline import DEADLINE_EXIT_CODE, RunDeadline
 from wisp.cli.mcp import mcp_app
 from wisp.cli.startup_pipe import PreviewWorkspace, StartupPreviewPipe
-from wisp.coding import CodingSession, resolve_coding_session_configuration
-from wisp.coding.prompt import resolve_project_context_root
-from wisp.config.runtime import WispConfig
-from wisp.events import (
-    CompactionCompleted,
-    CompactionStarted,
-    ErrorEvent,
-    MessageCompleted,
-    MessageDelta,
-    WispEvent,
-)
-from wisp.providers.base import ProviderError
-from wisp.rpc.configuration import _ConfigOverrides
-from wisp.rpc.errors import RpcOutputAlreadyReportedError
-from wisp.rpc.host import build_runtime_for_config
-from wisp.runtime.api import WispRuntime
-from wisp.runtime.registry import UnknownProviderError, UnknownToolError
-from wisp.sessions.jsonl import JsonlSessionStore, SessionError
-from wisp.skills.lifecycle import discover_skill_catalog
-from wisp.tools.approval import ToolApprovalDecision
-from wisp.tools.result import ToolError
-from wisp.tools.selection import select_session, select_tools, tool_approval_policy
 
 from . import options as _cli_options
 from . import output as _cli_output
-from . import rpc as _cli_rpc
 from . import skills as _cli_skills
 from . import trust as _cli_trust
 from . import update as _cli_update
-from .types import OutputMode, _RenderedPrintError
+from .types import OutputMode
+
+if TYPE_CHECKING:
+    from wisp.cli.deadline import RunDeadline
+    from wisp.config.runtime import WispConfig
+    from wisp.events import WispEvent
+    from wisp.rpc.host import build_runtime_for_config as build_runtime_for_config
+    from wisp.runtime.api import WispRuntime
+    from wisp.tools.approval import ToolApprovalDecision
 
 __all__ = ["ToolApprovalDecision", "app", "main"]
+
+
+def __getattr__(name: str) -> object:
+    if name == "ToolApprovalDecision":
+        from wisp.tools.approval import ToolApprovalDecision
+
+        globals()[name] = ToolApprovalDecision
+        return ToolApprovalDecision
+    if name == "build_runtime_for_config":
+        from wisp.rpc.host import build_runtime_for_config
+
+        globals()[name] = build_runtime_for_config
+        return build_runtime_for_config
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Module-level bindings for sibling helpers. Tests monkeypatch several of these on this module
 # (for example `_terminal_is_interactive` and `_resolve_cli_trust`), so the command bodies below
@@ -68,6 +66,8 @@ _writes_json_events = _cli_output._writes_json_events
 
 def _exit_with_error(message: str, *, mode: OutputMode, console: Console) -> NoReturn:
     if mode is OutputMode.rpc:
+        from . import rpc as _cli_rpc
+
         _cli_rpc._write_startup_error(message)
         raise typer.Exit(1)
     _cli_output._exit_with_error(message, mode=mode, console=console)
@@ -235,6 +235,10 @@ def cli_callback(
 
     rpc_handshake_complete = False
     if resolved_mode is OutputMode.rpc:
+        import anyio
+
+        from . import rpc as _cli_rpc
+
         rpc_handshake_complete = anyio.run(_cli_rpc._negotiate_rpc_connection)
         if not rpc_handshake_complete:
             return
@@ -292,6 +296,9 @@ def cli_callback(
     # Print/JSON and TUI resolve interactively here (the prompt goes to stderr,
     # keeping JSON stdout clean and ensuring TUI trust is decided before the UI or
     # RPC subprocess starts). Standalone RPC prompts out-of-band.
+    from wisp.coding.prompt.project_root import resolve_project_context_root
+    from wisp.config.runtime import WispConfig
+
     cwd = Path.cwd()
     project_context_root = resolve_project_context_root(cwd)
     startup_preview = (
@@ -307,21 +314,29 @@ def cli_callback(
     else:
         trusted = _resolve_cli_trust(project_context_root).trusted
 
-    config_overrides = _ConfigOverrides(
-        provider=provider,
-        model=model,
-        session_dir=session_dir,
-        auth_path=auth_file,
-    )
     try:
-        config = config_overrides.build(
-            trusted=trusted,
+        config = WispConfig.from_env(
+            provider=provider,
+            model=model,
+            session_dir=session_dir,
+            auth_path=auth_file,
             project_dir=project_context_root,
+            trusted=trusted,
         )
     except ValueError as exc:
         _exit_with_error(str(exc), mode=resolved_mode, console=console)
     try:
         if resolved_mode is OutputMode.rpc:
+            from wisp.rpc.configuration import _ConfigOverrides
+
+            from . import rpc as _cli_rpc
+
+            config_overrides = _ConfigOverrides(
+                provider=provider,
+                model=model,
+                session_dir=session_dir,
+                auth_path=auth_file,
+            )
             if startup_preview is not None and (
                 not startup_preview.matches_workspace(preview_workspace)
                 or preview_workspace != PreviewWorkspace.current()
@@ -369,6 +384,10 @@ def cli_callback(
                 user_auth_file=auth_file,
             )
         else:
+            import anyio
+
+            from wisp.cli.deadline import DEADLINE_EXIT_CODE, RunDeadline
+
             assert prompt is not None
             deadline = (
                 RunDeadline(
@@ -398,12 +417,30 @@ def cli_callback(
             )
             if deadline is not None and deadline.stopped:
                 raise typer.Exit(DEADLINE_EXIT_CODE)
-    except RpcOutputAlreadyReportedError as exc:
-        raise typer.Exit(1) from exc
-    except (ProviderError, SessionError, ToolError, UnknownProviderError, UnknownToolError) as exc:
+    except Exception as exc:
+        if isinstance(exc, typer.Exit):
+            raise
+        from wisp.events import ErrorEvent
+        from wisp.providers.base import ProviderError
+        from wisp.rpc.errors import RpcOutputAlreadyReportedError
+        from wisp.runtime.registry import UnknownProviderError, UnknownToolError
+        from wisp.sessions.errors import SessionError
+        from wisp.tools.result import ToolError
+
+        from .types import _RenderedPrintError
+
+        if isinstance(exc, RpcOutputAlreadyReportedError):
+            raise typer.Exit(1) from exc
+        if not isinstance(
+            exc,
+            (ProviderError, SessionError, ToolError, UnknownProviderError, UnknownToolError),
+        ):
+            raise
         if isinstance(exc, _RenderedPrintError):
             pass
         elif resolved_mode is OutputMode.rpc:
+            from . import rpc as _cli_rpc
+
             _cli_rpc._write_startup_error(str(exc))
         elif _writes_json_events(resolved_mode):
             _write_json_event(ErrorEvent(message=str(exc)))
@@ -469,6 +506,9 @@ def tui_command(
 ) -> None:
     """Start Wisp's terminal interface."""
 
+    from wisp.coding.prompt.project_root import resolve_project_context_root
+    from wisp.config.runtime import WispConfig
+
     console = Console(stderr=True)
     auto_command_read_dir = _select_auto_command_read_dir(
         auto_command_read_dirs, mode=OutputMode.tui, console=console
@@ -516,14 +556,26 @@ def tui_command(
             user_session_dir=session_dir,
             user_auth_file=auth_file,
         )
-    except (
-        ProviderError,
-        SessionError,
-        ToolError,
-        UnknownProviderError,
-        UnknownToolError,
-        ValueError,
-    ) as exc:
+    except Exception as exc:
+        if isinstance(exc, typer.Exit):
+            raise
+        from wisp.providers.base import ProviderError
+        from wisp.runtime.registry import UnknownProviderError, UnknownToolError
+        from wisp.sessions.errors import SessionError
+        from wisp.tools.result import ToolError
+
+        if not isinstance(
+            exc,
+            (
+                ProviderError,
+                SessionError,
+                ToolError,
+                UnknownProviderError,
+                UnknownToolError,
+                ValueError,
+            ),
+        ):
+            raise
         console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(1) from exc
 
@@ -643,7 +695,11 @@ async def _run_print(
     *,
     deadline: RunDeadline | None = None,
 ) -> None:
-    runtime = await build_runtime_for_config(config)
+    if TYPE_CHECKING:
+        runtime_builder = build_runtime_for_config
+    else:
+        runtime_builder = sys.modules[__name__].build_runtime_for_config
+    runtime = await runtime_builder(config)
     try:
         work = partial(
             _run_print_with_runtime,
@@ -672,6 +728,8 @@ async def _run_print(
 
 def _report_deadline(message: str, *, mode: OutputMode, console: Console) -> None:
     if _writes_json_events(mode):
+        from wisp.events import ErrorEvent
+
         _write_json_event(ErrorEvent(message=message))
     else:
         console.print(f"error: {message}", markup=False)
@@ -694,6 +752,19 @@ async def _run_print_with_runtime(
     project_context_root: Path | None = None,
     deadline: RunDeadline | None = None,
 ) -> None:
+    from wisp.coding import CodingSession, resolve_coding_session_configuration
+    from wisp.events import (
+        CompactionCompleted,
+        CompactionStarted,
+        ErrorEvent,
+        MessageCompleted,
+        MessageDelta,
+    )
+    from wisp.providers.base import ProviderError
+    from wisp.sessions.jsonl import JsonlSessionStore
+    from wisp.skills.lifecycle import discover_skill_catalog
+    from wisp.tools.selection import select_session, select_tools, tool_approval_policy
+
     sessions = JsonlSessionStore(config.session_dir)
     session = select_session(sessions, resume=resume, continue_latest=continue_latest)
     history = session.read_context_messages() if session is not None else ()
@@ -820,5 +891,7 @@ async def _run_print_with_runtime(
     # A run stopped by its deadline ends as cancelled; the deadline message says why.
     if failure_message is not None and not (deadline is not None and deadline.stopped):
         if failure_was_rendered:
+            from .types import _RenderedPrintError
+
             raise _RenderedPrintError(failure_message)
         raise ProviderError(failure_message)

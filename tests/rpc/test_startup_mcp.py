@@ -23,6 +23,7 @@ from wisp.providers.events import ProviderResponseCompleted, ProviderResponseSta
 from wisp.providers.fake import ScriptedProvider
 from wisp.rpc.commands import ParsedRpcCommand, RpcCommandAdapter
 from wisp.rpc.configuration import _ConfigOverrides
+from wisp.rpc.coordinator import _RpcInputClosed, _RpcInputCommand
 from wisp.runtime.api import WispRuntime
 from wisp.runtime.extensions import build_runtime
 
@@ -91,9 +92,9 @@ def _serve(
             for payload in commands:
                 command = RpcCommandAdapter.validate_python(payload)
                 await send.send(
-                    rpc._RpcInputCommand(ParsedRpcCommand.from_known(command, payload=payload))
+                    _RpcInputCommand(ParsedRpcCommand.from_known(command, payload=payload))
                 )
-            await send.send(rpc._RpcInputClosed())
+            await send.send(_RpcInputClosed())
 
     monkeypatch.setattr(rpc, "build_session_runtime", build_deferred_runtime)
     monkeypatch.setattr(rpc, "_read_rpc_stdin", send_commands)

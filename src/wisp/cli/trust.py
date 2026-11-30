@@ -12,36 +12,25 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from wisp.coding.prompt import resolve_project_context_root
-from wisp.trust.flow import TrustDecision, resolve_trust
-from wisp.trust.records import (
-    BroadRootTrustError,
-    _canonical_key,
-    forget_trust,
-    ignored_broad_root_trust,
-    is_trusted,
-    record_trust,
-)
-from wisp.trust.records import (
-    trust_override_from_env as _trust_override_from_env,
-)
-from wisp.trust.records import (
-    trusted_noninteractive as _trusted_noninteractive,
-)
-from wisp.trust.scope import BROAD_FOLDER_DESCRIPTION, is_broad_root
+if TYPE_CHECKING:
+    from wisp.trust.flow import TrustDecision
 
 trust_app = typer.Typer(help="Manage Wisp project trust decisions.")
 
 
 def _canonical_project(project_path: Path) -> str:
+    from wisp.trust.records import _canonical_key
+
     return _canonical_key(project_path)
 
 
 def _selected_project_root(project: Path | None) -> Path:
+    from wisp.coding.prompt.project_root import resolve_project_context_root
+
     selected = project or Path(".")
     return resolve_project_context_root(selected.expanduser())
 
@@ -54,6 +43,8 @@ def trust_status(
     ] = None,
 ) -> None:
     """Show the persisted trust decision for a project."""
+    from wisp.trust.records import ignored_broad_root_trust, is_trusted
+    from wisp.trust.scope import BROAD_FOLDER_DESCRIPTION, is_broad_root
 
     selected = _selected_project_root(project)
     canonical = _canonical_project(selected)
@@ -103,6 +94,8 @@ def trust_revoke(
 
 
 def _record_or_exit(project: Path, trusted: bool) -> None:
+    from wisp.trust.records import BroadRootTrustError, record_trust
+
     try:
         record_trust(project, trusted)
     except BroadRootTrustError as exc:
@@ -122,6 +115,7 @@ def trust_forget(
     ] = None,
 ) -> None:
     """Forget a persisted trust decision so Wisp can prompt again later."""
+    from wisp.trust.records import forget_trust
 
     selected = _selected_project_root(project)
     canonical = _canonical_project(selected)
@@ -137,6 +131,7 @@ def trust_override_from_env() -> bool | None:
     Lets non-interactive/CI runs opt in (``WISP_TRUST=1``) or explicitly out
     (``WISP_TRUST=0``) without a prompt. Unrecognized values are ignored.
     """
+    from wisp.trust.records import trust_override_from_env as _trust_override_from_env
 
     return _trust_override_from_env()
 
@@ -152,6 +147,7 @@ def trusted_noninteractive(project_path: Path, *, trust_path: Path | None = None
     not applied at startup; the out-of-band prompt still runs and, once answered,
     governs project-local resource loading for the rest of the session.
     """
+    from wisp.trust.records import trusted_noninteractive as _trusted_noninteractive
 
     return _trusted_noninteractive(project_path, trust_path=trust_path)
 
@@ -163,6 +159,7 @@ def resolve_cli_trust(project_path: Path, *, trust_path: Path | None = None) -> 
     ``typer.confirm`` when stdin is a TTY. A non-interactive first run with no
     override resolves to untrusted (safe) without persisting.
     """
+    from wisp.trust.flow import TrustDecision, resolve_trust
 
     override = trust_override_from_env()
     if override is not None:

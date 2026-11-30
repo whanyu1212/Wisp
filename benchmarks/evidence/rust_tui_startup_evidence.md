@@ -104,3 +104,23 @@ Grouping `profiles/importtime-rpc.txt` self-times by package family (`355.1 ms` 
 - Single macOS arm64 host (`Mac14,15`, Apple M2) with warm filesystem and `.pyc` caches; first-launch bytecode compilation after package install is slower.
 - Non-git disposable fake-provider workspace (`WISP_PROVIDER=fake`, `WISP_TRUST=1`); real Git repositories add `git status` cost during prompt/session setup, and real MCP servers connect asynchronously post-startup.
 - `launch_to_ready_ms` observes PTY output rather than displayed pixels, and `psutil` sampling runs at 20 ms intervals.
+
+## HY-610: lazy CLI, launcher, and RPC pre-handshake imports
+
+Measured 2026-11-30 on the same Apple M2 macOS arm64 host and release `wisp-tui` binary after making package roots (`wisp.coding`, `wisp.providers`, `wisp.rpc`, `wisp.runtime`) PEP 562 lazy, deferring CLI subcommand/mode imports in `wisp.cli.{application,auth,mcp,output,skills,trust,types,update}`, splitting pre-handshake imports from `wisp.rpc.host` / `wisp.rpc.commands` in `wisp.cli.{rpc,rpc_transport}`, and validating built-in TUI providers without `build_runtime()` in `wisp.cli.native_tui.launch` (`BUILTIN_PROVIDER_NAMES`).
+
+| Metric (median, 5 runs) | Baseline (`4afd0754`) | After HY-610 | Delta |
+| --- | ---: | ---: | ---: |
+| `launch_to_ready_ms` (0 messages E2E) | 842.4 ms | 706.8 ms | -135.6 ms (-16.1%) |
+| Observed process-tree CPU | 882.4 ms | 693.6 ms | -188.8 ms (-21.4%) |
+| Observed simultaneous peak tree RSS | 165.0 MiB | 145.2 MiB | -19.8 MiB (-12.0%) |
+| Settled launcher RSS (+1 s) | 69.9 MiB | 50.4 MiB | -19.5 MiB (-27.9%) |
+| `wisp --version` subprocess (`python_cli_version_ms`) | 393.1 ms | 60.3 ms | -332.8 ms (-84.7%) |
+| Launcher spawn to `Popen(wisp-tui)` ready | 367.6 ms | 223.6 ms | -144.0 ms (-39.2%) |
+| RPC spawn to `rpc.handshake.accepted` | 350.7 ms | 111.5 ms | -239.2 ms (-68.2%) |
+| RPC handshake to first event | 36.7 ms | 274.5 ms | +237.8 ms (moved post-handshake) |
+| RPC spawn to `get_session_stats` finished | 422.9 ms | 425.2 ms | +2.3 ms (unchanged total) |
+| Launcher `-X importtime` entries / self-time | 827 / 361.6 ms | 264 / 55.9 ms | -563 mods (-84.5%) |
+| RPC pre-handshake `-X importtime` entries / self-time | 823 / 355.1 ms | 394 / 108.6 ms | -429 mods (-69.4%) |
+
+Separately, replacing per-entry `RpcProjectFile.model_dump_json()` in `src/wisp/rpc/handlers/project_files.py` (`project_files_report`) with exact UTF-8 byte-length accounting cut a 10,000-entry `ProjectSnapshot` report from **26.29 ms** to **20.27 ms** (-22.9%, 10-iteration mean, dominated thereafter by `RpcProjectFile` Pydantic validation). Note that `src/wisp/sessions/summaries.py` already scanned `/resume` summaries via `json.loads()` without Pydantic validation.

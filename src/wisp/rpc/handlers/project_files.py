@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from _thread import LockType
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -42,6 +43,28 @@ ProjectFilesPublisher = TypeAliasType(
     Callable[[RpcProjectFilesReported | RpcGitDiffReported, anyio.CancelScope], Awaitable[bool]],
 )
 _CATALOG_TIMEOUT_SECONDS = 30
+# Pydantic v2 serializes `RpcProjectFile` without whitespace as
+# `{"path":<json>,"kind":"file"}` (23 fixed bytes) or
+# `{"path":<json>,"kind":"directory"}` (28 fixed bytes).
+_PROJECT_FILE_FRAME_OVERHEAD = len(b'{"path":,"kind":"file"}')
+_PROJECT_DIR_FRAME_OVERHEAD = len(b'{"path":,"kind":"directory"}')
+
+
+def _json_string_utf8_len(value: str) -> int:
+    """Return the exact UTF-8 byte length of ``value`` when JSON-encoded."""
+
+    if value.isascii() and '"' not in value and "\\" not in value:
+        return len(value) + 2
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def _encoded_project_file_bytes(entry: RpcProjectFile) -> int:
+    """Return the exact UTF-8 JSON byte length of ``entry.model_dump_json()``."""
+
+    overhead = (
+        _PROJECT_DIR_FRAME_OVERHEAD if entry.kind == "directory" else _PROJECT_FILE_FRAME_OVERHEAD
+    )
+    return overhead + _json_string_utf8_len(entry.path)
 
 
 def project_files_report(
@@ -87,7 +110,7 @@ def project_files_report(
         projected = RpcProjectFile(
             path=entry.path, kind="directory" if isinstance(entry, ProjectDirectory) else "file"
         )
-        additional = len(projected.model_dump_json().encode("utf-8")) + bool(entries)
+        additional = _encoded_project_file_bytes(projected) + bool(entries)
         if size + additional > max_bytes:
             truncated = True
             break

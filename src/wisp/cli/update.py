@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import sys
+from typing import TYPE_CHECKING, Annotated
 
-import anyio
 import typer
 
-from wisp.update_check import (
-    UpdateCheckError,
-    UpdateInstallError,
-    get_update_status,
-    install_update,
-)
+if TYPE_CHECKING:
+    from wisp.update_check import get_update_status as get_update_status
+    from wisp.update_check import install_update as install_update
+
+
+def __getattr__(name: str) -> object:
+    if name in {"get_update_status", "install_update"}:
+        import wisp.update_check as _update_check
+
+        value = getattr(_update_check, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def update_command(
@@ -26,9 +33,19 @@ def update_command(
     ] = False,
 ) -> None:
     """Check PyPI now and optionally install the latest compatible Wisp release."""
+    import anyio
+
+    from wisp.update_check import UpdateCheckError, UpdateInstallError
+
+    if TYPE_CHECKING:
+        fetch_update_status = get_update_status
+        apply_update = install_update
+    else:
+        fetch_update_status = sys.modules[__name__].get_update_status
+        apply_update = sys.modules[__name__].install_update
 
     try:
-        status = anyio.run(get_update_status)
+        status = anyio.run(fetch_update_status)
     except UpdateCheckError as exc:
         typer.echo(f"Update check failed: {exc}", err=True)
         raise typer.Exit(1) from None
@@ -47,7 +64,7 @@ def update_command(
         return
 
     try:
-        anyio.run(install_update, update)
+        anyio.run(apply_update, update)
     except UpdateInstallError as exc:
         typer.echo(f"Update failed: {exc}", err=True)
         raise typer.Exit(1) from None

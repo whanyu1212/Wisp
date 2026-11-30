@@ -9,15 +9,13 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from queue import Empty, Queue
 from threading import Thread
-from typing import Generic, Protocol, TextIO, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, Protocol, TextIO, TypeVar, cast
 
 import anyio
 from anyio.streams.memory import MemoryObjectSendStream
 from pydantic import ValidationError
 from typing_extensions import TypeAliasType
 
-from wisp.events import ErrorEvent, WispEvent
-from wisp.rpc.commands import ParsedRpcCommand, RpcCommandAdapter
 from wisp.rpc.framing import RpcFrameError, decode_rpc_object, pop_rpc_frame
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
@@ -30,6 +28,10 @@ from wisp.rpc.protocol import (
     negotiate_rpc_handshake,
 )
 
+if TYPE_CHECKING:
+    from wisp.events import WispEvent
+    from wisp.rpc.commands import ParsedRpcCommand
+
 TControlEvent = TypeVar("TControlEvent")
 
 _STDIN_READ_CHUNK_SIZE = 64 * 1024
@@ -41,7 +43,7 @@ _STDIN_THREAD_QUEUE_SIZE = 16
 _MAX_RPC_TRANSPORT_ERROR_CHARS = 1_000
 
 
-RpcEventWriter = TypeAliasType("RpcEventWriter", Callable[[WispEvent], None])
+RpcEventWriter = TypeAliasType("RpcEventWriter", Callable[["WispEvent"], None])
 QueueFactory = TypeAliasType("QueueFactory", Callable[[int], Queue[bytes | Exception]])
 ThreadFactory = TypeAliasType("ThreadFactory", Callable[..., Thread])
 WaitReadable = TypeAliasType("WaitReadable", Callable[[int], Awaitable[None]])
@@ -300,7 +302,7 @@ class RpcStdinTransport(Generic[TControlEvent]):
 
         if chunk == b"":
             if buffer:
-                self._write_event(ErrorEvent(message="RPC stream ended with an incomplete frame"))
+                self._write_error("RPC stream ended with an incomplete frame")
             await self._send_closed(send)
             return False
         buffer.extend(chunk)
@@ -308,7 +310,7 @@ class RpcStdinTransport(Generic[TControlEvent]):
             try:
                 frame = pop_rpc_frame(buffer, max_frame_bytes=self._max_frame_bytes)
             except RpcFrameError as exc:
-                self._write_event(ErrorEvent(message=str(exc)))
+                self._write_error(str(exc))
                 await self._send_closed(send)
                 return False
             if frame is None:
@@ -327,9 +329,7 @@ class RpcStdinTransport(Generic[TControlEvent]):
         if frame.endswith(b"\r"):
             frame = frame[:-1]
         if len(frame) > self._max_frame_bytes:
-            self._write_event(
-                ErrorEvent(message=f"RPC frame exceeds the {self._max_frame_bytes}-byte limit")
-            )
+            self._write_error(f"RPC frame exceeds the {self._max_frame_bytes}-byte limit")
             await self._send_closed(send)
             return False
         command = self.parse_command(frame)
@@ -352,16 +352,18 @@ class RpcStdinTransport(Generic[TControlEvent]):
                 if len(frame) > self._max_frame_bytes
                 else "RPC stream ended with an incomplete frame"
             )
-            self._write_event(ErrorEvent(message=message))
+            self._write_error(message)
             await self._send_closed(send)
             return False
         return await self.send_line(send, raw_line)
 
     def parse_command(self, frame: bytes) -> ParsedRpcCommand | None:
+        from wisp.rpc.commands import ParsedRpcCommand, RpcCommandAdapter
+
         try:
             payload = decode_rpc_object(frame, max_frame_bytes=self._max_frame_bytes)
         except RpcFrameError as exc:
-            self._write_event(ErrorEvent(message=str(exc)))
+            self._write_error(str(exc))
             return None
         try:
             command = RpcCommandAdapter.validate_json(frame)
@@ -373,9 +375,7 @@ class RpcStdinTransport(Generic[TControlEvent]):
             )
             if unknown_discriminator:
                 return ParsedRpcCommand.from_unknown(payload)
-            self._write_event(
-                ErrorEvent(message="RPC command does not match the negotiated schema")
-            )
+            self._write_error("RPC command does not match the negotiated schema")
             return None
         return ParsedRpcCommand.from_known(command, payload=payload)
 
@@ -389,8 +389,13 @@ class RpcStdinTransport(Generic[TControlEvent]):
         max_detail_chars = max(0, self._max_error_chars - len(prefix))
         if len(detail) > max_detail_chars:
             detail = detail[:max_detail_chars]
-        self._write_event(ErrorEvent(message=f"{prefix}{detail}"))
+        self._write_error(f"{prefix}{detail}")
         await self._send_closed(send)
+
+    def _write_error(self, message: str) -> None:
+        from wisp.events import ErrorEvent
+
+        self._write_event(ErrorEvent(message=message))
 
     async def _send_closed(self, send: MemoryObjectSendStream[TControlEvent]) -> None:
         await send.send(self._input_closed_factory())

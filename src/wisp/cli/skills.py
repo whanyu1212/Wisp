@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from wisp.cli.trust import resolve_cli_trust
-from wisp.coding.prompt import resolve_project_context_root
-from wisp.config.runtime import WispConfig
-from wisp.skills import SkillCatalog, SkillDiagnostic, discover_skills
-from wisp.skills.package import bundled_skills_root
+if TYPE_CHECKING:
+    from wisp.skills import SkillCatalog, SkillDiagnostic
 
 
 def skills_command(
@@ -21,6 +18,11 @@ def skills_command(
     ] = None,
 ) -> None:
     """List valid Agent Skills and isolated discovery diagnostics."""
+    from wisp.cli.trust import resolve_cli_trust
+    from wisp.coding.prompt.project_root import resolve_project_context_root
+    from wisp.config.runtime import WispConfig
+    from wisp.skills import SkillCatalog, SkillDiagnostic, discover_skills
+    from wisp.skills.package import bundled_skills_root
 
     selected = project or Path(".")
     resolution_diagnostics: tuple[SkillDiagnostic, ...] = ()
