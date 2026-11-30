@@ -483,3 +483,62 @@ async fn docked_slide_animates_without_reflow_and_respects_motion() {
     assert!(!no_motion.side_panel.visible());
     assert!(!no_motion.panel_slide_active());
 }
+
+#[tokio::test]
+async fn sliding_panel_blocks_clicks_over_covered_stop_button() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut app = ui();
+    app.state.view_status = reducer::ViewStatus::Running;
+    app.state.interaction_status = reducer::InteractionStatus::Running;
+    app.state.current_command = Some(reducer::ActiveCommand {
+        id: "prompt-1".into(),
+        command_type: reducer::ActiveCommandType::Prompt,
+    });
+    let buffer = draw(&mut app, DOCKED);
+    let close_x = tab_column(&buffer, "×");
+    let stop_y = app
+        .mouse_frame
+        .as_ref()
+        .unwrap()
+        .conversation
+        .stop_button
+        .expect("docked stop button")
+        .y;
+
+    // Closing starts a right-edge slide over the right side of the full-width status row
+    // where `[stop]` sits. Clicking inside that sliding panel must not trigger cancel.
+    app.handle_input(click(close_x, 0), &writer, 8192)
+        .await
+        .unwrap();
+    let _mid = draw(&mut app, DOCKED);
+    assert!(
+        app.mouse_frame
+            .as_ref()
+            .unwrap()
+            .conversation
+            .stop_button
+            .is_none()
+    );
+    let slide_rect = app.mouse_frame.as_ref().unwrap().sliding_panel.unwrap();
+    app.handle_input(click(slide_rect.right() - 2, stop_y), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(receiver.try_recv().is_err());
+    assert!(!app.state.cancel_requested);
+
+    // Once the slide finishes, `[stop]` on the uncovered status row becomes clickable again.
+    app.advance_panel_slide(std::time::Instant::now() + side_panel::SLIDE_DURATION);
+    let settled = draw(&mut app, DOCKED);
+    assert!(row_text(&settled, stop_y).contains("[stop]"));
+    let stop_rect = app
+        .mouse_frame
+        .as_ref()
+        .unwrap()
+        .conversation
+        .stop_button
+        .expect("stop button");
+    app.handle_input(click(stop_rect.x, stop_rect.y), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(app.state.cancel_requested);
+}

@@ -2039,6 +2039,7 @@ impl LiveUi {
             conversation: mouse::Conversation::default(),
             panel_tabs: Vec::new(),
             panel_border: None,
+            sliding_panel: None,
             popup: None,
             rows: mouse::Rows::default(),
             dialog_controls: dialog::Controls::default(),
@@ -2285,12 +2286,14 @@ impl LiveUi {
             if overlay.is_none()
                 && let Some((_, _, visible_width)) = slide
             {
-                popup_rect.set(Some(ratatui::layout::Rect::new(
+                let slide_rect = ratatui::layout::Rect::new(
                     body.right().saturating_sub(visible_width),
                     body.y,
                     visible_width,
                     body.height,
-                )));
+                );
+                painted.sliding_panel = Some(slide_rect);
+                popup_rect.set(Some(slide_rect));
             }
             // A selection belongs to the transcript layout it started in. An approval panel,
             // completion rows, help, or a popup changes or covers that layout, and highlighting
