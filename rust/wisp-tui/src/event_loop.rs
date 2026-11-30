@@ -343,10 +343,7 @@ pub(super) fn changes_activation_target(action: &UiAction, state: &UiState) -> b
 }
 
 pub(super) async fn finish_writer(outcome: &mut WriterOutcome) -> Result<(), Error> {
-    match outcome.take() {
-        Some(outcome) => outcome.await.map_err(|_| Error::WriterStopped)?,
-        None => Ok(()),
-    }
+    wisp_client::transport::finish_writer(outcome).await
 }
 
 async fn receive_writer(outcome: &mut WriterOutcome) -> Result<(), Error> {

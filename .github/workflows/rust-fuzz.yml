@@ -8,9 +8,9 @@ on:
       - main
     paths:
       - 'rust/wisp-protocol/**'
-      - 'rust/wisp-tui/src/framing.rs'
-      - 'rust/wisp-tui/src/framing/**'
-      - 'rust/wisp-tui/Cargo.toml'
+      - 'rust/wisp-client/src/framing.rs'
+      - 'rust/wisp-client/src/framing/**'
+      - 'rust/wisp-client/Cargo.toml'
       - 'schemas/**'
       - 'fuzz/**'
       - 'scripts/prepare_fuzz_corpus.py'
@@ -22,9 +22,9 @@ on:
   pull_request:
     paths:
       - 'rust/wisp-protocol/**'
-      - 'rust/wisp-tui/src/framing.rs'
-      - 'rust/wisp-tui/src/framing/**'
-      - 'rust/wisp-tui/Cargo.toml'
+      - 'rust/wisp-client/src/framing.rs'
+      - 'rust/wisp-client/src/framing/**'
+      - 'rust/wisp-client/Cargo.toml'
       - 'schemas/**'
       - 'fuzz/**'
       - 'scripts/prepare_fuzz_corpus.py'

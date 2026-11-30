@@ -1,7 +1,7 @@
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::Error;
+use crate::ClientError;
 
 pub struct FrameReader<R> {
     reader: R,
@@ -18,7 +18,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         }
     }
 
-    pub async fn read_frame(&mut self, limit: usize) -> Result<Option<Bytes>, Error> {
+    pub async fn read_frame(&mut self, limit: usize) -> Result<Option<Bytes>, ClientError> {
         loop {
             if let Some(offset) = self.buffer[self.scanned..]
                 .iter()
@@ -32,12 +32,12 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     frame.truncate(frame.len() - 1);
                 }
                 if frame.len() > limit {
-                    return Err(Error::FrameTooLarge { limit });
+                    return Err(ClientError::FrameTooLarge { limit });
                 }
                 return Ok(Some(frame.freeze()));
             }
             if self.buffer.len() > limit.saturating_add(1) {
-                return Err(Error::FrameTooLarge { limit });
+                return Err(ClientError::FrameTooLarge { limit });
             }
             // Bytes already searched cannot become a delimiter. Persist the
             // cursor before awaiting so cancellation and a later call do not
@@ -47,7 +47,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             // read_buf allocation or unbounded read-ahead behind this frame.
             let allowance = limit.saturating_add(2).saturating_sub(self.buffer.len());
             if allowance == 0 {
-                return Err(Error::FrameTooLarge { limit });
+                return Err(ClientError::FrameTooLarge { limit });
             }
             let mut chunk = [0_u8; 8192];
             let read = self.reader.read(&mut chunk[..allowance.min(8192)]).await?;
@@ -59,11 +59,11 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 if self.buffer.len() > limit {
                     self.buffer.advance(self.buffer.len());
                     self.scanned = 0;
-                    return Err(Error::FrameTooLarge { limit });
+                    return Err(ClientError::FrameTooLarge { limit });
                 }
                 self.buffer.advance(self.buffer.len());
                 self.scanned = 0;
-                return Err(Error::IncompleteFrame);
+                return Err(ClientError::IncompleteFrame);
             }
         }
     }
@@ -160,18 +160,18 @@ mod tests {
         let mut oversized = FrameReader::new(&b"12345\n"[..]);
         assert!(matches!(
             oversized.read_frame(4).await,
-            Err(Error::FrameTooLarge { limit: 4 })
+            Err(ClientError::FrameTooLarge { limit: 4 })
         ));
         let mut incomplete = FrameReader::new(&b"{}"[..]);
         assert!(matches!(
             incomplete.read_frame(4).await,
-            Err(Error::IncompleteFrame)
+            Err(ClientError::IncompleteFrame)
         ));
 
         let mut oversized_at_eof = FrameReader::new(&b"12345"[..]);
         assert!(matches!(
             oversized_at_eof.read_frame(4).await,
-            Err(Error::FrameTooLarge { limit: 4 })
+            Err(ClientError::FrameTooLarge { limit: 4 })
         ));
     }
 

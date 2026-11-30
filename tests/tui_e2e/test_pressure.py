@@ -30,6 +30,7 @@ _PRESSURE_BACKEND = (
     + r"""
 import json
 import os
+import select
 import sys
 import time
 from pathlib import Path
@@ -70,7 +71,38 @@ def emit_fragmented(event):
         sys.stdout.flush()
 
 
-request = json.loads(sys.stdin.readline())
+stdin_fd = sys.stdin.fileno()
+stdin_buf = bytearray()
+stdin_eof = False
+pending_commands = []
+
+
+def read_command(*, timeout=None):
+    global stdin_eof
+    while b"\n" not in stdin_buf:
+        if stdin_eof:
+            return None
+        if timeout is not None:
+            readable, _, _ = select.select([stdin_fd], [], [], timeout)
+            if not readable:
+                return None
+        chunk = os.read(stdin_fd, 4096)
+        if not chunk:
+            stdin_eof = True
+            return None
+        stdin_buf.extend(chunk)
+    raw, _, remainder = stdin_buf.partition(b"\n")
+    stdin_buf[:] = remainder
+    return json.loads(raw.decode("utf-8"))
+
+
+def next_command():
+    if pending_commands:
+        return pending_commands.pop(0)
+    return read_command()
+
+
+request = next_command()
 print(json.dumps({
     "type": "rpc.handshake.accepted",
     "backend_package_version": request["frontend_version"],
@@ -81,8 +113,7 @@ print(json.dumps({
     },
 }), flush=True)
 
-for line in sys.stdin:
-    command = json.loads(line)
+while (command := next_command()) is not None:
     command_type = command["type"]
     command_id = command["id"]
     if command_type == "get_messages":
@@ -131,7 +162,45 @@ for line in sys.stdin:
         prompt_id = command_id
         emit(AgentStarted(session_id="pressure-session"))
         emit(MessageStarted(turn=1))
-        if mode in {"burst", "signal-burst", "long-session", "terminal-safety"}:
+        if mode == "signal-burst":
+            wave_frames = []
+            for index in range(128):
+                marker = f"SIGNAL-BURST-{index:04d}:"
+                delta = marker + ("x" * (1024 - len(marker)))
+                wave_frames.append(MessageDelta(turn=1, delta=delta).model_dump_json() + "\n")
+            wave = "".join(wave_frames)
+            burst_deadline = time.monotonic() + 8.0
+            for _ in range(800):
+                sys.stdout.write(wave)
+                sys.stdout.flush()
+                incoming = read_command(timeout=0.005)
+                if incoming is not None:
+                    pending_commands.append(incoming)
+                    if incoming["type"] == "cancel":
+                        break
+                if stdin_eof or time.monotonic() >= burst_deadline:
+                    break
+            completion_frames = [
+                MessageCompleted(
+                    turn=1,
+                    content="BURST-FIRST BURST-LAST",
+                    finish_reason="stop",
+                ).model_dump_json() + "\n",
+                AgentCompleted(
+                    session_id="pressure-session",
+                    turns=1,
+                    outcome="completed",
+                ).model_dump_json() + "\n",
+                RpcCommandFinished(
+                    command_id=command_id,
+                    command_type="prompt",
+                    ok=True,
+                ).model_dump_json() + "\n",
+            ]
+            sys.stdout.write("".join(completion_frames))
+            sys.stdout.flush()
+            burst_done_path.touch()
+        elif mode in {"burst", "long-session", "terminal-safety"}:
             # One bounded write makes the producer substantially outrun terminal
             # rendering and exercises admission beyond the 64-event queue.
             frames = []
@@ -172,8 +241,8 @@ for line in sys.stdin:
                     ).model_dump_json() + "\n",
                 ])
             else:
-                event_count = 192 if mode == "burst" else 1024
-                prefix = "BURST" if mode == "burst" else "SIGNAL-BURST"
+                event_count = 192
+                prefix = "BURST"
                 for index in range(event_count):
                     marker = f"{prefix}-{index:04d}:"
                     delta = marker + ("x" * (1024 - len(marker)))

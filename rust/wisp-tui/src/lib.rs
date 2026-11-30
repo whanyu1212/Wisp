@@ -24,7 +24,6 @@ mod discovery_view;
 mod event_loop;
 mod external_editor;
 mod file_picker;
-mod framing;
 mod git_diff_view;
 pub mod history;
 mod hydration_profile;
@@ -49,7 +48,6 @@ mod overlay_tests;
 mod pointer_shape;
 #[cfg(test)]
 mod pointer_shape_tests;
-mod process;
 #[cfg(test)]
 mod process_peek_tests;
 mod prompt_editor;
@@ -116,16 +114,17 @@ use detail_view::DetailView;
 use discovery_view::{DiscoveryAction, DiscoveryView};
 use external_editor::InputGate;
 use file_picker::{FilePicker, PickerAction};
+#[cfg(test)]
+use transport::queue_shutdown_and_close;
 use transport::{
-    QueuedEvent, ReaderTermination, WriterMessage, queue_shutdown_and_close, send_payload,
-    send_payload_confirmed, send_value, stdout_reader_task, writer_task,
+    QueuedEvent, ReaderTermination, WriterMessage, send_payload, send_payload_confirmed,
+    stdout_reader_task, writer_task,
 };
 
 use keybindings::{Action as KeyAction, Bindings};
 use logo_picker::{LogoPicker, LogoPickerAction};
 use model_picker::{ModelCommand, ModelPicker, ModelPickerAction};
 use nix::sys::signal::Signal;
-use process::{BackendProcess, CleanupOutcome};
 use prompt_editor::{EditOutcome, EditorAction, PromptEditor};
 use prompt_history::PromptHistory;
 use prompt_history_view::{HistoryAction, PromptHistoryView};
@@ -141,7 +140,6 @@ use session_tree_picker::{SessionTreePicker, SessionTreePickerAction};
 use startup_logo::LogoChoice;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::future::pending;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -150,14 +148,18 @@ use theme::{MotionMode, Palette};
 use theme_picker::{ThemePicker, ThemePickerAction};
 use theme_preferences::{ThemePreferences, ThemeSelection};
 use thiserror::Error;
+use tokio::io::AsyncRead;
+#[cfg(test)]
+use tokio::io::AsyncReadExt;
 #[cfg(test)]
 use tokio::io::AsyncWriteExt;
-use tokio::io::{AsyncRead, AsyncReadExt};
 #[cfg(test)]
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
+#[cfg(test)]
+use tokio::time::timeout;
 use tool_detail::{DetailAvailability, ToolDetailPresentation};
 use transcript::{TranscriptEntryId, TranscriptEntryKind, TranscriptRole};
 use transcript_view::{
@@ -165,36 +167,32 @@ use transcript_view::{
     TranscriptViewport, Verbosity, card_run_for,
 };
 use ui::{ComposerLayoutCache, ConnectionInfo};
+use wisp_client::ClientError;
+use wisp_client::lifecycle::{
+    EVENT_CHANNEL_CAPACITY, EVENT_RETAINED_WIRE_BYTES, GRACEFUL_SHUTDOWN_TIMEOUT,
+    HANDSHAKE_TIMEOUT, SequentialCommandIds, ShutdownSources, StderrCapture,
+    WRITER_CHANNEL_CAPACITY, receive_event, receive_reader_outcome,
+};
+#[cfg(test)]
+use wisp_client::lifecycle::{STDERR_RETAINED_BYTES, python_package_version};
+use wisp_client::process::{BackendProcess, CleanupOutcome};
 use wisp_protocol::commands::{ApprovalScope, QueueKind, WispTypedClientRpcCommands};
 #[cfg(test)]
 use wisp_protocol::events::WispCurrentLiveEventOutput;
 
-use wisp_protocol::handshake_request::RpcHandshakeRequest;
+use wisp_protocol::ProtocolDecodeError;
+#[cfg(test)]
+use wisp_protocol::{HANDSHAKE_FRAME_BYTES, MAX_APPLICATION_FRAME_BYTES};
 
-use wisp_protocol::{HANDSHAKE_FRAME_BYTES, MAX_APPLICATION_FRAME_BYTES, ProtocolDecodeError};
-
-const WRITER_CHANNEL_CAPACITY: usize = 1;
-const EVENT_CHANNEL_CAPACITY: usize = 64;
-// Count permits from original frame lengths so ordinary bursts fit while all
-// queued events together retain at most one maximum-size wire-frame budget.
-const EVENT_RETAINED_WIRE_BYTES: usize = MAX_APPLICATION_FRAME_BYTES;
 const INPUT_CHANNEL_CAPACITY: usize = 16;
 // Ghostty can emit several SGR reports for one physical wheel notch. Keep each
 // immediately available directional run out of the input queue, but bound each
 // viewport action so high-resolution devices still reach scheduling checkpoints.
 const SCROLL_BATCH_MAX_ROWS: u32 = 12;
 const MOVE_BATCH_MAX_EVENTS: usize = 64;
-const STDERR_RETAINED_BYTES: usize = 64 * 1024;
 const TOP_LEVEL_ERROR_MAX_BYTES: usize = 8 * 1024;
 const TOP_LEVEL_ERROR_MAX_CHARS: usize = 4 * 1024;
 const TRUNCATION_NOTICE: &str = " [output truncated]";
-// The backend answers before building its runtime, so this covers interpreter
-// start-up and imports. A first launch after install compiles bytecode and can take
-// several seconds on a slow or busy machine. A backend that exits fails at once
-// with `HandshakeEof`, so only a silent, live backend waits this long.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
 const SHUTDOWN_COMMAND_ID: &str = "rust-tui-shutdown";
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const ACTIVITY_INTERVAL: Duration = Duration::from_millis(125);
@@ -286,6 +284,53 @@ pub enum Error {
     Task(#[from] tokio::task::JoinError),
     #[error("{0} task did not stop within 1 second")]
     TaskTimeout(&'static str),
+}
+
+impl From<ClientError> for Error {
+    fn from(error: ClientError) -> Self {
+        match error {
+            ClientError::MissingBackendCommand => Self::MissingBackendCommand,
+            ClientError::Spawn { program, source } => Self::Spawn { program, source },
+            ClientError::MissingProcessId => Self::MissingProcessId,
+            ClientError::MissingProcessPipe(pipe) => Self::MissingProcessPipe(pipe),
+            ClientError::Io(source) => Self::Io(source),
+            ClientError::FrameTooLarge { limit } => Self::FrameTooLarge { limit },
+            ClientError::IncompleteFrame => Self::IncompleteFrame,
+            ClientError::HandshakeEof => Self::HandshakeEof,
+            ClientError::HandshakeTimeout => Self::HandshakeTimeout,
+            ClientError::Protocol(error) => Self::Protocol(error),
+            ClientError::InvalidProtocolFrame(error) => Self::InvalidProtocolFrame(error),
+            ClientError::Encode(error) => Self::Encode(error),
+            ClientError::HandshakeRejected { code, message } => {
+                Self::HandshakeRejected { code, message }
+            }
+            ClientError::FrontendVersionMismatch { expected, frontend } => {
+                Self::FrontendVersionMismatch { expected, frontend }
+            }
+            ClientError::BackendVersionMismatch { expected, actual } => {
+                Self::BackendVersionMismatch { expected, actual }
+            }
+            ClientError::WriterStopped => Self::WriterStopped,
+            ClientError::WriterAdmissionTimeout => Self::WriterAdmissionTimeout,
+            ClientError::WriterStallTimeout => Self::WriterStallTimeout,
+            ClientError::QueueSubmissionTimeout => Self::QueueSubmissionTimeout,
+            ClientError::ReaderStopped => Self::ReaderStopped,
+            ClientError::InboundOverloaded => Self::InboundOverloaded,
+            ClientError::BackendStreamEnded => Self::BackendStreamEnded,
+            ClientError::BackendExited(status) => Self::BackendExited(status),
+            ClientError::BackendExitFailure(status) => Self::BackendExitFailure(status),
+            ClientError::ShutdownCommandFailed { message } => {
+                Self::ShutdownCommandFailed { message }
+            }
+            ClientError::ShutdownCompletionMissing => Self::ShutdownCompletionMissing,
+            ClientError::GracefulShutdownTimeout => Self::GracefulShutdownTimeout,
+            ClientError::CleanupEscalated { stage } => Self::CleanupEscalated { stage },
+            ClientError::Signal { signal, source } => Self::Signal { signal, source },
+            ClientError::CleanupTimeout => Self::CleanupTimeout,
+            ClientError::Task(error) => Self::Task(error),
+            ClientError::TaskTimeout(name) => Self::TaskTimeout(name),
+        }
+    }
 }
 
 /// Render the complete command-line diagnostic within terminal-safe output limits.
@@ -389,135 +434,78 @@ fn render_unsent_queue_diagnostics<'a>(
     lines
 }
 
-#[derive(Debug)]
-struct StderrCapture {
-    bytes: Vec<u8>,
-    dropped_bytes: usize,
-}
+struct ShutdownObservation(wisp_client::lifecycle::ShutdownObservation);
 
-#[derive(Default)]
-struct ShutdownObservation {
-    command_succeeded: bool,
-    backend_status: Option<std::process::ExitStatus>,
-}
-
-struct ShutdownSources<'a> {
-    events: &'a mut mpsc::Receiver<QueuedEvent>,
-    ready_event: &'a mut Option<QueuedEvent>,
-    reader: &'a mut Option<oneshot::Receiver<Result<ReaderTermination, Error>>>,
-    writer: &'a mut Option<oneshot::Receiver<Result<(), Error>>>,
+impl Default for ShutdownObservation {
+    fn default() -> Self {
+        Self(wisp_client::lifecycle::ShutdownObservation::new(
+            SHUTDOWN_COMMAND_ID,
+        ))
+    }
 }
 
 impl ShutdownObservation {
+    #[cfg(test)]
+    fn command_succeeded(&self) -> bool {
+        self.0.command_succeeded()
+    }
+
     /// Drain inbound events while admitting shutdown and finishing bounded writes.
     async fn flush_writer(
         &mut self,
         writer: &mpsc::Sender<WriterMessage>,
         limit: usize,
-        sources: ShutdownSources<'_>,
+        sources: ShutdownSources<'_, BackendEvent, Error>,
     ) -> Result<bool, Error> {
-        if let Some(event) = sources.ready_event.take() {
-            self.observe_event(&event.event)?;
-        }
-        let finish = async {
-            queue_shutdown_and_close(writer, limit).await?;
-            event_loop::finish_writer(sources.writer).await
-        };
-        tokio::pin!(finish);
-        let mut events_open = true;
-        loop {
-            tokio::select! {
-                biased;
-                outcome = receive_reader_outcome(sources.reader) => {
-                    *sources.reader = None;
-                    shutdown_reader_outcome(outcome)?;
-                }
-                result = &mut finish => return result.map(|()| events_open),
-                event = sources.events.recv(), if events_open => {
-                    match event {
-                        Some(event) => self.observe_event(&event.event)?,
-                        None => events_open = false,
-                    }
-                }
-            }
-        }
+        self.0
+            .flush_writer(writer, limit, sources, |inner, event| {
+                observe_shutdown_event(inner, event)
+            })
+            .await
     }
 
     fn observe_event(&mut self, event: &BackendEvent) -> Result<(), Error> {
-        let BackendEvent::CommandFinished {
-            command_id,
-            command_type,
-            ok,
-            error,
-        } = event
-        else {
-            return Ok(());
-        };
-        if command_id != SHUTDOWN_COMMAND_ID || command_type != "shutdown" {
-            return Ok(());
-        }
-        if *ok {
-            self.command_succeeded = true;
-            return Ok(());
-        }
-        Err(Error::ShutdownCommandFailed {
-            message: error
-                .clone()
-                .unwrap_or_else(|| "backend reported failure".into()),
-        })
+        observe_shutdown_event(&mut self.0, event)
     }
 
     fn observe_exit(&mut self, status: std::process::ExitStatus) -> Result<(), Error> {
-        if !status.success() {
-            return Err(Error::BackendExitFailure(status));
-        }
-        self.backend_status = Some(status);
-        Ok(())
+        self.0.observe_exit(status).map_err(Error::from)
     }
 
     fn completed(&self) -> bool {
-        self.command_succeeded && self.backend_status.is_some()
+        self.0.completed()
     }
 
     fn deadline_error(&self) -> Error {
-        if self.command_succeeded {
-            Error::GracefulShutdownTimeout
-        } else {
-            Error::ShutdownCompletionMissing
-        }
+        self.0.deadline_error().into()
     }
 }
 
-#[derive(Clone, Default)]
-struct SequentialCommandIds {
-    next: u64,
+fn observe_shutdown_event(
+    observation: &mut wisp_client::lifecycle::ShutdownObservation,
+    event: &BackendEvent,
+) -> Result<(), Error> {
+    let BackendEvent::CommandFinished {
+        command_id,
+        command_type,
+        ok,
+        error,
+    } = event
+    else {
+        return Ok(());
+    };
+    observation
+        .observe_command_finished(command_id, command_type, *ok, error.as_deref())
+        .map_err(Error::from)
 }
 
-impl SequentialCommandIds {
+trait CommandIdPeekExt {
+    fn peek_id(&self, kind: CommandKind) -> String;
+}
+
+impl CommandIdPeekExt for SequentialCommandIds {
     fn peek_id(&self, kind: CommandKind) -> String {
         self.peek_prefixed_id(kind.prefix())
-    }
-
-    fn peek_prefixed_id(&self, prefix: &str) -> String {
-        self.peek_prefixed_offset_id(prefix, 1)
-    }
-
-    fn peek_following_prefixed_id(&self, prefix: &str) -> String {
-        self.peek_prefixed_offset_id(prefix, 2)
-    }
-
-    fn peek_prefixed_offset_id(&self, prefix: &str, offset: u64) -> String {
-        let next = self
-            .next
-            .checked_add(offset)
-            .expect("a frontend process cannot exhaust u64 command IDs");
-        format!("{prefix}-{next}")
-    }
-
-    fn next_prefixed_id(&mut self, prefix: &str) -> String {
-        let id = self.peek_prefixed_id(prefix);
-        self.next += 1;
-        id
     }
 }
 
@@ -7666,8 +7654,11 @@ async fn run(cli: Cli) -> Result<(), Error> {
     };
     let _panic_hook = PanicHookGuard::install();
     let _signal_keys = SignalKeyGuard;
-    let (process, stdin, stdout, stderr) =
-        BackendProcess::spawn(&cli.backend, cli.backend_pass_fd)?;
+    let (process, stdin, stdout, stderr) = BackendProcess::spawn(
+        &cli.backend,
+        cli.backend_pass_fd,
+        &["WISP_RUST_TUI_BINDINGS_JSON"],
+    )?;
     run_with_io(
         cli,
         bindings,
@@ -7731,28 +7722,14 @@ where
 
     let result =
         async {
-            let request =
-                RpcHandshakeRequest::current("wisp-rust-tui", &cli.expected_backend_version)?;
-            send_value(&writer_tx, &request, HANDSHAKE_FRAME_BYTES).await?;
-            let response = match timeout(HANDSHAKE_TIMEOUT, handshake_rx).await {
-                Ok(Ok(Ok(response))) => response,
-                Ok(Ok(Err(error))) => return Err(error),
-                Ok(Err(_)) => return Err(Error::HandshakeEof),
-                Err(_) => return Err(Error::HandshakeTimeout),
-            };
-            if let Some((code, message)) = response.rejection() {
-                return Err(Error::HandshakeRejected { code, message });
-            }
-            let actual_version = response.backend_package_version();
-            if actual_version != cli.expected_backend_version {
-                return Err(Error::BackendVersionMismatch {
-                    expected: cli.expected_backend_version.clone(),
-                    actual: actual_version,
-                });
-            }
-            let (max_client_frame, _max_server_frame) = response
-                .accepted_contract()
-                .expect("non-rejected validated handshake must be accepted");
+            let handshake = wisp_client::lifecycle::perform_handshake(
+                &writer_tx,
+                handshake_rx,
+                "wisp-rust-tui",
+                &cli.expected_backend_version,
+            )
+            .await?;
+            let max_client_frame = handshake.max_client_frame_bytes;
 
             let theme_preferences = ThemePreferences::from_environment();
             let theme = theme_preferences
@@ -7789,7 +7766,7 @@ where
                 move || input_task(input_tx, input_stop_rx, &input_gate, mouse_enabled, input_source)
             });
             let connection = ConnectionInfo {
-                backend_version: actual_version,
+                backend_version: handshake.backend_package_version,
             };
             let mut live_ui = LiveUi {
                 bindings,
@@ -7959,8 +7936,9 @@ where
         Ok(false) => backend
             .terminate_then_kill()
             .await
+            .map_err(Error::from)
             .and_then(cleanup_outcome_result),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     };
     let writer_result = match writer {
         Some(writer) => match finish_task("RPC writer", writer).await {
@@ -7989,131 +7967,38 @@ where
 }
 
 fn validate_frontend_version(expected: &str) -> Result<(), Error> {
-    let frontend = env!("CARGO_PKG_VERSION");
-    if expected == python_package_version(frontend) {
-        return Ok(());
-    }
-    Err(Error::FrontendVersionMismatch {
-        expected: expected.to_owned(),
-        frontend: frontend.to_owned(),
-    })
-}
-
-/// Translate our Cargo prerelease spelling, without accepting a version range.
-fn python_package_version(cargo_version: &str) -> String {
-    let Some((release, prerelease)) = cargo_version.split_once('-') else {
-        return cargo_version.to_owned();
-    };
-    for (cargo_label, python_label) in [("alpha.", "a"), ("beta.", "b"), ("rc.", "rc")] {
-        if let Some(number) = prerelease.strip_prefix(cargo_label) {
-            if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
-                return format!("{release}{python_label}{number}");
-            }
-        }
-    }
-    // Unknown suffixes must not silently become a matching stable release.
-    cargo_version.to_owned()
-}
-
-async fn receive_event(
-    events: &mut mpsc::Receiver<QueuedEvent>,
-    open: bool,
-) -> Option<QueuedEvent> {
-    if open {
-        return events.recv().await;
-    }
-    pending().await
-}
-
-async fn receive_reader_outcome(
-    outcome: &mut Option<oneshot::Receiver<Result<ReaderTermination, Error>>>,
-) -> Result<ReaderTermination, Error> {
-    match outcome {
-        Some(outcome) => outcome.await.map_err(|_| Error::ReaderStopped)?,
-        None => pending().await,
-    }
+    wisp_client::lifecycle::validate_frontend_version(env!("CARGO_PKG_VERSION"), expected)
+        .map_err(Error::from)
 }
 
 fn shutdown_reader_outcome(outcome: Result<ReaderTermination, Error>) -> Result<(), Error> {
-    match outcome {
-        Ok(ReaderTermination::Eof) => Ok(()),
-        Err(error) => Err(error),
-    }
+    wisp_client::lifecycle::shutdown_reader_outcome(outcome)
 }
 
-/// Observe ready EOF/errors even when the shutdown deadline wins the last turn.
 fn poll_shutdown_reader(
     outcome: &mut Option<oneshot::Receiver<Result<ReaderTermination, Error>>>,
 ) -> Result<(), Error> {
-    let Some(reader) = outcome else { return Ok(()) };
-    match reader.try_recv() {
-        Ok(result) => {
-            *outcome = None;
-            shutdown_reader_outcome(result)
-        }
-        Err(oneshot::error::TryRecvError::Closed) => Err(Error::ReaderStopped),
-        Err(oneshot::error::TryRecvError::Empty) => Ok(()),
-    }
+    wisp_client::lifecycle::poll_shutdown_reader(outcome)
 }
 
 fn classify_backend_exit(status: std::process::ExitStatus) -> Error {
-    if status.success() {
-        Error::BackendExited(status)
-    } else {
-        Error::BackendExitFailure(status)
-    }
+    wisp_client::lifecycle::classify_backend_exit(status).into()
 }
 
 fn cleanup_outcome_result(outcome: CleanupOutcome) -> Result<(), Error> {
-    match outcome {
-        CleanupOutcome::AlreadyExited => Ok(()),
-        CleanupOutcome::Terminated => Err(Error::CleanupEscalated { stage: "SIGTERM" }),
-        CleanupOutcome::Killed => Err(Error::CleanupEscalated { stage: "SIGKILL" }),
-    }
+    wisp_client::lifecycle::cleanup_outcome_result(outcome).map_err(Error::from)
 }
 
-async fn finish_task<T>(name: &'static str, mut task: JoinHandle<T>) -> Result<T, Error> {
-    match timeout(TASK_JOIN_TIMEOUT, &mut task).await {
-        Ok(result) => result.map_err(Error::Task),
-        Err(_) => {
-            task.abort();
-            let _ = task.await;
-            Err(Error::TaskTimeout(name))
-        }
-    }
+async fn finish_task<T>(name: &'static str, task: JoinHandle<T>) -> Result<T, Error> {
+    wisp_client::lifecycle::finish_task(name, task)
+        .await
+        .map_err(Error::from)
 }
 
-async fn stderr_drainer_task<R: AsyncRead + Unpin>(mut stderr: R) -> Result<StderrCapture, Error> {
-    let mut retained = VecDeque::with_capacity(STDERR_RETAINED_BYTES);
-    let mut dropped_bytes = 0_usize;
-    let mut chunk = [0_u8; 8192];
-    loop {
-        let read = stderr.read(&mut chunk).await?;
-        if read == 0 {
-            break;
-        }
-        if read >= STDERR_RETAINED_BYTES {
-            dropped_bytes = dropped_bytes
-                .saturating_add(retained.len())
-                .saturating_add(read - STDERR_RETAINED_BYTES);
-            retained.clear();
-            retained.extend(&chunk[read - STDERR_RETAINED_BYTES..read]);
-            continue;
-        }
-        let overflow = retained
-            .len()
-            .saturating_add(read)
-            .saturating_sub(STDERR_RETAINED_BYTES);
-        if overflow > 0 {
-            retained.drain(..overflow);
-            dropped_bytes = dropped_bytes.saturating_add(overflow);
-        }
-        retained.extend(&chunk[..read]);
-    }
-    Ok(StderrCapture {
-        bytes: retained.into(),
-        dropped_bytes,
-    })
+async fn stderr_drainer_task<R: AsyncRead + Unpin>(stderr: R) -> Result<StderrCapture, Error> {
+    wisp_client::lifecycle::stderr_drainer_task(stderr)
+        .await
+        .map_err(Error::from)
 }
 
 fn sanitize_backend_stderr(bytes: &[u8]) -> String {
@@ -9338,7 +9223,7 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_secs(2));
         assert!(started.elapsed() < transport::TRANSPORT_STALL_TIMEOUT);
         assert!(ready.is_none());
-        assert!(shutdown.command_succeeded);
+        assert!(shutdown.command_succeeded());
         assert_eq!(budget.available_permits(), 64);
         producer.await.unwrap();
         let output = backend.await.unwrap();
@@ -9419,7 +9304,7 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(Error::InboundOverloaded)));
-        assert!(!shutdown.command_succeeded);
+        assert!(!shutdown.command_succeeded());
         assert_eq!(events_rx.len(), 1);
     }
 
