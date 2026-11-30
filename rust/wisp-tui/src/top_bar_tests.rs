@@ -374,3 +374,171 @@ async fn filter_accepts_immediate_enter() {
     let frame = draw(&mut ui, DOCKED);
     assert!((1..HEIGHT).any(|row| row_text(&frame, row).contains("Copy last response")));
 }
+
+#[tokio::test]
+async fn close_button_closes_every_tab() {
+    let (writer, _receiver) = mpsc::channel(16);
+    for width in [DOCKED, NARROW] {
+        for tab in ["Session", "Files", "Shortcuts"] {
+            if width == NARROW && tab == "Shortcuts" {
+                continue;
+            }
+            let mut ui = closed(width);
+            click_tab(&mut ui, width, tab).await;
+            assert!(ui.side_panel.visible(), "{width} {tab}");
+            let buffer = draw(&mut ui, width);
+            let row = row_text(&buffer, 0);
+            assert!(row.ends_with(" ×  "), "{width} {tab}: {row:?}");
+
+            let close_x = tab_column(&buffer, "×");
+            ui.handle_input(click(close_x, 0), &writer, 8192)
+                .await
+                .unwrap();
+            assert!(!ui.side_panel.visible(), "{width} {tab}");
+            let closed_row = row_text(&draw(&mut ui, width), 0);
+            assert!(!closed_row.contains(" × "), "{width} {tab}: {closed_row:?}");
+        }
+    }
+}
+
+#[test]
+fn docked_active_tab_connects_to_surface() {
+    let mut ui = ui();
+    let palette = ui.palette();
+    let buffer = draw(&mut ui, DOCKED);
+    let col = tab_column(&buffer, "Session");
+    assert_eq!(buffer[(col, 0)].bg, palette.surface);
+
+    // When closed or expanded as an overlay, the tab uses the bar background.
+    ui.side_panel.toggle();
+    let closed_buf = draw(&mut ui, DOCKED);
+    assert_eq!(
+        closed_buf[(tab_column(&closed_buf, "Session"), 0)].bg,
+        palette.background
+    );
+}
+
+#[tokio::test]
+async fn docked_slide_animates_without_reflow_and_respects_motion() {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut app = ui();
+    app.state.transcript.complete_message(1, "word ".repeat(30));
+    let buffer = draw(&mut app, DOCKED);
+    let close_x = tab_column(&buffer, "×");
+
+    app.handle_input(click(close_x, 0), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(!app.side_panel.visible());
+    assert!(app.panel_slide_active());
+
+    let mid = draw(&mut app, DOCKED);
+    assert!(mid.area.width == DOCKED);
+    // Settled transcript + sliding panel seam appears in the frame.
+    let seam_count = (1..HEIGHT)
+        .filter(|&y| row_text(&mid, y).contains('│'))
+        .count();
+    assert!(seam_count > 1, "{seam_count}");
+
+    // Advancing past SLIDE_DURATION finishes the slide cleanly.
+    app.advance_panel_slide(std::time::Instant::now() + side_panel::SLIDE_DURATION);
+    assert!(!app.panel_slide_active());
+
+    // Reopening starts an Opening slide and clears unshifted panel hit-testing while sliding.
+    click_tab(&mut app, DOCKED, "Session").await;
+    assert!(app.side_panel.visible());
+    assert!(app.panel_slide_active());
+    draw(&mut app, DOCKED);
+    let panel_left = DOCKED - side_panel::auto_width(DOCKED);
+    assert!(!app.side_panel.contains(panel_left + 1, 5));
+
+    // Losing terminal focus mid-slide snaps it immediately.
+    app.handle_input(Input::Focus(false), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(!app.panel_slide_active());
+
+    // Opening Shortcuts (an overlay tab) does not trigger a docked slide behind the overlay.
+    app.handle_input(Input::Focus(true), &writer, 8192)
+        .await
+        .unwrap();
+    app.side_panel.close();
+    draw(&mut app, DOCKED);
+    click_tab(&mut app, DOCKED, "Shortcuts").await;
+    assert_eq!(app.side_panel.mode(), PanelMode::Shortcuts);
+    assert!(!app.panel_slide_active());
+
+    // With motion_allowed = false, toggling snaps immediately with no slide.
+    let mut no_motion = ui();
+    no_motion.motion_allowed = false;
+    draw(&mut no_motion, DOCKED);
+    no_motion
+        .handle_input(
+            Input::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+            &writer,
+            8192,
+        )
+        .await
+        .unwrap();
+    assert!(!no_motion.side_panel.visible());
+    assert!(!no_motion.panel_slide_active());
+}
+
+#[tokio::test]
+async fn sliding_panel_blocks_clicks_over_covered_stop_button() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut app = ui();
+    app.state.view_status = reducer::ViewStatus::Running;
+    app.state.interaction_status = reducer::InteractionStatus::Running;
+    app.state.current_command = Some(reducer::ActiveCommand {
+        id: "prompt-1".into(),
+        command_type: reducer::ActiveCommandType::Prompt,
+    });
+    let buffer = draw(&mut app, DOCKED);
+    let close_x = tab_column(&buffer, "×");
+    let stop_y = app
+        .mouse_frame
+        .as_ref()
+        .unwrap()
+        .conversation
+        .stop_button
+        .expect("docked stop button")
+        .y;
+
+    // Closing starts a right-edge slide over the right side of the full-width status row
+    // where `[stop]` sits. Clicking inside that sliding panel must not trigger cancel.
+    app.handle_input(click(close_x, 0), &writer, 8192)
+        .await
+        .unwrap();
+    let _mid = draw(&mut app, DOCKED);
+    assert!(
+        app.mouse_frame
+            .as_ref()
+            .unwrap()
+            .conversation
+            .stop_button
+            .is_none()
+    );
+    let slide_rect = app.mouse_frame.as_ref().unwrap().sliding_panel.unwrap();
+    app.handle_input(click(slide_rect.right() - 2, stop_y), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(receiver.try_recv().is_err());
+    assert!(!app.state.cancel_requested);
+
+    // Once the slide finishes, `[stop]` on the uncovered status row becomes clickable again.
+    app.advance_panel_slide(std::time::Instant::now() + side_panel::SLIDE_DURATION);
+    let settled = draw(&mut app, DOCKED);
+    assert!(row_text(&settled, stop_y).contains("[stop]"));
+    let stop_rect = app
+        .mouse_frame
+        .as_ref()
+        .unwrap()
+        .conversation
+        .stop_button
+        .expect("stop button");
+    app.handle_input(click(stop_rect.x, stop_rect.y), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(app.state.cancel_requested);
+}

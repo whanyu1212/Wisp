@@ -15,11 +15,18 @@ use unicode_width::UnicodeWidthStr;
 /// Blank columns at each end of the bar.
 const MARGIN: u16 = 1;
 
-/// A painted tab, which a left click on `area` activates.
+/// What clicking a painted top-bar control does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TabAction {
+    Mode(PanelMode),
+    Close,
+}
+
+/// A painted tab or close button, which a left click on `area` activates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Tab {
     pub area: Rect,
-    pub mode: PanelMode,
+    pub action: TabAction,
 }
 
 /// Split a frame into the top bar's row and the body beneath it, where the
@@ -70,14 +77,27 @@ pub(crate) fn render(
         let label = format!(" {} ", mode.label());
         let width = label.width() as u16;
         let style = if active == Some(mode) {
-            Style::default()
+            let mut style = Style::default()
                 .fg(palette.primary)
-                .add_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::BOLD);
+            if panel.docked() && !panel.expanded() && palette.shows_bands() {
+                style = style.bg(palette.surface);
+            }
+            style
         } else {
             Style::default().fg(palette.muted)
         };
         spans.push(Span::styled(label, style));
-        targets.push((offset, width, mode));
+        targets.push((offset, width, TabAction::Mode(mode)));
+        offset += width;
+    }
+    if active.is_some() && inner.width >= 40 {
+        spans.push(Span::raw(" "));
+        offset += 1;
+        let close = " × ";
+        let width = close.width() as u16;
+        spans.push(Span::styled(close, Style::default().fg(palette.muted)));
+        targets.push((offset, width, TabAction::Close));
         offset += width;
     }
     // `spread` clips the title to leave room for the tabs.
@@ -98,14 +118,14 @@ pub(crate) fn render(
     let start = inner.right().saturating_sub(offset);
     targets
         .into_iter()
-        .map(|(offset, width, mode)| Tab {
+        .map(|(offset, width, action)| Tab {
             area: Rect {
                 x: start + offset,
                 width,
                 ..area
             }
             .intersection(inner),
-            mode,
+            action,
         })
         .filter(|tab| !tab.area.is_empty())
         .collect()

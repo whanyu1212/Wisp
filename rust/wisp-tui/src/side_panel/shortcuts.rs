@@ -132,7 +132,6 @@ fn catalog(bindings: &Bindings) -> [Vec<Shortcut>; Group::ALL.len()] {
 
 #[derive(Debug, Default)]
 struct Painted {
-    close: Rect,
     filter: Rect,
     body: Rect,
     groups: Vec<(Group, usize)>,
@@ -312,9 +311,6 @@ impl Shortcuts {
     /// Hit-test controls and group headers from the last painted frame.
     pub(super) fn click(&mut self, column: u16, row: u16) -> OverlayKey {
         let position = (column, row).into();
-        if self.painted.close.contains(position) {
-            return OverlayKey::Close;
-        }
         if self.painted.filter.contains(position) {
             self.filtering = true;
             return OverlayKey::Moved;
@@ -372,18 +368,12 @@ impl Shortcuts {
         if area.is_empty() {
             return;
         }
-        let title_width = area.width.saturating_sub(2);
-        self.painted.close = Rect::new(area.x + title_width, area.y, area.width - title_width, 1);
         let accent = Style::default().fg(palette.primary);
         let muted = Style::default().fg(palette.muted);
         let title = Line::styled("Keyboard shortcuts", accent.bold());
         frame.render_widget(
             Paragraph::new(title),
-            Rect::new(area.x, area.y, title_width, 1),
-        );
-        frame.render_widget(
-            Paragraph::new(Line::styled("×", muted).right_aligned()),
-            self.painted.close,
+            Rect::new(area.x, area.y, area.width, 1),
         );
 
         let filter_height = u16::from(area.height >= 2);
@@ -796,7 +786,6 @@ mod tests {
                 .iter()
                 .any(|row| row.contains("Restore queued draft"))
         );
-        assert_eq!(panel.click(53, 0), OverlayKey::Close);
     }
 
     #[test]

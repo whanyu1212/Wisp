@@ -296,30 +296,63 @@ pub fn render_interactive(
     }
     frame.render_widget(Block::default().style(palette.base()), area);
 
+    let body_area = area;
+    let slide = side_panel.and_then(|panel| panel.slide_geometry(body_area.width));
     // A wide terminal docks the side panel at its right; the conversation lays out in
-    // the column beside it.
-    let column = match side_panel.filter(|panel| panel.docked()) {
-        Some(panel) => {
-            let (column, panel_area) = panel.split(area);
-            let border_hovered = pointer.is_some_and(|(col, row)| {
-                crate::side_panel::border_hit_area(panel_area).contains((col, row).into())
-            });
-            side_panel::render_panel(
+    // the column beside it. While sliding, the conversation stays at full width so
+    // prose does not reflow on every animation frame.
+    let column = if slide.is_some() {
+        body_area
+    } else {
+        match side_panel.filter(|panel| panel.docked()) {
+            Some(panel) => {
+                let (column, panel_area) = panel.split(body_area);
+                let border_hovered = pointer.is_some_and(|(col, row)| {
+                    crate::side_panel::border_hit_area(panel_area).contains((col, row).into())
+                });
+                side_panel::render_panel(
+                    frame,
+                    panel_area,
+                    state,
+                    panel,
+                    bindings,
+                    palette,
+                    false,
+                    border_hovered,
+                );
+                column
+            }
+            None => body_area,
+        }
+    };
+    let panel_docked = column.width < body_area.width;
+    let area = conversation_surface(column);
+
+    let finish_slide = |frame: &mut Frame<'_>, conversation: &mut mouse::Conversation| {
+        if let (Some(panel), Some((direction, full_width, visible_width))) = (side_panel, slide) {
+            side_panel::render_sliding_panel(
                 frame,
-                panel_area,
+                body_area,
+                full_width,
+                visible_width,
+                direction,
                 state,
                 panel,
                 bindings,
                 palette,
-                false,
-                border_hovered,
             );
-            column
+            let visible_width = visible_width.min(body_area.width);
+            if visible_width > 0 && body_area.height > 0 {
+                let covered = Rect {
+                    x: body_area.right().saturating_sub(visible_width),
+                    y: body_area.y,
+                    width: visible_width,
+                    height: body_area.height,
+                };
+                mask_covered_conversation(conversation, covered);
+            }
         }
-        None => area,
     };
-    let panel_docked = column.width < area.width;
-    let area = conversation_surface(column);
 
     // A pending approval or trust decision docks above the footer in place of the
     // composer (the draft is kept). Approval choices are clickable once painted.
@@ -334,10 +367,12 @@ pub fn render_interactive(
                 motion.decision_pulse().then_some(activity_frame),
                 palette,
             );
-            return mouse::Conversation {
+            let mut conversation = mouse::Conversation {
                 decision_choices,
                 ..mouse::Conversation::default()
             };
+            finish_slide(frame, &mut conversation);
+            return conversation;
         }
         let panel_height = decision_panel_height(state, area);
         let chunks = Layout::default()
@@ -387,12 +422,14 @@ pub fn render_interactive(
             column.width,
             verbosity,
         );
-        // The jump label is drawn but not clickable: only painted approval choices respond.
-        return mouse::Conversation {
+        let mut conversation = mouse::Conversation {
             decision_choices,
             notice_scrolls,
             ..mouse::Conversation::default()
         };
+        finish_slide(frame, &mut conversation);
+        // The jump label is drawn but not clickable: only painted approval choices respond.
+        return conversation;
     }
 
     let editor_width = composer_editor_width(area.width);
@@ -493,7 +530,7 @@ pub fn render_interactive(
         column.width,
         verbosity,
     );
-    mouse::Conversation {
+    let mut conversation = mouse::Conversation {
         transcript: if state.history_preview().is_some() {
             Rect::default()
         } else {
@@ -523,7 +560,52 @@ pub fn render_interactive(
         welcome_rows,
         decision_choices: Vec::new(),
         notice_scrolls,
+    };
+    finish_slide(frame, &mut conversation);
+    conversation
+}
+
+fn clip_left_of(rect: Rect, covered: Rect) -> Rect {
+    if rect.intersects(covered) {
+        Rect {
+            width: covered.x.saturating_sub(rect.x).min(rect.width),
+            ..rect
+        }
+    } else {
+        rect
     }
+}
+
+fn mask_covered_conversation(conversation: &mut mouse::Conversation, covered: Rect) {
+    conversation.transcript = clip_left_of(conversation.transcript, covered);
+    conversation.selectable = clip_left_of(conversation.selectable, covered);
+    if conversation
+        .jump_to_latest
+        .is_some_and(|rect| rect.intersects(covered))
+    {
+        conversation.jump_to_latest = None;
+    }
+    if conversation
+        .background_strip
+        .is_some_and(|rect| rect.intersects(covered))
+    {
+        conversation.background_strip = None;
+    }
+    if conversation
+        .stop_button
+        .is_some_and(|rect| rect.intersects(covered))
+    {
+        conversation.stop_button = None;
+    }
+    if let Some(editor) = &mut conversation.editor {
+        editor.area = clip_left_of(editor.area, covered);
+        if editor.area.is_empty() {
+            conversation.editor = None;
+        }
+    }
+    conversation
+        .decision_choices
+        .retain(|choice| !choice.area.intersects(covered));
 }
 
 pub(crate) fn status_label(state: &UiState) -> String {

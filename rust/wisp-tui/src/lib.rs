@@ -2039,6 +2039,7 @@ impl LiveUi {
             conversation: mouse::Conversation::default(),
             panel_tabs: Vec::new(),
             panel_border: None,
+            sliding_panel: None,
             popup: None,
             rows: mouse::Rows::default(),
             dialog_controls: dialog::Controls::default(),
@@ -2273,7 +2274,8 @@ impl LiveUi {
                 std::mem::take(&mut self.transcript_row_cache.painted_images);
             // Popups docked to the composer lay out in the conversation's column, beside
             // a docked side panel; centred popups still centre on the whole screen.
-            let panel_docked = self.side_panel.docked();
+            let slide = self.side_panel.slide_geometry(body.width);
+            let panel_docked = self.side_panel.docked() && slide.is_none();
             let column = if panel_docked {
                 let (column, panel) = self.side_panel.split(body);
                 painted.panel_border = Some(side_panel::border_hit_area(panel));
@@ -2281,6 +2283,18 @@ impl LiveUi {
             } else {
                 body
             };
+            if overlay.is_none()
+                && let Some((_, _, visible_width)) = slide
+            {
+                let slide_rect = ratatui::layout::Rect::new(
+                    body.right().saturating_sub(visible_width),
+                    body.y,
+                    visible_width,
+                    body.height,
+                );
+                painted.sliding_panel = Some(slide_rect);
+                popup_rect.set(Some(slide_rect));
+            }
             // A selection belongs to the transcript layout it started in. An approval panel,
             // completion rows, help, or a popup changes or covers that layout, and highlighting
             // or copying the same cells would then mark text that is not the transcript.
@@ -3048,6 +3062,83 @@ impl LiveUi {
     /// Whether `/diff` is showing a snapshot's age, which goes stale between inputs.
     fn diff_age_shown(&self) -> bool {
         self.git_diff_view.is_some() && self.state.git_diff.snapshot.is_some()
+    }
+
+    fn panel_slide_motion_enabled(&self) -> bool {
+        self.motion_allowed
+            && !self.attention.focus_lost()
+            && self.motion_mode() == MotionMode::Smooth
+    }
+
+    pub(crate) fn panel_slide_active(&self) -> bool {
+        self.side_panel.slide_active()
+    }
+
+    pub(crate) fn advance_panel_slide(&mut self, now: std::time::Instant) -> bool {
+        if !self.panel_slide_motion_enabled() {
+            if self.side_panel.slide_active() {
+                self.side_panel.cancel_slide();
+                self.render_pending = true;
+                return true;
+            }
+            return false;
+        }
+        if self.side_panel.advance_slide(now) {
+            self.render_pending = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_unfocused_docked(&self) -> bool {
+        self.side_panel.docked() && !self.side_panel.expanded() && !self.side_panel.overlay_open()
+    }
+
+    fn start_docked_slide(&mut self, was_docked: bool, prev_width: u16) {
+        if !self.panel_slide_motion_enabled() {
+            self.side_panel.cancel_slide();
+            return;
+        }
+        let now_docked = self.is_unfocused_docked();
+        if was_docked && !now_docked {
+            self.side_panel.start_slide(
+                side_panel::SlideDirection::Closing,
+                prev_width,
+                std::time::Instant::now(),
+            );
+        } else if !was_docked && now_docked {
+            let open_width = self.side_panel.current_docked_width();
+            self.side_panel.start_slide(
+                side_panel::SlideDirection::Opening,
+                open_width,
+                std::time::Instant::now(),
+            );
+        }
+    }
+
+    fn toggle_side_panel_animated(&mut self) {
+        let was_docked = self.is_unfocused_docked();
+        let prev_width = self.side_panel.current_docked_width();
+        self.side_panel.toggle();
+        self.start_docked_slide(was_docked, prev_width);
+    }
+
+    fn close_side_panel_animated(&mut self) {
+        let was_docked = self.is_unfocused_docked();
+        let prev_width = self.side_panel.current_docked_width();
+        self.side_panel.close();
+        self.start_docked_slide(was_docked, prev_width);
+    }
+
+    fn click_panel_tab_action(&mut self, action: top_bar::TabAction) {
+        let was_docked = self.is_unfocused_docked();
+        let prev_width = self.side_panel.current_docked_width();
+        match action {
+            top_bar::TabAction::Mode(mode) => self.side_panel.click_tab(mode),
+            top_bar::TabAction::Close => self.side_panel.close(),
+        }
+        self.start_docked_slide(was_docked, prev_width);
     }
 
     fn advance_activity_animation(&mut self) -> bool {
@@ -5930,7 +6021,9 @@ impl LiveUi {
                 self.finish_logo_entrance();
                 self.pointer = None;
                 let ended_resize = self.side_panel.cancel_resize();
-                if self.stop_hovered || self.border_hovered || ended_resize {
+                let ended_slide = self.side_panel.slide_active();
+                self.side_panel.cancel_slide();
+                if self.stop_hovered || self.border_hovered || ended_resize || ended_slide {
                     self.render_pending = true;
                 }
                 self.request_pointer_shape();
@@ -6407,7 +6500,7 @@ impl LiveUi {
                 let covered = decision_pending
                     || !matches!(self.active_overlay(), None | Some(OverlayKind::SidePanel));
                 if !(covered && self.side_panel.toggles_overlay()) {
-                    self.side_panel.toggle();
+                    self.toggle_side_panel_animated();
                     self.rendered_overlay = None;
                     self.render_pending = true;
                 }
@@ -6837,7 +6930,7 @@ impl LiveUi {
             side_panel::OverlayKey::Close
                 if self.side_panel.mode() == side_panel::PanelMode::Shortcuts =>
             {
-                self.side_panel.close()
+                self.close_side_panel_animated()
             }
             side_panel::OverlayKey::Close => self.side_panel.close_overlay(),
             side_panel::OverlayKey::Open(target) => {

@@ -353,6 +353,8 @@ pub(crate) struct Frame {
     pub panel_tabs: Vec<crate::top_bar::Tab>,
     /// Where a press starts resizing the docked side panel, when one is docked.
     pub panel_border: Option<Rect>,
+    /// The visible right-edge rectangle of a docked side-panel slide transition.
+    pub sliding_panel: Option<Rect>,
     pub popup: Option<Rect>,
     pub rows: Rows,
     pub dialog_controls: crate::dialog::Controls,
@@ -472,6 +474,18 @@ impl LiveUi {
                 }
             }
             self.render_pending = true;
+            return Ok(LoopControl::Continue);
+        }
+        // While the docked panel slides over the right edge, swallow clicks and scroll
+        // within its visible rectangle so covered controls underneath cannot fire.
+        if self.mouse_layer() == Layer::Conversation
+            && self.mouse_frame.as_ref().is_some_and(|frame| {
+                frame.layer == Layer::Conversation
+                    && frame
+                        .sliding_panel
+                        .is_some_and(|rect| contains(rect, event))
+            })
+        {
             return Ok(LoopControl::Continue);
         }
         if matches!(
@@ -737,7 +751,7 @@ impl LiveUi {
         {
             return false;
         }
-        let Some(mode) = self
+        let Some(action) = self
             .mouse_frame
             .as_ref()
             .filter(|frame| {
@@ -753,12 +767,12 @@ impl LiveUi {
                     .iter()
                     .find(|tab| contains(tab.area, event))
             })
-            .map(|tab| tab.mode)
+            .map(|tab| tab.action)
         else {
             return false;
         };
         self.side_panel.forget_border_click();
-        self.side_panel.click_tab(mode);
+        self.click_panel_tab_action(action);
         self.rendered_overlay = None;
         self.render_pending = true;
         true
