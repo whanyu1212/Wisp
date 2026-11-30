@@ -184,6 +184,12 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.17.1 compatibility
+
+Use matching 0.17.1 backend and TUI versions. This patch changes skill diagnostics and the in-app
+shortcut reference; the live RPC contract and saved-session format are unchanged from 0.17.0.
+See the [0.17.1 release checklist](../maintainers/releases/0.17.1-release.md).
+
 ## Wisp 0.17 compatibility
 
 0.17.0 reads existing 0.16.x sessions without migration. Session `schema_version` remains 6, the

@@ -10,6 +10,15 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
+## 0.17.1 — Unreleased
+
+- Skill discovery no longer reports a same-name directory symlink that points directly to the
+  selected skill directory. Wisp still never loads a skill through a symlink.
+- The Session side panel shows remaining skill discovery issues as a `⚠` count. Select the row or
+  skill count to open `/skills` for details.
+- Shortcuts → Conversation now lists **Esc twice** to rewind to a prompt when idle with an empty
+  composer. The rewind gesture itself is unchanged.
+
 <!-- Keeps links to the pre-release "0.17.0 — Unreleased" heading working. -->
 <a id="0170--unreleased"></a>
 
