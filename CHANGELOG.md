@@ -10,7 +10,26 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.17.1 — Unreleased
+## 0.17.2 — Unreleased
+
+- **Adaptive Live-first `Session` side panel.** Prioritizes active background processes and
+  subagents above a compact `Plan` section while running, scales the selected process peek well
+  dynamically (6–14 lines) inside a recessed surface with a 2-column accent rail and bold expand
+  affordance, displays running subagent call counts with up to two nested call previews, condenses
+  lower telemetry while active (omitting the `Context` legend and capping `Changed files` at 3 and
+  `Turns` at 2), and adds a steady right-edge scrollbar.
+  [#1189](https://github.com/whanyu1212/Wisp/pull/1189)
+- **Top-bar side-panel close button and docked slide transition.** Adds a unified `×` close
+  button to the right of the side-panel tab strip, connects the active docked tab to the panel
+  surface, removes the duplicate inner `×` from `Shortcuts`, and animates docked panel open/close
+  with a 120ms cubic ease-out slide that avoids transcript reflow jitter and masks covered
+  conversation hit regions while sliding.
+  [#1189](https://github.com/whanyu1212/Wisp/pull/1189)
+
+<!-- Keeps links to the pre-release "0.17.1 — Unreleased" heading working. -->
+<a id="0171--unreleased"></a>
+
+## 0.17.1 — 2026-11-30
 
 - Skill discovery no longer reports a same-name directory symlink that points directly to the
   selected skill directory. Wisp still never loads a skill through a symlink.
