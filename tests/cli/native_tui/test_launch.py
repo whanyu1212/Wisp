@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
+import anyio
 import pytest
 from pytest import MonkeyPatch
 from typer.testing import CliRunner
@@ -13,8 +16,14 @@ from typer.testing import CliRunner
 import wisp.cli.application as cli_module
 import wisp.cli.native_tui.launch as native_tui_launch
 from wisp.cli import app
-from wisp.cli.native_tui.launch import TuiOptions, _rpc_command
+from wisp.cli.native_tui.launch import TuiOptions, _preflight_tui_options, _rpc_command
 from wisp.config.runtime import WispConfig
+from wisp.messages import Message
+from wisp.openai_compatible import OpenAICompatibleSettings
+from wisp.providers.names import BUILTIN_PROVIDER_NAMES
+from wisp.runtime.extensions import build_runtime
+from wisp.runtime.registry import UnknownProviderError, UnknownToolError
+from wisp.sessions.jsonl import JsonlSessionStore
 from wisp.trust.flow import TrustDecision
 
 
@@ -421,3 +430,102 @@ def test_cli_rejects_misplaced_read_dir() -> None:
 
     assert result.exit_code == 2, result.output
     assert "pass this option after 'wisp tui'" in result.output
+
+
+def test_builtin_provider_names_matches_build_runtime() -> None:
+    async def scenario() -> frozenset[str]:
+        runtime = await build_runtime()
+        try:
+            return frozenset(runtime.providers.names())
+        finally:
+            await runtime.aclose()
+
+    assert anyio.run(scenario) == BUILTIN_PROVIDER_NAMES
+
+
+def test_preflight_tui_options_validation_and_resume(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    async def fail_build_runtime(**_kwargs: object) -> object:
+        raise AssertionError("fast path must not call build_runtime()")
+
+    async def scenario() -> None:
+        store = JsonlSessionStore(tmp_path)
+        created = store.create()
+        await created.append_message(Message(role="user", content="hi"))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(native_tui_launch, "build_runtime", fail_build_runtime)
+            assert (
+                await _preflight_tui_options(
+                    TuiOptions(config=WispConfig(provider="fake", session_dir=tmp_path)),
+                )
+                is None
+            )
+
+            custom_cfg = WispConfig(
+                provider="custom-oai",
+                session_dir=tmp_path,
+                openai_compatible=OpenAICompatibleSettings(
+                    provider_name="custom-oai",
+                    base_url="http://127.0.0.1:8080/v1",
+                    default_model="local-model",
+                ),
+            )
+            assert await _preflight_tui_options(TuiOptions(config=custom_cfg)) is None
+
+            resumed = await _preflight_tui_options(
+                TuiOptions(
+                    config=WispConfig(provider="fake", session_dir=tmp_path),
+                    resume=created.session_id,
+                ),
+            )
+            assert resumed == created.path
+
+            continued = await _preflight_tui_options(
+                TuiOptions(
+                    config=WispConfig(provider="fake", session_dir=tmp_path),
+                    continue_latest=True,
+                ),
+            )
+            assert continued == created.path
+
+        with pytest.raises(UnknownProviderError):
+            await _preflight_tui_options(
+                TuiOptions(
+                    config=WispConfig(provider="nonexistent-provider", session_dir=tmp_path)
+                ),
+            )
+
+        with pytest.raises(UnknownToolError):
+            await _preflight_tui_options(
+                TuiOptions(
+                    config=WispConfig(provider="fake", session_dir=tmp_path),
+                    allowed_tools=("nonexistent_tool",),
+                ),
+            )
+
+    anyio.run(scenario)
+
+
+def test_launcher_and_rpc_handshake_defer_heavy_imports() -> None:
+    launcher_check = (
+        "import sys, wisp.cli.application, wisp.cli.native_tui.rust_launcher; "
+        "forbidden = ('wisp.coding.session', 'wisp.rpc.host', 'wisp.rpc.commands', "
+        "'wisp.events', 'wisp.tools.builtin', 'wisp.sessions.jsonl'); "
+        "loaded = [m for m in forbidden if m in sys.modules]; "
+        "assert not loaded, loaded"
+    )
+    subprocess.run([sys.executable, "-c", launcher_check], check=True)
+
+    rpc_handshake_check = (
+        "import io, runpy, sys; "
+        "sys.stdin = io.StringIO(''); "
+        "sys.argv = ['wisp', '--mode', 'rpc']; "
+        "runpy.run_module('wisp', run_name='__main__'); "
+        "forbidden = ('wisp.rpc.host', 'wisp.rpc.commands', 'wisp.coding.session', "
+        "'wisp.tools.builtin', 'wisp.sessions.jsonl', 'wisp.events'); "
+        "loaded = [m for m in forbidden if m in sys.modules]; "
+        "assert not loaded, loaded"
+    )
+    subprocess.run([sys.executable, "-c", rpc_handshake_check], check=True)

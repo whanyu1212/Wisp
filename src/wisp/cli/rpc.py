@@ -11,30 +11,42 @@ from functools import partial
 from pathlib import Path
 from queue import Queue
 from threading import Thread
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import anyio
 from anyio.streams.memory import MemoryObjectSendStream
 
 from wisp import __version__
-from wisp.cli.startup_pipe import StartupPreviewPipe
-from wisp.config.runtime import WispConfig
-from wisp.events import ErrorEvent, WispEvent
-from wisp.rpc.configuration import _ConfigOverrides
-from wisp.rpc.coordinator import _RpcControlEvent, _RpcInputClosed, _RpcInputCommand
 from wisp.rpc.framing import encode_rpc_frame
-from wisp.rpc.host import InProcessOptions, RpcHost, build_session_runtime
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
     RpcHandshakeResponse,
     RpcTransportLimits,
 )
-from wisp.runtime.api import WispRuntime
 
-from . import output as _cli_output
-from . import rpc_output as _rpc_output
 from . import rpc_transport as _rpc_transport
+
+if TYPE_CHECKING:
+    from wisp.cli.startup_pipe import StartupPreviewPipe
+    from wisp.config.runtime import WispConfig
+    from wisp.events import WispEvent
+    from wisp.rpc.configuration import _ConfigOverrides
+    from wisp.rpc.coordinator import _RpcControlEvent
+    from wisp.rpc.host import RpcHost as RpcHost
+    from wisp.rpc.host import build_session_runtime as build_session_runtime
+    from wisp.runtime.api import WispRuntime
+
+
+def __getattr__(name: str) -> object:
+    if name in {"RpcHost", "build_session_runtime"}:
+        import wisp.rpc.host as _rpc_host
+
+        value = getattr(_rpc_host, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _RPC_CAPABILITIES: tuple[str, ...] = ()
 _RPC_TRANSPORT_LIMITS = RpcTransportLimits(
@@ -63,6 +75,7 @@ def _write_json_event(event: WispEvent) -> None:
 
 def _write_startup_error(message: str) -> None:
     """Write a bounded error after negotiation but before the RPC host owns output."""
+    from wisp.events import ErrorEvent
 
     if len(message) > _MAX_RPC_STARTUP_ERROR_CHARS:
         message = f"{message[: _MAX_RPC_STARTUP_ERROR_CHARS - 3]}..."
@@ -74,6 +87,8 @@ async def _render_json_events(
     *,
     write_event: Callable[[WispEvent], None] = _write_json_event,
 ) -> None:
+    from . import output as _cli_output
+
     await _cli_output._render_json_events(events, write_event=write_event)
 
 
@@ -99,7 +114,11 @@ async def _run_rpc(
             return
         # The host connects MCP servers once it is serving, so a resumed session's
         # transcript does not wait for the slowest server.
-        runtime = await build_session_runtime(config, connect_mcp=False)
+        if TYPE_CHECKING:
+            runtime_builder = build_session_runtime
+        else:
+            runtime_builder = sys.modules[__name__].build_session_runtime
+        runtime = await runtime_builder(config, connect_mcp=False)
         # The receiver stays open through runtime.aclose(), so a second signal sent while
         # cleanup runs waits in its queue instead of ending the process mid-cleanup.
         with _shutdown_signal_receiver() as shutdown_signals:
@@ -178,6 +197,10 @@ async def _run_rpc_with_runtime(
 
     A signal from ``shutdown_signals`` ends the run as if stdin had closed.
     """
+    from wisp.rpc.coordinator import _RpcControlEvent
+    from wisp.rpc.host import InProcessOptions
+
+    from . import rpc_output as _rpc_output
 
     startup_error: Exception | None = None
     async with anyio.create_task_group() as task_group:
@@ -197,7 +220,13 @@ async def _run_rpc_with_runtime(
                     on_session_selected = partial(_write_startup_preview, startup_preview, cwd)
                 else:
                     startup_preview.stream.close()
-            host = await RpcHost.create(
+            if TYPE_CHECKING:
+                rpc_host = RpcHost
+                runtime_builder = build_session_runtime
+            else:
+                rpc_host = sys.modules[__name__].RpcHost
+                runtime_builder = sys.modules[__name__].build_session_runtime
+            host = await rpc_host.create(
                 config,
                 runtime,
                 options=InProcessOptions(
@@ -219,7 +248,7 @@ async def _run_rpc_with_runtime(
                 # The CLI and TUI wake the agent: someone started this session to watch it.
                 wake_by_default=True,
                 config_overrides=config_overrides,
-                runtime_builder=build_session_runtime,
+                runtime_builder=runtime_builder,
                 outbound_frame_limit=_RPC_TRANSPORT_LIMITS.max_server_frame_bytes,
             )
             send, receive = anyio.create_memory_object_stream[_RpcControlEvent](
@@ -264,6 +293,8 @@ async def _read_rpc_stdin(
 def _rpc_stdin_transport(
     *, write_event: Callable[[WispEvent], None] = _write_json_event
 ) -> _rpc_transport.RpcStdinTransport[_RpcControlEvent]:
+    from wisp.rpc.coordinator import _RpcInputClosed, _RpcInputCommand
+
     return _rpc_transport.RpcStdinTransport(
         stdin=_rpc_binary_stdin(),
         write_event=write_event,

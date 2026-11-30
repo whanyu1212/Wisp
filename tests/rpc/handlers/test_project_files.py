@@ -26,7 +26,7 @@ from wisp.project_files import FileIndexConfig, collect_project_snapshot
 from wisp.rpc.commands import GetProjectFilesCommand, ParsedRpcCommand, RpcCommandAdapter
 from wisp.rpc.coordinator import _RpcInputClosed, _RpcInputCommand
 from wisp.rpc.handlers import project_files as discovery
-from wisp.rpc.handlers.project_files import project_files_report
+from wisp.rpc.handlers.project_files import _encoded_project_file_bytes, project_files_report
 from wisp.rpc.host import RpcHost
 from wisp.tools.context import ToolContext
 
@@ -300,6 +300,43 @@ def test_byte_budget_includes_escaping_envelope_and_preserves_ancestors(tmp_path
     assert all(
         entry.path == "parent" or entry.path.startswith("parent/") for entry in report.entries
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("src/app.py", "file"),
+        ("src", "directory"),
+        ('dir/quote"here.py', "file"),
+        ("dir/space here", "directory"),
+        ("src/资料.py", "file"),
+        ("emoji/🚀.txt", "file"),
+    ],
+)
+def test_encoded_project_file_bytes_matches_model_dump_json(path: str, kind: str) -> None:
+    entry = RpcProjectFile(path=path, kind=kind)  # type: ignore[arg-type]
+    assert _encoded_project_file_bytes(entry) == len(entry.model_dump_json().encode("utf-8"))
+
+
+def test_project_files_report_stops_at_exact_byte_budget(tmp_path: Path) -> None:
+    (tmp_path / "a.py").touch()
+    (tmp_path / "b.py").touch()
+    snapshot = collect_project_snapshot(
+        FileIndexConfig(root=tmp_path, context=ToolContext(cwd=tmp_path))
+    )
+    full = project_files_report(snapshot, command_id="cmd-1", generation=1)
+    exact_bytes = len(full.model_dump_json().encode("utf-8")) + 1
+
+    fitted = project_files_report(snapshot, command_id="cmd-1", generation=1, max_bytes=exact_bytes)
+    assert not fitted.truncated
+    assert fitted.entries == full.entries
+
+    tight = project_files_report(
+        snapshot, command_id="cmd-1", generation=1, max_bytes=exact_bytes - 1
+    )
+    assert tight.truncated
+    assert len(tight.entries) == 1
+    assert len(tight.model_dump_json().encode("utf-8")) + 1 <= exact_bytes - 1
 
 
 def test_blocked_scan_allows_prompts_and_cancel_without_admitting_more_workers(

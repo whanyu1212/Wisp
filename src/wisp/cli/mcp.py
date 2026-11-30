@@ -16,29 +16,14 @@ import unicodedata
 import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn
 from urllib.parse import urlsplit
 
-import anyio
 import typer
 from typer.core import TyperCommand
 
-from wisp.auth.storage import AuthStorageError
-from wisp.config.mcp_servers import (
-    SNIPPET_HEADER_PLACEHOLDER,
-    McpServerExistsError,
-    McpSettingsError,
-    add_user_mcp_servers,
-    load_user_mcp_servers,
-    parse_mcp_snippet,
-    remove_user_mcp_server,
-    same_launch,
-    set_user_mcp_server_enabled,
-    validated_mcp_server,
-)
-from wisp.config.settings import user_settings_path
-from wisp.mcp.config import HEADER_TEMPLATE_PATTERN, McpServerConfig, header_template_variable
-from wisp.mcp.credentials import McpTokenStore
+if TYPE_CHECKING:
+    from wisp.mcp.config import McpServerConfig
 
 mcp_app = typer.Typer(
     help="Manage MCP servers. Changes apply the next time Wisp starts.",
@@ -69,6 +54,7 @@ class _ServerCommandAfterDoubleDash(TyperCommand):
 @mcp_app.command("list")
 def list_command() -> None:
     """List configured MCP servers without showing environment values."""
+    from wisp.config.settings import user_settings_path
 
     servers = _load_or_exit()
     if not servers:
@@ -187,6 +173,12 @@ def import_command(
     reading_stdin = str(source) == "-"
     if reading_stdin and not yes:
         _fail("reading the snippet from stdin leaves no way to confirm; pass a file, or --yes")
+    from wisp.config.mcp_servers import (
+        SNIPPET_HEADER_PLACEHOLDER,
+        McpSettingsError,
+        parse_mcp_snippet,
+    )
+
     try:
         text = sys.stdin.read() if reading_stdin else source.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -226,6 +218,7 @@ def remove_command(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Remove without asking.")] = False,
 ) -> None:
     """Remove a server and its saved settings."""
+    from wisp.config.mcp_servers import McpSettingsError, remove_user_mcp_server
 
     if not yes:
         _require_terminal()
@@ -244,6 +237,7 @@ def enable_command(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Enable without asking.")] = False,
 ) -> None:
     """Enable a disabled server; Wisp starts it on its next launch."""
+    from wisp.config.mcp_servers import McpSettingsError, same_launch, set_user_mcp_server_enabled
 
     server = next((server for server in _load_or_exit() if server.name == name), None)
     if server is None:
@@ -260,6 +254,7 @@ def enable_command(
 @mcp_app.command("disable")
 def disable_command(name: Annotated[str, typer.Argument(help="Server to disable.")]) -> None:
     """Disable a server without deleting its settings."""
+    from wisp.config.mcp_servers import McpSettingsError, set_user_mcp_server_enabled
 
     try:
         set_user_mcp_server_enabled(name, False)
@@ -276,6 +271,11 @@ def login_command(name: Annotated[str, typer.Argument(help="HTTP server to sign 
     browser to return. The tokens are saved in ~/.wisp/mcp-auth.json, readable
     only by you, and refreshed automatically.
     """
+
+    import anyio
+
+    from wisp.auth.storage import AuthStorageError
+    from wisp.mcp.credentials import McpTokenStore
 
     # Imported here: the MCP SDK is loaded only for commands that connect.
     from wisp.mcp.oauth import McpLoginError, login_mcp_server
@@ -302,6 +302,8 @@ def login_command(name: Annotated[str, typer.Argument(help="HTTP server to sign 
 @mcp_app.command("logout")
 def logout_command(name: Annotated[str, typer.Argument(help="Server to sign out of.")]) -> None:
     """Forget a server's saved OAuth sign-in."""
+    from wisp.auth.storage import AuthStorageError
+    from wisp.mcp.credentials import McpTokenStore
 
     try:
         forgotten = McpTokenStore().delete(name)
@@ -314,6 +316,7 @@ def logout_command(name: Annotated[str, typer.Argument(help="Server to sign out 
 
 def _describe(server: McpServerConfig) -> list[str]:
     """Describe a server for display, never including environment values."""
+    from wisp.mcp.config import header_template_variable
 
     if server.url is not None:
         lines = [f"connects to: {_display(server.url)}"]
@@ -343,6 +346,7 @@ def _describe(server: McpServerConfig) -> list[str]:
 
 def _header_from(option: str) -> tuple[str, str]:
     """Parse ``NAME=VAR``, ``NAME=Scheme VAR``, or ``NAME=Scheme ${VAR}``."""
+    from wisp.mcp.config import HEADER_TEMPLATE_PATTERN
 
     header_name, separator, value = option.partition("=")
     if not separator or not header_name:
@@ -410,6 +414,9 @@ def _ask_for_values(server: McpServerConfig) -> McpServerConfig:
 
 
 def _save(servers: Sequence[McpServerConfig], *, replace: bool) -> None:
+    from wisp.config.mcp_servers import McpServerExistsError, McpSettingsError, add_user_mcp_servers
+    from wisp.config.settings import user_settings_path
+
     try:
         add_user_mcp_servers(servers, replace=replace)
     except McpServerExistsError as exc:
@@ -421,6 +428,8 @@ def _save(servers: Sequence[McpServerConfig], *, replace: bool) -> None:
 
 
 def _validated(name: str, entry: dict[str, object]) -> McpServerConfig:
+    from wisp.config.mcp_servers import McpSettingsError, validated_mcp_server
+
     try:
         return validated_mcp_server(name, entry)
     except McpSettingsError as exc:
@@ -428,6 +437,8 @@ def _validated(name: str, entry: dict[str, object]) -> McpServerConfig:
 
 
 def _load_or_exit() -> tuple[McpServerConfig, ...]:
+    from wisp.config.mcp_servers import McpSettingsError, load_user_mcp_servers
+
     try:
         return load_user_mcp_servers()
     except McpSettingsError as exc:

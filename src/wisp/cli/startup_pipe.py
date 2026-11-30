@@ -48,7 +48,7 @@ class PreviewWorkspace:
     @classmethod
     def current(cls) -> PreviewWorkspace | None:
         """Rediscover the root so a newly selected project also invalidates a preview."""
-        from wisp.coding.prompt import resolve_project_context_root
+        from wisp.coding.prompt.project_root import resolve_project_context_root
 
         try:
             cwd = Path.cwd()

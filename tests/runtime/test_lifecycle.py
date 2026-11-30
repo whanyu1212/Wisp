@@ -299,6 +299,32 @@ def test_rpc_backend_builds_session_runtime(tmp_path: Path, monkeypatch: MonkeyP
     assert cli_host_builders == [host_module.build_session_runtime]
 
 
+def test_rpc_backend_honors_patched_host_and_builder(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Ensure monkeypatching RpcHost or build_session_runtime reaches _run_rpc_with_runtime."""
+
+    config = WispConfig(session_dir=tmp_path / "sessions", auth_path=tmp_path / "auth.json")
+    seen_builders: list[object] = []
+
+    async def patched_builder(_config: WispConfig, *, connect_mcp: bool = True) -> WispRuntime:
+        return cast(WispRuntime, object())
+
+    class PatchedHost:
+        @staticmethod
+        async def create(*_args: object, **kwargs: object) -> Any:
+            seen_builders.append(kwargs["runtime_builder"])
+            raise RuntimeError("stop after patched host creation")
+
+    monkeypatch.setattr(rpc_module, "build_session_runtime", patched_builder)
+    monkeypatch.setattr(rpc_module, "RpcHost", PatchedHost)
+
+    with pytest.raises(RuntimeError, match="stop after patched host creation"):
+        anyio.run(rpc_module._run_rpc_with_runtime, config, cast(WispRuntime, object()))
+
+    assert seen_builders == [patched_builder]
+
+
 def test_rpc_host_rebuilds_with_session_runtime_by_default(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

@@ -7,13 +7,23 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from wisp.cli.startup_pipe import PreviewWorkspace
-from wisp.config.runtime import OPENAI_COMPATIBLE_CONFIG_ENV, WispConfig
-from wisp.runtime.extensions import build_runtime
-from wisp.runtime.registry import UnknownProviderError, UnknownToolError
-from wisp.sessions.jsonl import JsonlSessionStore
-from wisp.tools.selection import select_session
+from wisp.providers.names import BUILTIN_PROVIDER_NAMES
+
+if TYPE_CHECKING:
+    from wisp.config.runtime import WispConfig
+    from wisp.runtime.extensions import build_runtime as build_runtime
+
+
+def __getattr__(name: str) -> object:
+    if name == "build_runtime":
+        from wisp.runtime.extensions import build_runtime
+
+        globals()[name] = build_runtime
+        return build_runtime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -68,30 +78,55 @@ class TuiOptions:
 
 
 async def _preflight_tui_options(options: TuiOptions) -> Path | None:
-    runtime = await build_runtime(
-        auth_path=options.config.auth_path,
-        retry_policy=options.config.retry_policy,
-        codex_read_timeout_seconds=options.config.codex_read_timeout_seconds,
-        openai_compatible=options.config.openai_compatible,
+    compatible = options.config.openai_compatible
+    known_providers = (
+        BUILTIN_PROVIDER_NAMES | {compatible.provider_name}
+        if compatible is not None
+        else BUILTIN_PROVIDER_NAMES
     )
-    try:
-        if not runtime.providers.is_registered(options.config.provider):
-            raise UnknownProviderError(options.config.provider)
-        for tool_name in set(options.allowed_tools):
-            try:
-                runtime.tools.get(tool_name)
-            except UnknownToolError:
-                prefixes = tuple(f"mcp__{server.name}__" for server in options.config.mcp_servers)
-                if not tool_name.startswith(prefixes):
-                    raise
-        session = select_session(
-            JsonlSessionStore(options.config.session_dir),
-            resume=options.resume,
-            continue_latest=options.continue_latest,
+    needs_runtime_check = (
+        bool(options.allowed_tools) or options.config.provider not in known_providers
+    )
+    if needs_runtime_check:
+        from wisp.runtime.registry import UnknownProviderError, UnknownToolError
+
+        if TYPE_CHECKING:
+            runtime_builder = build_runtime
+        else:
+            runtime_builder = sys.modules[__name__].build_runtime
+        runtime = await runtime_builder(
+            auth_path=options.config.auth_path,
+            retry_policy=options.config.retry_policy,
+            codex_read_timeout_seconds=options.config.codex_read_timeout_seconds,
+            openai_compatible=options.config.openai_compatible,
         )
-        return session.path if session is not None else None
-    finally:
-        await runtime.aclose()
+        try:
+            if not runtime.providers.is_registered(options.config.provider):
+                raise UnknownProviderError(options.config.provider)
+            for tool_name in set(options.allowed_tools):
+                try:
+                    runtime.tools.get(tool_name)
+                except UnknownToolError:
+                    prefixes = tuple(
+                        f"mcp__{server.name}__" for server in options.config.mcp_servers
+                    )
+                    if not tool_name.startswith(prefixes):
+                        raise
+        finally:
+            await runtime.aclose()
+
+    if options.resume is None and not options.continue_latest:
+        return None
+
+    from wisp.sessions.jsonl import JsonlSessionStore
+    from wisp.tools.selection import select_session
+
+    session = select_session(
+        JsonlSessionStore(options.config.session_dir),
+        resume=options.resume,
+        continue_latest=options.continue_latest,
+    )
+    return session.path if session is not None else None
 
 
 def _rpc_command(options: TuiOptions, *, preview_fd: int | None = None) -> tuple[str, ...]:
@@ -153,6 +188,8 @@ def _rpc_env(options: TuiOptions | None = None) -> dict[str, str]:
         env["WISP_EFFORT"] = options.config.effort
     if options is not None:
         if options.config.openai_compatible is not None:
+            from wisp.config.runtime import OPENAI_COMPATIBLE_CONFIG_ENV
+
             env[OPENAI_COMPATIBLE_CONFIG_ENV] = json.dumps(
                 options.config.openai_compatible.model_dump(mode="json"),
                 separators=(",", ":"),

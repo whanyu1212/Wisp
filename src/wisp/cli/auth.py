@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from wisp.auth.storage import ApiKeyCredential, AuthCredential, JsonAuthStore, OAuthCredential
-from wisp.coding.prompt import resolve_project_context_root
-from wisp.config.runtime import WispConfig
-
-from . import trust as _cli_trust
+if TYPE_CHECKING:
+    from wisp.auth.storage import AuthCredential, JsonAuthStore, OAuthCredential
 
 auth_app = typer.Typer(help="Manage Wisp provider credentials.")
 
@@ -55,6 +52,12 @@ def auth_logout(
 
 
 def _store_from_options(auth_file: Path | None) -> JsonAuthStore:
+    from wisp.auth.storage import JsonAuthStore
+    from wisp.coding.prompt.project_root import resolve_project_context_root
+    from wisp.config.runtime import WispConfig
+
+    from . import trust as _cli_trust
+
     # Auth commands are non-interactive: honor only safe existing trust signals
     # (WISP_TRUST or the global trust store), never prompt from a credential command.
     # Untrusted remains fail-closed, while an already trusted project can direct
@@ -70,6 +73,8 @@ def _store_from_options(auth_file: Path | None) -> JsonAuthStore:
 
 
 def _status_line(provider: str, credential: AuthCredential | None) -> str:
+    from wisp.auth.storage import ApiKeyCredential
+
     if credential is None:
         return f"{provider}: not logged in"
     if isinstance(credential, ApiKeyCredential):

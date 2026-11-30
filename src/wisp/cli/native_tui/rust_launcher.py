@@ -13,8 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-
-import anyio
+from typing import TYPE_CHECKING
 
 try:
     import termios
@@ -23,11 +22,23 @@ except ImportError:
 
 from wisp import __version__
 from wisp.cli.startup_pipe import PreviewWorkspace
-from wisp.config.settings import resolve_settings
 
 from .launch import TuiOptions, _preflight_tui_options, _rpc_command, _rpc_env
 from .preview import WORKER_LIFETIME_SECONDS, prewarm_preview, request_preview, stop_worker
 from .rust_binary import installed_rust_tui_binary
+
+if TYPE_CHECKING:
+    from wisp.config.settings import resolve_settings as resolve_settings
+
+
+def __getattr__(name: str) -> object:
+    if name == "resolve_settings":
+        from wisp.config.settings import resolve_settings
+
+        globals()[name] = resolve_settings
+        return resolve_settings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _BINARY_ENV = "WISP_RUST_TUI_BINARY"
 _BINDINGS_ENV = "WISP_RUST_TUI_BINDINGS_JSON"
@@ -113,6 +124,7 @@ def rust_tui_command(
 
 def run_rust_tui(options: TuiOptions) -> int:
     """Preflight, launch, and supervise the Rust frontend and Python backend."""
+    import anyio
 
     binary = resolve_rust_tui_binary()
     with prewarm_preview(options) as worker:
@@ -137,7 +149,11 @@ def _supervise_tui(
     worker: subprocess.Popen[bytes] | None,
     preview_fd: int | None,
 ) -> int:
-    settings = resolve_settings(trust_project=False)
+    if TYPE_CHECKING:
+        settings_resolver = resolve_settings
+    else:
+        settings_resolver = sys.modules[__name__].resolve_settings
+    settings = settings_resolver(trust_project=False)
     terminal = _snapshot_terminal()
     process: subprocess.Popen[bytes] | None = None
     cleanup_error: RustTuiLaunchError | None = None
