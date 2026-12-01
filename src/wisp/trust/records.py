@@ -25,16 +25,43 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from wisp.trust.scope import BROAD_FOLDER_DESCRIPTION, is_broad_root
 
 GLOBAL_TRUST_PATH = Path("~/.wisp/trust.json")
 
+_PRIVATE_FILE_MODE = 0o600
 _TRUSTY_ENV_VALUES = frozenset({"1", "true", "yes", "on", "trust"})
 _FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off", "untrust"})
+
+
+class _TrustFileState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+
+_TRUST_FILE_STATES_GUARD = threading.Lock()
+_TRUST_FILE_STATES: WeakValueDictionary[Path, _TrustFileState] = WeakValueDictionary()
+
+
+def _trust_file_state(path: Path) -> _TrustFileState:
+    key = Path(os.path.abspath(path.expanduser()))
+    with _TRUST_FILE_STATES_GUARD:
+        state = _TRUST_FILE_STATES.get(key)
+        if state is None:
+            state = _TrustFileState()
+            _TRUST_FILE_STATES[key] = state
+        return state
 
 
 class BroadRootTrustError(ValueError):
@@ -102,6 +129,11 @@ def _default_trust_path() -> Path:
     return candidate.expanduser().resolve(strict=False)
 
 
+def _resolve_trust_path(trust_path: Path | None) -> Path:
+    selected = trust_path if trust_path is not None else _default_trust_path()
+    return selected.expanduser().resolve(strict=False)
+
+
 def _canonical_key(project_path: Path) -> str:
     """Return the canonical registry key for a project directory.
 
@@ -122,7 +154,7 @@ def is_trusted(project_path: Path, *, trust_path: Path | None = None) -> bool | 
 
     if is_broad_root(project_path):
         return None
-    records = _load_trust_records(trust_path if trust_path is not None else _default_trust_path())
+    records = _load_trust_records(_resolve_trust_path(trust_path))
     entry = records.get(_canonical_key(project_path))
     if not isinstance(entry, dict):
         return None
@@ -146,7 +178,7 @@ def ignored_broad_root_trust(project_path: Path, *, trust_path: Path | None = No
 
     if not is_broad_root(project_path):
         return False
-    records = _load_trust_records(trust_path if trust_path is not None else _default_trust_path())
+    records = _load_trust_records(_resolve_trust_path(trust_path))
     return _canonical_key(project_path) in records
 
 
@@ -158,12 +190,9 @@ def record_trust(
 ) -> None:
     """Persist a trust decision for ``project_path`` to the global registry.
 
-    The store is re-read immediately before writing and only this project's key is
-    updated, so a concurrent process that recorded a *different* project's decision
-    in the meantime is merged rather than clobbered. Trust decisions are rare,
-    user-driven events, so this narrow read-merge-write is sufficient; the residual
-    race (two processes deciding the *same* project simultaneously) simply resolves
-    to one of the two identical-in-intent writes.
+    Updates are serialized under a per-path thread lock and an interprocess file
+    lock so concurrent threads or Wisp processes never lose each other's
+    decisions, and written via a unique temp file plus atomic ``os.replace``.
 
     Raises:
         BroadRootTrustError: ``project_path`` is a broad folder; decide for this
@@ -175,13 +204,15 @@ def record_trust(
             f"trust is not saved for {project_path}: it is {BROAD_FOLDER_DESCRIPTION}, "
             "so Wisp asks each session"
         )
-    path = trust_path if trust_path is not None else _default_trust_path()
-    records = _load_trust_records(path)
-    records[_canonical_key(project_path)] = {
-        "trusted": trusted,
-        "decided_at": datetime.now(UTC).isoformat(),
-    }
-    _write_trust_records(path, records)
+    path = _resolve_trust_path(trust_path)
+    key = _canonical_key(project_path)
+    with _trust_file_lock(path):
+        records = _load_trust_records(path)
+        records[key] = {
+            "trusted": trusted,
+            "decided_at": datetime.now(UTC).isoformat(),
+        }
+        _write_trust_records(path, records)
 
 
 def forget_trust(project_path: Path, *, trust_path: Path | None = None) -> bool:
@@ -192,14 +223,15 @@ def forget_trust(project_path: Path, *, trust_path: Path | None = None) -> bool:
     a later run.
     """
 
-    path = trust_path if trust_path is not None else _default_trust_path()
-    records = _load_trust_records(path)
+    path = _resolve_trust_path(trust_path)
     key = _canonical_key(project_path)
-    if key not in records:
-        return False
-    del records[key]
-    _write_trust_records(path, records)
-    return True
+    with _trust_file_lock(path):
+        records = _load_trust_records(path)
+        if key not in records:
+            return False
+        del records[key]
+        _write_trust_records(path, records)
+        return True
 
 
 def _load_trust_records(path: Path) -> dict[str, object]:
@@ -230,13 +262,129 @@ def _load_trust_records(path: Path) -> dict[str, object]:
     return data
 
 
-def _write_trust_records(path: Path, records: dict[str, object]) -> None:
-    """Atomically write the trust registry (temp file + rename)."""
+@contextmanager
+def _trust_file_lock(path: Path) -> Iterator[None]:
+    state = _trust_file_state(path)
+    with state.lock:
+        with _interprocess_lock(path):
+            yield
+
+
+@contextmanager
+def _interprocess_lock(path: Path) -> Iterator[None]:
+    """Serialize trust read-modify-write transactions across Wisp processes."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    lock_path = path.with_suffix(f"{path.suffix}.lock")
+    try:
+        before = lock_path.lstat()
+    except FileNotFoundError:
+        before = None
+    if before is not None and (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1):
+        raise OSError(f"Trust lock is not a private regular file: {lock_path}")
+    flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(lock_path, flags, _PRIVATE_FILE_MODE)
+    unlock: Callable[[], object] | None = None
+    try:
+        info = os.fstat(fd)
+        current = lock_path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or current.st_nlink != 1
+            or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+            or (before is not None and (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino))
+        ):
+            raise OSError(f"Trust lock changed while being opened: {lock_path}")
+        if os.name == "posix":
+            os.fchmod(fd, _PRIVATE_FILE_MODE)
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            unlock = partial(fcntl.flock, fd, fcntl.LOCK_UN)
+        elif os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            unlock = partial(
+                msvcrt.locking,  # type: ignore[attr-defined]
+                fd,
+                msvcrt.LK_UNLCK,  # type: ignore[attr-defined]
+                1,
+            )
+        yield
+    finally:
+        if unlock is not None:
+            unlock()
+        os.close(fd)
+
+
+def _write_trust_records(path: Path, records: dict[str, object]) -> None:
+    """Atomically write the trust registry (unique temp file + fsync + replace)."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(records, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = -1
+    signature: tuple[int, int] | None = None
+    try:
+        fd = os.open(temp_path, flags, _PRIVATE_FILE_MODE)
+        info = os.fstat(fd)
+        signature = (info.st_dev, info.st_ino)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError(f"Trust temporary file is not private: {temp_path}")
+        if os.name == "posix":
+            os.fchmod(fd, _PRIVATE_FILE_MODE)
+        _write_all(fd, data)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(temp_path, path)
+        signature = None
+        _sync_directory(path.parent)
+    finally:
+        if fd != -1:
+            os.close(fd)
+        if signature is not None:
+            _unlink_if_same_file(temp_path, signature)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written == 0:
+            raise OSError("Trust write made no progress")
+        view = view[written:]
+
+
+def _sync_directory(path: Path) -> None:
+    if os.name != "posix":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unlink_if_same_file(path: Path, expected: tuple[int, int]) -> None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return
+    if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == expected:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _warn(message: str) -> None:

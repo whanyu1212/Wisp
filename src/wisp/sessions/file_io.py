@@ -367,6 +367,7 @@ def open_session_snapshot(
     *,
     expected_identity: tuple[int, int] | None = None,
     check_cancelled: Callable[[], None] | None = None,
+    allow_append: bool = False,
 ) -> Iterator[tuple[FileSignature, Iterator[bytes]]]:
     """Read complete rows from a stable file without recovery or creating a lock."""
 
@@ -395,7 +396,10 @@ def open_session_snapshot(
         yield signature, complete_lines()
         final_info = path.lstat()
         _check_snapshot_file(final_info, identity)
-        if session_file_signature(final_info) != signature:
+        if allow_append:
+            if final_info.st_size < info.st_size:
+                raise SessionError("The saved session changed while it was being read")
+        elif session_file_signature(final_info) != signature:
             raise SessionError("The saved session changed while it was being read")
 
 

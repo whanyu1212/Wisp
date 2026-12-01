@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 import sys
 from functools import partial
 from pathlib import Path
@@ -192,6 +193,15 @@ def cli_callback(
         ),
     ] = None,
     auto_command_read_dirs: _AutoCommandReadDirs = None,
+    cwd: Annotated[
+        Path | None,
+        typer.Option(
+            "--cwd",
+            "--project-dir",
+            metavar="PATH",
+            help="Working directory for the RPC workspace.",
+        ),
+    ] = None,
     timeout: Annotated[
         float | None,
         typer.Option(
@@ -210,6 +220,11 @@ def cli_callback(
             raise typer.BadParameter(
                 "pass this option after 'wisp tui' or with --mode tui/rpc",
                 param_hint="--auto-command-read-dir",
+            )
+        if cwd is not None:
+            raise typer.BadParameter(
+                "pass this option with --mode rpc",
+                param_hint="--cwd",
             )
         return
 
@@ -246,6 +261,12 @@ def cli_callback(
     auto_command_read_dir = _select_auto_command_read_dir(
         auto_command_read_dirs, mode=resolved_mode, console=console
     )
+    if cwd is not None and resolved_mode is not OutputMode.rpc:
+        _exit_with_error(
+            "--cwd applies only to --mode rpc",
+            mode=resolved_mode,
+            console=console,
+        )
     if (
         prompt is None
         and resolved_mode not in {OutputMode.rpc, OutputMode.tui}
@@ -299,8 +320,11 @@ def cli_callback(
     from wisp.coding.prompt.project_root import resolve_project_context_root
     from wisp.config.runtime import WispConfig
 
-    cwd = Path.cwd()
-    project_context_root = resolve_project_context_root(cwd)
+    resolved_cwd = _resolve_startup_cwd(cwd, mode=resolved_mode, console=console)
+    try:
+        project_context_root = resolve_project_context_root(resolved_cwd)
+    except (OSError, ValueError) as exc:
+        _exit_with_error(str(exc), mode=resolved_mode, console=console)
     startup_preview = (
         ctx.find_object(StartupPreviewPipe) if resolved_mode is OutputMode.rpc else None
     )
@@ -308,7 +332,7 @@ def cli_callback(
     if startup_preview is not None or (
         resolved_mode is OutputMode.tui and (resume is not None or continue_latest)
     ):
-        preview_workspace = PreviewWorkspace.capture(project_context_root, cwd)
+        preview_workspace = PreviewWorkspace.capture(project_context_root, resolved_cwd)
     if resolved_mode is OutputMode.rpc:
         trusted = _cli_trust.trusted_noninteractive(project_context_root)
     else:
@@ -323,7 +347,7 @@ def cli_callback(
             project_dir=project_context_root,
             trusted=trusted,
         )
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         _exit_with_error(str(exc), mode=resolved_mode, console=console)
     try:
         if resolved_mode is OutputMode.rpc:
@@ -360,6 +384,7 @@ def cli_callback(
                     handshake_complete=rpc_handshake_complete,
                     startup_preview=startup_preview,
                     auto_command_read_dir=auto_command_read_dir,
+                    cwd=resolved_cwd,
                 )
             )
         elif resolved_mode is OutputMode.tui:
@@ -420,6 +445,7 @@ def cli_callback(
     except Exception as exc:
         if isinstance(exc, typer.Exit):
             raise
+        from wisp.auth.storage import AuthStorageError
         from wisp.events import ErrorEvent
         from wisp.providers.base import ProviderError
         from wisp.rpc.errors import RpcOutputAlreadyReportedError
@@ -431,10 +457,17 @@ def cli_callback(
 
         if isinstance(exc, RpcOutputAlreadyReportedError):
             raise typer.Exit(1) from exc
-        if not isinstance(
-            exc,
-            (ProviderError, SessionError, ToolError, UnknownProviderError, UnknownToolError),
-        ):
+        handled_errors: tuple[type[Exception], ...] = (
+            AuthStorageError,
+            ProviderError,
+            SessionError,
+            ToolError,
+            UnknownProviderError,
+            UnknownToolError,
+        )
+        if resolved_mode is OutputMode.rpc:
+            handled_errors = (*handled_errors, ValueError)
+        if not isinstance(exc, handled_errors):
             raise
         if isinstance(exc, _RenderedPrintError):
             pass
@@ -584,6 +617,52 @@ def main() -> None:
     """Console-script entry point."""
 
     app()
+
+
+def _resolve_startup_cwd(requested_cwd: Path | None, *, mode: OutputMode, console: Console) -> Path:
+    """Resolve and validate the startup workspace directory without mutating OS cwd."""
+
+    if requested_cwd is None:
+        try:
+            return Path.cwd()
+        except OSError as exc:
+            _exit_with_error(
+                f"Could not resolve working directory: {exc}",
+                mode=mode,
+                console=console,
+            )
+    candidate = requested_cwd.expanduser()
+    if not candidate.is_absolute():
+        try:
+            candidate = Path.cwd() / candidate
+        except OSError as exc:
+            _exit_with_error(
+                f"Could not resolve working directory: {exc}",
+                mode=mode,
+                console=console,
+            )
+    try:
+        info = candidate.stat()
+    except OSError:
+        _exit_with_error(
+            f"Working directory does not exist or is unreadable: {requested_cwd}",
+            mode=mode,
+            console=console,
+        )
+    if not stat.S_ISDIR(info.st_mode):
+        _exit_with_error(
+            f"Working directory is not a directory: {requested_cwd}",
+            mode=mode,
+            console=console,
+        )
+    try:
+        return candidate.resolve(strict=True)
+    except OSError as exc:
+        _exit_with_error(
+            f"Working directory could not be resolved: {requested_cwd} ({exc})",
+            mode=mode,
+            console=console,
+        )
 
 
 def _select_auto_command_read_dir(
