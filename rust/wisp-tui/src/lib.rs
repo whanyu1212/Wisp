@@ -7742,11 +7742,13 @@ where
 
     let result =
         async {
-            let handshake = wisp_client::lifecycle::perform_handshake(
+            let handshake = wisp_client::lifecycle::perform_handshake_with_capabilities(
                 &writer_tx,
                 handshake_rx,
                 "wisp-rust-tui",
                 &cli.expected_backend_version,
+                &[wisp_protocol::CAPABILITY_TUI_SETTINGS],
+                &[],
             )
             .await?;
             let max_client_frame = handshake.max_client_frame_bytes;

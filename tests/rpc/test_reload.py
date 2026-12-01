@@ -37,7 +37,8 @@ from wisp.rpc.commands import (
 )
 from wisp.rpc.configuration import RpcProjectConfiguration, _ConfigOverrides
 from wisp.rpc.handlers.reload import RpcSettingsReloader
-from wisp.rpc.host import InProcessOptions
+from wisp.rpc.host import InProcessOptions, RpcHost
+from wisp.rpc.protocol import CAPABILITY_TUI_SETTINGS
 from wisp.runtime.api import WispRuntime
 from wisp.runtime.extensions import build_runtime
 from wisp.runtime.registry import UnknownProviderError
@@ -619,5 +620,51 @@ def test_explicit_rpc_choices_survive_reload_over_environment_defaults(
                     assert snapshot.subagents.model is None
         finally:
             await harness.close()
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("negotiated_capabilities", "expects_tui_keybindings"),
+    [
+        ((), False),
+        ((CAPABILITY_TUI_SETTINGS,), True),
+    ],
+)
+def test_tui_keybindings_restart_notice_requires_tui_settings_capability(
+    tmp_path: Path,
+    negotiated_capabilities: tuple[str, ...],
+    expects_tui_keybindings: bool,
+) -> None:
+    async def scenario() -> None:
+        async with session(tmp_path) as fixture:
+            overrides = _ConfigOverrides(session_dir=tmp_path / "sessions")
+            config = overrides.build(project_dir=tmp_path, trusted=True)
+            events: list[WispEvent] = []
+
+            async def render(stream: AsyncIterator[WispEvent]) -> None:
+                async for event in stream:
+                    events.append(event)
+
+            host = await RpcHost.create(
+                config,
+                fixture.runtime,
+                options=InProcessOptions(
+                    startup_trusted=True,
+                    project_context_root=tmp_path,
+                    cwd=tmp_path,
+                    negotiated_capabilities=negotiated_capabilities,
+                ),
+                write_event=events.append,
+                render_events=render,
+                wake_by_default=True,
+                config_overrides=overrides,
+            )
+            assert host.settings_reloader is not None
+            fixture.save(model="after", tui_keybindings={"submit": ["Ctrl+Enter"]})
+            report = await host.settings_reloader.reload(
+                agent=host.agent, runtime=fixture.runtime, command_id="r"
+            )
+            assert ("tui_keybindings" in report.restart_required) is expects_tui_keybindings
 
     anyio.run(scenario)

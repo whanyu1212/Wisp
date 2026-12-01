@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -12,12 +13,14 @@ from pytest import MonkeyPatch
 
 from tests.mcp.test_http_transport import _mock_http
 from tests.mcp.test_oauth import ISSUER, MCP_URL, _AuthorizationServer
+from tests.support.rpc import InProcessRpcHost
 from wisp.coding.session import CodingSession
 from wisp.config.mcp_servers import (
     add_user_mcp_servers,
     load_user_mcp_servers,
     remove_user_mcp_server,
 )
+from wisp.config.runtime import WispConfig
 from wisp.events import (
     RpcCommandFinished,
     RpcMcpLoginStarted,
@@ -30,6 +33,8 @@ from wisp.providers.fake import ScriptedProvider
 from wisp.rpc.commands import LoginMcpServerCommand, LogoutMcpServerCommand
 from wisp.rpc.coordinator import _RpcControlEvent, _RpcSessionState
 from wisp.rpc.handlers.mcp import RpcMcpServers, RpcToolSelection
+from wisp.rpc.host import InProcessOptions
+from wisp.rpc.protocol import CAPABILITY_CLIENT_OPENS_URLS
 from wisp.runtime.extensions import build_runtime
 from wisp.sessions.jsonl import JsonlSessionStore
 
@@ -45,7 +50,12 @@ def _approve(url: str) -> bool:
 
 
 def _run(
-    tmp_path: Path, store: McpTokenStore, *commands: object, cancel: bool = False
+    tmp_path: Path,
+    store: McpTokenStore,
+    *commands: object,
+    cancel: bool = False,
+    client_opens_urls: bool = False,
+    on_login_started: Callable[[str], None] | None = None,
 ) -> list[WispEvent]:
     async def scenario() -> list[WispEvent]:
         servers_config = load_user_mcp_servers()
@@ -59,17 +69,28 @@ def _run(
                 ),
                 tool_selection=_ALL_TOOLS,
                 revoke_session_tool_grants=lambda _prefix: None,
+                client_opens_urls=client_opens_urls,
             )
             for command in commands:
                 send, receive = anyio.create_memory_object_stream[_RpcControlEvent](1)
                 async with anyio.create_task_group() as task_group:
+
+                    def write_event(event: WispEvent) -> None:
+                        events.append(event)
+                        if on_login_started is not None and isinstance(event, RpcMcpLoginStarted):
+                            task_group.start_soon(
+                                anyio.to_thread.run_sync,
+                                on_login_started,
+                                event.authorization_url,
+                            )
+
                     running = servers.start(
                         command,  # type: ignore[arg-type]
                         running_command=None,
                         session_state=_RpcSessionState(session=None, history=(), entry_count=0),
                         task_group=task_group,
                         send=send,
-                        write_event=events.append,
+                        write_event=write_event,
                     )
                     assert running is not None
                     if cancel:
@@ -169,3 +190,100 @@ def test_a_server_whose_sign_in_cannot_be_forgotten_is_not_removed() -> None:
         remove_user_mcp_server("linear")
 
     assert [server.name for server in load_user_mcp_servers()] == ["linear"]
+
+
+def test_client_opens_urls_skips_backend_browser_launch(
+    tmp_path: Path, store: McpTokenStore, linear: _AuthorizationServer, monkeypatch: MonkeyPatch
+) -> None:
+    def fail_browser_open(_url: str) -> bool:
+        raise AssertionError("backend must not open browser when client_opens_urls is negotiated")
+
+    monkeypatch.setattr("wisp.rpc.handlers.mcp.webbrowser.open", fail_browser_open)
+    observed_urls: list[str] = []
+
+    def frontend_handles_url(url: str) -> None:
+        observed_urls.append(url)
+        _approve(url)
+
+    events = _run(
+        tmp_path,
+        store,
+        LoginMcpServerCommand(id="login", name="linear"),
+        client_opens_urls=True,
+        on_login_started=frontend_handles_url,
+    )
+
+    started = [event for event in events if isinstance(event, RpcMcpLoginStarted)]
+    assert len(started) == 1 and started[0].authorization_url.startswith(f"{ISSUER}/authorize?")
+    assert observed_urls == [started[0].authorization_url]
+    assert _statuses(events) == ["signed_in"]
+
+
+@pytest.mark.parametrize(
+    ("negotiated_capabilities", "expects_backend_browser"),
+    [
+        ((), True),
+        ((CAPABILITY_CLIENT_OPENS_URLS,), False),
+    ],
+)
+def test_rpc_host_create_propagates_client_opens_urls_capability(
+    tmp_path: Path,
+    store: McpTokenStore,
+    linear: _AuthorizationServer,
+    monkeypatch: MonkeyPatch,
+    negotiated_capabilities: tuple[str, ...],
+    expects_backend_browser: bool,
+) -> None:
+    browser_urls: list[str] = []
+
+    def fake_browser_open(url: str) -> bool:
+        browser_urls.append(url)
+        return _approve(url)
+
+    monkeypatch.setattr("wisp.rpc.handlers.mcp.webbrowser.open", fake_browser_open)
+
+    async def scenario() -> list[WispEvent]:
+        runtime = await build_runtime(
+            mcp_servers=load_user_mcp_servers(),
+            mcp_token_store=store,
+        )
+        harness: InProcessRpcHost | None = None
+        events: list[WispEvent] = []
+        try:
+            harness = await InProcessRpcHost.start(
+                WispConfig(provider="fake", session_dir=tmp_path),
+                runtime=runtime,
+                options=InProcessOptions(
+                    startup_trusted=True,
+                    project_context_root=tmp_path,
+                    cwd=tmp_path,
+                    negotiated_capabilities=negotiated_capabilities,
+                ),
+            )
+            stream = harness.events()
+            async with anyio.create_task_group() as task_group:
+                await harness.send(LoginMcpServerCommand(id="login", name="linear"))
+                with anyio.fail_after(10):
+                    async for event in stream:
+                        events.append(event)
+                        if not expects_backend_browser and isinstance(event, RpcMcpLoginStarted):
+                            task_group.start_soon(
+                                anyio.to_thread.run_sync,
+                                _approve,
+                                event.authorization_url,
+                            )
+                        if isinstance(event, RpcCommandFinished) and event.command_id == "login":
+                            assert event.ok, event.error
+                            break
+        finally:
+            if harness is not None:
+                await harness.close()
+            else:
+                await runtime.aclose()
+        return events
+
+    events = anyio.run(scenario)
+    started = [event for event in events if isinstance(event, RpcMcpLoginStarted)]
+    assert len(started) == 1 and started[0].authorization_url.startswith(f"{ISSUER}/authorize?")
+    assert (browser_urls == [started[0].authorization_url]) is expects_backend_browser
+    assert _statuses(events) == ["signed_in"]

@@ -43,6 +43,12 @@ RpcCapability = TypeAliasType(
         ),
     ],
 )
+CAPABILITY_CLIENT_OPENS_URLS: RpcCapability = "client_opens_urls"
+CAPABILITY_TUI_SETTINGS: RpcCapability = "tui_settings"
+SUPPORTED_RPC_CAPABILITIES: tuple[RpcCapability, ...] = (
+    CAPABILITY_CLIENT_OPENS_URLS,
+    CAPABILITY_TUI_SETTINGS,
+)
 RpcHandshakeRejectionCode = TypeAliasType(
     "RpcHandshakeRejectionCode",
     Literal[
@@ -244,15 +250,20 @@ def _require_version(value: str, *, field: str) -> str:
 
 
 __all__ = [
+    "CAPABILITY_CLIENT_OPENS_URLS",
+    "CAPABILITY_TUI_SETTINGS",
     "MAX_HANDSHAKE_FRAME_BYTES",
     "MAX_LIVE_RPC_FRAME_BYTES",
+    "RpcCapability",
     "RpcHandshakeAccepted",
+    "RpcHandshakeRejectionCode",
     "RpcHandshakeRequest",
     "RpcHandshakeRequestAdapter",
     "RpcHandshakeRejected",
     "RpcHandshakeResponse",
     "RpcHandshakeResponseAdapter",
     "RpcTransportLimits",
+    "SUPPORTED_RPC_CAPABILITIES",
     "negotiate_rpc_handshake",
     "validate_rpc_handshake_response",
 ]

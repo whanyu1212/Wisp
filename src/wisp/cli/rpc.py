@@ -21,6 +21,8 @@ from wisp.rpc.framing import encode_rpc_frame
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
+    SUPPORTED_RPC_CAPABILITIES,
+    RpcHandshakeAccepted,
     RpcHandshakeResponse,
     RpcTransportLimits,
 )
@@ -48,7 +50,7 @@ def __getattr__(name: str) -> object:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-_RPC_CAPABILITIES: tuple[str, ...] = ()
+_RPC_CAPABILITIES: tuple[str, ...] = SUPPORTED_RPC_CAPABILITIES
 _RPC_TRANSPORT_LIMITS = RpcTransportLimits(
     max_client_frame_bytes=MAX_LIVE_RPC_FRAME_BYTES,
     max_server_frame_bytes=MAX_LIVE_RPC_FRAME_BYTES,
@@ -106,13 +108,18 @@ async def _run_rpc(
     project_context_root: Path | None = None,
     *,
     handshake_complete: bool = False,
+    negotiated_capabilities: tuple[str, ...] = (),
     startup_preview: StartupPreviewPipe | None = None,
     auto_command_read_dir: Path | None = None,
     cwd: Path | None = None,
 ) -> None:
     try:
-        if not handshake_complete and not await _negotiate_rpc_connection():
-            return
+        if not handshake_complete:
+            handshake = await _negotiate_rpc_connection()
+            if not handshake:
+                return
+            if isinstance(handshake, RpcHandshakeAccepted):
+                negotiated_capabilities = handshake.capabilities
         # The host connects MCP servers once it is serving, so a resumed session's
         # transcript does not wait for the slowest server.
         if TYPE_CHECKING:
@@ -138,6 +145,7 @@ async def _run_rpc(
                     config_overrides=config_overrides,
                     project_context_root=project_context_root,
                     shutdown_signals=shutdown_signals,
+                    negotiated_capabilities=negotiated_capabilities,
                     startup_preview=startup_preview,
                     auto_command_read_dir=auto_command_read_dir,
                     cwd=cwd,
@@ -166,15 +174,14 @@ async def _stop_on_signal(signals: AsyncIterator[int], scope: anyio.CancelScope)
         return
 
 
-async def _negotiate_rpc_connection() -> bool:
-    handshake = await _rpc_transport.read_rpc_stdin_handshake(
+async def _negotiate_rpc_connection() -> RpcHandshakeAccepted | None:
+    return await _rpc_transport.read_rpc_stdin_handshake(
         _rpc_binary_stdin(),
         backend_package_version=__version__,
         supported_capabilities=_RPC_CAPABILITIES,
         limits=_RPC_TRANSPORT_LIMITS,
         write_response=_write_rpc_handshake,
     )
-    return handshake is not None
 
 
 async def _run_rpc_with_runtime(
@@ -192,6 +199,7 @@ async def _run_rpc_with_runtime(
     config_overrides: _ConfigOverrides | None = None,
     project_context_root: Path | None = None,
     shutdown_signals: AsyncIterator[int] | None = None,
+    negotiated_capabilities: tuple[str, ...] = (),
     startup_preview: StartupPreviewPipe | None = None,
     auto_command_read_dir: Path | None = None,
     cwd: Path | None = None,
@@ -246,6 +254,7 @@ async def _run_rpc_with_runtime(
                     project_context_root=project_context_root,
                     cwd=resolved_cwd,
                     auto_command_read_dir=auto_command_read_dir,
+                    negotiated_capabilities=negotiated_capabilities,
                 ),
                 write_event=event_writer,
                 render_events=render_events,

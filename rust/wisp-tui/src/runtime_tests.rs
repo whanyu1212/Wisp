@@ -319,6 +319,11 @@ async fn run_shutdown(send_completion: bool) -> Result<(), Error> {
         let request: Value =
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(request["type"], "rpc.handshake.request");
+        assert_eq!(
+            request["supported_capabilities"],
+            json!([wisp_protocol::CAPABILITY_TUI_SETTINGS])
+        );
+        assert_eq!(request["required_capabilities"], json!([]));
         backend_output
             .write_all(format!("{}\n", accepted(&cli().expected_backend_version)).as_bytes())
             .await

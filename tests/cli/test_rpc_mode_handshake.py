@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from anyio.abc import Process
@@ -11,7 +12,11 @@ from tests.support.cli import *
 from tests.support.rpc import guard_rpc_command_serialization
 from wisp import __version__
 from wisp.auth.storage import AuthStorageError
-from wisp.rpc.protocol import RpcHandshakeRequest
+from wisp.rpc.protocol import (
+    CAPABILITY_CLIENT_OPENS_URLS,
+    CAPABILITY_TUI_SETTINGS,
+    RpcHandshakeRequest,
+)
 from wisp.trust.records import record_trust
 
 _BaseCliRunner = RawCliRunner
@@ -496,3 +501,111 @@ def test_cwd_flag_rejected_outside_rpc_mode(args: list[str], expected_fragment: 
     assert result.exit_code != 0
     plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     assert expected_fragment in plain_output
+
+
+def test_rpc_mode_negotiates_supported_and_rejects_unknown_required_capabilities(
+    tmp_path: Path,
+) -> None:
+    supported_handshake = (
+        RpcHandshakeRequest(
+            frontend_name="wisp-desktop",
+            frontend_version=__version__,
+            supported_capabilities=(
+                CAPABILITY_TUI_SETTINGS,
+                CAPABILITY_CLIENT_OPENS_URLS,
+                "future.optional",
+            ),
+            required_capabilities=(CAPABILITY_CLIENT_OPENS_URLS,),
+        ).model_dump_json()
+        + "\n"
+    )
+    accepted_result = _BaseCliRunner().invoke(
+        app,
+        ["--mode", "rpc", "--session-dir", str(tmp_path)],
+        input=supported_handshake + '{"id":"bye","type":"shutdown"}\n',
+        env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
+    )
+    assert accepted_result.exit_code == 0, accepted_result.output
+    accepted_records = _base_jsonl_records(accepted_result.stdout)
+    assert accepted_records[0]["type"] == "rpc.handshake.accepted"
+    assert accepted_records[0]["capabilities"] == [
+        CAPABILITY_CLIENT_OPENS_URLS,
+        CAPABILITY_TUI_SETTINGS,
+    ]
+
+    unsupported_required = (
+        RpcHandshakeRequest(
+            frontend_name="wisp-desktop",
+            frontend_version=__version__,
+            supported_capabilities=("future.required",),
+            required_capabilities=("future.required",),
+        ).model_dump_json()
+        + "\n"
+    )
+    rejected_result = _BaseCliRunner().invoke(
+        app,
+        ["--mode", "rpc", "--session-dir", str(tmp_path)],
+        input=unsupported_required,
+        env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
+    )
+    assert rejected_result.exit_code == 0, rejected_result.output
+    rejected_records = _base_jsonl_records(rejected_result.stdout)
+    assert [r["type"] for r in rejected_records] == ["rpc.handshake.rejected"]
+    assert rejected_records[0]["code"] == "unsupported_capability"
+
+
+@pytest.mark.parametrize(
+    ("supported_capabilities", "expects_tui_keybindings"),
+    [
+        ((), False),
+        ((CAPABILITY_TUI_SETTINGS,), True),
+    ],
+)
+def test_rpc_mode_propagates_tui_settings_capability_to_reload(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    supported_capabilities: tuple[str, ...],
+    expects_tui_keybindings: bool,
+) -> None:
+    user_settings = Path.home() / ".wisp/settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(json.dumps({"provider": "fake"}), encoding="utf-8")
+
+    original_create = rpc_host_module.RpcHost.create
+
+    async def create_then_add_keybindings(*args: Any, **kwargs: Any) -> rpc_host_module.RpcHost:
+        host = await original_create(*args, **kwargs)
+        user_settings.write_text(
+            json.dumps({"provider": "fake", "tui_keybindings": {"submit": ["Ctrl+Enter"]}}),
+            encoding="utf-8",
+        )
+        return host
+
+    monkeypatch.setattr(
+        rpc_host_module.RpcHost,
+        "create",
+        staticmethod(create_then_add_keybindings),
+    )
+
+    handshake = (
+        RpcHandshakeRequest(
+            frontend_name="wisp-python-tests",
+            frontend_version=__version__,
+            supported_capabilities=supported_capabilities,
+            required_capabilities=(),
+        ).model_dump_json()
+        + "\n"
+    )
+    result = _BaseCliRunner().invoke(
+        app,
+        ["--mode", "rpc", "--session-dir", str(tmp_path)],
+        input=handshake + '{"id":"reload-1","type":"reload"}\n{"id":"bye","type":"shutdown"}\n',
+        env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
+    )
+
+    assert result.exit_code == 0, result.output
+    records = _base_jsonl_records(result.stdout)
+    reloaded = next(record for record in records if record["type"] == "rpc.settings.reloaded")
+    restart_required = reloaded["restart_required"]
+    assert isinstance(restart_required, list)
+    assert ("tui_keybindings" in restart_required) is expects_tui_keybindings

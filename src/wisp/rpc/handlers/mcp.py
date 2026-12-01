@@ -150,11 +150,13 @@ class RpcMcpServers:
         agent: CodingSession,
         tool_selection: RpcToolSelection,
         revoke_session_tool_grants: Callable[[str], None],
+        client_opens_urls: bool = False,
     ) -> None:
         self._runtime = runtime
         self._agent = agent
         self._tool_selection = tool_selection
         self._revoke_session_tool_grants = revoke_session_tool_grants
+        self._client_opens_urls = client_opens_urls
         # A confirmed proposal saved settings during a run; servers restart once
         # the run ends, because a run's tools cannot change while it uses them.
         self._restart_after_run = False
@@ -434,9 +436,10 @@ class RpcMcpServers:
             write_event(
                 RpcMcpLoginStarted(command_id=command_id, name=server.name, authorization_url=url)
             )
-            # The host runs on the user's machine; without a browser the
-            # frontend still shows the URL.
-            await anyio.to_thread.run_sync(webbrowser.open, url)
+            if not self._client_opens_urls:
+                # The host runs on the user's machine; without a browser or when
+                # the client delegates URL opening, it still receives the URL.
+                await anyio.to_thread.run_sync(webbrowser.open, url)
 
         try:
             await login_mcp_server(server, store=self._token_store(), open_url=show)

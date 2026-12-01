@@ -144,7 +144,7 @@ pub fn diff_command() -> &'static CommandDescriptor {
         description: "Review working tree changes against HEAD".into(),
         slash_command: "/diff".into(),
         slash_aliases: Vec::new(),
-        order: 25,
+        order: 48,
     })
 }
 

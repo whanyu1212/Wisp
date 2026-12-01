@@ -249,14 +249,20 @@ def cli_callback(
             resolved_all_tools = True
 
     rpc_handshake_complete = False
+    rpc_negotiated_capabilities: tuple[str, ...] = ()
     if resolved_mode is OutputMode.rpc:
         import anyio
 
+        from wisp.rpc.protocol import RpcHandshakeAccepted
+
         from . import rpc as _cli_rpc
 
-        rpc_handshake_complete = anyio.run(_cli_rpc._negotiate_rpc_connection)
-        if not rpc_handshake_complete:
+        handshake = anyio.run(_cli_rpc._negotiate_rpc_connection)
+        if not handshake:
             return
+        rpc_handshake_complete = True
+        if isinstance(handshake, RpcHandshakeAccepted):
+            rpc_negotiated_capabilities = handshake.capabilities
 
     auto_command_read_dir = _select_auto_command_read_dir(
         auto_command_read_dirs, mode=resolved_mode, console=console
@@ -382,6 +388,7 @@ def cli_callback(
                     config_overrides,
                     project_context_root,
                     handshake_complete=rpc_handshake_complete,
+                    negotiated_capabilities=rpc_negotiated_capabilities,
                     startup_preview=startup_preview,
                     auto_command_read_dir=auto_command_read_dir,
                     cwd=resolved_cwd,

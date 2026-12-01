@@ -49,6 +49,7 @@ from wisp.rpc.commands import (
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
+    SUPPORTED_RPC_CAPABILITIES,
     RpcHandshakeAccepted,
     RpcTransportLimits,
 )
@@ -99,6 +100,7 @@ def test_protocol_artifact_generation_is_deterministic_and_hashed() -> None:
     assert "event_schema_version" not in manifest
     assert manifest["fixed_handshake_frame_bytes"] == MAX_HANDSHAKE_FRAME_BYTES
     assert manifest["maximum_application_frame_bytes"] == MAX_LIVE_RPC_FRAME_BYTES
+    assert manifest["supported_capabilities"] == list(SUPPORTED_RPC_CAPABILITIES)
     for filename in _SCHEMA_FILES:
         digest = hashlib.sha256(first[filename].encode()).hexdigest()
         assert manifest["schema_hashes"][filename] == digest
