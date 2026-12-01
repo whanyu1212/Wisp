@@ -542,7 +542,9 @@ class JsonlSessionStore:
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
                     continue
-                with open_session_snapshot(path, expected_identity=_file_identity(info)) as (
+                with open_session_snapshot(
+                    path, expected_identity=_file_identity(info), allow_append=True
+                ) as (
                     _,
                     lines,
                 ):

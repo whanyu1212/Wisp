@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -244,3 +247,81 @@ def test_resolve_defaults_untrusted_without_an_answer(
     assert decision.trusted is False
     # A non-interactive default is NOT persisted, so a later run still prompts.
     assert is_trusted(project, trust_path=trust_file) is None
+
+
+# --- concurrent store safety ---
+
+
+def test_parallel_thread_record_and_forget_preserve_updates(tmp_path: Path) -> None:
+    trust_file = _trust_file(tmp_path)
+    projects = [tmp_path / f"proj-{index}" for index in range(16)]
+    for project in projects:
+        project.mkdir()
+
+    def worker(index: int) -> None:
+        project = projects[index]
+        record_trust(project, index % 2 == 0, trust_path=trust_file)
+        if index % 4 == 0:
+            assert forget_trust(project, trust_path=trust_file) is True
+            record_trust(project, True, trust_path=trust_file)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(len(projects))))
+
+    for index, project in enumerate(projects):
+        expected = True if index % 4 == 0 else (index % 2 == 0)
+        assert is_trusted(project, trust_path=trust_file) is expected
+    leftover_tmps = [p for p in tmp_path.iterdir() if ".tmp" in p.name]
+    assert leftover_tmps == []
+
+
+@pytest.mark.process
+def test_parallel_process_record_trust_preserves_all_projects(tmp_path: Path) -> None:
+    trust_file = _trust_file(tmp_path)
+    projects = [tmp_path / f"proc-{index}" for index in range(6)]
+    for project in projects:
+        project.mkdir()
+
+    script = (
+        "import sys; from pathlib import Path; "
+        "from wisp.trust.records import record_trust; "
+        "record_trust(Path(sys.argv[1]), sys.argv[2] == '1', trust_path=Path(sys.argv[3]))"
+    )
+    processes = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(project),
+                "1" if index % 2 == 0 else "0",
+                str(trust_file),
+            ]
+        )
+        for index, project in enumerate(projects)
+    ]
+    for process in processes:
+        assert process.wait(timeout=15) == 0
+
+    for index, project in enumerate(projects):
+        assert is_trusted(project, trust_path=trust_file) is (index % 2 == 0)
+
+
+def test_symlinked_lock_rejected_and_reads_create_no_sidecars(tmp_path: Path) -> None:
+    store_dir = tmp_path / "isolated-trust"
+    trust_file = store_dir / "trust.json"
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    assert is_trusted(project, trust_path=trust_file) is None
+    assert not store_dir.exists()
+
+    store_dir.mkdir()
+    decoy = tmp_path / "decoy"
+    decoy.write_text("do not touch", encoding="utf-8")
+    lock_file = trust_file.with_suffix(".json.lock")
+    lock_file.symlink_to(decoy)
+
+    with pytest.raises(OSError):
+        record_trust(project, True, trust_path=trust_file)
+    assert decoy.read_text(encoding="utf-8") == "do not touch"

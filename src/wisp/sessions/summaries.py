@@ -83,10 +83,12 @@ def read_session_summary_metadata(
     """
     if read_only:
         try:
-            with open_session_snapshot(path) as (_, lines):
+            with open_session_snapshot(path, allow_append=True) as (_, lines):
                 return _summary_from_lines(
                     (line.decode("utf-8") for line in lines), path, check_cancelled=check_cancelled
                 )
+        except FileNotFoundError as exc:
+            raise SessionNotFoundError(f"Session file does not exist: {path}") from exc
         except UnicodeDecodeError as exc:
             raise SessionError(f"Session file is not valid UTF-8: {path}") from exc
         except OSError as exc:

@@ -108,6 +108,7 @@ async def _run_rpc(
     handshake_complete: bool = False,
     startup_preview: StartupPreviewPipe | None = None,
     auto_command_read_dir: Path | None = None,
+    cwd: Path | None = None,
 ) -> None:
     try:
         if not handshake_complete and not await _negotiate_rpc_connection():
@@ -139,6 +140,7 @@ async def _run_rpc(
                     shutdown_signals=shutdown_signals,
                     startup_preview=startup_preview,
                     auto_command_read_dir=auto_command_read_dir,
+                    cwd=cwd,
                 )
             finally:
                 await runtime.aclose()
@@ -192,6 +194,7 @@ async def _run_rpc_with_runtime(
     shutdown_signals: AsyncIterator[int] | None = None,
     startup_preview: StartupPreviewPipe | None = None,
     auto_command_read_dir: Path | None = None,
+    cwd: Path | None = None,
 ) -> None:
     """Run the CLI's stdin/stdout adapter over the shared RPC host.
 
@@ -213,11 +216,13 @@ async def _run_rpc_with_runtime(
         if shutdown_signals is not None:
             task_group.start_soon(_stop_on_signal, shutdown_signals, task_group.cancel_scope)
         try:
-            cwd = Path.cwd()
+            resolved_cwd = cwd if cwd is not None else Path.cwd()
             on_session_selected = None
             if startup_preview is not None:
                 if startup_trusted and (resume is not None or continue_latest):
-                    on_session_selected = partial(_write_startup_preview, startup_preview, cwd)
+                    on_session_selected = partial(
+                        _write_startup_preview, startup_preview, resolved_cwd
+                    )
                 else:
                     startup_preview.stream.close()
             if TYPE_CHECKING:
@@ -239,7 +244,7 @@ async def _run_rpc_with_runtime(
                     max_tool_iterations=max_tool_iterations,
                     startup_trusted=startup_trusted,
                     project_context_root=project_context_root,
-                    cwd=cwd,
+                    cwd=resolved_cwd,
                     auto_command_read_dir=auto_command_read_dir,
                 ),
                 write_event=event_writer,

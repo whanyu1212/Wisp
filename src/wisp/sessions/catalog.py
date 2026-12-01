@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from wisp.sessions.errors import SessionError
+from wisp.sessions.errors import SessionError, SessionNotFoundError
 
 if TYPE_CHECKING:
     from wisp.sessions.jsonl import SessionSummary
@@ -47,61 +47,32 @@ def normalize_catalog_query(query: str) -> str:
     return query.strip().casefold()
 
 
-def _fingerprint(paths: tuple[Path, ...], check_cancelled: Callable[[], None]) -> str:
-    digest = hashlib.sha256()
-    for path in paths:
-        check_cancelled()
-        try:
-            info = path.stat()
-        except FileNotFoundError as exc:
-            raise SessionError("Session catalog changed; refresh and try again") from exc
-        digest.update(
-            json.dumps(
-                [
-                    path.name,
-                    info.st_dev,
-                    info.st_ino,
-                    info.st_size,
-                    info.st_mtime_ns,
-                    info.st_ctime_ns,
-                ],
-                ensure_ascii=True,
-            ).encode()
-        )
-    return digest.hexdigest()
-
-
-def _cursor(query: str, fingerprint: str, direction: str, key: tuple[int, str]) -> str:
+def _cursor(query: str, direction: str, key: tuple[int, str]) -> str:
     payload = json.dumps(
-        [1, hashlib.sha256(query.encode()).hexdigest(), fingerprint, direction, *key],
+        [1, hashlib.sha256(query.encode()).hexdigest(), direction, *key],
         ensure_ascii=True,
     ).encode()
     return base64.urlsafe_b64encode(payload).decode()
 
 
-def _decode_cursor(
-    cursor: str, query: str, fingerprint: str
-) -> tuple[Literal["next", "previous"], tuple[int, str]]:
+def _decode_cursor(cursor: str, query: str) -> tuple[Literal["next", "previous"], tuple[int, str]]:
     try:
         if len(cursor.encode("utf-8")) > MAX_CATALOG_CURSOR_BYTES:
             raise ValueError
         value = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
         if (
             not isinstance(value, list)
-            or len(value) != 6
+            or len(value) != 5
             or type(value[0]) is not int
             or value[0] != 1
             or value[1] != hashlib.sha256(query.encode()).hexdigest()
-            or not isinstance(value[2], str)
-            or value[3] not in ("next", "previous")
-            or type(value[4]) is not int
-            or not isinstance(value[5], str)
+            or value[2] not in ("next", "previous")
+            or type(value[3]) is not int
+            or not isinstance(value[4], str)
         ):
             raise ValueError
-        if value[2] != fingerprint:
-            raise SessionError("Session catalog changed; refresh and try again")
-        direction: Literal["next", "previous"] = value[3]
-        return direction, (value[4], value[5])
+        direction: Literal["next", "previous"] = value[2]
+        return direction, (value[3], value[4])
     except (ValueError, TypeError, UnicodeError) as exc:
         raise SessionError("Invalid session catalog cursor; refresh and try again") from exc
 
@@ -115,7 +86,7 @@ def read_catalog_page(
     cursor: str | None,
     check_cancelled: Callable[[], None],
 ) -> SessionCatalogPage:
-    """Read a stable page, retaining at most limit plus one matching summaries.
+    """Read a keyset page, retaining at most limit plus one matching summaries.
 
     Directory metadata and per-file summary parsing still scale with the store;
     this is not a durable index. Cursors contain ordering keys, never paths to open.
@@ -133,26 +104,25 @@ def read_catalog_page(
 
     Raises:
         ValueError: Bounds are invalid.
-        SessionError: A cursor is invalid, the catalog changes, or metadata is corrupt.
+        SessionError: A cursor is invalid or metadata is corrupt.
     """
     if type(limit) is not int or not 0 <= limit <= 200:
         raise ValueError("Session catalog limit must be between 0 and 200")
     normalized = normalize_catalog_query(query)
-    paths = files()
-    fingerprint = _fingerprint(paths, check_cancelled)
     direction, boundary = (
-        _decode_cursor(cursor, normalized, fingerprint) if cursor is not None else ("next", None)
+        _decode_cursor(cursor, normalized) if cursor is not None else ("next", None)
     )
     if limit == 0:
         return SessionCatalogPage((), normalized)
+    paths = files()
 
     def candidates() -> Iterator[tuple[tuple[int, str], Path]]:
         for path in paths:
             check_cancelled()
             try:
                 key = (path.stat().st_mtime_ns, path.name)
-            except FileNotFoundError as exc:
-                raise SessionError("Session catalog changed; refresh and try again") from exc
+            except FileNotFoundError:
+                continue
             if boundary is not None and (
                 (direction == "next" and key >= boundary)
                 or (direction == "previous" and key <= boundary)
@@ -162,7 +132,10 @@ def read_catalog_page(
 
     def matches() -> Iterator[tuple[tuple[int, str], SessionSummary]]:
         for key, path in candidates():
-            item = summary(path)
+            try:
+                item = summary(path)
+            except (FileNotFoundError, SessionNotFoundError):
+                continue
             if (
                 normalized in (item.name or "").casefold()
                 or normalized in item.session_id.casefold()
@@ -176,14 +149,25 @@ def read_catalog_page(
         rows = matched[:limit]
     else:
         # Unfiltered browsing needs metadata only for the returned page, not
-        # every old transcript. The extra path establishes continuation.
-        selected_paths = select(limit + 1, candidates(), key=lambda row: row[0])
-        more = len(selected_paths) > limit
-        rows = [(key, summary(path)) for key, path in selected_paths[:limit]]
+        # every old transcript. One extra surviving candidate establishes continuation.
+        ordered_candidates = sorted(
+            candidates(),
+            key=lambda row: row[0],
+            reverse=(direction == "next"),
+        )
+        rows = []
+        more = False
+        for key, path in ordered_candidates:
+            check_cancelled()
+            if len(rows) == limit:
+                more = True
+                break
+            try:
+                rows.append((key, summary(path)))
+            except (FileNotFoundError, SessionNotFoundError):
+                continue
     if direction == "previous":
         rows.reverse()
-    if _fingerprint(files(), check_cancelled) != fingerprint:
-        raise SessionError("Session catalog changed; refresh and try again")
     if not rows:
         return SessionCatalogPage((), normalized)
     has_next = more if direction == "next" else cursor is not None
@@ -191,6 +175,6 @@ def read_catalog_page(
     return SessionCatalogPage(
         tuple(row[1] for row in rows),
         normalized,
-        _cursor(normalized, fingerprint, "next", rows[-1][0]) if has_next else None,
-        _cursor(normalized, fingerprint, "previous", rows[0][0]) if has_previous else None,
+        _cursor(normalized, "next", rows[-1][0]) if has_next else None,
+        _cursor(normalized, "previous", rows[0][0]) if has_previous else None,
     )

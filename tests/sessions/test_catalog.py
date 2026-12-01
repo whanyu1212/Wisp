@@ -13,6 +13,7 @@ from wisp.rpc.framing import RpcFrameError, encode_rpc_frame
 from wisp.rpc.session.read import _session_catalog_report
 from wisp.sessions.catalog import read_catalog_page
 from wisp.sessions.errors import SessionError
+from wisp.sessions.file_io import open_session_snapshot
 from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore, SessionSummary
 from wisp.sessions.summaries import read_session_summary_metadata
 
@@ -60,8 +61,9 @@ def test_search_literal_unicode_names_ids_and_renames(tmp_path: Path) -> None:
     assert store.catalog_page(query="not searchable").sessions == ()
     assert store.catalog_page(query=".*").sessions == ()
     anyio.run(sessions[3].set_name, "renamed")
-    with pytest.raises(SessionError, match="changed"):
-        store.catalog_page(query="strasse", cursor=page.next_cursor)
+    os.utime(sessions[3].path, ns=(1_800_000_000_000_000_003,) * 2)
+    next_page = store.catalog_page(query="strasse", cursor=page.next_cursor)
+    assert [item.session_id for item in next_page.sessions] == [sessions[1].session_id]
     assert len(store.catalog_page(query="strasse").sessions) == 1
 
 
@@ -88,7 +90,7 @@ def test_readonly_catalog_preserves_files(tmp_path: Path) -> None:
     assert {path: path.read_bytes() for path in expected} == expected
 
 
-def test_ties_are_deterministic_and_deletion_invalidates_cursor(tmp_path: Path) -> None:
+def test_ties_are_deterministic_and_deletion_continues_pagination(tmp_path: Path) -> None:
     store, sessions = seed(tmp_path, 4)
     for session in sessions:
         os.utime(session.path, ns=(1_800_000_000_000_000_000,) * 2)
@@ -96,9 +98,13 @@ def test_ties_are_deterministic_and_deletion_invalidates_cursor(tmp_path: Path) 
     assert [item.path.name for item in page.sessions] == sorted(
         (session.path.name for session in sessions), reverse=True
     )[:2]
-    sessions[0].path.unlink()
-    with pytest.raises(SessionError, match="changed"):
-        store.catalog_page(cursor=page.next_cursor)
+    deleted = sorted((session.path for session in sessions), key=lambda p: p.name)[0]
+    deleted.unlink()
+    rest = store.catalog_page(limit=2, cursor=page.next_cursor)
+    expected_tail = sorted(
+        (session.path.name for session in sessions if session.path != deleted), reverse=True
+    )[2:]
+    assert [item.path.name for item in rest.sessions] == expected_tail
 
 
 @pytest.mark.parametrize("cursor", ["bad", "W10=", "x" * 4097])
@@ -139,22 +145,89 @@ def test_unfiltered_page_only_parses_returned_summaries(
     assert len(seen) == 3
 
 
-def test_change_during_scan_fails_instead_of_mixing_pages(tmp_path: Path) -> None:
-    store, sessions = seed(tmp_path, 2)
+def test_concurrent_append_and_vanished_file_during_scan_do_not_abort_pagination(
+    tmp_path: Path,
+) -> None:
+    store, sessions = seed(tmp_path, 4)
+    mutated = False
 
     def summary(path: Path) -> SessionSummary:
-        os.utime(sessions[0].path, None)
-        return store._summary_for_path(path)
+        nonlocal mutated
+        result = store._summary_for_path(path, read_only=True)
+        if not mutated and path == sessions[-1].path:
+            mutated = True
+            anyio.run(sessions[0].append_message, Message(role="user", content="active turn"))
+            sessions[1].path.unlink()
+        return result
 
-    with pytest.raises(SessionError, match="changed"):
-        read_catalog_page(
-            files=store._session_files,
-            summary=summary,
-            limit=2,
-            query="",
-            cursor=None,
-            check_cancelled=lambda: None,
-        )
+    page = read_catalog_page(
+        files=lambda: store._read_only_session_files(lambda: None),
+        summary=summary,
+        limit=2,
+        query="",
+        cursor=None,
+        check_cancelled=lambda: None,
+    )
+    assert [item.session_id for item in page.sessions] == [
+        sessions[3].session_id,
+        sessions[2].session_id,
+    ]
+    assert page.next_cursor is not None
+    rest = store.catalog_page(limit=2, cursor=page.next_cursor, read_only=True)
+    assert [item.session_id for item in rest.sessions] == [sessions[0].session_id]
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_concurrent_turn_append_between_pages_preserves_pagination(
+    tmp_path: Path, read_only: bool
+) -> None:
+    store, sessions = seed(tmp_path, 4)
+    before_sidecars = set(tmp_path.iterdir())
+    first = store.catalog_page(limit=2, read_only=read_only)
+    assert [item.session_id for item in first.sessions] == [
+        sessions[3].session_id,
+        sessions[2].session_id,
+    ]
+
+    anyio.run(sessions[3].append_message, Message(role="user", content="turn in another tab"))
+    os.utime(sessions[3].path, ns=(1_900_000_000_000_000_000,) * 2)
+
+    second = store.catalog_page(limit=2, cursor=first.next_cursor, read_only=read_only)
+    assert [item.session_id for item in second.sessions] == [
+        sessions[1].session_id,
+        sessions[0].session_id,
+    ]
+    if read_only:
+        assert {path for path in tmp_path.iterdir() if path.name.endswith(".lock")} == {
+            path for path in before_sidecars if path.name.endswith(".lock")
+        }
+
+
+def test_open_session_snapshot_allows_append_when_opted_in_and_rejects_truncation(
+    tmp_path: Path,
+) -> None:
+    store, sessions = seed(tmp_path, 1)
+    path = sessions[0].path
+    initial_bytes = path.read_bytes()
+
+    with open_session_snapshot(path, allow_append=True) as (_, lines):
+        read_lines = list(lines)
+        assert len(read_lines) == 1
+        with path.open("ab") as stream:
+            stream.write(b'{"partial_or_appended": true}\n')
+
+    with pytest.raises(SessionError, match="changed while it was being read"):
+        with open_session_snapshot(path, allow_append=True) as (_, lines):
+            next(lines)
+            with path.open("wb") as stream:
+                stream.write(initial_bytes[:10])
+
+    path.write_bytes(initial_bytes)
+    with pytest.raises(SessionError, match="changed while it was being read"):
+        with open_session_snapshot(path) as (_, lines):
+            next(lines)
+            with path.open("ab") as stream:
+                stream.write(b'{"strict": true}\n')
 
 
 def test_summary_scan_checks_cancellation_between_lines(tmp_path: Path) -> None:
