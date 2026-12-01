@@ -26,11 +26,11 @@ impl ModelOperation {
 }
 
 impl UiState {
-    pub(crate) fn model_configuration_active(&self) -> bool {
+    pub fn model_configuration_active(&self) -> bool {
         matches!(self.model_operation, Some(ModelOperation::Configure { .. }))
     }
 
-    pub(crate) fn can_select_model(&self) -> bool {
+    pub fn can_select_model(&self) -> bool {
         self.input_ready
             && !self.exit_requested
             && self.view_status == ViewStatus::Idle

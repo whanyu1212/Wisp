@@ -108,7 +108,7 @@ pub fn project_rpc_message_page_with_origins(
 
 /// Project a complete chronological history in one pass, settling tools only at the end.
 /// Incoming RPC pages retain their own wire-size validation before reaching this helper.
-pub(crate) fn project_chronological_history<'a>(
+pub fn project_chronological_history<'a>(
     messages: impl Iterator<Item = &'a Value>,
 ) -> Result<ProjectedHistoryPage, HistoryProjectionError> {
     let mut transcript = SharedTranscript::default();

@@ -17,7 +17,7 @@ pub(super) struct PendingModeChange {
 }
 
 impl UiState {
-    pub(crate) fn configuration_active(&self) -> bool {
+    pub fn configuration_active(&self) -> bool {
         self.mode_change.is_some()
             || self.search_change.is_some()
             || self.directory_change.is_some()
@@ -31,7 +31,7 @@ impl UiState {
             || self.subagents.changing()
     }
 
-    pub(crate) fn command_catalog_loading(&self) -> bool {
+    pub fn command_catalog_loading(&self) -> bool {
         self.command_catalog_read.is_some()
     }
 }
@@ -278,7 +278,7 @@ pub(super) fn observe(
     Ok(None)
 }
 
-pub(super) type CommandCatalog = Arc<[CommandDescriptor]>;
+pub type CommandCatalog = Arc<[CommandDescriptor]>;
 
 #[cfg(test)]
 mod tests {

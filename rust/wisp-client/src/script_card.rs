@@ -16,18 +16,18 @@ use serde_json::Value;
 /// The tool name codemode calls carry.
 pub(crate) const CODEMODE: &str = "codemode";
 /// The tool name subagent calls carry.
-pub(crate) const SPAWN_AGENT: &str = "spawn_agent";
+pub const SPAWN_AGENT: &str = "spawn_agent";
 /// How a call is recorded when its script or subagent ended before the call finished.
 const ENDED_FIRST: [&str; 2] = [
     "The script ended before this call finished",
     "The subagent ended before this call finished",
 ];
 /// The most of a script a card keeps; a longer one is shown up to here.
-pub(crate) const SCRIPT_MAX_BYTES: usize = 16 * 1024;
+pub const SCRIPT_MAX_BYTES: usize = 16 * 1024;
 /// The longest title shown; the model may write more.
 const TITLE_MAX_CHARS: usize = 80;
 /// The most calls a card keeps, as many as a script's result records.
-pub(crate) const MAX_SCRIPT_CALLS: usize = 200;
+pub const MAX_SCRIPT_CALLS: usize = 200;
 /// Bounds on one call's stored text.
 const CALL_NAME_MAX_CHARS: usize = 128;
 const CALL_TEXT_MAX_CHARS: usize = 240;

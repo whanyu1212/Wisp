@@ -1,8 +1,7 @@
 //! Terminal-independent, bounded tool and managed-process presentation state.
 
 mod action_label;
-use action_label::ActionLabel;
-pub(crate) use action_label::Verb;
+pub use action_label::{ActionLabel, Verb};
 
 use std::fmt::Write as _;
 
@@ -305,7 +304,7 @@ pub struct ToolCardSnapshot {
     pub action_arguments: String,
     pub command_summary: Option<CommandSummary>,
     /// The concise display subject; full bounded arguments remain in `action_arguments`.
-    pub(crate) action_label: Option<ActionLabel>,
+    pub action_label: Option<ActionLabel>,
     pub process_id: Option<String>,
     pub status: ToolStatus,
     /// A backend policy grant, independent of whether execution succeeded.
@@ -878,7 +877,7 @@ impl ToolCardSnapshot {
         }
     }
 
-    pub(crate) fn has_friendly_action_label(&self) -> bool {
+    pub fn has_friendly_action_label(&self) -> bool {
         self.arguments_available
             && self
                 .action_label
@@ -886,13 +885,13 @@ impl ToolCardSnapshot {
                 .is_some_and(|label| label.verb != Verb::Call)
     }
 
-    pub(crate) fn friendly_verb(&self) -> Option<Verb> {
+    pub fn friendly_verb(&self) -> Option<Verb> {
         self.has_friendly_action_label()
             .then(|| self.action_label.as_ref().map(|label| label.verb))
             .flatten()
     }
 
-    pub(crate) fn mcp_group_label(&self) -> Option<&'static str> {
+    pub fn mcp_group_label(&self) -> Option<&'static str> {
         self.has_friendly_action_label()
             .then(|| self.action_label.as_ref()?.group_target)
             .flatten()
@@ -2018,7 +2017,7 @@ fn format_generic_value(arguments: &Value) -> String {
     format_generic(object, object.len().saturating_sub(GENERIC_MAX_ITEMS))
 }
 
-pub(crate) fn mcp_target_of(name: &str) -> Option<String> {
+pub fn mcp_target_of(name: &str) -> Option<String> {
     let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
     if server.is_empty() || tool.is_empty() {
         return None;
@@ -2031,9 +2030,7 @@ pub(crate) fn mcp_target_of(name: &str) -> Option<String> {
 
 /// The arguments a generic tool's bounded record keeps, and how many it left out;
 /// `None` when `object` is not such a record.
-pub(crate) fn generic_argument_items(
-    object: &Map<String, Value>,
-) -> Option<(&Map<String, Value>, u64)> {
+pub fn generic_argument_items(object: &Map<String, Value>) -> Option<(&Map<String, Value>, u64)> {
     let has_unexpected_key = object
         .keys()
         .filter(|key| key.as_str() != GENERIC_ITEMS_KEY && key.as_str() != GENERIC_OMITTED_KEY)
@@ -2293,7 +2290,7 @@ fn tail_bounds(source: &str, max_bytes: usize, max_lines: usize) -> (usize, usiz
     (start, source.len())
 }
 
-pub(crate) fn logical_line_count(source: &str) -> u64 {
+pub fn logical_line_count(source: &str) -> u64 {
     if source.is_empty() {
         return 0;
     }
@@ -2376,7 +2373,7 @@ pub(crate) fn timestamp_ms(text: &str) -> Option<i64> {
 
 /// Format a duration compactly: `<0.1s`, `0.2s`, `4.5s`, `12s`, `4m 12s`, `1h 05m`.
 /// Each unit is chosen after rounding, so 9.96 s reads `10s` rather than `10.0s`.
-pub(crate) fn format_duration(milliseconds: u64) -> String {
+pub fn format_duration(milliseconds: u64) -> String {
     if milliseconds < 100 {
         return "<0.1s".into();
     }

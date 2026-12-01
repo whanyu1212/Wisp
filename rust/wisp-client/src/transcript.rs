@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod recovery;
-pub(crate) use recovery::LiveHistoryGap;
+pub use recovery::LiveHistoryGap;
 
 const MAX_CALL_INDEX_ENTRIES: usize = 1_024;
 const MAX_CALL_INDEX_BYTES: usize = 1024 * 1024;
@@ -18,11 +18,11 @@ const MAX_PENDING_DETAIL_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_LOCAL_DISPLAY_ENTRIES: usize = 32;
 const MAX_LOCAL_DISPLAY_BYTES: usize = 4 * 1024 * 1024;
 const THINKING_MAX_BYTES: usize = 64 * 1024;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const LIVE_TRANSCRIPT_ENTRY_LIMIT: usize = 1_200;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const LIVE_TRANSCRIPT_BYTE_LIMIT: usize = 16 * 1024 * 1024;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const LIVE_RETENTION_OMISSION_MARKER: &str = "[earlier live transcript entries omitted]";
 
 use crate::tool_cards::{
@@ -66,8 +66,8 @@ impl TranscriptEntryId {
         self.0
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_raw(value: u64) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_raw(value: u64) -> Self {
         Self(value)
     }
 }
@@ -156,10 +156,10 @@ impl RunTotals {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RunTotals {
     /// A completed run that took `duration_ms` and called `tool_calls` tools.
-    pub(crate) fn finished(duration_ms: u64, tool_calls: u64) -> Self {
+    pub fn finished(duration_ms: u64, tool_calls: u64) -> Self {
         Self {
             outcome: "completed".into(),
             duration_ms: Some(duration_ms),
@@ -220,7 +220,7 @@ fn is_completed_file_edit(card: &ToolCardSnapshot) -> bool {
 }
 
 /// Lexically normalize `.` and `..` components without touching the filesystem.
-pub(crate) fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
+pub fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
     use std::path::{Component, PathBuf};
 
     let mut normalized = PathBuf::new();
@@ -247,7 +247,7 @@ pub(crate) fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathB
 
 /// Normalize the file identity of a completed `edit` or `write` card so relative,
 /// absolute, and `..`-containing paths pointing to the same file resolve to one key.
-pub(crate) fn edited_file_key(card: &ToolCardSnapshot) -> Option<std::path::PathBuf> {
+pub fn edited_file_key(card: &ToolCardSnapshot) -> Option<std::path::PathBuf> {
     let raw = match &card.detail_source {
         ToolDetailSource::Edit(source) => source.path.as_str(),
         ToolDetailSource::Write(source) => source.path.as_str(),
@@ -303,7 +303,7 @@ fn turn_changes_ending_at(entries: &[TranscriptEntry], summary_index: usize) -> 
 /// The parts that compose one closing `RunSummary` row so the projector can style the
 /// mode and `+N`/`−M` counts separately and shed lower-priority tail fields on narrow widths.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RunSummaryParts {
+pub struct RunSummaryParts {
     pub settings: Vec<String>,
     pub changes: TurnChanges,
     pub telemetry: Vec<String>,
@@ -381,7 +381,7 @@ fn mode_label(mode: &str) -> &str {
 }
 
 /// `31`, or `8.4` below ten, so a slow rate keeps a meaningful digit.
-pub(crate) fn tokens_per_second(tokens: u64, model_ms: u64) -> String {
+pub fn tokens_per_second(tokens: u64, model_ms: u64) -> String {
     let rate = tokens as f64 * 1000.0 / model_ms as f64;
     if rate < 10.0 {
         format!("{rate:.1}")
@@ -392,13 +392,13 @@ pub(crate) fn tokens_per_second(tokens: u64, model_ms: u64) -> String {
 
 /// How a finished run ended and how long it took, kept on the prompt that started it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RunResult {
+pub struct RunResult {
     pub duration_ms: Option<u64>,
     pub outcome: RunOutcome,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RunOutcome {
+pub enum RunOutcome {
     Completed,
     Failed,
     Cancelled,
@@ -482,12 +482,12 @@ impl TranscriptEntry {
     /// The authoritative message remains in [`Self::content`]. Historical
     /// entries and messages without local presentation metadata display that
     /// source verbatim.
-    pub(crate) fn display_content(&self) -> &str {
+    pub fn display_content(&self) -> &str {
         self.local_display.as_deref().unwrap_or(&self.content)
     }
 
     /// Image payloads associated with this entry (user attachments or tool outputs).
-    pub(crate) fn preview_images(&self) -> &[crate::composer_images::TranscriptImage] {
+    pub fn preview_images(&self) -> &[crate::composer_images::TranscriptImage] {
         match &self.kind {
             TranscriptEntryKind::Message => &self.images,
             TranscriptEntryKind::Tool(card) => &card.image_parts,
@@ -497,13 +497,13 @@ impl TranscriptEntry {
 
     /// The web searches this reply ran, which the transcript view draws as tool rows
     /// above the reply text.
-    pub(crate) fn searches(&self) -> &[crate::web_search::WebSearch] {
+    pub fn searches(&self) -> &[crate::web_search::WebSearch] {
         &self.searches
     }
 
     /// The totals that close this entry's turn, once the entry is fully shown. The
     /// transcript view draws them as the row that ends the turn's rail.
-    pub(crate) fn run_summary(&self) -> Option<&str> {
+    pub fn run_summary(&self) -> Option<&str> {
         self.run_summary
             .as_ref()
             .map(|summary| summary.line.as_str())
@@ -511,14 +511,14 @@ impl TranscriptEntry {
     }
 
     /// The mode this entry's summary row opens with, when the row names its settings.
-    pub(crate) fn run_summary_mode(&self) -> Option<&str> {
+    pub fn run_summary_mode(&self) -> Option<&str> {
         let summary = self.run_summary.as_ref()?;
         let label = mode_label(summary.totals.mode.as_deref()?);
         summary.line.starts_with(label).then_some(label)
     }
 
     /// Structured summary segments for styled rendering of this entry's closing row.
-    pub(crate) fn run_summary_parts(&self) -> Option<RunSummaryParts> {
+    pub fn run_summary_parts(&self) -> Option<RunSummaryParts> {
         let summary = self
             .run_summary
             .as_ref()
@@ -531,12 +531,12 @@ impl TranscriptEntry {
     }
 
     /// Raw totals of the run ending on this entry, regardless of reveal progress.
-    pub(crate) fn run_totals(&self) -> Option<&RunTotals> {
+    pub fn run_totals(&self) -> Option<&RunTotals> {
         self.run_summary.as_ref().map(|summary| &summary.totals)
     }
 
     /// Per-turn edit totals attached to this summary row, when the turn edited at least one file.
-    pub(crate) fn run_summary_changes(&self) -> Option<TurnChanges> {
+    pub fn run_summary_changes(&self) -> Option<TurnChanges> {
         self.run_summary
             .as_ref()
             .filter(|_| self.unrevealed.is_empty())
@@ -546,19 +546,19 @@ impl TranscriptEntry {
 
     /// The folder the session moved to after this entry, once the entry is fully
     /// shown. The transcript view draws it as a divider after the turn's summary.
-    pub(crate) fn moved_to(&self) -> Option<&str> {
+    pub fn moved_to(&self) -> Option<&str> {
         self.moved_to
             .as_deref()
             .filter(|_| self.unrevealed.is_empty())
     }
 
     /// How the run that started at this prompt ended, when recorded.
-    pub(crate) fn run_result(&self) -> Option<RunResult> {
+    pub fn run_result(&self) -> Option<RunResult> {
         self.run_result
     }
 
     /// The cost the backend reported for this reply, if any.
-    pub(crate) fn cost(&self) -> Option<&crate::web_search::MessageCost> {
+    pub fn cost(&self) -> Option<&crate::web_search::MessageCost> {
         self.cost.as_ref()
     }
 
@@ -566,17 +566,17 @@ impl TranscriptEntry {
         &self.thinking
     }
 
-    pub(crate) fn thinking_ms(&self) -> Option<u32> {
+    pub fn thinking_ms(&self) -> Option<u32> {
         self.thinking_ms
     }
 
     /// Whether this live reply is currently streaming reasoning before answer text arrives.
-    pub(crate) fn is_thinking(&self) -> bool {
+    pub fn is_thinking(&self) -> bool {
         self.state == TranscriptEntryState::Streaming && self.thinking_started.is_some()
     }
 
     /// Whether this live reply has moved past reasoning and is streaming or revealing answer text.
-    pub(crate) fn is_responding(&self) -> bool {
+    pub fn is_responding(&self) -> bool {
         self.state == TranscriptEntryState::Streaming
             && self.thinking_started.is_none()
             && (!self.content.is_empty() || !self.unrevealed.is_empty())
@@ -584,22 +584,22 @@ impl TranscriptEntry {
 
     /// How long this live call has run so far, or `None` for history and calls that
     /// never started.
-    pub(crate) fn running_elapsed(&self) -> Option<std::time::Duration> {
+    pub fn running_elapsed(&self) -> Option<std::time::Duration> {
         self.running_since.map(|started| started.elapsed())
     }
 
-    pub(crate) fn running_since(&self) -> Option<Instant> {
+    pub fn running_since(&self) -> Option<Instant> {
         self.running_since
     }
 
     /// How long live reasoning has been streaming on this entry, or `None` once finished.
-    pub(crate) fn thinking_elapsed(&self) -> Option<std::time::Duration> {
+    pub fn thinking_elapsed(&self) -> Option<std::time::Duration> {
         self.thinking_started.map(|started| started.elapsed())
     }
 
     /// Whether this user entry was injected into an active run (steering/follow-up)
     /// rather than starting a new run.
-    pub(crate) fn is_injected_in_run(&self) -> bool {
+    pub fn is_injected_in_run(&self) -> bool {
         self.injected_in_run
             || self
                 .run_result
@@ -631,7 +631,7 @@ impl TranscriptEntry {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn retained_bytes(&self) -> usize {
         let kind_bytes = match &self.kind {
             TranscriptEntryKind::Message => 0,
@@ -790,7 +790,7 @@ impl Transcript {
     }
 
     /// Append an injected mid-run steering message without starting a new turn in timelines.
-    pub(crate) fn append_injected_prompt(
+    pub fn append_injected_prompt(
         &mut self,
         prompt: String,
         display: Option<String>,
@@ -851,11 +851,7 @@ impl Transcript {
 
     /// Queue streamed reply text to be revealed by [`Self::reveal`] rather than shown at
     /// once, so the terminal can show it at an even pace instead of in network bursts.
-    pub(crate) fn append_paced_message_delta(
-        &mut self,
-        turn: u64,
-        delta: &str,
-    ) -> TranscriptEntryId {
+    pub fn append_paced_message_delta(&mut self, turn: u64, delta: &str) -> TranscriptEntryId {
         let entry_id = self.response_for_turn(turn);
         if !delta.is_empty() {
             let entry = self.entry_mut(entry_id);
@@ -870,7 +866,7 @@ impl Transcript {
 
     /// The reply being revealed: its shown text and the text still waiting, and whether
     /// the reply has completed, so what is waiting is all there will be.
-    pub(crate) fn unrevealed(&self) -> Option<(TranscriptEntryId, &str, &str, bool)> {
+    pub fn unrevealed(&self) -> Option<(TranscriptEntryId, &str, &str, bool)> {
         let entry = self.entry(self.revealing?)?;
         Some((
             entry.id,
@@ -886,7 +882,7 @@ impl Transcript {
     /// Args:
     ///     bytes (usize): How much waiting text to show; clamped to a character boundary
     ///         at or below the waiting length.
-    pub(crate) fn reveal(&mut self, bytes: usize) {
+    pub fn reveal(&mut self, bytes: usize) {
         let Some(entry_id) = self.revealing else {
             return;
         };
@@ -914,7 +910,7 @@ impl Transcript {
 
     /// Show all waiting reply text now. Anything that follows the reply in the transcript
     /// calls this first, so a later card or prompt never appears above unshown text.
-    pub(crate) fn flush_reveal(&mut self) {
+    pub fn flush_reveal(&mut self) {
         if let Some((_, _, waiting, _)) = self.unrevealed() {
             let bytes = waiting.len();
             self.reveal(bytes);
@@ -944,7 +940,7 @@ impl Transcript {
         entry_id
     }
 
-    pub(crate) fn observe_search(&mut self, turn: u64, search: crate::web_search::WebSearch) {
+    pub fn observe_search(&mut self, turn: u64, search: crate::web_search::WebSearch) {
         let id = self.response_for_turn(turn);
         let entry = self.entry_mut(id);
         if entry.searches.len() < 32 {
@@ -955,14 +951,14 @@ impl Transcript {
     }
 
     /// Record where tools run from now on, as the backend reported it.
-    pub(crate) fn set_tool_cwd(&mut self, cwd: &str) {
+    pub fn set_tool_cwd(&mut self, cwd: &str) {
         self.tool_cwd = Some(Arc::from(cwd));
     }
 
     /// Close the run with its summary on the turn's last entry, whether a reply or a
     /// card, as after a cancelled call. Returns false when the run reported nothing to
     /// total or the turn shows nothing to close.
-    pub(crate) fn attach_run_summary(&mut self, totals: RunTotals) -> bool {
+    pub fn attach_run_summary(&mut self, totals: RunTotals) -> bool {
         let prompt = self.latest_user_entry();
         let last = self
             .entries
@@ -1006,11 +1002,7 @@ impl Transcript {
     /// `previous` is None for a move from history, which reports only where its moves
     /// ended. Returns false when no reply or card shows yet, or the last entry is a
     /// prompt, whose highlighted surface a divider must not split from its reply.
-    pub(crate) fn attach_directory_change(
-        &mut self,
-        previous: Option<String>,
-        cwd: String,
-    ) -> bool {
+    pub fn attach_directory_change(&mut self, previous: Option<String>, cwd: String) -> bool {
         let last = self
             .entries
             .iter()
@@ -1082,7 +1074,7 @@ impl Transcript {
 
     /// 1-based turn number of `target`, counting `User` prompts from the start of the
     /// transcript (matching the side panel's turn list and `/diff` attribution).
-    pub(crate) fn turn_number_of_entry(&self, target: TranscriptEntryId) -> Option<usize> {
+    pub fn turn_number_of_entry(&self, target: TranscriptEntryId) -> Option<usize> {
         let mut turn = 0;
         for entry in &self.entries {
             if entry.role == TranscriptRole::User {
@@ -1097,7 +1089,7 @@ impl Transcript {
 
     /// The latest 1-based turn in the transcript that completed at least one `edit` or
     /// `write` tool call.
-    pub(crate) fn latest_editing_turn(&self) -> Option<usize> {
+    pub fn latest_editing_turn(&self) -> Option<usize> {
         let mut turn = 0;
         let mut latest = None;
         for entry in &self.entries {
@@ -1112,7 +1104,7 @@ impl Transcript {
 
     /// Map each normalized edited file path to every 1-based turn in the retained
     /// transcript that completed an `edit` or `write` on that file.
-    pub(crate) fn edited_file_turns(
+    pub fn edited_file_turns(
         &self,
     ) -> HashMap<std::path::PathBuf, std::collections::BTreeSet<usize>> {
         let mut turn = 0;
@@ -1136,11 +1128,7 @@ impl Transcript {
     /// Record how the run that `prompt` started ended. Steers and follow-ups the run
     /// took in share its outcome but not its time, which belongs to the prompt. Only
     /// the side panel reads it, so the entries' own rows stay cached.
-    pub(crate) fn attach_run_result(
-        &mut self,
-        prompt: TranscriptEntryId,
-        result: RunResult,
-    ) -> bool {
+    pub fn attach_run_result(&mut self, prompt: TranscriptEntryId, result: RunResult) -> bool {
         let Some(start) = self
             .entry_index(prompt)
             .filter(|index| self.entries[*index].role == TranscriptRole::User)
@@ -1158,7 +1146,7 @@ impl Transcript {
         true
     }
 
-    pub(crate) fn complete_message_with_cost(
+    pub fn complete_message_with_cost(
         &mut self,
         turn: u64,
         content: String,
@@ -1241,10 +1229,7 @@ impl Transcript {
     }
 
     /// The tool card a persisted message was drawn into, live or from history.
-    pub(crate) fn tool_entry_with_origin(
-        &self,
-        durable_entry_id: &str,
-    ) -> Option<TranscriptEntryId> {
+    pub fn tool_entry_with_origin(&self, durable_entry_id: &str) -> Option<TranscriptEntryId> {
         self.entries
             .iter()
             .find(|entry| {
@@ -1258,7 +1243,7 @@ impl Transcript {
             .map(|entry| entry.id)
     }
 
-    pub(crate) fn tool_entry_for_call(&self, call_id: &str) -> Option<TranscriptEntryId> {
+    pub fn tool_entry_for_call(&self, call_id: &str) -> Option<TranscriptEntryId> {
         self.call_entries
             .get(call_id)
             .map(|binding| binding.entry_id)
@@ -2347,7 +2332,7 @@ impl Transcript {
             .retain(|process_id| self.process_entries.contains_key(process_id));
     }
 
-    pub(crate) fn mark_history_entries(&mut self, start: usize, durable_entry_id: &str) {
+    pub fn mark_history_entries(&mut self, start: usize, durable_entry_id: &str) {
         let group = self.next_history_group;
         self.next_history_group = self
             .next_history_group
@@ -2444,7 +2429,7 @@ impl Transcript {
             .any(|entry| entry.history_group.is_none())
     }
 
-    pub(crate) fn exact_historical_detail_target(
+    pub fn exact_historical_detail_target(
         &self,
         entry_id: TranscriptEntryId,
     ) -> Option<TranscriptEntryId> {
@@ -2499,11 +2484,11 @@ impl Transcript {
         Some(detail)
     }
 
-    pub(crate) fn prepend_history_page(&mut self, page: &Transcript) -> bool {
+    pub fn prepend_history_page(&mut self, page: &Transcript) -> bool {
         self.insert_history_page(page, 0)
     }
 
-    pub(crate) fn append_history_page(&mut self, page: &Transcript) -> bool {
+    pub fn append_history_page(&mut self, page: &Transcript) -> bool {
         let index = self
             .entries
             .iter()
@@ -2512,11 +2497,8 @@ impl Transcript {
         self.insert_history_page(page, index)
     }
 
-    #[cfg(test)]
-    pub(crate) fn enforce_live_retention(
-        &mut self,
-        protected_entry: Option<TranscriptEntryId>,
-    ) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enforce_live_retention(&mut self, protected_entry: Option<TranscriptEntryId>) -> bool {
         let mut removed = false;
         let mut first_removed_index = self.entries.len();
         while self.live_retained_entry_count() > LIVE_TRANSCRIPT_ENTRY_LIMIT
@@ -2602,7 +2584,7 @@ impl Transcript {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn live_retained_entry_count(&self) -> usize {
         self.entries
             .iter()
@@ -2611,7 +2593,7 @@ impl Transcript {
             .sum()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn live_retained_bytes(&self) -> usize {
         self.entries
             .iter()
@@ -2976,8 +2958,8 @@ impl Transcript {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn retain_historical_entries(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retain_historical_entries(
         &mut self,
         limit: usize,
         evict_newest: bool,
@@ -2993,8 +2975,8 @@ impl Transcript {
         self.retain_historical_entries_in_order(limit, evict_newest, &durable_entry_order)
     }
 
-    #[cfg(test)]
-    pub(crate) fn retain_historical_entries_in_order(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retain_historical_entries_in_order(
         &mut self,
         limit: usize,
         evict_newest: bool,
@@ -3425,22 +3407,22 @@ impl Transcript {
         id
     }
 
-    pub(crate) fn entry(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
+    pub fn entry(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
         self.entry_indexes
             .get(&entry_id)
             .and_then(|index| self.entries.get(*index))
     }
 
-    pub(crate) fn entry_index(&self, entry_id: TranscriptEntryId) -> Option<usize> {
+    pub fn entry_index(&self, entry_id: TranscriptEntryId) -> Option<usize> {
         self.entry_indexes.get(&entry_id).copied()
     }
 
-    pub(crate) fn entry_before(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
+    pub fn entry_before(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
         let index = *self.entry_indexes.get(&entry_id)?;
         self.entries.get(index.checked_sub(1)?)
     }
 
-    pub(crate) fn entry_after(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
+    pub fn entry_after(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
         let index = *self.entry_indexes.get(&entry_id)?;
         self.entries.get(index.checked_add(1)?)
     }

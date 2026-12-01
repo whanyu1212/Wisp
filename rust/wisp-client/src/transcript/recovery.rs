@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct LiveHistoryGap {
+pub struct LiveHistoryGap {
     pub oldest: String,
     pub newest: String,
     pub cursor: Option<String>,
@@ -17,7 +17,7 @@ pub(crate) struct LiveHistoryGap {
 }
 
 impl Transcript {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn prune_live_origins(&mut self) {
         let retained = self
             .entries
@@ -33,11 +33,11 @@ impl Transcript {
         });
     }
 
-    pub(crate) fn live_history_gap(&self) -> Option<&LiveHistoryGap> {
+    pub fn live_history_gap(&self) -> Option<&LiveHistoryGap> {
         self.live_history_gap.as_ref()
     }
 
-    pub(crate) fn is_live_history_marker(&self, id: TranscriptEntryId) -> bool {
+    pub fn is_live_history_marker(&self, id: TranscriptEntryId) -> bool {
         self.live_history_gap.is_some()
             && self
                 .entry(id)
@@ -52,7 +52,7 @@ impl Transcript {
             .find_map(|entry| entry.durable_entry_ids.first().cloned())
     }
 
-    pub(crate) fn latest_user_entry(&self) -> Option<TranscriptEntryId> {
+    pub fn latest_user_entry(&self) -> Option<TranscriptEntryId> {
         self.entries
             .iter()
             .rev()
@@ -60,7 +60,7 @@ impl Transcript {
             .map(|entry| entry.id)
     }
 
-    pub(crate) fn add_live_origin(&mut self, target: TranscriptEntryId, origin: &str) {
+    pub fn add_live_origin(&mut self, target: TranscriptEntryId, origin: &str) {
         if !self.live_origins.contains_key(origin) {
             self.live_origin_sequence = self
                 .live_origin_sequence
@@ -95,7 +95,7 @@ impl Transcript {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn record_live_eviction(&mut self, index: usize) {
         let entry = &self.entries[index];
         let mut origins = entry
