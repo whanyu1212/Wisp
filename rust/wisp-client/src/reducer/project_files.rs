@@ -57,7 +57,7 @@ struct Directory {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ProjectFiles {
+pub struct ProjectFiles {
     pub snapshot: Option<Arc<ProjectFileSnapshot>>,
     pub error: Option<String>,
     partial_snapshot: Option<Arc<ProjectFileSnapshot>>,
@@ -90,11 +90,11 @@ impl ProjectFiles {
         self.snapshot.is_none() && self.partial_snapshot.is_some()
     }
 
-    pub(crate) fn search_snapshot(&self) -> Option<&Arc<ProjectFileSnapshot>> {
+    pub fn search_snapshot(&self) -> Option<&Arc<ProjectFileSnapshot>> {
         self.snapshot.as_ref().or(self.partial_snapshot.as_ref())
     }
 
-    pub(crate) fn snapshot(&self) -> Option<&ProjectFileSnapshot> {
+    pub fn snapshot(&self) -> Option<&ProjectFileSnapshot> {
         self.search_snapshot().map(Arc::as_ref)
     }
 
@@ -374,23 +374,23 @@ impl ProjectFiles {
         Some(vec![UiEffect::ProjectFilesChanged, UiEffect::RequestRender])
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_directory_for_test(&mut self, path: &str, snapshot: ProjectFileSnapshot) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_directory_for_test(&mut self, path: &str, snapshot: ProjectFileSnapshot) {
         self.directories.entry(path.into()).or_default().snapshot = Some(Arc::new(snapshot));
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_directory_loading_for_test(&mut self, path: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_directory_loading_for_test(&mut self, path: &str) {
         self.directory_queue.push_back(path.into());
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_directory_error_for_test(&mut self, path: &str, error: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_directory_error_for_test(&mut self, path: &str, error: &str) {
         self.directories.entry(path.into()).or_default().error = Some(error.into());
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_partial_for_test(&mut self, snapshot: ProjectFileSnapshot) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_partial_for_test(&mut self, snapshot: ProjectFileSnapshot) {
         self.partial_snapshot = Some(Arc::new(snapshot));
     }
 }

@@ -13,7 +13,7 @@ const MAX_CHECKED_NAMES: usize = 4096;
 
 /// Folders that complete a partly typed `/cd` path.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DirectoryListing {
+pub struct DirectoryListing {
     /// Each candidate as the whole argument it would become, such as `src/ui/`, sorted.
     pub candidates: Vec<String>,
     /// The typed path already names a folder, so submitting it is a complete command.
@@ -26,7 +26,7 @@ pub(crate) struct DirectoryListing {
 /// match. The folder is relative to `cwd` unless it is absolute or starts with `~`,
 /// which `home` replaces. Names holding control characters are left out, and so are
 /// hidden folders unless the prefix starts with `.`.
-pub(crate) fn list(partial: &str, cwd: Option<&Path>, home: Option<&Path>) -> DirectoryListing {
+pub fn list(partial: &str, cwd: Option<&Path>, home: Option<&Path>) -> DirectoryListing {
     let (folder_text, prefix) = match partial.rfind('/') {
         Some(slash) => partial.split_at(slash + 1),
         None if partial == "~" => ("~/", ""),

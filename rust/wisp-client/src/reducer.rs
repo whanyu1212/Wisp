@@ -18,22 +18,24 @@ use wisp_protocol::commands::{
 };
 
 pub use wisp_protocol::commands::{AgentMode, SessionTreeView};
-pub(crate) mod background_processes;
+pub mod background_processes;
 mod command_controls;
 mod context;
 mod discovery;
-use command_controls::{CommandCatalog, PendingModeChange, PendingRead};
+use command_controls::{PendingModeChange, PendingRead};
 mod event_projection;
-pub(crate) mod git_diff;
+pub mod git_diff;
 mod model_selection;
-pub(crate) mod project_files;
+pub mod project_files;
 pub mod queue_management;
 mod reload;
 mod session_catalog;
 mod working_directory;
 use model_selection::ModelOperation;
 
-pub(crate) use discovery::McpSignInState;
+pub use command_controls::CommandCatalog;
+pub use context::ContextState;
+pub use discovery::{Inspection, McpSignInState};
 pub use event_projection::EventProjectionError;
 
 pub const DEFAULT_FRONTEND_LABEL: &str = "client";
@@ -71,9 +73,9 @@ pub struct SessionSummary {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SavedSessionAttachment {
-    pub(crate) session_id: String,
-    pub(crate) label: String,
+pub struct SavedSessionAttachment {
+    pub session_id: String,
+    pub label: String,
 }
 
 pub(crate) const MAX_RECENT_SHELL_OUTPUTS: usize = 16;
@@ -92,7 +94,7 @@ pub struct ShellOutputAttachment {
 }
 
 impl ShellOutputAttachment {
-    pub(crate) fn chip_label(&self) -> String {
+    pub fn chip_label(&self) -> String {
         let short = crate::text_sanitize::single_line_truncated(&self.command, 14);
         format!("! {short}")
     }
@@ -190,7 +192,7 @@ pub struct SessionTreeNode {
 }
 
 impl SessionTreeNode {
-    pub(crate) fn is_user_prompt(&self) -> bool {
+    pub fn is_user_prompt(&self) -> bool {
         self.kind == SessionTreeNodeKind::Message && self.role.as_deref() == Some("user")
     }
 }
@@ -226,7 +228,7 @@ pub struct RestoredDraft {
     pub images: ComposerImages,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<&str> for RestoredDraft {
     fn from(text: &str) -> Self {
         Self {
@@ -236,7 +238,7 @@ impl From<&str> for RestoredDraft {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<String> for RestoredDraft {
     fn from(text: String) -> Self {
         text.as_str().into()
@@ -381,7 +383,7 @@ impl SecretText {
         (value.len() <= max_bytes).then_some(Self(value))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -426,7 +428,7 @@ impl std::fmt::Debug for SecretCommand {
 }
 
 impl SecretCommand {
-    pub(crate) fn into_inner(self) -> WispTypedClientRpcCommands {
+    pub fn into_inner(self) -> WispTypedClientRpcCommands {
         self.0
     }
 }
@@ -538,7 +540,7 @@ impl SessionOperation {
     }
 }
 
-pub(crate) fn valid_saved_session_id(id: &str) -> bool {
+pub fn valid_saved_session_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -667,7 +669,7 @@ pub struct QueuedMessage {
 
 impl QueuedMessage {
     /// A short note such as `[2 images]` for queue rows, when the message has images.
-    pub(crate) fn image_note(&self) -> Option<String> {
+    pub fn image_note(&self) -> Option<String> {
         match self.image_count {
             0 => None,
             1 => Some("[1 image]".into()),
@@ -848,13 +850,13 @@ struct PendingQueueRestore {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum QueueSubmissionPreflightError {
+pub enum QueueSubmissionPreflightError {
     Empty,
     Full,
 }
 
 impl QueueSubmissionPreflightError {
-    pub(crate) const fn notice(self) -> &'static str {
+    pub const fn notice(self) -> &'static str {
         match self {
             Self::Empty => "Enter non-empty text before queueing.",
             Self::Full => "Queue is full (100 messages or 8 MiB); kept your draft.",
@@ -866,7 +868,7 @@ impl QueueSubmissionPreflightError {
 /// the agent turn it has reached, and output tokens streamed so far. Steers and
 /// follow-ups injected mid-run join the run rather than starting a new one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RunProgress {
+pub struct RunProgress {
     pub prompt: crate::transcript::TranscriptEntryId,
     pub turn: u64,
     /// Provider-reported (or fallback-estimated) output tokens from completed responses in this run.
@@ -885,7 +887,7 @@ impl RunProgress {
         }
     }
 
-    pub(crate) fn streamed_tokens(self) -> u64 {
+    pub fn streamed_tokens(self) -> u64 {
         self.completed_output_tokens
             .saturating_add(self.streaming_bytes.div_ceil(4))
     }
@@ -908,8 +910,8 @@ pub struct UiState {
     pub default_session_images_dir: Option<std::path::PathBuf>,
     pub mode: AgentMode,
     pub mode_confirmed: bool,
-    pub(crate) command_catalog: Option<CommandCatalog>,
-    pub(crate) command_catalog_error: Option<String>,
+    pub command_catalog: Option<CommandCatalog>,
+    pub command_catalog_error: Option<String>,
     command_catalog_read: Option<PendingRead<CommandCatalog>>,
     mode_read: Option<PendingRead<AgentMode>>,
     search_read: Option<PendingRead<bool>>,
@@ -920,10 +922,10 @@ pub struct UiState {
     mode_change: Option<PendingModeChange>,
     pub last_session: Option<String>,
     pub selected_session: Option<SessionIdentity>,
-    pub(crate) saved_session_attachment: Option<SavedSessionAttachment>,
+    pub saved_session_attachment: Option<SavedSessionAttachment>,
     active_user_shell: Option<ActiveUserShell>,
-    pub(crate) recent_shell_outputs: Vec<ShellOutputAttachment>,
-    pub(crate) attached_shell_outputs: Vec<ShellOutputAttachment>,
+    recent_shell_outputs: Vec<ShellOutputAttachment>,
+    pub attached_shell_outputs: Vec<ShellOutputAttachment>,
     pub session_operation: Option<SessionOperation>,
     pub connection_catalog: ConnectionCatalogSnapshot,
     pub model_catalog: Option<ModelCatalogSnapshot>,
@@ -933,7 +935,7 @@ pub struct UiState {
     connection_catalog_reload_pending: bool,
     pub queue: QueueState,
     /// The session's running background processes and the exits seen so far.
-    pub(crate) background_processes: background_processes::BackgroundProcesses,
+    pub background_processes: background_processes::BackgroundProcesses,
     /// A wake run that started while this frontend's own prompt was on its way. The
     /// backend cancels it for that prompt, so its run events are not shown.
     ignored_wake: Option<String>,
@@ -946,40 +948,40 @@ pub struct UiState {
     pub transcript: SharedTranscript,
     /// Queue streamed reply text for the live terminal to reveal at an even pace instead
     /// of showing each delta as it arrives. Off by default, so reductions stay immediate.
-    pub(crate) stream_pacing: bool,
-    pub(crate) run_progress: Option<RunProgress>,
+    pub stream_pacing: bool,
+    pub run_progress: Option<RunProgress>,
     /// What the last finished run's replies cost, added up when it completed: once a
     /// history sync replaces the transcript, its prompt id no longer finds its replies.
-    pub(crate) finished_run_cost: Option<crate::web_search::CostTotal>,
+    pub finished_run_cost: Option<crate::web_search::CostTotal>,
     pub history: HistoryWindow,
     history_request: Option<HistoryRequest>,
     post_prompt_session_sync_pending: bool,
     /// Why the last prompt failed, shown under the transcript until another command
     /// starts. A failed prompt returns to `Idle` so the user can fix the cause (for
     /// example with `/connect`) and retry; only a closed transport is terminal.
-    pub(crate) last_command_error: Option<String>,
+    pub last_command_error: Option<String>,
     /// Whether the last command of any kind ended in failure (not cancellation), kept as
     /// long as `last_command_error`. Compaction and init failures report through their own
     /// notices and set no error, so this is what tells them apart from success.
-    pub(crate) last_command_failed: bool,
-    pub(crate) context: context::ContextState,
-    pub(crate) skills: discovery::Inspection<wisp_protocol::events::SkillCatalogSnapshot>,
-    pub(crate) mcp: discovery::Inspection<wisp_protocol::events::McpStatusSnapshot>,
-    pub(crate) mcp_preview: discovery::Inspection<Vec<wisp_protocol::events::McpServerPreview>>,
+    pub last_command_failed: bool,
+    pub context: context::ContextState,
+    pub skills: discovery::Inspection<wisp_protocol::events::SkillCatalogSnapshot>,
+    pub mcp: discovery::Inspection<wisp_protocol::events::McpStatusSnapshot>,
+    pub mcp_preview: discovery::Inspection<Vec<wisp_protocol::events::McpServerPreview>>,
     /// An MCP sign-in waiting for the user's browser.
-    pub(crate) mcp_sign_in: Option<McpSignInState>,
-    pub(crate) permissions: discovery::Inspection<wisp_protocol::events::PermissionState>,
-    pub(crate) codemode: discovery::Inspection<wisp_protocol::events::CodemodeState>,
+    pub mcp_sign_in: Option<McpSignInState>,
+    pub permissions: discovery::Inspection<wisp_protocol::events::PermissionState>,
+    pub codemode: discovery::Inspection<wisp_protocol::events::CodemodeState>,
     /// A slash-command presentation choice waiting for the initial availability read.
     pending_codemode_presentation: Option<wisp_protocol::commands::CodemodePresentation>,
-    pub(crate) subagents: discovery::Inspection<wisp_protocol::events::SubagentsState>,
-    pub(crate) git_diff: git_diff::GitDiff,
+    pub subagents: discovery::Inspection<wisp_protocol::events::SubagentsState>,
+    pub git_diff: git_diff::GitDiff,
     /// Whether the side panel is on screen, so the changed files stay loaded and
     /// refresh after each run.
-    pub(crate) side_panel_visible: bool,
+    pub side_panel_visible: bool,
     /// Whether the `/codemode` picker is open, which shows the codemode snapshot.
-    pub(crate) codemode_picker_open: bool,
-    pub(crate) project_files: project_files::ProjectFiles,
+    pub codemode_picker_open: bool,
+    pub project_files: project_files::ProjectFiles,
     pending_queue_submissions: std::collections::BTreeMap<String, PendingQueueSubmission>,
     pending_queue_restore: Option<PendingQueueRestore>,
     next_queue_order: u64,
@@ -987,7 +989,7 @@ pub struct UiState {
 }
 
 impl UiState {
-    pub(crate) fn history_preview(&self) -> Option<&[String]> {
+    pub fn history_preview(&self) -> Option<&[String]> {
         let lines = match &self.session_operation {
             Some(
                 SessionOperation::StartupHydration {
@@ -1036,12 +1038,12 @@ impl UiState {
         format!("Denied from {}: cancelling", self.frontend_label)
     }
 
-    pub(crate) fn connection_request_active(&self) -> bool {
+    pub fn connection_request_active(&self) -> bool {
         self.connection_operation.is_some()
     }
 
     /// Whether `command_id` is the history read that refreshes session metadata after a prompt.
-    pub(crate) fn is_post_prompt_sync(&self, command_id: &str) -> bool {
+    pub fn is_post_prompt_sync(&self, command_id: &str) -> bool {
         self.history_request.as_ref().is_some_and(|request| {
             request.command_id == command_id
                 && matches!(request.kind, HistoryRequestKind::PostPromptSync)
@@ -1127,11 +1129,11 @@ impl UiState {
         }
     }
 
-    pub(crate) fn queue_management_pending(&self) -> bool {
+    pub fn queue_management_pending(&self) -> bool {
         self.pending_queue_restore.is_some() || self.queue.management.pending.is_some()
     }
 
-    pub(crate) fn queue_management_available(&self, token: &str) -> bool {
+    pub fn queue_management_available(&self, token: &str) -> bool {
         self.active_prompt_editable()
             && !self.queue_management_pending()
             && self.queue.management.token.as_deref() == Some(token)
@@ -1145,7 +1147,7 @@ impl UiState {
         self.queue.follow_up.len()
     }
 
-    pub(crate) fn history_request_direction(&self) -> Option<bool> {
+    pub fn history_request_direction(&self) -> Option<bool> {
         match self.history_request.as_ref()?.kind {
             HistoryRequestKind::Older { .. } | HistoryRequestKind::RecoverLive { .. } => Some(true),
             HistoryRequestKind::Newer { .. } => Some(false),
@@ -1155,7 +1157,7 @@ impl UiState {
         }
     }
 
-    pub(crate) fn editor_editable(&self) -> bool {
+    pub fn editor_editable(&self) -> bool {
         !self.exit_requested
             && !self.configuration_active()
             && self.input_ready
@@ -1174,18 +1176,18 @@ impl UiState {
             }
     }
 
-    pub(crate) fn active_prompt_editable(&self) -> bool {
+    pub fn active_prompt_editable(&self) -> bool {
         self.editor_editable() && self.current_command.is_some()
     }
 
-    pub(crate) fn queue_restore_candidate(&self) -> Option<(QueueKind, &QueuedMessage)> {
+    pub fn queue_restore_candidate(&self) -> Option<(QueueKind, &QueuedMessage)> {
         self.pending_queue_restore
             .is_none()
             .then(|| self.queue.newest())
             .flatten()
     }
 
-    pub(crate) fn queue_submission_preflight(
+    pub fn queue_submission_preflight(
         &self,
         content: &str,
         has_images: bool,
@@ -1211,7 +1213,7 @@ impl UiState {
         Ok(())
     }
 
-    pub(crate) fn queue_items(&self) -> impl Iterator<Item = (QueueKind, u64, &str)> {
+    pub fn queue_items(&self) -> impl Iterator<Item = (QueueKind, u64, &str)> {
         self.queue
             .steering
             .iter()
@@ -1231,14 +1233,14 @@ impl UiState {
             }))
     }
 
-    pub(crate) fn unobserved_queue_submissions(&self) -> impl Iterator<Item = (QueueKind, &str)> {
+    pub fn unobserved_queue_submissions(&self) -> impl Iterator<Item = (QueueKind, &str)> {
         self.pending_queue_submissions
             .values()
             .filter(|pending| !pending.observed_queue_update)
             .map(|pending| (pending.kind, pending.content.as_str()))
     }
 
-    pub(crate) fn pending_queue_restore_item(&self) -> Option<(QueueKind, &str)> {
+    pub fn pending_queue_restore_item(&self) -> Option<(QueueKind, &str)> {
         let pending = self.pending_queue_restore.as_ref()?;
         pending
             .removed_content
@@ -1258,7 +1260,7 @@ impl UiState {
         self.transcript.latest_assistant_text()
     }
 
-    pub(crate) fn toggle_shell_output_attachment(
+    pub fn toggle_shell_output_attachment(
         &mut self,
         entry_id: Option<crate::transcript::TranscriptEntryId>,
     ) -> Result<bool, &'static str> {
@@ -1305,7 +1307,7 @@ impl UiState {
         Ok(true)
     }
 
-    pub(crate) fn pop_last_attached_shell_output(&mut self) -> bool {
+    pub fn pop_last_attached_shell_output(&mut self) -> bool {
         let Some(removed) = self.attached_shell_outputs.pop() else {
             return false;
         };
@@ -1322,7 +1324,7 @@ impl UiState {
         }
     }
 
-    pub(crate) fn compose_prompt_with_shell_outputs(
+    pub fn compose_prompt_with_shell_outputs(
         &self,
         prompt: &str,
         presentation: Option<&str>,

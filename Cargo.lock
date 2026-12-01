@@ -3489,13 +3489,21 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 name = "wisp-client"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
+ "caseless",
+ "chrono",
+ "image",
  "nix 0.29.0",
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
+ "similar",
  "thiserror 2.0.18",
  "tokio",
+ "unicode-segmentation",
+ "unicode-width 0.2.0",
  "wisp-protocol",
 ]
 
@@ -3550,8 +3558,6 @@ dependencies = [
  "arboard",
  "base64",
  "bytes",
- "caseless",
- "chrono",
  "clap",
  "crossterm",
  "image",

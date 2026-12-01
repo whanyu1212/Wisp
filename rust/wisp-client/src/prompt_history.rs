@@ -5,7 +5,7 @@ const TEXT_BYTES_LIMIT: usize = 4 * 1024 * 1024;
 const PREVIEW_CHARS: usize = 160;
 const SEARCH_CHARS: usize = 16_384;
 
-pub(crate) struct Entry {
+pub struct Entry {
     pub id: u64,
     pub prompt: String,
     pub preview: String,
@@ -19,7 +19,7 @@ impl Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct PromptHistory {
+pub struct PromptHistory {
     entries: Vec<Entry>,
     text_bytes: usize,
     next_id: u64,

@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Returns whether `character` is a Unicode bidirectional formatting control.
-pub(crate) fn is_bidi_control(character: char) -> bool {
+pub fn is_bidi_control(character: char) -> bool {
     matches!(
         character,
         '\u{061c}'
@@ -23,13 +23,13 @@ pub(crate) fn is_bidi_control(character: char) -> bool {
 }
 
 /// Returns whether `character` is an ASCII/Unicode control or bidi formatting control.
-pub(crate) fn is_terminal_control(character: char) -> bool {
+pub fn is_terminal_control(character: char) -> bool {
     character.is_control() || is_bidi_control(character)
 }
 
 /// Normalizes newlines, expands tabs to 4-column stops, and replaces control/bidi
 /// characters with U+FFFD so untrusted strings render safely.
-pub(crate) fn sanitize_control_text(content: &str) -> String {
+pub fn sanitize_control_text(content: &str) -> String {
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let mut safe = String::with_capacity(normalized.len());
     let mut column = 0_usize;
@@ -68,7 +68,7 @@ pub(crate) fn sanitize_control_text(content: &str) -> String {
 
 /// Sanitizes `content`, flattens newlines into spaces, and truncates by display width
 /// with a trailing `'…'`.
-pub(crate) fn single_line_truncated(content: &str, width: usize) -> String {
+pub fn single_line_truncated(content: &str, width: usize) -> String {
     let content = sanitize_control_text(content).replace('\n', " ");
     if content.width() <= width {
         return content;

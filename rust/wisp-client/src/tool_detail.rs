@@ -297,7 +297,7 @@ pub struct EditLocation {
 /// Reads an edit result's `edit_locations`, from a live event or a saved result.
 /// Absent or null is no locations; anything malformed, or more locations than an
 /// edit card shows hunks, is an error.
-pub fn parse_edit_locations(value: Option<&Value>) -> Result<Vec<EditLocation>, ()> {
+pub(crate) fn parse_edit_locations(value: Option<&Value>) -> Result<Vec<EditLocation>, ()> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
@@ -324,7 +324,7 @@ pub fn parse_edit_locations(value: Option<&Value>) -> Result<Vec<EditLocation>, 
 }
 
 /// Convert validated wire `EditLocation` entries while preserving the hunk cap.
-pub fn edit_locations_from_wire(
+pub(crate) fn edit_locations_from_wire(
     locations: &[wisp_protocol::events::wire::EditLocation],
 ) -> Result<Vec<EditLocation>, ()> {
     if locations.len() > DETAIL_EDIT_MAX_HUNKS {
@@ -570,7 +570,7 @@ fn build_edit_presentation(
 /// A working-tree file's change against HEAD, for `/diff`. Each hunk header names
 /// the definition it falls in, as Git's do: `@@ -88,9 +88,15 @@ class CodexTransport`.
 /// `full_context` keeps every unchanged line, so the file reads as one hunk.
-pub(crate) fn git_presentation(
+pub fn git_presentation(
     path: &str,
     before: &str,
     after: &str,

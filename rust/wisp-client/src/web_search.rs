@@ -22,7 +22,7 @@ pub struct WebSearch {
     pub failed: bool,
 }
 
-pub(crate) fn search(value: &Value) -> WebSearch {
+pub fn search(value: &Value) -> WebSearch {
     let query = value["query"].as_str().unwrap_or("");
     let urls = value["sources"]
         .as_array()
@@ -123,7 +123,7 @@ fn host(url: &str) -> &str {
 /// Do not create a cost-only placeholder before tools when no estimate is available.
 /// Live completions and restored messages use the same display policy; the underlying
 /// usage and unavailable reason remain untouched.
-pub(crate) fn message_cost(message: &Value) -> Option<MessageCost> {
+pub fn message_cost(message: &Value) -> Option<MessageCost> {
     let tool_only = message["content"].as_str() == Some("")
         && message["tool_calls"]
             .as_array()
@@ -158,7 +158,7 @@ pub struct MessageCost {
 
 /// Replies' costs added up, as a run's total.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CostTotal {
+pub struct CostTotal {
     pub nano_usd: u64,
     /// Whether any reply was priced; a total of no priced replies shows nothing.
     pub priced: bool,
@@ -168,7 +168,7 @@ pub(crate) struct CostTotal {
 }
 
 impl CostTotal {
-    pub(crate) fn of<'a>(costs: impl IntoIterator<Item = &'a MessageCost>) -> Self {
+    pub fn of<'a>(costs: impl IntoIterator<Item = &'a MessageCost>) -> Self {
         let mut total = Self::default();
         for cost in costs {
             match cost.nano_usd {

@@ -16,7 +16,7 @@ struct Pending {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct GitDiff {
+pub struct GitDiff {
     pub snapshot: Option<Arc<GitDiffSnapshot>>,
     /// When the snapshot arrived, for the age `/diff` shows.
     pub received_at: Option<Instant>,

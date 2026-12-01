@@ -26,7 +26,7 @@ const MCP_SIGN_IN_URL_MAX_BYTES: usize = 8_192 * 4;
 
 /// An MCP sign-in waiting for the user to finish it in their browser.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct McpSignInState {
+pub struct McpSignInState {
     pub command_id: String,
     pub name: String,
     /// The sign-in page, once the backend opened it.
@@ -44,7 +44,7 @@ struct PendingInspection<T> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Inspection<T> {
+pub struct Inspection<T> {
     pub snapshot: Option<Arc<T>>,
     pub error: Option<String>,
     pending: Option<PendingInspection<T>>,

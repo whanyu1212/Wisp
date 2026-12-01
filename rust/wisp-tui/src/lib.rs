@@ -11,7 +11,6 @@ mod color_depth;
 #[cfg(test)]
 mod command_tests;
 mod commands;
-pub mod composer_images;
 mod connection_panel;
 mod context_split;
 mod context_view;
@@ -19,14 +18,11 @@ mod detail_view;
 mod dialog;
 mod diff_card;
 mod diff_review;
-mod directory_completion;
 mod discovery_view;
 mod event_loop;
 mod external_editor;
 mod file_picker;
 mod git_diff_view;
-pub mod history;
-mod hydration_profile;
 mod hyperlink;
 #[cfg(test)]
 mod image_paste_tests;
@@ -52,16 +48,13 @@ mod pointer_shape_tests;
 mod process_peek_tests;
 mod prompt_editor;
 mod prompt_highlighting;
-mod prompt_history;
 #[cfg(test)]
 mod prompt_history_tests;
 mod prompt_history_view;
 mod queue_view;
-pub mod reducer;
 mod runtime;
 #[cfg(test)]
 mod runtime_tests;
-mod script_card;
 mod script_detail;
 #[cfg(test)]
 mod session_catalog_tests;
@@ -74,19 +67,14 @@ mod subagents_view;
 mod syntax;
 mod terminal;
 mod terminal_images;
-mod text_sanitize;
 mod theme;
 mod theme_picker;
 mod theme_preferences;
 #[cfg(test)]
 mod theme_tests;
-mod tool_cards;
-mod tool_detail;
-mod tool_presentation;
 mod top_bar;
 #[cfg(test)]
 mod top_bar_tests;
-mod transcript;
 #[cfg(feature = "transcript-benchmark")]
 pub mod transcript_benchmark;
 mod transcript_find;
@@ -95,7 +83,14 @@ mod transport;
 mod ui;
 #[cfg(test)]
 mod visual_tests;
-mod web_search;
+
+#[cfg(test)]
+use wisp_client::web_search;
+pub use wisp_client::{composer_images, history, reducer};
+use wisp_client::{
+    directory_completion, prompt_history, script_card, text_sanitize, tool_cards, tool_detail,
+    tool_presentation, transcript,
+};
 
 use attention::{Attention, NotifyMode, RunState};
 use bytes::Bytes;
@@ -133,8 +128,8 @@ use ratatui::Terminal;
 #[cfg(test)]
 use ratatui::backend::Backend;
 use reducer::{
-    BackendEvent, CommandIdSource, CommandKind, ImageMessageTarget, InteractionStatus,
-    PendingApproval, SessionTreeView, UiAction, UiEffect, UiState, ViewStatus,
+    BackendEvent, CommandKind, ImageMessageTarget, InteractionStatus, PendingApproval,
+    SessionTreeView, UiAction, UiEffect, UiState, ViewStatus,
 };
 use session_picker::{SessionPicker, SessionPickerAction, SessionPickerPurpose};
 use session_tree_picker::{SessionTreePicker, SessionTreePickerAction};
@@ -498,22 +493,6 @@ fn observe_shutdown_event(
     observation
         .observe_command_finished(command_id, command_type, *ok, error.as_deref())
         .map_err(Error::from)
-}
-
-trait CommandIdPeekExt {
-    fn peek_id(&self, kind: CommandKind) -> String;
-}
-
-impl CommandIdPeekExt for SequentialCommandIds {
-    fn peek_id(&self, kind: CommandKind) -> String {
-        self.peek_prefixed_id(kind.prefix())
-    }
-}
-
-impl CommandIdSource for SequentialCommandIds {
-    fn next_id(&mut self, kind: CommandKind) -> String {
-        self.next_prefixed_id(kind.prefix())
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

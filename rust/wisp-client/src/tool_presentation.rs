@@ -43,7 +43,7 @@ pub(crate) fn failure_reason(
 
 /// An inline reason adds detail to a failed verb, not a second announcement of failure.
 /// A shell exit is evidence even when the retained output has no completion envelope.
-pub(crate) fn inline_failure_reason(
+pub fn inline_failure_reason(
     name: &str,
     exit: Option<i64>,
     code: Option<&str>,
@@ -64,7 +64,7 @@ pub(crate) fn inline_failure_reason(
 
 /// A group's members as observed, not inferred from its worst status or later retries.
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
-pub(crate) struct OutcomeCounts {
+pub struct OutcomeCounts {
     succeeded: usize,
     failed: usize,
     denied: usize,

@@ -8,7 +8,7 @@ use super::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Verb {
+pub enum Verb {
     Open,
     Read,
     Click,
@@ -41,7 +41,7 @@ impl Verb {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ActionLabel {
+pub struct ActionLabel {
     pub verb: Verb,
     pub subject: String,
     pub group_target: Option<&'static str>,

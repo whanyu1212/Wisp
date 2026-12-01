@@ -4,7 +4,7 @@ use super::*;
 use wisp_protocol::events::{CompactionOutcome, CompactionReason, ContextBudget, SessionStats};
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ContextState {
+pub struct ContextState {
     pub budget: Option<ContextBudget>,
     pub stats: Option<Box<SessionStats>>,
     pub stats_stale: bool,

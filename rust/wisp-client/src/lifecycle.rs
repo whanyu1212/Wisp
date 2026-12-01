@@ -136,6 +136,16 @@ impl SequentialCommandIds {
         self.next += 1;
         id
     }
+
+    pub fn peek_id(&self, kind: crate::reducer::CommandKind) -> String {
+        self.peek_prefixed_id(kind.prefix())
+    }
+}
+
+impl crate::reducer::CommandIdSource for SequentialCommandIds {
+    fn next_id(&mut self, kind: crate::reducer::CommandKind) -> String {
+        self.next_prefixed_id(kind.prefix())
+    }
 }
 
 #[derive(Debug)]

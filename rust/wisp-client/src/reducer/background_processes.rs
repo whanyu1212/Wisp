@@ -528,7 +528,7 @@ pub(super) fn poll_peek(
 }
 
 /// A command's first line, made safe to show, cut to a notice's width.
-pub(crate) fn command_line(command: &str) -> String {
+pub fn command_line(command: &str) -> String {
     let line = crate::text_sanitize::sanitize_control_text(command.lines().next().unwrap_or(""));
     let line = line.trim();
     if line.chars().count() > NOTICE_COMMAND_MAX_CHARS {
