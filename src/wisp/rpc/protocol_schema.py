@@ -24,6 +24,7 @@ from wisp.rpc.commands import RpcCommandAdapter
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
+    SUPPORTED_RPC_CAPABILITIES,
     RpcHandshakeRequest,
     RpcHandshakeResponseAdapter,
 )
@@ -114,6 +115,7 @@ def generate_protocol_artifacts() -> dict[str, str]:
             "rust_events": _RUST_EVENT_SCHEMA,
             "server_handshake": _SERVER_HANDSHAKE_SCHEMA,
         },
+        "supported_capabilities": list(SUPPORTED_RPC_CAPABILITIES),
     }
     return {**schemas, _MANIFEST: _serialize(manifest)}
 

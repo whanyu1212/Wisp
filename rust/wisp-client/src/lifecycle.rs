@@ -42,6 +42,7 @@ pub struct HandshakeContract {
     pub backend_package_version: String,
     pub max_client_frame_bytes: usize,
     pub max_server_frame_bytes: usize,
+    pub capabilities: Vec<String>,
 }
 
 /// Send the capability-free handshake request, await acceptance, and enforce exact version match.
@@ -51,7 +52,32 @@ pub async fn perform_handshake(
     frontend_name: &str,
     expected_backend_version: &str,
 ) -> Result<HandshakeContract, ClientError> {
-    let request = RpcHandshakeRequest::current(frontend_name, expected_backend_version)?;
+    perform_handshake_with_capabilities(
+        writer,
+        handshake_rx,
+        frontend_name,
+        expected_backend_version,
+        &[],
+        &[],
+    )
+    .await
+}
+
+/// Send a capability-negotiated handshake request, validate acceptance, and enforce exact version match.
+pub async fn perform_handshake_with_capabilities(
+    writer: &mpsc::Sender<WriterMessage>,
+    handshake_rx: oneshot::Receiver<Result<RpcHandshakeResponse, ClientError>>,
+    frontend_name: &str,
+    expected_backend_version: &str,
+    supported_capabilities: &[&str],
+    required_capabilities: &[&str],
+) -> Result<HandshakeContract, ClientError> {
+    let request = RpcHandshakeRequest::with_capabilities(
+        frontend_name,
+        expected_backend_version,
+        supported_capabilities,
+        required_capabilities,
+    )?;
     send_value(writer, &request, HANDSHAKE_FRAME_BYTES).await?;
     let response = match timeout(HANDSHAKE_TIMEOUT, handshake_rx).await {
         Ok(Ok(Ok(response))) => response,
@@ -69,13 +95,18 @@ pub async fn perform_handshake(
             actual: actual_version,
         });
     }
+    response.validate_against(&request)?;
     let (max_client_frame_bytes, max_server_frame_bytes) = response
         .accepted_contract()
         .expect("non-rejected validated handshake must be accepted");
+    let capabilities = response
+        .negotiated_capabilities()
+        .expect("non-rejected validated handshake must report capabilities");
     Ok(HandshakeContract {
         backend_package_version: actual_version,
         max_client_frame_bytes,
         max_server_frame_bytes,
+        capabilities,
     })
 }
 
@@ -431,6 +462,7 @@ mod tests {
                 backend_package_version: "0.17.2".into(),
                 max_client_frame_bytes: 4096,
                 max_server_frame_bytes: 8192,
+                capabilities: Vec::new(),
             }
         );
         let Some(WriterMessage::Frame { payload, .. }) = writer_rx.recv().await else {
@@ -496,6 +528,104 @@ mod tests {
         assert_eq!(ids.peek_following_prefixed_id("prompt"), "prompt-2");
         assert_eq!(ids.next_prefixed_id("prompt"), "prompt-1");
         assert_eq!(ids.next_prefixed_id("compact"), "compact-2");
+    }
+
+    #[tokio::test]
+    async fn perform_handshake_with_capabilities_validates_negotiated_contract() {
+        let (writer_tx, mut writer_rx) = mpsc::channel(4);
+        let (hs_tx, hs_rx) = oneshot::channel();
+        let accepted: RpcHandshakeResponse = serde_json::from_value(json!({
+            "type": "rpc.handshake.accepted",
+            "backend_package_version": "0.17.2",
+            "capabilities": [
+                wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS,
+                wisp_protocol::CAPABILITY_TUI_SETTINGS
+            ],
+            "limits": {
+                "max_client_frame_bytes": 4096,
+                "max_server_frame_bytes": 8192
+            }
+        }))
+        .unwrap();
+        hs_tx.send(Ok(accepted)).unwrap();
+
+        let contract = perform_handshake_with_capabilities(
+            &writer_tx,
+            hs_rx,
+            "wisp-desktop",
+            "0.17.2",
+            &[
+                wisp_protocol::CAPABILITY_TUI_SETTINGS,
+                wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS,
+            ],
+            &[wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            contract.capabilities,
+            vec![
+                wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS.to_owned(),
+                wisp_protocol::CAPABILITY_TUI_SETTINGS.to_owned(),
+            ]
+        );
+        let Some(WriterMessage::Frame { payload, .. }) = writer_rx.recv().await else {
+            panic!("expected handshake request frame");
+        };
+        let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            sent["supported_capabilities"],
+            json!([
+                wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS,
+                wisp_protocol::CAPABILITY_TUI_SETTINGS
+            ])
+        );
+        assert_eq!(
+            sent["required_capabilities"],
+            json!([wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS])
+        );
+
+        let (hs_tx, hs_rx) = oneshot::channel();
+        let unoffered: RpcHandshakeResponse = serde_json::from_value(json!({
+            "type": "rpc.handshake.accepted",
+            "backend_package_version": "0.17.2",
+            "capabilities": [wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+            "limits": {"max_client_frame_bytes": 4096, "max_server_frame_bytes": 8192}
+        }))
+        .unwrap();
+        hs_tx.send(Ok(unoffered)).unwrap();
+        let err = perform_handshake_with_capabilities(
+            &writer_tx,
+            hs_rx,
+            "wisp-desktop",
+            "0.17.2",
+            &[wisp_protocol::CAPABILITY_TUI_SETTINGS],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ClientError::Protocol(_)));
+
+        let (hs_tx, hs_rx) = oneshot::channel();
+        let omitted_required: RpcHandshakeResponse = serde_json::from_value(json!({
+            "type": "rpc.handshake.accepted",
+            "backend_package_version": "0.17.2",
+            "capabilities": [],
+            "limits": {"max_client_frame_bytes": 4096, "max_server_frame_bytes": 8192}
+        }))
+        .unwrap();
+        hs_tx.send(Ok(omitted_required)).unwrap();
+        let err = perform_handshake_with_capabilities(
+            &writer_tx,
+            hs_rx,
+            "wisp-desktop",
+            "0.17.2",
+            &[wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+            &[wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ClientError::Protocol(_)));
     }
 
     #[test]

@@ -171,3 +171,7 @@ def test_builtin_command_descriptors_capture_supported_arguments() -> None:
     )
     assert tuple(argument.name for argument in descriptors["connect"].arguments) == ("provider",)
     assert descriptors["disconnect"].aliases == ("logout",)
+    assert descriptors["diff"].slash_command == "/diff"
+    assert descriptors["diff"].order == 48
+    assert "instructions" in descriptors["update"].description.lower()
+    assert all("tui" not in d.description.lower() for d in descriptors.values())

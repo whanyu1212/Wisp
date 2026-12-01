@@ -649,6 +649,7 @@ def test_build_runtime_activates_builtin_providers_tools_and_commands() -> None:
             "cd",
             "ps",
             "kill",
+            "diff",
             "provider",
             "auth",
             "connect",

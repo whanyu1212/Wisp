@@ -46,7 +46,7 @@ class RpcSettingsReloader:
     """Reload safe settings while retaining the host's configuration provenance."""
 
     project: RpcProjectConfiguration
-    startup_keybindings: dict[str, list[str]]
+    startup_keybindings: dict[str, list[str]] | None = None
 
     def _candidate(self) -> tuple[WispConfig, ResolvedSettings]:
         overrides = self.project.config_overrides
@@ -213,7 +213,10 @@ class RpcSettingsReloader:
             and getattr(config, name)
             != restart_baseline.get(name, getattr(self.project.active_config, name))
         )
-        if settings.tui_keybindings != self.startup_keybindings:
+        if (
+            self.startup_keybindings is not None
+            and settings.tui_keybindings != self.startup_keybindings
+        ):
             restart += ("tui_keybindings",)
         report = RpcSettingsReloaded(
             command_id=command_id,

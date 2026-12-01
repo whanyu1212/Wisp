@@ -12,7 +12,7 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
         CommandDescriptor(
             name="help",
             title="Help",
-            description="Show the TUI commands",
+            description="Show available commands",
             category=CommandCategory.general,
             order=10,
         ),
@@ -74,14 +74,14 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
         CommandDescriptor(
             name="history",
             title="Prompt history",
-            description="Search prompts submitted in this TUI run",
+            description="Search prompts submitted in this run",
             category=CommandCategory.general,
             order=25,
         ),
         CommandDescriptor(
             name="update",
             title="Update",
-            description="Check for or install a Wisp update",
+            description="Show instructions for checking or installing Wisp updates",
             category=CommandCategory.general,
             arguments=(
                 CommandArgument(
@@ -273,6 +273,13 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
             order=47,
         ),
         CommandDescriptor(
+            name="diff",
+            title="Git diff",
+            description="Review working tree changes against HEAD",
+            category=CommandCategory.general,
+            order=48,
+        ),
+        CommandDescriptor(
             name="provider",
             title="Provider",
             description="Show or switch the active provider",
@@ -332,7 +339,7 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
         CommandDescriptor(
             name="quit",
             title="Quit",
-            description="Quit the TUI",
+            description="Quit Wisp",
             category=CommandCategory.general,
             aliases=("exit", ":q"),
             order=90,

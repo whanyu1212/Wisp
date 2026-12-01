@@ -17,5 +17,9 @@
     "rust_commands": "rust-commands.schema.json",
     "rust_events": "rust-events.schema.json",
     "server_handshake": "server-handshake.schema.json"
-  }
+  },
+  "supported_capabilities": [
+    "client_opens_urls",
+    "tui_settings"
+  ]
 }

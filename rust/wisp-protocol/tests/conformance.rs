@@ -923,6 +923,10 @@ fn current_helpers_match_the_embedded_manifest_and_wire_contract() {
         manifest["maximum_application_frame_bytes"],
         wisp_protocol::MAX_APPLICATION_FRAME_BYTES
     );
+    assert_eq!(
+        manifest["supported_capabilities"],
+        serde_json::json!(wisp_protocol::SUPPORTED_CAPABILITIES)
+    );
 
     let request = handshake_request::RpcHandshakeRequest::current("wisp-rust-tui", "0.1.0")
         .expect("current request is valid")
@@ -952,7 +956,66 @@ fn response_and_event_accessors_use_validated_wire_values() {
     .unwrap();
     assert_eq!(accepted.backend_package_version(), "0.1.0");
     assert_eq!(accepted.accepted_contract(), Some((1024, 2048)));
+    assert_eq!(accepted.negotiated_capabilities(), Some(Vec::new()));
     assert!(accepted.rejection().is_none());
+
+    let negotiated_request = handshake_request::RpcHandshakeRequest::with_capabilities(
+        "wisp-desktop",
+        "0.1.0",
+        wisp_protocol::SUPPORTED_CAPABILITIES,
+        &[wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+    )
+    .expect("capability handshake request is valid");
+    let negotiated_accepted = handshake_response::deserialize(serde_json::json!({
+        "type": "rpc.handshake.accepted",
+        "backend_package_version": "0.1.0",
+        "capabilities": [wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+        "limits": {"max_client_frame_bytes": 1024, "max_server_frame_bytes": 2048}
+    }))
+    .unwrap();
+    assert!(
+        negotiated_accepted
+            .validate_against(&negotiated_request)
+            .is_ok()
+    );
+    assert!(accepted.validate_against(&negotiated_request).is_err());
+    assert!(
+        negotiated_accepted
+            .validate_against(
+                &handshake_request::RpcHandshakeRequest::current("wisp-rust-tui", "0.1.0").unwrap()
+            )
+            .is_err()
+    );
+    assert!(
+        handshake_request::RpcHandshakeRequest::with_capabilities(
+            "wisp-desktop",
+            "0.1.0",
+            &[
+                wisp_protocol::CAPABILITY_TUI_SETTINGS,
+                wisp_protocol::CAPABILITY_TUI_SETTINGS,
+            ],
+            &[],
+        )
+        .is_err()
+    );
+    assert!(
+        handshake_request::RpcHandshakeRequest::with_capabilities(
+            "wisp-desktop",
+            "0.1.0",
+            &[wisp_protocol::CAPABILITY_TUI_SETTINGS],
+            &[wisp_protocol::CAPABILITY_CLIENT_OPENS_URLS],
+        )
+        .is_err()
+    );
+    assert!(
+        handshake_request::RpcHandshakeRequest::with_capabilities(
+            "wisp-desktop",
+            "0.1.0",
+            &["Not Valid!"],
+            &[],
+        )
+        .is_err()
+    );
 
     let event = events::deserialize(serde_json::json!({
         "type": "rpc.command.finished",

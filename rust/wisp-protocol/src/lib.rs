@@ -22,6 +22,13 @@ pub const LIVE_RPC_MANIFEST_JSON: &str = include_str!("../../../schemas/live-rpc
 pub const HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
 /// The schema-level ceiling for negotiated application frames.
 pub const MAX_APPLICATION_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Capability indicating the frontend opens OAuth/login URLs itself instead of backend `webbrowser.open`.
+pub const CAPABILITY_CLIENT_OPENS_URLS: &str = "client_opens_urls";
+/// Capability indicating the frontend consumes TUI-specific settings such as `tui_keybindings`.
+pub const CAPABILITY_TUI_SETTINGS: &str = "tui_settings";
+/// Capabilities supported by the current backend release.
+pub const SUPPORTED_CAPABILITIES: &[&str] =
+    &[CAPABILITY_CLIENT_OPENS_URLS, CAPABILITY_TUI_SETTINGS];
 
 #[derive(Debug)]
 pub struct ProtocolDecodeError(String);
@@ -164,10 +171,12 @@ pub mod handshake_request {
     );
 
     impl RpcHandshakeRequest {
-        /// Construct the frontend's current, capability-free live RPC request.
-        pub fn current(
+        /// Construct a handshake request offering and requiring explicit capabilities.
+        pub fn with_capabilities(
             frontend_name: &str,
             frontend_version: &str,
+            supported_capabilities: &[&str],
+            required_capabilities: &[&str],
         ) -> Result<Self, super::ProtocolDecodeError> {
             let frontend_name = frontend_name.parse().map_err(|error| {
                 super::ProtocolDecodeError(format!("invalid RPC value: {error}"))
@@ -175,15 +184,41 @@ pub mod handshake_request {
             let frontend_version = frontend_version.parse().map_err(|error| {
                 super::ProtocolDecodeError(format!("invalid RPC value: {error}"))
             })?;
+            let parse_capabilities = |values: &[&str]| -> Result<
+                Vec<generated::RpcCapability>,
+                super::ProtocolDecodeError,
+            > {
+                let mut parsed = Vec::with_capacity(values.len());
+                for value in values {
+                    let capability: generated::RpcCapability = value.parse().map_err(|error| {
+                        super::ProtocolDecodeError(format!("invalid RPC value: {error}"))
+                    })?;
+                    parsed.push(capability);
+                }
+                parsed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+                Ok(parsed)
+            };
             let request = generated::RpcHandshakeRequest {
                 frontend_name,
                 frontend_version,
-                required_capabilities: Vec::new(),
-                supported_capabilities: Vec::new(),
+                required_capabilities: parse_capabilities(required_capabilities)?,
+                supported_capabilities: parse_capabilities(supported_capabilities)?,
                 type_: "rpc.handshake.request".to_owned(),
             };
             super::validate::validate_handshake_request(&request)?;
             Ok(Self(request))
+        }
+
+        /// Construct the frontend's current, capability-free live RPC request.
+        pub fn current(
+            frontend_name: &str,
+            frontend_version: &str,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            Self::with_capabilities(frontend_name, frontend_version, &[], &[])
+        }
+
+        pub(crate) fn inner(&self) -> &generated::RpcHandshakeRequest {
+            &self.0
         }
     }
 
@@ -244,6 +279,52 @@ pub mod handshake_response {
                 )),
                 generated::RpcHandshakeResponse::Rejected(_) => None,
             }
+        }
+
+        /// Return the capabilities negotiated on acceptance.
+        pub fn negotiated_capabilities(&self) -> Option<Vec<String>> {
+            match &self.0 {
+                generated::RpcHandshakeResponse::Accepted(accepted) => Some(
+                    accepted
+                        .capabilities
+                        .iter()
+                        .map(|capability| capability.to_string())
+                        .collect(),
+                ),
+                generated::RpcHandshakeResponse::Rejected(_) => None,
+            }
+        }
+
+        /// Verify that an accepted response does not violate ``request``'s capability offer.
+        pub fn validate_against(
+            &self,
+            request: &super::handshake_request::RpcHandshakeRequest,
+        ) -> Result<(), super::ProtocolDecodeError> {
+            let generated::RpcHandshakeResponse::Accepted(accepted) = &self.0 else {
+                return Ok(());
+            };
+            let offered = &request.inner().supported_capabilities;
+            let required = &request.inner().required_capabilities;
+            if !accepted.capabilities.iter().all(|capability| {
+                offered
+                    .iter()
+                    .any(|item| item.as_str() == capability.as_str())
+            }) {
+                return Err(super::ProtocolDecodeError(
+                    "backend selected a capability the frontend did not offer".into(),
+                ));
+            }
+            if !required.iter().all(|req| {
+                accepted
+                    .capabilities
+                    .iter()
+                    .any(|selected| selected.as_str() == req.as_str())
+            }) {
+                return Err(super::ProtocolDecodeError(
+                    "backend omitted a required frontend capability".into(),
+                ));
+            }
+            Ok(())
         }
     }
 

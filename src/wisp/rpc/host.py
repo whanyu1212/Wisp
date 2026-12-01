@@ -58,6 +58,7 @@ from wisp.rpc.handlers.inspection import rpc_skill_catalog_snapshot, rpc_workspa
 from wisp.rpc.handlers.mcp import RpcMcpServers, RpcToolSelection, rpc_mcp_status_snapshot
 from wisp.rpc.handlers.project_files import RpcProjectFiles
 from wisp.rpc.handlers.reload import RpcSettingsReloader
+from wisp.rpc.protocol import CAPABILITY_CLIENT_OPENS_URLS, CAPABILITY_TUI_SETTINGS
 from wisp.rpc.session.process_exits import ProcessExitNotices
 from wisp.rpc.working_directory import (
     DirectoryMove,
@@ -135,6 +136,7 @@ class InProcessOptions:
     project_context_root: Path | None = None
     cwd: Path | None = None
     auto_command_read_dir: Path | None = None
+    negotiated_capabilities: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.resume is not None and self.continue_latest:
@@ -727,6 +729,7 @@ class RpcHost:
         process_exits: ProcessExitNotices | None = None,
         settings_reloader: RpcSettingsReloader | None = None,
         project_configuration: RpcProjectConfiguration | None = None,
+        client_opens_urls: bool = False,
     ) -> None:
         self.settings_reloader = settings_reloader
         self.project_configuration = project_configuration
@@ -742,6 +745,7 @@ class RpcHost:
                 agent=agent,
                 tool_selection=tool_selection,
                 revoke_session_tool_grants=approval_policy.revoke_session_tool_grants,
+                client_opens_urls=client_opens_urls,
             )
             if tool_selection is not None
             else None
@@ -1030,14 +1034,17 @@ class RpcHost:
         )
         settings_reloader = None
         if config_overrides is not None:
-            reload_settings = await anyio.to_thread.run_sync(
-                partial(
-                    resolve_settings, project_dir=project_context_root, trust_project=agent.trusted
+            startup_keybindings: dict[str, list[str]] | None = None
+            if CAPABILITY_TUI_SETTINGS in options.negotiated_capabilities:
+                reload_settings = await anyio.to_thread.run_sync(
+                    partial(
+                        resolve_settings,
+                        project_dir=project_context_root,
+                        trust_project=agent.trusted,
+                    )
                 )
-            )
-            settings_reloader = RpcSettingsReloader(
-                project_configuration, reload_settings.tui_keybindings
-            )
+                startup_keybindings = reload_settings.tui_keybindings
+            settings_reloader = RpcSettingsReloader(project_configuration, startup_keybindings)
         host = cls(
             settings_reloader=settings_reloader,
             project_configuration=project_configuration,
@@ -1058,6 +1065,7 @@ class RpcHost:
                 allowed_tools=options.allowed_tools,
             ),
             process_exits=process_exits,
+            client_opens_urls=CAPABILITY_CLIENT_OPENS_URLS in options.negotiated_capabilities,
         )
         for event in runtime.startup_events:
             write_event(event)
