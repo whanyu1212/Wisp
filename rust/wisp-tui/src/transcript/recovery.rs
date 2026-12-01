@@ -457,6 +457,16 @@ fn same_recovery_entry(live: &TranscriptEntry, source: &TranscriptEntry) -> bool
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct Ids(u64);
+
+    impl crate::reducer::CommandIdSource for Ids {
+        fn next_id(&mut self, kind: crate::reducer::CommandKind) -> String {
+            self.0 += 1;
+            format!("{}-{}", kind.prefix(), self.0)
+        }
+    }
+
     fn messages(count: usize) -> (Transcript, Vec<TranscriptEntryId>) {
         let mut transcript = Transcript::default();
         let ids = (0..count)
@@ -543,7 +553,7 @@ mod tests {
         use crate::reducer::{BackendEvent, UiAction, UiState, reduce};
         use serde_json::json;
         let mut state = UiState::new("fake".into(), None, None);
-        let mut ids = crate::SequentialCommandIds::default();
+        let mut ids = Ids::default();
         let search = json!({"type":"web.search", "turn":1, "query":"docs", "sources":[]});
         for event in [
             json!({"type":"message.started", "turn":1}),
@@ -570,7 +580,7 @@ mod tests {
         use crate::reducer::{BackendEvent, UiAction, UiState, reduce};
         use serde_json::json;
         let mut state = UiState::new("fake".into(), None, None);
-        let mut ids = crate::SequentialCommandIds::default();
+        let mut ids = Ids::default();
         for event in [
             json!({"type":"message.started", "turn":1}),
             json!({"type":"message.completed", "turn":1, "content":"", "message_entry_id":"assistant", "tool_calls":[{"call_id":"first"},{"call_id":"second"}]}),

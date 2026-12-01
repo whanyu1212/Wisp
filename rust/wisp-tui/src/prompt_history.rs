@@ -123,7 +123,8 @@ fn normalized_prefix(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prompt_editor::MAX_PROMPT_BYTES;
+
+    const TEST_LARGE_PROMPT_BYTES: usize = 1024 * 1024;
 
     #[test]
     fn exact_duplicates_move_to_front_and_blank_prompts_are_ignored() {
@@ -155,10 +156,13 @@ mod tests {
         assert_eq!(history.entries.last().unwrap().prompt, "1");
         let mut history = PromptHistory::default();
         for character in ['a', 'b', 'c', 'd'] {
-            history.record(character.to_string().repeat(MAX_PROMPT_BYTES));
+            history.record(character.to_string().repeat(TEST_LARGE_PROMPT_BYTES));
         }
         assert_eq!(history.entries.len(), 3);
-        assert_eq!(history.entries[0].prompt, "d".repeat(MAX_PROMPT_BYTES));
+        assert_eq!(
+            history.entries[0].prompt,
+            "d".repeat(TEST_LARGE_PROMPT_BYTES)
+        );
         assert!(history.text_bytes <= TEXT_BYTES_LIMIT);
         assert_eq!(
             history.text_bytes,

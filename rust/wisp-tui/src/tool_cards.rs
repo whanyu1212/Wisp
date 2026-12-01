@@ -290,7 +290,9 @@ fn latest_line(tail: &str) -> Option<String> {
         .find(|line| !line.is_empty())?;
     Some(
         line.chars()
-            .filter(|character| !character.is_control() && !crate::is_bidi_control(*character))
+            .filter(|character| {
+                !character.is_control() && !crate::text_sanitize::is_bidi_control(*character)
+            })
             .take(LIVE_LINE_MAX_CHARS)
             .collect(),
     )

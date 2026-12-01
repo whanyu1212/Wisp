@@ -706,11 +706,9 @@ mod tests {
                 .contains("backend failure")
         );
         assert!(state.context.compaction_notice_is_warning);
-        // The title and any notification report the failure, not a finished run.
-        assert_eq!(
-            crate::attention::RunState::of(&state),
-            crate::attention::RunState::Failed
-        );
+        // A failed compaction returns to Idle while recording failure for the next prompt.
+        assert_eq!(state.interaction_status, InteractionStatus::Idle);
+        assert!(state.last_command_failed);
         let mut state = super::tests::state();
         let mut ids = Ids::default();
         reduce(&mut state, UiAction::Compact(None), &mut ids).unwrap();

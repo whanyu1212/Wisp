@@ -239,8 +239,48 @@ pub(super) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SequentialCommandIds;
-    use crate::model_picker::tests::catalog;
+
+    #[derive(Default)]
+    struct Ids(u64);
+
+    impl CommandIdSource for Ids {
+        fn next_id(&mut self, kind: CommandKind) -> String {
+            self.0 += 1;
+            format!("{}-{}", kind.prefix(), self.0)
+        }
+    }
+
+    fn catalog() -> ModelCatalogSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "selection": {
+                "provider": "alpha",
+                "model": "alias",
+                "effective_model": "one",
+                "catalog_model": "one",
+                "effort": "high"
+            },
+            "providers": [
+                {
+                    "name": "fake",
+                    "display_name": "Development",
+                    "default_model": "fake",
+                    "available": true,
+                    "models": [{"id": "fake", "effort_levels": []}]
+                },
+                {
+                    "name": "alpha",
+                    "display_name": "Alpha",
+                    "default_model": "one",
+                    "available": true,
+                    "models": [
+                        {"id": "one", "effort_levels": ["low", "high"]},
+                        {"id": "two", "lifecycle": "preview", "effort_levels": []}
+                    ]
+                }
+            ]
+        }))
+        .unwrap()
+    }
 
     fn request(effects: &[UiEffect]) -> Value {
         effects
@@ -261,7 +301,7 @@ mod tests {
         }
     }
 
-    fn configure_request(state: &mut UiState, ids: &mut SequentialCommandIds) -> String {
+    fn configure_request(state: &mut UiState, ids: &mut Ids) -> String {
         let effects = configure(
             state,
             ModelConfiguration {
@@ -278,7 +318,7 @@ mod tests {
     #[test]
     fn report_and_matching_success_are_both_required_to_adopt_selection() {
         let mut state = UiState::new("old".into(), None, None);
-        let mut ids = SequentialCommandIds::default();
+        let mut ids = Ids::default();
         let id = configure_request(&mut state, &mut ids);
         assert!(!state.editor_editable());
         assert!(
@@ -335,7 +375,7 @@ mod tests {
     #[test]
     fn failed_configuration_preserves_confirmed_selection_and_picker() {
         let mut state = UiState::new("old".into(), None, None);
-        let mut ids = SequentialCommandIds::default();
+        let mut ids = Ids::default();
         let id = configure_request(&mut state, &mut ids);
         observe(
             &mut state,
@@ -362,7 +402,7 @@ mod tests {
     #[test]
     fn missing_report_releases_input_and_attempts_only_one_recovery_read() {
         let mut state = UiState::new("old".into(), None, None);
-        let mut ids = SequentialCommandIds::default();
+        let mut ids = Ids::default();
         let id = configure_request(&mut state, &mut ids);
         let effects = observe(&mut state, &finished(&id, "configure", true), &mut ids)
             .unwrap()
@@ -408,7 +448,7 @@ mod tests {
     #[test]
     fn configuration_invalidation_discards_in_flight_snapshot_before_reloading() {
         let mut state = UiState::new("old".into(), None, None);
-        let mut ids = SequentialCommandIds::default();
+        let mut ids = Ids::default();
         let initial = request(&load(&mut state, &mut ids).unwrap());
         let id = initial["id"].as_str().unwrap();
         observe(

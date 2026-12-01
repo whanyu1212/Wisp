@@ -506,7 +506,8 @@ fn initial_state(initial: &TraceInitial) -> Result<UiState, String> {
         initial.provider.clone(),
         initial.model.clone(),
         initial.effort.clone(),
-    );
+    )
+    .with_frontend_label("TUI");
     if let Some(view) = &initial.view {
         state.input_ready = view.input_ready;
         state.mode = match view.mode.as_str() {

@@ -304,6 +304,24 @@ mod tests {
             .iter()
             .any(|effect| matches!(effect, UiEffect::SendCommand(_)))
     }
+    fn sample_catalog() -> CommandCatalog {
+        ["help", "plan", "build", "model", "quit"]
+            .into_iter()
+            .enumerate()
+            .map(|(order, name)| CommandDescriptor {
+                name: name.into(),
+                description: format!("Describe {name}"),
+                slash_command: format!("/{name}"),
+                slash_aliases: if name == "quit" {
+                    vec!["/exit".into(), ":q".into()]
+                } else {
+                    vec![]
+                },
+                order: order as i64,
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
 
     #[test]
     fn search_is_confirmed_and_explicit_false_is_sent() {
@@ -361,7 +379,7 @@ mod tests {
         let mut ids = Ids::default();
         load_catalog(&mut state, &mut ids).unwrap();
         assert!(state.editor_editable());
-        let catalog: CommandCatalog = crate::commands::tests::catalog().into();
+        let catalog = sample_catalog();
         observe(
             &mut state,
             &BackendEvent::CommandCatalogReported {
@@ -436,7 +454,7 @@ mod tests {
             &mut state,
             &BackendEvent::CommandCatalogReported {
                 command_id: "get_commands-1".into(),
-                catalog: crate::commands::tests::catalog().into(),
+                catalog: sample_catalog(),
             },
             &mut ids,
         )

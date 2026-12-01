@@ -462,7 +462,7 @@ pub struct TranscriptEntry {
     history_calls: Vec<HistoricalCall>,
     history_pending_result: Option<Box<ToolResultInput>>,
     /// Streamed reply text that has arrived but is not shown yet. The live terminal paces
-    /// it into `content`; see `crate::stream_reveal`.
+    /// it into `content`; see the frontend's stream pacer.
     unrevealed: String,
     /// The reply has completed, but the entry stays `Streaming` until `unrevealed` drains.
     completes_after_reveal: bool,
@@ -1361,7 +1361,7 @@ impl Transcript {
             return;
         };
         if let TranscriptEntryKind::Tool(card) = &mut self.entry_mut(binding.entry_id).kind {
-            let note = crate::ui::sanitize_for_terminal(note);
+            let note = crate::text_sanitize::sanitize_control_text(note);
             card.approval_note = Some(crate::tool_cards::BoundedText::head(&note, 2_000, 1).text);
             self.bump_card(binding.entry_id);
         }

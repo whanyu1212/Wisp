@@ -4,7 +4,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Frame, layout::Rect, widgets::Paragraph};
 use tokio::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::{
     dialog::{self, Dialog, Hint, PickerRow},
@@ -443,25 +442,7 @@ pub fn render(
 }
 
 pub(crate) fn terminal_row(content: &str, width: usize) -> String {
-    let content = crate::ui::sanitize_for_terminal(content).replace('\n', " ");
-    if content.width() <= width {
-        return content;
-    }
-    if width <= 1 {
-        return "…".chars().take(width).collect();
-    }
-    let mut row = String::new();
-    let mut columns = 0;
-    for grapheme in content.graphemes(true) {
-        let next = columns + grapheme.width();
-        if next > width - 1 {
-            break;
-        }
-        row.push_str(grapheme);
-        columns = next;
-    }
-    row.push('…');
-    row
+    crate::text_sanitize::single_line_truncated(content, width)
 }
 
 #[cfg(test)]

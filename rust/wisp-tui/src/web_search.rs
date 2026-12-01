@@ -6,7 +6,7 @@ use serde_json::Value;
 fn text(value: &str, limit: usize) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control() && !crate::is_bidi_control(*c))
+        .filter(|c| !c.is_control() && !crate::text_sanitize::is_bidi_control(*c))
         .take(limit)
         .collect()
 }
