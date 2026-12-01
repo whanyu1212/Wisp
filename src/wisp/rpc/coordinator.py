@@ -44,6 +44,7 @@ _SequentialRpcCommandType = TypeAliasType(
         "navigate_session_tree",
         "unrevert_session_tree",
         "set_session_name",
+        "delete_session",
         "add_mcp_server",
         "remove_mcp_server",
         "set_mcp_server_enabled",
@@ -169,6 +170,7 @@ _ACTIVE_COMMAND_BYPASS_COMMANDS = QUEUE_RPC_COMMAND_TYPES | {
     "get_codemode",
     "get_subagents",
     "get_skills",
+    "get_trust",
     "trust",
 }
 

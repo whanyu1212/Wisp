@@ -337,6 +337,10 @@ _COMMAND_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     "steer": {"content": "steer"},
     "store_api_key": {"provider": "fixture", "api_key": "<redacted>"},
     "trust": {"request_id": "trust-1", "trusted": True},
+    "get_trust": {},
+    "set_trust": {"trusted": True},
+    "forget_trust": {},
+    "delete_session": {"session_id": "session-1"},
     "unrevert_session_tree": {},
 }
 _CONTEXT_ESTIMATE = {
@@ -553,6 +557,11 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
         "session_path": Path("fixture.jsonl"),
         "entry_count": 0,
     },
+    "rpc.session.deleted": {
+        "command_id": "command-1",
+        "session_id": "session-1",
+        "session_path": Path("fixture.jsonl"),
+    },
     "rpc.session.selected": {
         "command_id": "command-1",
         "session_id": "session-1",
@@ -581,6 +590,13 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     },
     "rpc.sessions": {"command_id": "command-1"},
     "rpc.skills": {"command_id": "command-1", "catalog": {}},
+    "rpc.trust": {
+        "command_id": "command-1",
+        "trust": {
+            "project_path": Path("/project"),
+            "trusted": True,
+        },
+    },
     "rpc.shell.completed": {
         "command_id": "command-1",
         "command": "git status",

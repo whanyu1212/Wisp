@@ -479,6 +479,28 @@ class RpcPermissionsReported(WispEvent):
     permissions: PermissionState
 
 
+class TrustState(BaseModel):
+    """Effective and persisted trust state for the active project root."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    project_path: Path
+    trusted: bool
+    decision: bool | None = None
+    saved: bool | None = None
+    env_override: bool | None = None
+    broad_root: bool = False
+    ignored_saved_trust: bool = False
+
+
+class RpcTrustReported(WispEvent):
+    """Project trust snapshot returned by an inspection or mutation command."""
+
+    type: Literal["rpc.trust"] = "rpc.trust"
+    command_id: str
+    trust: TrustState
+
+
 class CodemodeState(BaseModel):
     """The session's codemode setting and whether its next run would offer the tool."""
 

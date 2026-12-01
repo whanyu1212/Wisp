@@ -101,6 +101,16 @@ class RpcWorkingDirectory:
         # would if the session had stayed. Keyed by real path.
         self._decided: dict[str, bool] = {}
 
+    def record_trust_decision(self, project_path: Path, trusted: bool) -> None:
+        """Record an explicit upfront trust decision for ``project_path``."""
+
+        self._decided[os.path.realpath(project_path)] = trusted
+
+    def clear_trust_decision(self, project_path: Path) -> None:
+        """Clear any cached in-process trust decision for ``project_path``."""
+
+        self._decided.pop(os.path.realpath(project_path), None)
+
     async def move(
         self,
         folder: Path,

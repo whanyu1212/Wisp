@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from typing import assert_never
 
 from anyio.abc import TaskGroup
@@ -26,8 +27,10 @@ from wisp.rpc.commands import (
     CloneSessionCommand,
     CompactCommand,
     ConfigureCommand,
+    DeleteSessionCommand,
     DisconnectProviderCommand,
     FollowUpCommand,
+    ForgetTrustCommand,
     ForkSessionCommand,
     GetCodemodeCommand,
     GetCommandsCommand,
@@ -47,6 +50,7 @@ from wisp.rpc.commands import (
     GetSkillsCommand,
     GetStateCommand,
     GetSubagentsCommand,
+    GetTrustCommand,
     InitCommand,
     LoginMcpServerCommand,
     LogoutMcpServerCommand,
@@ -71,6 +75,7 @@ from wisp.rpc.commands import (
     SetSessionNameCommand,
     SetSubagentModelCommand,
     SetSubagentsCommand,
+    SetTrustCommand,
     ShutdownCommand,
     SteerCommand,
     StoreApiKeyCommand,
@@ -128,9 +133,17 @@ from .handlers.inspection import (
     handle_rpc_state_command,
 )
 from .handlers.subagents import handle_rpc_subagents_command
+from .handlers.trust import (
+    ApplyProjectTrust,
+    RpcProjectTrustGate,
+    handle_rpc_forget_trust_command,
+    handle_rpc_get_trust_command,
+    handle_rpc_set_trust_command,
+)
 from .lifecycle import RpcCommandLifecycle, RpcEventWriter
 from .session.mutation import (
     start_rpc_clone_session_command,
+    start_rpc_delete_session_command,
     start_rpc_fork_session_command,
     start_rpc_navigate_session_tree_command,
     start_rpc_select_session_command,
@@ -201,8 +214,16 @@ class RpcCommandExecutor:
         outbound_frame_limit: int | None = None,
         change_directory: DirectoryChanger | None = None,
         settings_reloader: RpcSettingsReloader | None = None,
+        project_trust_gate: RpcProjectTrustGate | None = None,
+        apply_project_trust: ApplyProjectTrust | None = None,
+        record_trust_decision: Callable[[Path, bool], None] | None = None,
+        clear_trust_decision: Callable[[Path], None] | None = None,
     ) -> None:
         self.settings_reloader = settings_reloader
+        self.project_trust_gate = project_trust_gate
+        self.apply_project_trust = apply_project_trust
+        self.record_trust_decision = record_trust_decision
+        self.clear_trust_decision = clear_trust_decision
         self.change_directory = change_directory
         self.project_files = project_files
         self.mcp_servers = mcp_servers
@@ -270,6 +291,9 @@ class RpcCommandExecutor:
         if isinstance(known, SetSessionNameCommand):
             self.coordinator.running_command = running_command
             return self._dispatch_set_session_name(known)
+        if isinstance(known, DeleteSessionCommand):
+            self.coordinator.running_command = running_command
+            return self._dispatch_delete_session(known, running_command)
         if isinstance(known, NewSessionCommand):
             self.coordinator.running_command = running_command
             return self._dispatch_new_session(known, running_command)
@@ -383,6 +407,9 @@ class RpcCommandExecutor:
         if isinstance(known, (CancelCommand, ApprovalCommand, TrustCommand, ShutdownCommand)):
             self.coordinator.running_command = running_command
             return self._dispatch_control(known, running_command)
+        if isinstance(known, (GetTrustCommand, SetTrustCommand, ForgetTrustCommand)):
+            self.coordinator.running_command = running_command
+            return await self._dispatch_project_trust(known, running_command)
         if isinstance(known, (PromptCommand, ProcessWakeCommand)):
             self.coordinator.running_command = running_command
             return self._dispatch_prompt(known)
@@ -646,6 +673,25 @@ class RpcCommandExecutor:
         return _RpcDispatchResult(
             running_command=start_rpc_set_session_name_command(
                 command,
+                sessions=self.sessions,
+                session_state=self.session_state,
+                task_group=self.task_group,
+                send=self.send,
+                write_event=self.write_event,
+                running_command_factory=self.running_command_factory,
+                command_completed_factory=self.command_completed_factory,
+            )
+        )
+
+    def _dispatch_delete_session(
+        self,
+        command: DeleteSessionCommand,
+        running_command: _RpcRunningCommand | None,
+    ) -> _RpcDispatchResult:
+        return _RpcDispatchResult(
+            running_command=start_rpc_delete_session_command(
+                command,
+                running_command=running_command,
                 sessions=self.sessions,
                 session_state=self.session_state,
                 task_group=self.task_group,
@@ -1019,6 +1065,42 @@ class RpcCommandExecutor:
             running_command=running_command,
             should_shutdown=should_shutdown,
         )
+
+    async def _dispatch_project_trust(
+        self,
+        command: GetTrustCommand | SetTrustCommand | ForgetTrustCommand,
+        running_command: _RpcRunningCommand | None,
+    ) -> _RpcDispatchResult:
+        if isinstance(command, GetTrustCommand):
+            await handle_rpc_get_trust_command(
+                command,
+                agent=self.agent,
+                trust_gate=self.project_trust_gate,
+                write_event=self.write_event,
+            )
+        elif isinstance(command, SetTrustCommand):
+            await handle_rpc_set_trust_command(
+                command,
+                running_command=running_command,
+                agent=self.agent,
+                trust_gate=self.project_trust_gate,
+                apply_project_trust=self.apply_project_trust,
+                record_trust_decision=self.record_trust_decision,
+                write_event=self.write_event,
+            )
+        elif isinstance(command, ForgetTrustCommand):
+            await handle_rpc_forget_trust_command(
+                command,
+                running_command=running_command,
+                agent=self.agent,
+                trust_gate=self.project_trust_gate,
+                apply_project_trust=self.apply_project_trust,
+                clear_trust_decision=self.clear_trust_decision,
+                write_event=self.write_event,
+            )
+        else:
+            assert_never(command)
+        return _RpcDispatchResult(running_command=running_command)
 
 
 __all__ = [

@@ -11,8 +11,10 @@ from wisp.rpc import (
     CloneSessionCommand,
     CompactCommand,
     ConfigureCommand,
+    DeleteSessionCommand,
     DisconnectProviderCommand,
     FollowUpCommand,
+    ForgetTrustCommand,
     ForkSessionCommand,
     GetCommandsCommand,
     GetConnectionCatalogCommand,
@@ -25,11 +27,13 @@ from wisp.rpc import (
     GetSessionTreeCommand,
     GetSkillsCommand,
     GetStateCommand,
+    GetTrustCommand,
     NavigateSessionTreeCommand,
     PopQueueCommand,
     SelectSessionCommand,
     SetQueueModeCommand,
     SetSessionNameCommand,
+    SetTrustCommand,
     SteerCommand,
     StoreApiKeyCommand,
     UnrevertSessionTreeCommand,
@@ -580,3 +584,33 @@ def test_configure_command_serializes_effort_and_omits_when_unset() -> None:
     without_effort_payload = json.loads(without_effort.to_json_line())
     assert "effort" not in without_effort_payload
     assert without_effort_payload["clear_effort"] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (GetTrustCommand(id="trust-get-1"), {}),
+        (SetTrustCommand(id="trust-set-1", trusted=True), {"trusted": True}),
+        (
+            SetTrustCommand(id="trust-set-2", trusted=False, transient=True),
+            {"trusted": False, "transient": True},
+        ),
+        (ForgetTrustCommand(id="trust-forget-1"), {}),
+        (DeleteSessionCommand(id="del-1", session_id="session-1"), {"session_id": "session-1"}),
+    ],
+)
+def test_trust_and_delete_session_commands_round_trip(
+    command: RpcCommand,
+    expected: dict[str, object],
+) -> None:
+    payload = json.loads(command.to_json_line())
+
+    assert payload == {"id": command.id, "type": command.type, **expected}
+    assert rpc_command_from_json(command.to_json_line()) == command
+
+
+def test_delete_session_command_rejects_empty_and_oversized_session_id() -> None:
+    with pytest.raises(ValidationError):
+        DeleteSessionCommand(session_id="")
+    with pytest.raises(ValidationError):
+        DeleteSessionCommand(session_id="a" * 129)

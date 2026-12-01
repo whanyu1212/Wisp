@@ -30,6 +30,7 @@ from .errors import (
 from .jsonl import (
     JsonlSession,
     JsonlSessionStore,
+    SessionDeletion,
     SessionForkResult,
     SessionNameChange,
     SessionRunSnapshot,
@@ -68,6 +69,7 @@ __all__ = [
     "RepositoryStatusSnapshot",
     "SessionCatalogPage",
     "SessionContextRow",
+    "SessionDeletion",
     "SessionEntry",
     "SessionError",
     "SessionForkResult",

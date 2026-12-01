@@ -5,9 +5,9 @@ use super::{
     BackendEvent, CatalogNavigation, MessageContentKind, PendingApproval,
     QUEUE_CONTENT_BYTES_LIMIT, QUEUE_MESSAGE_LIMIT, QueueRemovalOperation, SESSION_CATALOG_LIMIT,
     SESSION_ENTRY_COUNT_MAX, SESSION_ID_MAX_BYTES, SESSION_LABEL_MAX_BYTES, SESSION_PATH_MAX_BYTES,
-    SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES, SessionDerivation, SessionIdentity,
-    SessionMessages, SessionNameChange, SessionSummary, SessionTreeNavigation, SessionTreeNode,
-    SessionTreeNodeKind, SessionTreePage, SessionTreeUnrevert,
+    SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES, SessionDeletion, SessionDerivation,
+    SessionIdentity, SessionMessages, SessionNameChange, SessionSummary, SessionTreeNavigation,
+    SessionTreeNode, SessionTreeNodeKind, SessionTreePage, SessionTreeUnrevert,
 };
 use crate::composer_images::{self, AttachedImage, ComposerImages};
 use crate::history::project_rpc_message_page_with_origins;
@@ -761,6 +761,13 @@ impl BackendEvent {
                     permissions,
                 })
             }
+            WireEvent::RpcTrustReported(payload) => {
+                let command_id = exact_str(&payload.command_id, "rpc.trust", "command_id", 256)?;
+                let trust = discovery_report(&payload.trust, || {
+                    Some(trust_state_from_wire(&payload.trust))
+                });
+                Ok(Self::TrustReported { command_id, trust })
+            }
             WireEvent::RpcGitDiffReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.git_diff", "command_id", 256)?;
                 let snapshot =
@@ -976,6 +983,23 @@ impl BackendEvent {
                     },
                 })
             }
+            WireEvent::RpcSessionDeleted(payload) => {
+                let event_type = "rpc.session.deleted";
+                Ok(Self::SessionDeleted {
+                    command_id: exact_str(&payload.command_id, event_type, "command_id", 256)?,
+                    deleted: SessionDeletion {
+                        session: required_session_identity_from_strs(
+                            &payload.session_id,
+                            &payload.session_path,
+                            None,
+                            event_type,
+                            "session_id",
+                            "session_path",
+                        )?,
+                        scratch_removed: payload.scratch_removed,
+                    },
+                })
+            }
             WireEvent::RpcSessionCloned(payload) => {
                 let event_type = "rpc.session.cloned";
                 Ok(Self::SessionCloned {
@@ -1165,6 +1189,7 @@ impl BackendEvent {
             | "rpc.mcp.preview"
             | "rpc.mcp.login"
             | "rpc.permissions"
+            | "rpc.trust"
             | "rpc.codemode"
             | "rpc.subagents"
             | "rpc.processes"
@@ -1661,6 +1686,19 @@ impl BackendEvent {
                         SESSION_LABEL_MAX_BYTES,
                     )?,
                     entry_count: bounded_entry_count(value, &event_type)?,
+                },
+            },
+            "rpc.session.deleted" => Self::SessionDeleted {
+                command_id: exact_string_field(value, &event_type, "command_id", 256)?,
+                deleted: SessionDeletion {
+                    session: required_session_identity(
+                        value,
+                        &event_type,
+                        "session_id",
+                        "session_path",
+                        None,
+                    )?,
+                    scratch_removed: bool_field_or(value, &event_type, "scratch_removed", false)?,
                 },
             },
             "rpc.session.cloned" => Self::SessionCloned {
@@ -3237,6 +3275,20 @@ fn permission_state_from_wire(
         project_path: src.project_path.clone(),
         session_only_yolo: src.session_only_yolo,
         command_allow_rules: src.command_allow_rules.clone(),
+    }
+}
+
+fn trust_state_from_wire(
+    src: &wisp_protocol::events::wire::TrustState,
+) -> wisp_protocol::events::TrustState {
+    wisp_protocol::events::TrustState {
+        project_path: src.project_path.clone(),
+        trusted: src.trusted,
+        decision: src.decision,
+        saved: src.saved,
+        env_override: src.env_override,
+        broad_root: src.broad_root,
+        ignored_saved_trust: src.ignored_saved_trust,
     }
 }
 

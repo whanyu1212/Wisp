@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -103,6 +104,11 @@ SAVED_SESSION_ID_PATTERN = r"^[0-9a-f]{32}$"
 _SAVED_SESSION_ID = re.compile(SAVED_SESSION_ID_PATTERN)
 
 
+_ACTIVE_SESSION_DELETE_ERROR = (
+    "Cannot delete the active session; start a new session or select another session first"
+)
+
+
 class _UnconditionalAppend:
     """Sentinel distinguishing no concurrency check from an expected empty leaf."""
 
@@ -126,6 +132,7 @@ __all__ = [
     "MAX_SESSION_MESSAGE_PAGE_LIMIT",
     "MAX_SESSION_TREE_PAGE_LIMIT",
     "SessionForkResult",
+    "SessionDeletion",
     "SessionMessagePage",
     "SessionNameChange",
     "SessionRunSnapshot",
@@ -186,6 +193,15 @@ class SessionNameChange:
     previous_name: str | None
     name: str | None
     entry_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDeletion:
+    """The durable result of removing one saved session and its private scratch folder."""
+
+    session_id: str
+    path: Path
+    scratch_removed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,6 +361,121 @@ class JsonlSessionStore:
                 "The selected saved session or its active history is unavailable"
             ) from exc
         return SavedSessionReader(session_id, path, signature, index)
+
+    def delete(
+        self,
+        session_id: str,
+        *,
+        active_session_id: str | None = None,
+        active_session_path: Path | None = None,
+    ) -> SessionDeletion:
+        """Delete one inactive saved session and its private scratch folder.
+
+        Acquires the session's in-process and interprocess file locks before
+        unlinking the JSONL file, validates that scratch directories are regular
+        user-owned folders rather than symlinks, and never deletes from the shared
+        content-addressed ``images`` directory used across sessions and clones.
+
+        Args:
+            session_id (str): Exact saved session identifier to delete.
+            active_session_id (str | None): Currently selected session ID, refused.
+            active_session_path (Path | None): Currently selected session path, refused.
+
+        Returns:
+            SessionDeletion: The deleted session ID, file path, and whether scratch was removed.
+
+        Raises:
+            ValueError: ``session_id`` is not a safe plain identifier.
+            SessionNotFoundError: No saved session matches ``session_id`` exactly.
+            AmbiguousSessionError: Multiple saved session files share ``session_id``.
+            SessionError: ``session_id`` names the active session, a symlink/unsafe path
+                blocked deletion, or removing the file/scratch directory failed.
+        """
+
+        if _SCRATCH_NAME_PATTERN.fullmatch(session_id) is None:
+            raise ValueError(f"Invalid session ID: {session_id!r}")
+        if active_session_id is not None and session_id == active_session_id:
+            raise SessionError(_ACTIVE_SESSION_DELETE_ERROR)
+        target_path, file_id = self._find_session_file_by_exact_id(session_id)
+        if active_session_path is not None and _same_session_path(
+            target_path, file_id, active_session_path
+        ):
+            raise SessionError(_ACTIVE_SESSION_DELETE_ERROR)
+        scratch_dir = _validate_scratch_for_deletion(self.root, session_id)
+        state = session_file_state(target_path)
+        try:
+            with state.lock:
+                with interprocess_lock(target_path, prepare_parent=True):
+                    current_info = _inspect_session_file_for_deletion(
+                        target_path, session_id, file_id
+                    )
+                    entries, _ = _read_saved_entries(
+                        target_path,
+                        _file_identity(current_info),
+                        check_cancelled=lambda: None,
+                        limit=1,
+                    )
+                    if not entries or entries[0].session_id != session_id:
+                        raise SessionError(f"Session file changed before deletion: {target_path}")
+                    unlink_expected_file(target_path, file_id)
+                    state.generation += 1
+                    sync_directory(target_path.parent)
+        except OSError as exc:
+            raise SessionError(f"Could not delete session file: {target_path}") from exc
+
+        scratch_removed = False
+        if scratch_dir is not None:
+            validated_scratch = _validate_scratch_for_deletion(self.root, session_id)
+            if validated_scratch is not None:
+                try:
+                    shutil.rmtree(validated_scratch)
+                    sync_directory(validated_scratch.parent)
+                except OSError as exc:
+                    raise SessionError(
+                        f"Deleted session file {target_path}, but could not remove scratch "
+                        f"directory {validated_scratch}"
+                    ) from exc
+                scratch_removed = True
+
+        return SessionDeletion(
+            session_id=session_id,
+            path=target_path.resolve(strict=False),
+            scratch_removed=scratch_removed,
+        )
+
+    def _find_session_file_by_exact_id(self, session_id: str) -> tuple[Path, tuple[int, int]]:
+        try:
+            root_info = self.root.lstat()
+        except FileNotFoundError as exc:
+            raise SessionNotFoundError(f"Session not found: {session_id}") from exc
+        except OSError as exc:
+            raise SessionError(f"Could not inspect session directory: {self.root}") from exc
+        if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+            raise SessionError(f"Session directory is not a directory: {self.root}")
+
+        matches: list[tuple[Path, tuple[int, int]]] = []
+        for path in sorted(self.root.glob("*.jsonl"), key=lambda candidate: candidate.name):
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    continue
+                file_id = _file_identity(info)
+                entries, _ = _read_saved_entries(
+                    path,
+                    file_id,
+                    check_cancelled=lambda: None,
+                    limit=1,
+                )
+            except (OSError, SessionError):
+                continue
+            if entries and entries[0].session_id == session_id:
+                matches.append((path, file_id))
+
+        if not matches:
+            raise SessionNotFoundError(f"Session not found: {session_id}")
+        if len(matches) > 1:
+            raise AmbiguousSessionError(f"Session ID matches more than one file: {session_id}")
+        return matches[0]
 
     def latest(self) -> JsonlSession:
         """Open the newest session file in the store."""
@@ -609,6 +740,79 @@ def _read_saved_entries(
 
 def _file_identity(info: os.stat_result) -> tuple[int, int]:
     return info.st_dev, info.st_ino
+
+
+def _regular_file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return None
+    return _file_identity(info)
+
+
+def _same_session_path(
+    target_path: Path,
+    target_file_id: tuple[int, int],
+    active_path: Path,
+) -> bool:
+    if target_path.resolve(strict=False) == active_path.expanduser().resolve(strict=False):
+        return True
+    active_identity = _regular_file_identity(active_path)
+    return active_identity is not None and active_identity == target_file_id
+
+
+def _inspect_session_file_for_deletion(
+    target_path: Path,
+    session_id: str,
+    expected_file_id: tuple[int, int],
+) -> os.stat_result:
+    try:
+        info = target_path.lstat()
+    except FileNotFoundError as exc:
+        raise SessionNotFoundError(f"Session not found: {session_id}") from exc
+    except OSError as exc:
+        raise SessionError(
+            f"Could not inspect session file before deletion: {target_path}"
+        ) from exc
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or _file_identity(info) != expected_file_id
+    ):
+        raise SessionError(f"Session file changed before deletion: {target_path}")
+    return info
+
+
+def _validate_existing_private_directory(path: Path, *, label: str) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SessionError(f"Could not inspect {label}: {path}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise SessionError(f"{label} is not a directory: {path}")
+    if os.name == "posix":
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None and info.st_uid != getuid():
+            raise SessionError(f"{label} is not owned by the current user: {path}")
+    return info
+
+
+def _validate_scratch_for_deletion(root: Path, session_id: str) -> Path | None:
+    scratch_root = root / SCRATCH_DIRECTORY_NAME
+    if (
+        _validate_existing_private_directory(scratch_root, label="Session scratch directory")
+        is None
+    ):
+        return None
+    scratch_dir = scratch_root / session_id
+    if _validate_existing_private_directory(scratch_dir, label="Session scratch directory") is None:
+        return None
+    return scratch_dir
 
 
 class JsonlSession:

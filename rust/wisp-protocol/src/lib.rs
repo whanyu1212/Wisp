@@ -1484,6 +1484,20 @@ pub mod commands {
             )
         }
 
+        /// Delete one inactive saved session and its private scratch folder.
+        pub fn delete_session(
+            id: &str,
+            session_id: &str,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::DeleteSessionCommand(
+                generated::DeleteSessionCommand {
+                    id: Some(parse_field(id)?),
+                    session_id: parse_field(session_id)?,
+                    type_: "delete_session".to_owned(),
+                },
+            ))
+        }
+
         /// Move the session's working directory to `path`, entering its project if it
         /// lies outside the current one. The backend resolves `path` against the
         /// current folder and expands `~`.
@@ -1745,6 +1759,42 @@ pub mod commands {
             ))
         }
 
+        /// Read the active project's effective and saved trust state upfront.
+        pub fn get_trust(id: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::GetTrustCommand(
+                generated::GetTrustCommand {
+                    id: Some(parse_field(id)?),
+                    type_: "get_trust".to_owned(),
+                },
+            ))
+        }
+
+        /// Set the active project's trust state upfront between active runs.
+        pub fn set_trust(
+            id: &str,
+            trusted: bool,
+            transient: Option<bool>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::SetTrustCommand(
+                generated::SetTrustCommand {
+                    id: Some(parse_field(id)?),
+                    transient,
+                    trusted,
+                    type_: "set_trust".to_owned(),
+                },
+            ))
+        }
+
+        /// Forget any persisted trust decision for the active project.
+        pub fn forget_trust(id: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::ForgetTrustCommand(
+                generated::ForgetTrustCommand {
+                    id: Some(parse_field(id)?),
+                    type_: "forget_trust".to_owned(),
+                },
+            ))
+        }
+
         /// Construct the typed command used to request graceful backend shutdown.
         pub fn shutdown(id: &str) -> Result<Self, super::ProtocolDecodeError> {
             build_command(generated::WispTypedClientRpcCommands::ShutdownCommand(
@@ -1792,6 +1842,29 @@ pub mod events {
         /// Saved per-project bash command-prefix allow rules, oldest first.
         #[serde(default)]
         pub command_allow_rules: Vec<String>,
+    }
+
+    /// Effective and persisted trust state for the active project root.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct TrustState {
+        pub project_path: String,
+        pub trusted: bool,
+        pub decision: Option<bool>,
+        pub saved: Option<bool>,
+        pub env_override: Option<bool>,
+        #[serde(default)]
+        pub broad_root: bool,
+        #[serde(default)]
+        pub ignored_saved_trust: bool,
+    }
+
+    /// Confirmation that an inactive saved session and its scratch folder were removed.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct SessionDeletion {
+        pub session_id: String,
+        pub session_path: String,
+        #[serde(default)]
+        pub scratch_removed: bool,
     }
 
     /// The session's codemode setting and whether its next run would offer the tool.
@@ -2190,6 +2263,40 @@ pub mod events {
         /// Return the stable event discriminator for diagnostic display.
         pub fn event_type(&self) -> String {
             self.event_type_str().to_owned()
+        }
+
+        /// Project trust state reported for one exact command.
+        pub fn trust_state(&self, id: &str) -> Option<TrustState> {
+            let wire::WispCurrentLiveEventOutput::RpcTrustReported(event) = self.payload() else {
+                return None;
+            };
+            if event.command_id != id {
+                return None;
+            }
+            Some(TrustState {
+                project_path: owned_str(&event.trust.project_path),
+                trusted: event.trust.trusted,
+                decision: event.trust.decision,
+                saved: event.trust.saved,
+                env_override: event.trust.env_override,
+                broad_root: event.trust.broad_root,
+                ignored_saved_trust: event.trust.ignored_saved_trust,
+            })
+        }
+
+        /// Project deleted-session confirmation for one exact command.
+        pub fn session_deleted(&self, id: &str) -> Option<SessionDeletion> {
+            let wire::WispCurrentLiveEventOutput::RpcSessionDeleted(event) = self.payload() else {
+                return None;
+            };
+            if event.command_id != id {
+                return None;
+            }
+            Some(SessionDeletion {
+                session_id: owned_str(&event.session_id),
+                session_path: owned_str(&event.session_path),
+                scratch_removed: event.scratch_removed,
+            })
         }
 
         /// Project command discovery for one exact request.

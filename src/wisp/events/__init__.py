@@ -124,11 +124,13 @@ from wisp.events.rpc import (
     RpcStateReported,
     RpcStateSnapshot,
     RpcSubagentsReported,
+    RpcTrustReported,
     RpcWorkspaceReported,
     SkillCatalogUpdated,
     SubagentKind,
     SubagentKindName,
     SubagentsState,
+    TrustState,
 )
 from wisp.events.run import (
     AgentCompleted,
@@ -153,6 +155,7 @@ from wisp.events.sessions import (
     RpcMessageToolCallSnapshot,
     RpcMessageToolResultSnapshot,
     RpcSessionCloned,
+    RpcSessionDeleted,
     RpcSessionForked,
     RpcSessionNameChanged,
     RpcSessionSelected,
@@ -353,6 +356,7 @@ __all__ = [
     "RpcProjectFilesReported",
     "RpcProviderId",
     "RpcSessionCloned",
+    "RpcSessionDeleted",
     "RpcSessionForked",
     "RpcSessionNameChanged",
     "RpcSessionSelected",
@@ -378,6 +382,7 @@ __all__ = [
     "RpcSubagentsReported",
     "RpcSettingsReloaded",
     "ReloadSettingName",
+    "RpcTrustReported",
     "RpcWorkspaceReported",
     "RpcStateSnapshot",
     "RunOutcome",
@@ -408,6 +413,7 @@ __all__ = [
     "ToolResultReady",
     "TrustRequested",
     "TrustResolved",
+    "TrustState",
     "TurnCompleted",
     "TurnStarted",
     "UsageCost",
@@ -501,7 +507,9 @@ KnownWispEvent = TypeAliasType(
         | ToolApprovalReviewed
         | RpcShellProgress
         | RpcShellCompleted
-        | RpcStartupHistoryPreview,
+        | RpcStartupHistoryPreview
+        | RpcTrustReported
+        | RpcSessionDeleted,
         Field(discriminator="type"),
     ],
 )

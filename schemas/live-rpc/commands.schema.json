@@ -678,6 +678,40 @@
       "title": "ConfigureCommand",
       "type": "object"
     },
+    "DeleteSessionCommand": {
+      "additionalProperties": false,
+      "description": "Delete one inactive saved session and its private scratch folder.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "session_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_session",
+          "default": "delete_session",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "session_id"
+      ],
+      "title": "DeleteSessionCommand",
+      "type": "object"
+    },
     "DisconnectProviderCommand": {
       "additionalProperties": false,
       "description": "Remove stored credentials for one provider.",
@@ -763,6 +797,33 @@
         "content"
       ],
       "title": "FollowUpCommand",
+      "type": "object"
+    },
+    "ForgetTrustCommand": {
+      "additionalProperties": false,
+      "description": "Forget any persisted trust decision for the active project.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "type": {
+          "const": "forget_trust",
+          "default": "forget_trust",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ForgetTrustCommand",
       "type": "object"
     },
     "ForkSessionCommand": {
@@ -1525,6 +1586,33 @@
         "type"
       ],
       "title": "GetSubagentsCommand",
+      "type": "object"
+    },
+    "GetTrustCommand": {
+      "additionalProperties": false,
+      "description": "Read the active project's effective and saved trust state upfront.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "type": {
+          "const": "get_trust",
+          "default": "get_trust",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GetTrustCommand",
       "type": "object"
     },
     "ImagePart": {
@@ -2526,6 +2614,46 @@
       "title": "SetSubagentsCommand",
       "type": "object"
     },
+    "SetTrustCommand": {
+      "additionalProperties": false,
+      "description": "Set the active project's trust state upfront between active runs.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "transient": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Transient"
+        },
+        "trusted": {
+          "title": "Trusted",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "set_trust",
+          "default": "set_trust",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "trusted"
+      ],
+      "title": "SetTrustCommand",
+      "type": "object"
+    },
     "ShutdownCommand": {
       "additionalProperties": false,
       "description": "Ask the RPC process to exit cleanly.",
@@ -2743,8 +2871,10 @@
       "clone_session": "#/$defs/CloneSessionCommand",
       "compact": "#/$defs/CompactCommand",
       "configure": "#/$defs/ConfigureCommand",
+      "delete_session": "#/$defs/DeleteSessionCommand",
       "disconnect_provider": "#/$defs/DisconnectProviderCommand",
       "follow_up": "#/$defs/FollowUpCommand",
+      "forget_trust": "#/$defs/ForgetTrustCommand",
       "fork_session": "#/$defs/ForkSessionCommand",
       "get_codemode": "#/$defs/GetCodemodeCommand",
       "get_commands": "#/$defs/GetCommandsCommand",
@@ -2764,6 +2894,7 @@
       "get_skills": "#/$defs/GetSkillsCommand",
       "get_state": "#/$defs/GetStateCommand",
       "get_subagents": "#/$defs/GetSubagentsCommand",
+      "get_trust": "#/$defs/GetTrustCommand",
       "init": "#/$defs/InitCommand",
       "login_mcp_server": "#/$defs/LoginMcpServerCommand",
       "logout_mcp_server": "#/$defs/LogoutMcpServerCommand",
@@ -2786,6 +2917,7 @@
       "set_session_name": "#/$defs/SetSessionNameCommand",
       "set_subagent_model": "#/$defs/SetSubagentModelCommand",
       "set_subagents": "#/$defs/SetSubagentsCommand",
+      "set_trust": "#/$defs/SetTrustCommand",
       "shutdown": "#/$defs/ShutdownCommand",
       "steer": "#/$defs/SteerCommand",
       "store_api_key": "#/$defs/StoreApiKeyCommand",
@@ -2971,6 +3103,18 @@
     },
     {
       "$ref": "#/$defs/RunShellCommand"
+    },
+    {
+      "$ref": "#/$defs/GetTrustCommand"
+    },
+    {
+      "$ref": "#/$defs/SetTrustCommand"
+    },
+    {
+      "$ref": "#/$defs/ForgetTrustCommand"
+    },
+    {
+      "$ref": "#/$defs/DeleteSessionCommand"
     }
   ],
   "title": "Wisp typed-client RPC commands",
@@ -3032,6 +3176,10 @@
       "provider": "fixture",
       "type": "configure"
     },
+    "delete_session": {
+      "session_id": "session-1",
+      "type": "delete_session"
+    },
     "disconnect_provider": {
       "provider": "fixture",
       "type": "disconnect_provider"
@@ -3039,6 +3187,9 @@
     "follow_up": {
       "content": "follow up",
       "type": "follow_up"
+    },
+    "forget_trust": {
+      "type": "forget_trust"
     },
     "fork_session": {
       "entry_id": "entry-1",
@@ -3104,6 +3255,9 @@
     },
     "get_subagents": {
       "type": "get_subagents"
+    },
+    "get_trust": {
+      "type": "get_trust"
     },
     "init": {
       "type": "init"
@@ -3207,6 +3361,10 @@
     "set_subagents": {
       "enabled": true,
       "type": "set_subagents"
+    },
+    "set_trust": {
+      "trusted": true,
+      "type": "set_trust"
     },
     "shutdown": {
       "type": "shutdown"
