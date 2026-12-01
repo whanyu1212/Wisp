@@ -31,6 +31,7 @@ from wisp.events import (
     RpcModelProviderSnapshot,
     RpcModelSelectionSnapshot,
     RpcSessionCloned,
+    RpcSessionDeleted,
     RpcSessionNameChanged,
     RpcSessionSelected,
     RpcSessionsReported,
@@ -40,7 +41,9 @@ from wisp.events import (
     RpcSessionTreeReported,
     RpcStateReported,
     RpcStateSnapshot,
+    RpcTrustReported,
     ToolResultReady,
+    TrustState,
     wisp_event_from_json,
 )
 
@@ -368,6 +371,30 @@ def test_rpc_session_name_changed_round_trips() -> None:
     )
 
     assert wisp_event_from_json(event.model_dump_json()) == event
+
+
+def test_rpc_trust_and_session_deleted_events_round_trip() -> None:
+    trust_event = RpcTrustReported(
+        command_id="trust-1",
+        trust=TrustState(
+            project_path=Path("/tmp/project"),
+            trusted=True,
+            decision=True,
+            saved=True,
+            env_override=None,
+            broad_root=False,
+            ignored_saved_trust=False,
+        ),
+    )
+    deleted_event = RpcSessionDeleted(
+        command_id="del-1",
+        session_id="session-1",
+        session_path=Path("/tmp/session-1.jsonl"),
+        scratch_removed=True,
+    )
+
+    assert wisp_event_from_json(trust_event.model_dump_json()) == trust_event
+    assert wisp_event_from_json(deleted_event.model_dump_json()) == deleted_event
 
 
 @pytest.mark.parametrize(

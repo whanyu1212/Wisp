@@ -13,6 +13,7 @@ from pytest import MonkeyPatch
 
 from tests.rpc.execution_support import dispatch_parsed
 from tests.support.rpc import (
+    InProcessRpcHost,
     build_rpc_executor_fixture,
     guard_rpc_command_serialization,
     preserve_running_command,
@@ -20,19 +21,29 @@ from tests.support.rpc import (
 )
 from wisp.agent.harness import QueuedMessages
 from wisp.coding.session import _RetainedQueueState
+from wisp.config.runtime import WispConfig
 from wisp.events import (
     RpcCommandFinished,
     RpcCommandStarted,
     RpcSessionCloned,
+    RpcSessionDeleted,
     RpcSessionForked,
     RpcSessionNameChanged,
     RpcSessionSelected,
     RpcSessionsReported,
     RpcStateReported,
+    TrustRequested,
 )
 from wisp.messages import Message
 from wisp.rpc import execution as rpc_execution_module
+from wisp.rpc.commands import (
+    DeleteSessionCommand,
+    PromptCommand,
+    SelectSessionCommand,
+    TrustCommand,
+)
 from wisp.rpc.coordinator import _RpcCommandCompleted
+from wisp.rpc.host import InProcessOptions
 from wisp.rpc.session.state import rpc_selected_session_state
 from wisp.sessions import jsonl as jsonl_module
 from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore, SessionError, SessionNotFoundError
@@ -1247,5 +1258,156 @@ def test_executor_clone_cancellation_after_commit_reports_success(
         assert isinstance(finished, RpcCommandFinished)
         assert finished.ok is True
         assert finished.error is None
+
+    anyio.run(scenario)
+
+
+def test_delete_session_removes_inactive_session_over_rpc(tmp_path: Path) -> None:
+    png = (Path(__file__).parents[1] / "fixtures" / "images" / "pixel.png").read_bytes()
+
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.start(
+            WispConfig(provider="fake", session_dir=tmp_path / "sessions"),
+            options=InProcessOptions(
+                startup_trusted=True, project_context_root=tmp_path, cwd=tmp_path
+            ),
+        )
+        stream = harness.events()
+        try:
+            active = harness.host.sessions.create()
+            await active.append_message(Message(role="user", content="keep active"))
+            inactive = harness.host.sessions.create()
+            image = await inactive.store_image(png)
+            await inactive.append_message(
+                Message(role="user", content="delete me", images=(image,))
+            )
+            scratch_dir = await inactive.ensure_scratch_directory()
+            (scratch_dir / "temp.txt").write_text("scratch", encoding="utf-8")
+            image_file = harness.host.sessions.root / "images" / image.sha256
+
+            await harness.send(SelectSessionCommand(id="sel-1", session_id=active.session_id))
+            with anyio.fail_after(10):
+                async for event in stream:
+                    if isinstance(event, RpcCommandFinished) and event.command_id == "sel-1":
+                        assert event.ok is True, event.error
+                        break
+
+            await harness.send(DeleteSessionCommand(id="del-1", session_id=inactive.session_id))
+            deleted_events: list[object] = []
+            with anyio.fail_after(10):
+                async for event in stream:
+                    deleted_events.append(event)
+                    if isinstance(event, RpcCommandFinished) and event.command_id == "del-1":
+                        assert event.ok is True, event.error
+                        break
+
+            deleted = next(e for e in deleted_events if isinstance(e, RpcSessionDeleted))
+            assert deleted.session_id == inactive.session_id
+            assert deleted.session_path == inactive.path.resolve(strict=False)
+            assert deleted.scratch_removed is True
+            assert not inactive.path.exists()
+            assert not scratch_dir.exists()
+            assert image_file.is_file()
+            assert active.path.is_file()
+            assert harness.host.coordinator.session_state.session is not None
+            assert harness.host.coordinator.session_state.session.session_id == active.session_id
+        finally:
+            await harness.close()
+
+    anyio.run(scenario)
+
+
+def test_delete_session_refuses_active_busy_and_invalid_ids_over_rpc(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.from_environment(
+            provider="fake",
+            session_dir=tmp_path / "sessions",
+            options=InProcessOptions(cwd=project, project_context_root=project),
+        )
+        stream = harness.events()
+        try:
+            active = harness.host.sessions.create()
+            await active.append_message(Message(role="user", content="active"))
+            await harness.send(SelectSessionCommand(id="sel-1", session_id=active.session_id))
+            with anyio.fail_after(10):
+                async for event in stream:
+                    if isinstance(event, RpcCommandFinished) and event.command_id == "sel-1":
+                        assert event.ok is True
+                        break
+
+            for cmd_id, target_id in (
+                ("del-active", active.session_id),
+                ("del-escape", "../escape"),
+                ("del-slash", "a/b"),
+            ):
+                await harness.send(DeleteSessionCommand(id=cmd_id, session_id=target_id))
+                with anyio.fail_after(10):
+                    async for event in stream:
+                        assert not isinstance(event, RpcSessionDeleted)
+                        if isinstance(event, RpcCommandFinished) and event.command_id == cmd_id:
+                            assert event.ok is False
+                            break
+
+            # Start a prompt that pauses on TrustRequested; send delete_session while busy
+            # targeting the active session so it queues cleanly and still fails once dequeued.
+            await harness.send(PromptCommand(id="p-1", prompt="busy"))
+            request_id: str | None = None
+            with anyio.fail_after(10):
+                async for event in stream:
+                    if isinstance(event, TrustRequested):
+                        request_id = event.request_id
+                        break
+            assert request_id is not None
+
+            await harness.send(DeleteSessionCommand(id="del-busy", session_id=active.session_id))
+            await harness.send(TrustCommand(id="t-1", request_id=request_id, trusted=True))
+
+            completed_order: list[tuple[str, bool]] = []
+            with anyio.fail_after(10):
+                async for event in stream:
+                    if isinstance(event, RpcCommandFinished):
+                        completed_order.append((event.command_id, event.ok))
+                        if event.command_id == "del-busy":
+                            break
+            assert ("p-1", True) in completed_order
+            assert ("del-busy", False) in completed_order
+            assert completed_order.index(("p-1", True)) < completed_order.index(("del-busy", False))
+            assert active.path.is_file()
+        finally:
+            await harness.close()
+
+    anyio.run(scenario)
+
+
+def test_delete_session_busy_preserves_running_command(tmp_path: Path) -> None:
+    from wisp.rpc.coordinator import _RpcRunningCommand
+
+    async def scenario() -> None:
+        fixture = await build_rpc_executor_fixture(tmp_path)
+        saved = fixture.sessions.create()
+        await saved.append_message(Message(role="user", content="keep me"))
+        send, receive = anyio.create_memory_object_stream(4)
+        async with send, receive, anyio.create_task_group() as task_group:
+            executor = fixture.executor(task_group=task_group, send=send)
+            active_running = _RpcRunningCommand(
+                command_id="prompt-active",
+                command_type="prompt",
+                cancel_scope=anyio.CancelScope(),
+            )
+            result = await dispatch_parsed(
+                executor,
+                {"id": "del-busy", "type": "delete_session", "session_id": saved.session_id},
+                active_running,
+            )
+            task_group.cancel_scope.cancel()
+
+        assert result.running_command is active_running
+        assert saved.path.is_file()
+        finished = next(e for e in fixture.events if isinstance(e, RpcCommandFinished))
+        assert finished.command_id == "del-busy"
+        assert finished.ok is False
 
     anyio.run(scenario)

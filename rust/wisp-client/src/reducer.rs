@@ -266,6 +266,12 @@ pub struct SessionNameChange {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionDeletion {
+    pub session: SessionIdentity,
+    pub scratch_removed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTreeNavigation {
     pub session: SessionIdentity,
     pub selected_entry_id: String,
@@ -1524,6 +1530,10 @@ pub enum BackendEvent {
         command_id: String,
         permissions: Result<std::sync::Arc<wisp_protocol::events::PermissionState>, String>,
     },
+    TrustReported {
+        command_id: String,
+        trust: Result<std::sync::Arc<wisp_protocol::events::TrustState>, String>,
+    },
     CodemodeReported {
         command_id: String,
         codemode: Result<std::sync::Arc<wisp_protocol::events::CodemodeState>, String>,
@@ -1706,6 +1716,10 @@ pub enum BackendEvent {
     SessionNameChanged {
         command_id: String,
         changed: SessionNameChange,
+    },
+    SessionDeleted {
+        command_id: String,
+        deleted: SessionDeletion,
     },
     SessionCloned {
         command_id: String,
@@ -6233,6 +6247,7 @@ fn handle_backend_event(
         | BackendEvent::McpSnippetPreviewed { .. }
         | BackendEvent::McpLoginStarted { .. }
         | BackendEvent::PermissionsReported { .. }
+        | BackendEvent::TrustReported { .. }
         | BackendEvent::CodemodeReported { .. }
         | BackendEvent::SubagentsReported { .. }
         | BackendEvent::ProcessesReported { .. }
@@ -6250,6 +6265,7 @@ fn handle_backend_event(
         | BackendEvent::SessionsReported { .. }
         | BackendEvent::SessionSelected { .. }
         | BackendEvent::SessionNameChanged { .. }
+        | BackendEvent::SessionDeleted { .. }
         | BackendEvent::SessionCloned { .. }
         | BackendEvent::SessionForked { .. }
         | BackendEvent::SessionTreeReported { .. }
@@ -9201,6 +9217,64 @@ mod tests {
                 assert_eq!(changed.entry_count, 4);
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+
+        let trust_value = serde_json::json!({
+            "type": "rpc.trust",
+            "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "trust-get-1",
+            "trust": {
+                "project_path": "/tmp/project",
+                "trusted": false,
+                "decision": null,
+                "saved": null,
+                "env_override": null,
+                "broad_root": false,
+                "ignored_saved_trust": false
+            }
+        });
+        let live_trust = wisp_protocol::events::deserialize(trust_value.clone()).unwrap();
+        for event in [
+            BackendEvent::from_live(&live_trust).unwrap(),
+            BackendEvent::from_projection_value(&trust_value).unwrap(),
+        ] {
+            match event {
+                BackendEvent::TrustReported { command_id, trust } => {
+                    assert_eq!(command_id, "trust-get-1");
+                    let trust = trust.unwrap();
+                    assert_eq!(trust.project_path, "/tmp/project");
+                    assert!(!trust.trusted);
+                    assert_eq!(trust.decision, None);
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+
+        let deleted_value = serde_json::json!({
+            "type": "rpc.session.deleted",
+            "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "del-1",
+            "session_id": "s2",
+            "session_path": "/tmp/s2.jsonl",
+            "scratch_removed": true
+        });
+        let live_deleted = wisp_protocol::events::deserialize(deleted_value.clone()).unwrap();
+        for event in [
+            BackendEvent::from_live(&live_deleted).unwrap(),
+            BackendEvent::from_projection_value(&deleted_value).unwrap(),
+        ] {
+            match event {
+                BackendEvent::SessionDeleted {
+                    command_id,
+                    deleted,
+                } => {
+                    assert_eq!(command_id, "del-1");
+                    assert_eq!(deleted.session.session_id, "s2");
+                    assert_eq!(deleted.session.session_path, "/tmp/s2.jsonl");
+                    assert!(deleted.scratch_removed);
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
         }
 
         let cloned = wisp_protocol::events::deserialize(serde_json::json!({

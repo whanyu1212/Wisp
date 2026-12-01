@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TypeVar
 
@@ -14,6 +15,7 @@ from typing_extensions import TypeAliasType
 from wisp.events import (
     RpcCommandFinished,
     RpcSessionCloned,
+    RpcSessionDeleted,
     RpcSessionForked,
     RpcSessionNameChanged,
     RpcSessionSelected,
@@ -24,6 +26,7 @@ from wisp.events import (
 from wisp.messages import Message
 from wisp.rpc.commands import (
     CloneSessionCommand,
+    DeleteSessionCommand,
     ForkSessionCommand,
     NavigateSessionTreeCommand,
     SelectSessionCommand,
@@ -889,6 +892,132 @@ async def run_rpc_set_session_name_command(
                 entry_count=refreshed_entry_count,
                 session_name=refreshed_name,
                 session_name_updated=ok and selected_target,
+                post_apply_events=post_apply_events,
+            )
+        )
+        await send.aclose()
+
+
+def start_rpc_delete_session_command(
+    command: DeleteSessionCommand,
+    *,
+    running_command: _RpcRunningCommand | None,
+    sessions: JsonlSessionStore,
+    session_state: _RpcSessionState,
+    task_group: TaskGroup,
+    send: MemoryObjectSendStream[_RpcControlEvent],
+    write_event: RpcEventWriter,
+    running_command_factory: RunningCommandFactory = _RpcRunningCommand,
+    command_completed_factory: CommandCompletedFactory = _RpcCommandCompleted,
+) -> _RpcRunningCommand | None:
+    """Validate preconditions and launch inactive session deletion in a worker task."""
+
+    lifecycle = RpcCommandLifecycle.for_command(command, write_event=write_event)
+    if running_command is not None:
+        lifecycle.fail("Delete session after the current operation finishes")
+        return running_command
+    selected_session = session_state.session
+    if selected_session is not None and command.session_id == selected_session.session_id:
+        lifecycle.fail(
+            "Cannot delete the active session; start a new session or select another session first"
+        )
+        return None
+
+    cancel_scope = anyio.CancelScope()
+    task_group.start_soon(
+        run_rpc_delete_session_command,
+        sessions,
+        selected_session,
+        session_state.entry_count,
+        command.session_id,
+        lifecycle.command_id,
+        cancel_scope,
+        send.clone(),
+        write_event,
+        command_completed_factory,
+    )
+    return running_command_factory(
+        command_id=lifecycle.command_id,
+        command_type="delete_session",
+        cancel_scope=cancel_scope,
+    )
+
+
+async def run_rpc_delete_session_command(
+    sessions: JsonlSessionStore,
+    selected_session: JsonlSession | None,
+    selected_entry_count: int,
+    session_id: str,
+    command_id: str,
+    cancel_scope: anyio.CancelScope,
+    send: MemoryObjectSendStream[_RpcControlEvent],
+    write_event: RpcEventWriter,
+    command_completed_factory: CommandCompletedFactory = _RpcCommandCompleted,
+) -> None:
+    """Execute inactive session deletion off the event loop and report completion."""
+
+    ok = False
+    error: str | None = None
+    post_apply_events: tuple[WispEvent, ...] = ()
+    finish_in_worker = True
+    try:
+        with cancel_scope:
+            await anyio.sleep(0)
+            active_session_id = (
+                selected_session.session_id if selected_session is not None else None
+            )
+            active_session_path = selected_session.path if selected_session is not None else None
+            with anyio.CancelScope(shield=True):
+                deletion = await anyio.to_thread.run_sync(
+                    partial(
+                        sessions.delete,
+                        session_id,
+                        active_session_id=active_session_id,
+                        active_session_path=active_session_path,
+                    )
+                )
+            deleted = RpcSessionDeleted(
+                command_id=command_id,
+                session_id=deletion.session_id,
+                session_path=deletion.path,
+                scratch_removed=deletion.scratch_removed,
+            )
+            post_apply_events = (
+                deleted,
+                RpcCommandFinished(
+                    command_id=command_id,
+                    command_type="delete_session",
+                    ok=True,
+                ),
+            )
+            finish_in_worker = False
+            ok = True
+        if cancel_scope.cancel_called and not ok:
+            error = "RPC delete_session command cancelled"
+    except BaseException as exc:
+        post_apply_events = ()
+        finish_in_worker = True
+        if isinstance(exc, anyio.get_cancelled_exc_class()):
+            error = "RPC delete_session command cancelled"
+        else:
+            error = str(exc)
+    finally:
+        if finish_in_worker:
+            write_event(
+                RpcCommandFinished(
+                    command_id=command_id,
+                    command_type="delete_session",
+                    ok=ok,
+                    error=error,
+                )
+            )
+        await send.send(
+            command_completed_factory(
+                command_id=command_id,
+                command_type="delete_session",
+                ok=ok,
+                history=None,
+                entry_count=selected_entry_count,
                 post_apply_events=post_apply_events,
             )
         )

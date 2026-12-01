@@ -4884,6 +4884,54 @@
       "title": "RpcSessionCloned",
       "type": "object"
     },
+    "RpcSessionDeleted": {
+      "additionalProperties": false,
+      "description": "Confirmation that an inactive saved session and its scratch folder were removed.",
+      "properties": {
+        "command_id": {
+          "title": "RpcSessionDeletedCommandId",
+          "type": "string"
+        },
+        "scratch_removed": {
+          "default": false,
+          "title": "RpcSessionDeletedScratchRemoved",
+          "type": "boolean"
+        },
+        "session_id": {
+          "minLength": 1,
+          "title": "RpcSessionDeletedSessionId",
+          "type": "string"
+        },
+        "session_path": {
+          "format": "path",
+          "title": "RpcSessionDeletedSessionPath",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcSessionDeletedTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.session.deleted",
+          "enum": [
+            "rpc.session.deleted"
+          ],
+          "title": "RpcSessionDeletedType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "session_id",
+        "session_path",
+        "scratch_removed"
+      ],
+      "title": "RpcSessionDeleted",
+      "type": "object"
+    },
     "RpcSessionForked": {
       "additionalProperties": false,
       "description": "Confirmation that a session was forked before a user message and selected.",
@@ -6457,6 +6505,41 @@
         "subagents"
       ],
       "title": "RpcSubagentsReported",
+      "type": "object"
+    },
+    "RpcTrustReported": {
+      "additionalProperties": false,
+      "description": "Project trust snapshot returned by an inspection or mutation command.",
+      "properties": {
+        "command_id": {
+          "title": "RpcTrustReportedCommandId",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcTrustReportedTimestamp",
+          "type": "string"
+        },
+        "trust": {
+          "$ref": "#/$defs/TrustState",
+          "title": "RpcTrustReportedTrust"
+        },
+        "type": {
+          "default": "rpc.trust",
+          "enum": [
+            "rpc.trust"
+          ],
+          "title": "RpcTrustReportedType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "trust"
+      ],
+      "title": "RpcTrustReported",
       "type": "object"
     },
     "RpcWorkspaceReported": {
@@ -8760,6 +8843,78 @@
       "title": "TrustResolved",
       "type": "object"
     },
+    "TrustState": {
+      "additionalProperties": false,
+      "description": "Effective and persisted trust state for the active project root.",
+      "properties": {
+        "broad_root": {
+          "default": false,
+          "title": "TrustStateBroadRoot",
+          "type": "boolean"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TrustStateDecision"
+        },
+        "env_override": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TrustStateEnvOverride"
+        },
+        "ignored_saved_trust": {
+          "default": false,
+          "title": "TrustStateIgnoredSavedTrust",
+          "type": "boolean"
+        },
+        "project_path": {
+          "format": "path",
+          "title": "TrustStateProjectPath",
+          "type": "string"
+        },
+        "saved": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TrustStateSaved"
+        },
+        "trusted": {
+          "title": "TrustStateTrusted",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "project_path",
+        "trusted",
+        "decision",
+        "saved",
+        "env_override",
+        "broad_root",
+        "ignored_saved_trust"
+      ],
+      "title": "TrustState",
+      "type": "object"
+    },
     "TurnCompleted": {
       "additionalProperties": false,
       "properties": {
@@ -9206,6 +9361,7 @@
       "rpc.processes": "#/$defs/RpcProcessesReported",
       "rpc.project_files": "#/$defs/RpcProjectFilesReported",
       "rpc.session.cloned": "#/$defs/RpcSessionCloned",
+      "rpc.session.deleted": "#/$defs/RpcSessionDeleted",
       "rpc.session.forked": "#/$defs/RpcSessionForked",
       "rpc.session.name_changed": "#/$defs/RpcSessionNameChanged",
       "rpc.session.selected": "#/$defs/RpcSessionSelected",
@@ -9220,6 +9376,7 @@
       "rpc.startup.history_preview": "#/$defs/RpcStartupHistoryPreview",
       "rpc.state": "#/$defs/RpcStateReported",
       "rpc.subagents": "#/$defs/RpcSubagentsReported",
+      "rpc.trust": "#/$defs/RpcTrustReported",
       "rpc.workspace": "#/$defs/RpcWorkspaceReported",
       "session.directory_changed": "#/$defs/SessionDirectoryChanged",
       "session.saved": "#/$defs/SessionSaved",
@@ -9467,6 +9624,12 @@
     },
     {
       "$ref": "#/$defs/RpcStartupHistoryPreview"
+    },
+    {
+      "$ref": "#/$defs/RpcTrustReported"
+    },
+    {
+      "$ref": "#/$defs/RpcSessionDeleted"
     }
   ],
   "title": "Wisp current live event output"

@@ -29,11 +29,13 @@ from wisp.events import (
     McpStatusUpdated,
     PermissionMode,
     PermissionState,
+    ProjectConfigApplied,
     RpcGitDiffReported,
     RpcProjectFilesReported,
     SkillCatalogUpdated,
     TrustRequested,
     TrustResolved,
+    TrustState,
     WispEvent,
 )
 from wisp.rpc.commands import ApprovalScope, ParsedRpcCommand, ProcessWakeCommand
@@ -85,6 +87,7 @@ from wisp.trust.permissions import (
     save_permission_mode,
 )
 from wisp.trust.records import (
+    forget_trust,
     ignored_broad_root_trust,
     is_trusted,
     record_trust,
@@ -580,6 +583,61 @@ class RpcTrustGate:
         self._decision = decision
         self._resolved = decision is not None
 
+    def env_override(self) -> bool | None:
+        """Return any explicit ``WISP_TRUST`` environment override."""
+
+        return trust_override_from_env()
+
+    async def is_broad_project(self) -> bool:
+        """Return whether the current project root is a broad folder such as HOME."""
+
+        return await anyio.to_thread.run_sync(is_broad_root, self._project_path)
+
+    async def persist_decision(self, trusted: bool) -> None:
+        """Persist a trust decision for the current project root."""
+
+        await anyio.to_thread.run_sync(partial(record_trust, self._project_path, trusted))
+
+    async def forget_decision(self) -> None:
+        """Remove any saved trust record for the current project root."""
+
+        await anyio.to_thread.run_sync(forget_trust, self._project_path)
+
+    async def snapshot(self, *, effective_trusted: bool) -> TrustState:
+        """Return effective and saved trust state for the current project root."""
+
+        project_path = self._project_path
+
+        def read_flags() -> tuple[bool | None, bool, bool]:
+            return (
+                is_trusted(project_path),
+                ignored_broad_root_trust(project_path),
+                is_broad_root(project_path),
+            )
+
+        saved, ignored_saved_trust, broad_root = await anyio.to_thread.run_sync(
+            read_flags,
+            abandon_on_cancel=True,
+        )
+        env_override = trust_override_from_env()
+        gate_decision = self.decision
+        effective_decision = (
+            env_override
+            if env_override is not None
+            else gate_decision
+            if gate_decision is not None
+            else saved
+        )
+        return TrustState(
+            project_path=project_path,
+            trusted=effective_trusted,
+            decision=effective_decision,
+            saved=saved,
+            env_override=env_override,
+            broad_root=broad_root,
+            ignored_saved_trust=ignored_saved_trust,
+        )
+
     async def resolve(self) -> bool:
         """Return the project decision, asking the frontend once when needed."""
 
@@ -894,23 +952,9 @@ class RpcHost:
 
         async def rebuild_agent_for_trusted_project() -> None:
             assert host is not None
-            try:
-                async with host._event_render_lock:
-                    invalidated = host.project_files.begin_policy_transition()
-
-                    async def invalidation_events() -> AsyncIterator[WispEvent]:
-                        yield invalidated
-
-                    # Keep invalidation observable once its generation changed.
-                    with anyio.CancelScope(shield=True):
-                        await host._render_events(invalidation_events())
-                event = await project_configuration.apply_trusted_project(
-                    runtime=runtime,
-                    agent=agent,
-                    reserve_protected_paths=host.project_files.reserve_protected_paths,
-                )
-            finally:
-                host.project_files.settle_policy(agent.tool_context)
+            event = None
+            if host.project_configuration is None or not host.project_configuration.trusted:
+                event = await host.apply_project_trust(True)
             if event is not None:
                 publish_event(event)
             publish_event(SkillCatalogUpdated(catalog=rpc_skill_catalog_snapshot(agent)))
@@ -1128,6 +1172,18 @@ class RpcHost:
                 outbound_frame_limit=self._outbound_frame_limit,
                 change_directory=self._change_directory,
                 settings_reloader=self.settings_reloader,
+                project_trust_gate=self.trust_gate,
+                apply_project_trust=self.apply_project_trust,
+                record_trust_decision=(
+                    self.working_directory.record_trust_decision
+                    if self.working_directory is not None
+                    else None
+                ),
+                clear_trust_decision=(
+                    self.working_directory.clear_trust_decision
+                    if self.working_directory is not None
+                    else None
+                ),
             )
             try:
                 result = await executor.dispatch_parsed(command, running_command)
@@ -1232,6 +1288,32 @@ class RpcHost:
         self._pending_published_events -= 1
         if self._pending_published_events == 0:
             self._published_events_drained.set()
+
+    async def apply_project_trust(
+        self,
+        trusted: bool,
+        *,
+        record: Callable[[], Awaitable[object]] | None = None,
+    ) -> ProjectConfigApplied | None:
+        """Apply the active project's trusted or untrusted layer and re-index files."""
+
+        if self.project_configuration is None:
+            if record is not None:
+                await record()
+            return None
+        return await self._refresh_working_directory(
+            partial(
+                self.project_configuration.apply_project,
+                root=self.project_configuration.project_context_root,
+                trusted=trusted,
+                runtime=self.runtime,
+                cwd=self.agent.tool_context.cwd,
+                retained_protected_paths=self.agent.tool_context.protected_paths,
+                commit=self.agent.reconfigure,
+                record=record,
+                reserve_protected_paths=self.project_files.reserve_protected_paths,
+            )
+        )
 
     async def _change_directory(self, path: str) -> DirectoryMove:
         """Move the agent to ``path``, entering its project if it lies in another.

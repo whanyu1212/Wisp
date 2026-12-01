@@ -304,6 +304,16 @@ class RpcSessionNameChanged(WispEvent):
     entry_count: int = Field(ge=0)
 
 
+class RpcSessionDeleted(WispEvent):
+    """Confirmation that an inactive saved session and its scratch folder were removed."""
+
+    type: Literal["rpc.session.deleted"] = "rpc.session.deleted"
+    command_id: str
+    session_id: str = Field(min_length=1)
+    session_path: Path
+    scratch_removed: bool = False
+
+
 class RpcSessionTreeReported(WispEvent):
     """Bounded page and match count for the requested view of a session tree."""
 

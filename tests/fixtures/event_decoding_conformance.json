@@ -3229,6 +3229,52 @@
    "accepted": false
   },
   {
+   "event": "rpc.session.deleted",
+   "operation": "remove",
+   "path": [
+    "command_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.deleted",
+   "operation": "remove",
+   "path": [
+    "scratch_removed"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.session.deleted",
+   "operation": "remove",
+   "path": [
+    "session_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.deleted",
+   "operation": "remove",
+   "path": [
+    "session_path"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.deleted",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.session.deleted",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
    "event": "rpc.session.forked",
    "operation": "remove",
    "path": [
@@ -4628,6 +4674,107 @@
     "subagents",
     "kinds",
     0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "command_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "broad_root"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "decision"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "env_override"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "ignored_saved_trust"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "project_path"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "saved"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "remove",
+   "path": [
+    "trust",
+    "trusted"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.trust",
+   "operation": "add_unknown",
+   "path": [
+    "trust"
    ],
    "accepted": false
   },

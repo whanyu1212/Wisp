@@ -565,7 +565,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 74);
+    assert_eq!(fixtures.len(), 76);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -609,6 +609,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcProcessesReported(_) => "rpc.processes",
             Wire::RpcProjectFilesReported(_) => "rpc.project_files",
             Wire::RpcSessionCloned(_) => "rpc.session.cloned",
+            Wire::RpcSessionDeleted(_) => "rpc.session.deleted",
             Wire::RpcSessionForked(_) => "rpc.session.forked",
             Wire::RpcSessionNameChanged(_) => "rpc.session.name_changed",
             Wire::RpcSessionSelected(_) => "rpc.session.selected",
@@ -623,6 +624,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcStartupHistoryPreview(_) => "rpc.startup.history_preview",
             Wire::RpcStateReported(_) => "rpc.state",
             Wire::RpcSubagentsReported(_) => "rpc.subagents",
+            Wire::RpcTrustReported(_) => "rpc.trust",
             Wire::RpcWorkspaceReported(_) => "rpc.workspace",
             Wire::SessionDirectoryChanged(_) => "session.directory_changed",
             Wire::SessionSaved(_) => "session.saved",
@@ -1203,4 +1205,75 @@ fn startup_preview_projects_lines() {
     ] {
         assert!(preview(invalid).is_err());
     }
+}
+
+#[test]
+fn upfront_trust_and_session_deletion_round_trip() {
+    use commands::WispTypedClientRpcCommands;
+
+    let commands = [
+        WispTypedClientRpcCommands::get_trust("trust-get-1").unwrap(),
+        WispTypedClientRpcCommands::set_trust("trust-set-1", true, Some(false)).unwrap(),
+        WispTypedClientRpcCommands::forget_trust("trust-forget-1").unwrap(),
+        WispTypedClientRpcCommands::delete_session("del-1", "session-123").unwrap(),
+    ];
+    let serialized: Vec<Value> = commands
+        .iter()
+        .map(|command| serde_json::to_value(command).unwrap())
+        .collect();
+    assert_eq!(serialized[0]["type"], "get_trust");
+    assert_eq!(serialized[1]["type"], "set_trust");
+    assert_eq!(serialized[1]["trusted"], true);
+    assert_eq!(serialized[1]["transient"], false);
+    assert_eq!(serialized[2]["type"], "forget_trust");
+    assert_eq!(serialized[3]["type"], "delete_session");
+    assert_eq!(serialized[3]["session_id"], "session-123");
+
+    assert!(WispTypedClientRpcCommands::delete_session("del-empty", "").is_err());
+
+    let trust_event = events::deserialize(serde_json::json!({
+        "type": "rpc.trust",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "command_id": "trust-get-1",
+        "trust": {
+            "project_path": "/repo",
+            "trusted": true,
+            "decision": true,
+            "saved": true,
+            "env_override": null,
+            "broad_root": false,
+            "ignored_saved_trust": false
+        }
+    }))
+    .unwrap();
+    let expected_trust = events::TrustState {
+        project_path: "/repo".to_owned(),
+        trusted: true,
+        decision: Some(true),
+        saved: Some(true),
+        env_override: None,
+        broad_root: false,
+        ignored_saved_trust: false,
+    };
+    assert_eq!(trust_event.trust_state("trust-get-1"), Some(expected_trust));
+    assert_eq!(trust_event.trust_state("other"), None);
+
+    let deleted_event = events::deserialize(serde_json::json!({
+        "type": "rpc.session.deleted",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "command_id": "del-1",
+        "session_id": "session-123",
+        "session_path": "/tmp/sessions/session-123.jsonl",
+        "scratch_removed": true
+    }))
+    .unwrap();
+    assert_eq!(
+        deleted_event.session_deleted("del-1"),
+        Some(events::SessionDeletion {
+            session_id: "session-123".to_owned(),
+            session_path: "/tmp/sessions/session-123.jsonl".to_owned(),
+            scratch_removed: true,
+        })
+    );
+    assert_eq!(deleted_event.session_deleted("other"), None);
 }

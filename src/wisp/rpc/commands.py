@@ -651,6 +651,13 @@ class SetSessionNameCommand(RpcCommandModel):
     session_id: str | None = Field(default=None, min_length=1)
 
 
+class DeleteSessionCommand(RpcCommandModel):
+    """Delete one inactive saved session and its private scratch folder."""
+
+    type: Literal["delete_session"] = "delete_session"
+    session_id: str = Field(min_length=1, max_length=128)
+
+
 class SteerCommand(RpcCommandModel):
     """Queue text after the active run's current assistant/tool batch."""
 
@@ -794,6 +801,26 @@ class TrustCommand(RpcCommandModel):
     trusted: bool
     reason: str | None = None
     transient: bool | None = None
+
+
+class GetTrustCommand(RpcCommandModel):
+    """Read the active project's effective and saved trust state upfront."""
+
+    type: Literal["get_trust"] = "get_trust"
+
+
+class SetTrustCommand(RpcCommandModel):
+    """Set the active project's trust state upfront between active runs."""
+
+    type: Literal["set_trust"] = "set_trust"
+    trusted: bool
+    transient: bool | None = None
+
+
+class ForgetTrustCommand(RpcCommandModel):
+    """Forget any persisted trust decision for the active project."""
+
+    type: Literal["forget_trust"] = "forget_trust"
 
 
 class ShutdownCommand(RpcCommandModel):
@@ -941,7 +968,11 @@ RpcCommand = TypeAliasType(
         | ConfigureCommand
         | ReloadCommand
         | ChangeDirectoryCommand
-        | RunShellCommand,
+        | RunShellCommand
+        | GetTrustCommand
+        | SetTrustCommand
+        | ForgetTrustCommand
+        | DeleteSessionCommand,
         Field(discriminator="type"),
     ],
 )
