@@ -5836,6 +5836,9 @@ fn finish_connection_catalog(
         }
         (Some(report), Some(SessionCompletion { ok: true, .. })) => {
             effects.extend(adopt_connection_catalog(state, report));
+            if command_type == "disconnect_provider" {
+                effects.push(UiEffect::Notice("Credentials disconnected.".into()));
+            }
             effects
         }
         (None, Some(SessionCompletion { ok: true, .. }))

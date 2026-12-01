@@ -1226,6 +1226,66 @@ async fn diff_command_reads_changes() {
 }
 
 #[tokio::test]
+async fn auth_and_disconnect_commands_open_connections_or_disconnect_provider() {
+    for text in ["/auth", "/disconnect", "/logout"] {
+        let (writer, mut receiver) = mpsc::channel(16);
+        let mut idle = ui(text, false);
+        idle.handle_input(key(KeyCode::Enter), &writer, 8192)
+            .await
+            .unwrap();
+        assert!(idle.connection_panel.is_some(), "{text}");
+        assert!(idle.editor.text().is_empty(), "{text}");
+        assert!(receiver.try_recv().is_err(), "{text}");
+
+        let (writer, mut receiver) = mpsc::channel(16);
+        let mut busy = ui(text, true);
+        busy.handle_input(key(KeyCode::Enter), &writer, 8192)
+            .await
+            .unwrap();
+        assert_eq!(busy.editor.text(), text);
+        assert!(busy.notice.is_some(), "{text}");
+        assert!(receiver.try_recv().is_err(), "{text}");
+    }
+
+    for text in ["/disconnect openai", "/logout openai"] {
+        let (writer, mut receiver) = mpsc::channel(16);
+        let mut idle = ui(text, false);
+        idle.handle_input(key(KeyCode::Enter), &writer, 8192)
+            .await
+            .unwrap();
+        assert!(idle.editor.text().is_empty(), "{text}");
+        let command = frame(&mut receiver);
+        assert_eq!(command["type"], "disconnect_provider", "{text}");
+        assert_eq!(command["provider"], "openai", "{text}");
+    }
+
+    let overlong = format!("/disconnect {}", "x".repeat(129));
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut idle = ui(&overlong, false);
+    idle.handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(idle.editor.text(), overlong);
+    assert!(idle.notice.is_some());
+    assert!(receiver.try_recv().is_err());
+
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut active_conn = ui("/disconnect openai", false);
+    active_conn
+        .dispatch(UiAction::LoadConnectionCatalog, &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut receiver)["type"], "get_connection_catalog");
+    active_conn
+        .handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(active_conn.editor.text(), "/disconnect openai");
+    assert!(active_conn.notice.is_some());
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn decisions_explain_their_keys() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut trust = ui("", true);

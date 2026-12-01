@@ -8,8 +8,10 @@ use crate::{
 };
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::sync::mpsc;
-use wisp_protocol::events::ProjectFileEntry;
+use wisp_client::file_picker::{QUERY_BYTES_LIMIT, RESULT_LIMIT, reference, score};
+use wisp_protocol::events::{ProjectFileEntry, ProjectFileSnapshot};
 
 fn editor(text: &str) -> PromptEditor {
     let mut editor = PromptEditor::default();
@@ -106,6 +108,14 @@ fn reference_format_matches_shared_python_cases() {
     }
 }
 
+fn editor_ref(editor: &PromptEditor) -> Option<wisp_client::file_picker::FileReference> {
+    reference(
+        editor.text(),
+        editor.cursor_offset(),
+        editor.selection_range().is_some(),
+    )
+}
+
 #[test]
 fn token_detection_preserves_boundaries_quotes_multiline_and_suffixes() {
     for text in [
@@ -115,7 +125,7 @@ fn token_detection_preserves_boundaries_quotes_multiline_and_suffixes() {
         "done @file ",
         "@\"some file\" next",
     ] {
-        assert!(reference(&editor(text)).is_none(), "{text}");
+        assert!(editor_ref(&editor(text)).is_none(), "{text}");
     }
     for (text, query) in [
         ("@", ""),
@@ -125,13 +135,13 @@ fn token_detection_preserves_boundaries_quotes_multiline_and_suffixes() {
         ("@\"a \\\"quote", "a \"quote"),
         ("@\"example file.py\"", "example file.py"),
     ] {
-        assert_eq!(reference(&editor(text)).unwrap().query, query);
+        assert_eq!(editor_ref(&editor(text)).unwrap().query, query);
     }
     let mut edit = editor("prefix @runner.rs suffix");
     for _ in 0.."ner.rs suffix".len() {
         edit.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     }
-    let token = reference(&edit).unwrap();
+    let token = editor_ref(&edit).unwrap();
     assert_eq!(token.query, "run");
     assert_eq!(&edit.text()[token.range.clone()], "@runner.rs");
     assert!(edit.replace_range(token.range, "@src/runner.rs").changed);
@@ -163,7 +173,7 @@ fn fuzzy_matching_is_smart_case_bounded_and_stable() {
     assert!(score("src/资料.rs", "资料", false).is_some());
     assert!(score("src/main.rs", "missing", false).is_none());
     let mut picker = FilePicker::default();
-    picker.sync_editor(&editor("@"));
+    sync_editor(&mut picker, &editor("@"));
     let data = Arc::new(ProjectFileSnapshot {
         generation: 1,
         entries: (0..10_000)
@@ -175,18 +185,24 @@ fn fuzzy_matching_is_smart_case_bounded_and_stable() {
         truncated: true,
     });
     picker.sync_snapshot(Some(&data));
-    assert_eq!(picker.rows.len(), RESULT_LIMIT);
-    assert_eq!(picker.rows[0], 0);
-    picker.sync_editor(&editor("@9999"));
-    assert_eq!(picker.rows, vec![9999]);
-    picker.sync_editor(&editor(&format!("@{}", "x".repeat(QUERY_BYTES_LIMIT + 1))));
-    assert!(picker.rows.is_empty(), "never silently truncate the query");
+    assert_eq!(picker.rows().len(), RESULT_LIMIT);
+    assert_eq!(picker.rows()[0], 0);
+    sync_editor(&mut picker, &editor("@9999"));
+    assert_eq!(picker.rows(), &[9999]);
+    sync_editor(
+        &mut picker,
+        &editor(&format!("@{}", "x".repeat(QUERY_BYTES_LIMIT + 1))),
+    );
+    assert!(
+        picker.rows().is_empty(),
+        "never silently truncate the query"
+    );
 }
 
 #[test]
 fn tree_navigation_uses_only_snapshot_entries_and_keeps_query() {
     let mut picker = FilePicker::default();
-    picker.sync_editor(&editor("@runner"));
+    sync_editor(&mut picker, &editor("@runner"));
     let data = snapshot(&[
         ("src", ProjectFileKind::Directory),
         ("src/agent", ProjectFileKind::Directory),
@@ -194,40 +210,47 @@ fn tree_navigation_uses_only_snapshot_entries_and_keeps_query() {
         ("tests", ProjectFileKind::Directory),
     ]);
     picker.sync_snapshot(Some(&data));
-    assert_eq!(picker.rows, vec![2]);
-    picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert!(picker.tree);
-    assert_eq!(picker.rows, vec![0, 1, 2, 3]);
-    assert_eq!(picker.rows[picker.selected], 2);
-    picker.rendered = Some(2);
-    picker.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(picker.rows[picker.selected], 1);
-    picker.rendered = Some(1);
-    picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(picker.rows, vec![0, 1, 3]);
-    picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert!(!picker.tree);
-    assert_eq!(picker.rows, vec![2]);
-    assert_eq!(picker.context.as_ref().unwrap().query, "runner");
+    assert_eq!(picker.rows(), &[2]);
+    handle_key(&mut picker, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(picker.is_tree());
+    assert_eq!(picker.rows(), &[0, 1, 2, 3]);
+    assert_eq!(picker.rows()[picker.selected()], 2);
+    picker.mark_rendered(Some(2));
+    handle_key(
+        &mut picker,
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+    );
+    assert_eq!(picker.rows()[picker.selected()], 1);
+    picker.mark_rendered(Some(1));
+    handle_key(
+        &mut picker,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert_eq!(picker.rows(), &[0, 1, 3]);
+    handle_key(&mut picker, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(!picker.is_tree());
+    assert_eq!(picker.rows(), &[2]);
+    assert_eq!(picker.query(), Some("runner"));
 }
 
 #[test]
 fn fuzzy_directory_selection_inserts_the_same_reference_as_textual() {
     let mut picker = FilePicker::default();
-    picker.sync_editor(&editor("@sr"));
+    sync_editor(&mut picker, &editor("@sr"));
     picker.sync_snapshot(Some(&snapshot(&[("src", ProjectFileKind::Directory)])));
-    picker.rendered = Some(0);
-    let PickerAction::Replace(range, text) =
-        picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-    else {
+    picker.mark_rendered(Some(0));
+    let PickerAction::Replace(range, text) = handle_key(
+        &mut picker,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    ) else {
         panic!("expected local directory reference");
     };
     assert_eq!(range, 0..3);
     assert_eq!(text, "@src/");
-    picker.sync_editor(&editor("@src/"));
+    sync_editor(&mut picker, &editor("@src/"));
     assert_eq!(
-        picker.rows,
-        vec![0],
+        picker.rows(),
+        &[0],
         "match the displayed directory spelling"
     );
 }
@@ -276,7 +299,7 @@ async fn oversized_valid_reports_fail_recoverably_without_retaining_paths() {
     .unwrap();
     assert!(ui.state.project_files.snapshot.is_none());
     assert!(!ui.state.project_files.loading());
-    assert!(ui.file_picker.rows.is_empty());
+    assert!(ui.file_picker.rows().is_empty());
     assert!(draw(&mut ui, 80, 24).contains("1 MiB"));
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
@@ -392,7 +415,7 @@ async fn short_multiline_draft_and_empty_or_limited_results_keep_controls_reacha
     )
     .await;
     assert!(draw(&mut ui, 30, 9).contains("@ files: fuzzy"));
-    assert!(ui.file_picker.rendered.is_some());
+    assert!(ui.file_picker.rendered_selection().is_some());
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
@@ -483,8 +506,8 @@ async fn resize_changed_query_and_policy_invalidation_retire_the_rendered_select
     .await
     .unwrap();
     assert_eq!(frame(&mut receiver)["type"], "get_project_files");
-    assert!(ui.file_picker.snapshot.is_none());
-    assert!(ui.file_picker.rows.is_empty());
+    assert!(ui.file_picker.snapshot().is_none());
+    assert!(ui.file_picker.rows().is_empty());
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
@@ -533,7 +556,7 @@ async fn buffered_invalidation_precedes_file_activation_even_with_queued_input()
     }
     assert!(events.is_empty());
     assert_eq!(ui.editor.text(), "@");
-    assert!(ui.file_picker.snapshot.is_none());
+    assert!(ui.file_picker.snapshot().is_none());
     assert_eq!(frame(&mut receiver)["type"], "get_project_files");
     assert!(
         receiver.try_recv().is_err(),
@@ -566,7 +589,7 @@ async fn escape_closes_first_tab_reopens_and_late_reports_do_not_reopen() {
     )
     .await;
     assert!(!ui.file_picker.is_open());
-    assert!(ui.file_picker.snapshot.is_none());
+    assert!(ui.file_picker.snapshot().is_none());
     assert!(receiver.try_recv().is_err());
     ui.handle_input(key(KeyCode::Tab), &writer, 8192)
         .await
@@ -615,10 +638,10 @@ async fn popup_keeps_transcript_geometry_and_remains_reachable_at_short_sizes() 
     assert!(!ui.transcript_viewport.follows_tail());
     for (width, height) in [(80, 24), (30, 9), (120, 40)] {
         assert!(draw(&mut ui, width, height).contains("@ files: fuzzy"));
-        assert!(ui.file_picker.rendered.is_some());
+        assert!(ui.file_picker.rendered_selection().is_some());
     }
     draw(&mut ui, 29, 7);
-    assert!(ui.file_picker.rendered.is_none());
+    assert!(ui.file_picker.rendered_selection().is_none());
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
@@ -651,7 +674,7 @@ async fn trust_and_modals_preempt_files_without_leaking_input_or_retained_paths(
     .unwrap();
     assert!(ui.prompt_history_view.is_some());
     assert!(!ui.file_picker.is_open());
-    assert!(ui.file_picker.snapshot.is_none());
+    assert!(ui.file_picker.snapshot().is_none());
     ui.handle_input(key(KeyCode::Esc), &writer, 8192)
         .await
         .unwrap();

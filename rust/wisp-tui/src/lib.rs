@@ -88,8 +88,8 @@ mod visual_tests;
 use wisp_client::web_search;
 pub use wisp_client::{composer_images, history, reducer};
 use wisp_client::{
-    directory_completion, prompt_history, script_card, text_sanitize, tool_cards, tool_detail,
-    tool_presentation, transcript,
+    prompt_history, script_card, text_sanitize, tool_cards, tool_detail, tool_presentation,
+    transcript,
 };
 
 use attention::{Attention, NotifyMode, RunState};
@@ -1892,7 +1892,7 @@ impl LiveUi {
                 && self
                     .session_tree_picker
                     .as_ref()
-                    .is_some_and(|picker| picker.view == SessionTreeView::Prompts)
+                    .is_some_and(|picker| picker.view() == SessionTreeView::Prompts)
             {
                 key_help::Owner::Rewind
             } else if overlay == OverlayKind::SidePanel
@@ -2320,9 +2320,13 @@ impl LiveUi {
                 ) {
                     painted.popup = Some(area);
                     popup_rect.set(Some(area));
-                    let dialog =
-                        self.file_picker
-                            .render(frame, area, &self.state.project_files, palette);
+                    let dialog = file_picker::render(
+                        &mut self.file_picker,
+                        frame,
+                        area,
+                        &self.state.project_files,
+                        palette,
+                    );
                     painted.dialog_controls = dialog.controls;
                     painted.rows = dialog.rows;
                 }
@@ -2790,7 +2794,7 @@ impl LiveUi {
         self.update_edit_notice(outcome);
         self.completion
             .sync(&self.editor, self.state.workspace_cwd.as_deref());
-        self.file_picker.sync_editor(&self.editor);
+        file_picker::sync_editor(&mut self.file_picker, &self.editor);
         self.render_pending = true;
         Ok(LoopControl::Continue)
     }
@@ -3508,7 +3512,7 @@ impl LiveUi {
                     self.update_edit_notice(outcome);
                     self.completion
                         .sync(&self.editor, self.state.workspace_cwd.as_deref());
-                    self.file_picker.sync_editor(&self.editor);
+                    file_picker::sync_editor(&mut self.file_picker, &self.editor);
                 }
                 let verb = if action == ClipboardAction::Cut {
                     "Cut"
@@ -3559,7 +3563,7 @@ impl LiveUi {
         let notice_changed = self.update_edit_notice(outcome);
         self.completion
             .sync(&self.editor, self.state.workspace_cwd.as_deref());
-        self.file_picker.sync_editor(&self.editor);
+        file_picker::sync_editor(&mut self.file_picker, &self.editor);
         if outcome.changed || notice_changed {
             self.render_pending = true;
         }
@@ -4784,6 +4788,40 @@ impl LiveUi {
                 self.dispatch(UiAction::OpenConnectionPanel, writer, limit)
                     .await
             }
+            SessionCommand::Auth => {
+                if matches!(
+                    commands::classify(self.editor.text(), self.state.command_catalog.as_deref()),
+                    Some(Command::Session(SessionCommand::Auth))
+                ) {
+                    self.editor.clear();
+                }
+                self.dispatch(UiAction::OpenConnectionPanel, writer, limit)
+                    .await
+            }
+            SessionCommand::Disconnect(None) => {
+                if matches!(
+                    commands::classify(self.editor.text(), self.state.command_catalog.as_deref()),
+                    Some(Command::Session(SessionCommand::Disconnect(None)))
+                ) {
+                    self.editor.clear();
+                }
+                self.dispatch(UiAction::OpenConnectionPanel, writer, limit)
+                    .await
+            }
+            SessionCommand::Disconnect(Some(provider)) => {
+                let clear_draft = matches!(
+                    commands::classify(self.editor.text(), self.state.command_catalog.as_deref()),
+                    Some(Command::Session(SessionCommand::Disconnect(Some(_))))
+                );
+                let had_operation = self.state.connection_request_active();
+                let control = self
+                    .dispatch(UiAction::DisconnectProvider { provider }, writer, limit)
+                    .await?;
+                if clear_draft && !had_operation && self.state.connection_request_active() {
+                    self.editor.clear();
+                }
+                Ok(control)
+            }
             SessionCommand::Invalid(usage) => {
                 self.notice = Some(usage.into());
                 self.render_pending = true;
@@ -4890,11 +4928,11 @@ impl LiveUi {
             return Ok(LoopControl::Continue);
         }
         let applying = self.state.model_configuration_active();
-        let action = self
-            .model_picker
-            .as_mut()
-            .expect("open picker")
-            .handle_key(key, applying);
+        let action = model_picker::handle_key(
+            self.model_picker.as_mut().expect("open picker"),
+            key,
+            applying,
+        );
         self.render_pending = true;
         match action {
             ModelPickerAction::Close => {
@@ -5326,7 +5364,7 @@ impl LiveUi {
         let Some(picker) = self.session_picker.as_mut() else {
             return Ok(LoopControl::Continue);
         };
-        match picker.handle_key(key) {
+        match session_picker::handle_key(picker, key) {
             SessionPickerAction::None => {
                 self.render_pending = true;
                 Ok(LoopControl::Continue)
@@ -5409,8 +5447,8 @@ impl LiveUi {
         let Some(picker) = self.session_tree_picker.as_mut() else {
             return Ok(LoopControl::Continue);
         };
-        let view = picker.view;
-        let action = picker.handle_key(key);
+        let view = picker.view();
+        let action = session_tree_picker::handle_key(picker, key);
         if self.state.session_operation.is_some()
             && matches!(
                 action,
@@ -6241,7 +6279,7 @@ impl LiveUi {
         writer: &mpsc::Sender<WriterMessage>,
         limit: usize,
     ) -> Result<(), Error> {
-        self.file_picker.sync_editor(&self.editor);
+        file_picker::sync_editor(&mut self.file_picker, &self.editor);
         if !self.editor_editable()
             || self.active_overlay().is_some()
             || self.browse_selected.is_some()
@@ -6265,7 +6303,7 @@ impl LiveUi {
     }
 
     fn handle_file_picker_key(&mut self, key: KeyEvent) -> bool {
-        match self.file_picker.handle_key(key) {
+        match file_picker::handle_key(&mut self.file_picker, key) {
             PickerAction::Ignored => return false,
             PickerAction::Consumed => {}
             PickerAction::Replace(range, mut replacement) => {
@@ -6275,7 +6313,7 @@ impl LiveUi {
                 let outcome = self.editor.replace_range(range, &replacement);
                 self.update_edit_notice(outcome);
                 if !outcome.rejected_limit {
-                    self.file_picker.sync_editor(&self.editor);
+                    file_picker::sync_editor(&mut self.file_picker, &self.editor);
                     self.file_picker.dismiss();
                 }
             }
@@ -7032,7 +7070,7 @@ impl LiveUi {
             }
             self.completion
                 .sync(&self.editor, self.state.workspace_cwd.as_deref());
-            self.file_picker.sync_editor(&self.editor);
+            file_picker::sync_editor(&mut self.file_picker, &self.editor);
             return Ok(Some(LoopControl::Continue));
         }
         if self.editor_editable() && self.handle_file_picker_key(key) {
@@ -8572,10 +8610,11 @@ mod tests {
         assert!(receiver.try_recv().is_err());
         assert_eq!(ui.editor.text(), "/model");
         assert!(matches!(
-            ui.model_picker
-                .as_mut()
-                .unwrap()
-                .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false),
+            model_picker::handle_key(
+                ui.model_picker.as_mut().unwrap(),
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                false,
+            ),
             ModelPickerAction::Apply(_)
         ));
     }

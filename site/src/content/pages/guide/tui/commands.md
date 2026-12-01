@@ -193,7 +193,9 @@ Adding or enabling a server needs confirmation; reconnecting clears per-tool ses
 ```text
 /help                                     show contextual help
 /init                                     inspect the project and create a root AGENTS.md
+/auth                                     open the provider connection panel
 /connect                                  open the provider connection panel
+/disconnect [provider]                    open connections or disconnect stored provider credentials
 /provider [name]                          show or switch provider (resets model to default)
 /model [provider::model] [effort|-]       switch model and optional reasoning effort
 /search [on|off]                          show or toggle provider-native web search
@@ -226,10 +228,11 @@ Adding or enabling a server needs confirmation; reconnecting clears per-tool ses
 /quit                                     quit the TUI
 ```
 
-`/exit` and `:q` are aliases for `/quit`. Use `/connect` to inspect provider connections and
-press `d` in that panel to disconnect; `/auth`, `/disconnect`, and `/logout` are not supported
-in the Rust TUI. `/update`, including its `check` and `install` forms, only opens update guidance:
-quit the TUI and use `wisp update --check` or `wisp update` in your shell.
+`/exit` and `:q` are aliases for `/quit`, and `/logout` is an alias for `/disconnect`. Use
+`/connect` or `/auth` to inspect provider connections, and press `d` in that panel or run
+`/disconnect <provider>` to disconnect stored credentials. `/update`, including its `check`
+and `install` forms, only opens update guidance: quit the TUI and use `wisp update --check`
+or `wisp update` in your shell.
 
 `/init` asks the active model to inspect repository documentation, manifests, CI configuration, and
 source layout before creating project-specific guidance. It only works in build mode, uses the normal

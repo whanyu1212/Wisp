@@ -587,7 +587,7 @@ async fn selection_with_file_completion_survives_workflow_revision_changes() {
     ui.editor.insert_paste("@src");
     ui.editor
         .handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    ui.file_picker.sync_editor(&ui.editor);
+    crate::file_picker::sync_editor(&mut ui.file_picker, &ui.editor);
     assert!(ui.file_picker.is_open());
     let pending = PendingInput::capture(
         Input::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT)),

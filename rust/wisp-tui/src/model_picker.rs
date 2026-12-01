@@ -1,291 +1,49 @@
-//! Backend-catalog-driven model and effort selection. No configuration changes on navigation.
-
-use std::collections::BTreeMap;
+//! Backend-catalog-driven model and effort selection UI adapter.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
-use wisp_protocol::commands::ModelConfiguration;
-use wisp_protocol::events::{ModelCatalogSnapshot, ModelLifecycle};
+use wisp_protocol::events::ModelLifecycle;
+
+#[cfg(test)]
+pub use wisp_client::model_picker::command;
+pub use wisp_client::model_picker::{ModelCommand, ModelPicker, ModelPickerAction, ModelPickerRow};
 
 use crate::dialog::{self, Dialog, Hint, PickerRow};
 use crate::mouse::Rows;
 use crate::session_picker::terminal_row;
 use crate::theme::Palette;
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum ModelPickerAction {
-    None,
-    Close,
-    Refresh,
-    Apply(ModelConfiguration),
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub enum ModelCommand {
-    Picker,
-    ProviderStatus,
-    Configure(ModelConfiguration),
-    Invalid(&'static str),
-}
-
-/// Recognize model-selection commands without reinterpreting other slash input.
-pub fn command(input: &str) -> Option<ModelCommand> {
-    if !input.trim_start().starts_with('/') {
-        return None;
+pub fn handle_key(picker: &mut ModelPicker, key: KeyEvent, applying: bool) -> ModelPickerAction {
+    if key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+    {
+        return ModelPickerAction::Close;
     }
-    let parts: Vec<_> = input.split_whitespace().take(4).collect();
-    match parts.as_slice() {
-        ["/model"] => Some(ModelCommand::Picker),
-        ["/provider"] => Some(ModelCommand::ProviderStatus),
-        ["/provider", provider] => Some(ModelCommand::Configure(ModelConfiguration {
-            provider: Some((*provider).into()),
-            persist_model_selection: true,
-            ..Default::default()
-        })),
-        ["/provider", ..] => Some(ModelCommand::Invalid("Usage: /provider [name]")),
-        ["/model", model, rest @ ..] if rest.len() <= 1 => {
-            let (provider, model) = match model.split_once("::") {
-                Some(("", _)) | Some((_, "")) => {
-                    return Some(ModelCommand::Invalid(
-                        "Usage: /model [provider::]model [effort|-]",
-                    ));
-                }
-                Some((provider, model)) => (Some(provider.into()), model),
-                None => (None, *model),
-            };
-            let effort = rest.first().copied();
-            Some(ModelCommand::Configure(ModelConfiguration {
-                provider,
-                model: Some(model.into()),
-                effort: effort.filter(|value| *value != "-").map(str::to_owned),
-                clear_effort: effort == Some("-"),
-                persist_model_selection: true,
-            }))
-        }
-        ["/model", ..] => Some(ModelCommand::Invalid(
-            "Usage: /model [provider::]model [effort|-]",
-        )),
-        _ => None,
+    if applying || key.modifiers != KeyModifiers::NONE {
+        return ModelPickerAction::None;
     }
-}
-
-#[derive(Clone, Debug)]
-enum Row {
-    Provider(usize),
-    Model { provider: usize, model: usize },
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ModelPicker {
-    catalog: Option<ModelCatalogSnapshot>,
-    rows: Vec<Row>,
-    selected: Option<usize>,
-    efforts: BTreeMap<(String, String), Option<String>>,
-    loading: bool,
-}
-
-impl ModelPicker {
-    pub fn select_mouse(&mut self, index: usize, applying: bool) -> bool {
-        let Some(catalog) = &self.catalog else {
-            return false;
-        };
-        let Some(Row::Model { provider, .. }) = self.rows.get(index) else {
-            return false;
-        };
-        if applying || self.loading || !catalog.providers[*provider].available {
-            return false;
-        }
-        self.selected = Some(index);
-        true
+    if key.code == KeyCode::Char('r') {
+        return ModelPickerAction::Refresh;
     }
-
-    pub fn loading() -> Self {
-        Self {
-            loading: true,
-            ..Self::default()
-        }
+    if picker.is_loading() {
+        return ModelPickerAction::None;
     }
-
-    pub fn invalidate(&mut self) {
-        self.loading = true;
+    match key.code {
+        KeyCode::Up => picker.move_by(-1),
+        KeyCode::Down => picker.move_by(1),
+        KeyCode::PageUp => picker.move_by(-10),
+        KeyCode::PageDown => picker.move_by(10),
+        KeyCode::Home => picker.move_by(isize::MIN),
+        KeyCode::End => picker.move_by(isize::MAX),
+        KeyCode::Left => picker.change_effort(-1),
+        KeyCode::Right => picker.change_effort(1),
+        KeyCode::Enter => return picker.apply_selected(),
+        _ => {}
     }
-
-    pub fn unavailable(&mut self) {
-        self.catalog = None;
-        self.rows.clear();
-        self.selected = None;
-        self.loading = false;
-    }
-
-    pub fn update_catalog(&mut self, catalog: ModelCatalogSnapshot) {
-        let previous = self.selected_key();
-        self.rows.clear();
-        self.efforts.retain(|(provider, model), effort| {
-            catalog
-                .providers
-                .iter()
-                .find(|entry| &entry.name == provider)
-                .and_then(|entry| entry.models.iter().find(|entry| &entry.id == model))
-                .is_some_and(|entry| {
-                    effort
-                        .as_ref()
-                        .is_none_or(|level| entry.effort_levels.contains(level))
-                })
-        });
-        let current = (
-            catalog.selection.provider.clone(),
-            catalog.selection.catalog_model.clone(),
-        );
-        let mut initial = None;
-        let mut retained = None;
-        let mut first = None;
-        for (provider_index, provider) in catalog.providers.iter().enumerate() {
-            if provider.name == "fake" {
-                continue;
-            }
-            self.rows.push(Row::Provider(provider_index));
-            for (model_index, model) in provider.models.iter().enumerate() {
-                let index = self.rows.len();
-                self.rows.push(Row::Model {
-                    provider: provider_index,
-                    model: model_index,
-                });
-                if !provider.available {
-                    continue;
-                }
-                first.get_or_insert(index);
-                let key = (provider.name.clone(), model.id.clone());
-                if previous.as_ref() == Some(&key) {
-                    retained = Some(index);
-                }
-                if provider.name == current.0 && Some(&model.id) == current.1.as_ref() {
-                    initial = Some(index);
-                    self.efforts.entry(key).or_insert_with(|| {
-                        catalog
-                            .selection
-                            .effort
-                            .clone()
-                            .filter(|level| model.effort_levels.contains(level))
-                    });
-                }
-            }
-        }
-        self.selected = retained.or(initial).or(first);
-        self.catalog = Some(catalog);
-        self.loading = false;
-    }
-
-    fn selected_key(&self) -> Option<(String, String)> {
-        let (provider, model) = self.selected_model()?;
-        Some((provider.name.clone(), model.id.clone()))
-    }
-
-    fn selected_model(
-        &self,
-    ) -> Option<(
-        &wisp_protocol::events::ModelCatalogProvider,
-        &wisp_protocol::events::ModelCatalogEntry,
-    )> {
-        let Row::Model { provider, model } = self.rows.get(self.selected?)? else {
-            return None;
-        };
-        let provider = self.catalog.as_ref()?.providers.get(*provider)?;
-        provider
-            .available
-            .then_some((provider, provider.models.get(*model)?))
-    }
-
-    fn move_by(&mut self, delta: isize) {
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        let selectable: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| match row {
-                Row::Model { provider, .. } if catalog.providers[*provider].available => {
-                    Some(index)
-                }
-                _ => None,
-            })
-            .collect();
-        if selectable.is_empty() {
-            return;
-        }
-        let current = selectable
-            .iter()
-            .position(|index| Some(*index) == self.selected)
-            .unwrap_or(0);
-        let target = (current as isize)
-            .saturating_add(delta)
-            .clamp(0, selectable.len() as isize - 1);
-        self.selected = Some(selectable[target as usize]);
-    }
-
-    fn change_effort(&mut self, delta: isize) {
-        let Some((provider, model)) = self.selected_model() else {
-            return;
-        };
-        let key = (provider.name.clone(), model.id.clone());
-        let choice = self.efforts.get(&key).and_then(Option::as_ref);
-        let index = choice
-            .and_then(|level| model.effort_levels.iter().position(|value| value == level))
-            .map_or(0, |index| index + 1);
-        let next = (index as isize + delta).clamp(0, model.effort_levels.len() as isize) as usize;
-        let value = next
-            .checked_sub(1)
-            .map(|index| model.effort_levels[index].clone());
-        self.efforts.insert(key, value);
-    }
-
-    pub fn handle_key(&mut self, key: KeyEvent, applying: bool) -> ModelPickerAction {
-        if key.code == KeyCode::Esc
-            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
-            return ModelPickerAction::Close;
-        }
-        if applying || key.modifiers != KeyModifiers::NONE {
-            return ModelPickerAction::None;
-        }
-        if key.code == KeyCode::Char('r') {
-            return ModelPickerAction::Refresh;
-        }
-        if self.loading {
-            return ModelPickerAction::None;
-        }
-        match key.code {
-            KeyCode::Up => self.move_by(-1),
-            KeyCode::Down => self.move_by(1),
-            KeyCode::PageUp => self.move_by(-10),
-            KeyCode::PageDown => self.move_by(10),
-            KeyCode::Home => self.move_by(isize::MIN),
-            KeyCode::End => self.move_by(isize::MAX),
-            KeyCode::Left => self.change_effort(-1),
-            KeyCode::Right => self.change_effort(1),
-            KeyCode::Enter => {
-                if let Some((provider, model)) = self.selected_model() {
-                    let effort = self
-                        .efforts
-                        .get(&(provider.name.clone(), model.id.clone()))
-                        .cloned()
-                        .flatten();
-                    return ModelPickerAction::Apply(ModelConfiguration {
-                        provider: Some(provider.name.clone()),
-                        model: Some(model.id.clone()),
-                        clear_effort: effort.is_none(),
-                        effort,
-                        persist_model_selection: true,
-                    });
-                }
-            }
-            _ => {}
-        }
-        ModelPickerAction::None
-    }
+    ModelPickerAction::None
 }
 
 pub fn render(
@@ -341,8 +99,7 @@ pub fn render(
     .render(frame, area, palette);
     let mut content = layout.body;
     let current = picker
-        .catalog
-        .as_ref()
+        .catalog()
         .map(|catalog| {
             format!(
                 "Current: {} / {} · {}",
@@ -395,14 +152,14 @@ pub fn render(
         .saturating_sub(notice_height + effort_area.height);
     let row_height = if content.height >= 2 { 2 } else { 1 };
     let height = usize::from(content.height / row_height);
-    let start = picker.selected.map_or(0, |selected| {
+    let start = picker.selected().map_or(0, |selected| {
         selected.saturating_sub(height.saturating_sub(1))
     });
-    let status = if picker.loading {
+    let status = if picker.is_loading() {
         Some("Loading model catalog…")
-    } else if picker.catalog.is_none() {
+    } else if picker.catalog().is_none() {
         Some("Catalog unavailable. Press r to retry.")
-    } else if picker.rows.is_empty() {
+    } else if picker.rows().is_empty() {
         Some("No models available.")
     } else {
         None
@@ -412,10 +169,10 @@ pub fn render(
             Paragraph::new(terminal_row(status, usize::from(content.width))),
             content,
         );
-    } else if let Some(catalog) = &picker.catalog {
-        for (index, row) in picker.rows.iter().enumerate().skip(start).take(height) {
+    } else if let Some(catalog) = picker.catalog() {
+        for (index, row) in picker.rows().iter().enumerate().skip(start).take(height) {
             let (label, description, tag, muted) = match row {
-                Row::Provider(provider) => {
+                ModelPickerRow::Provider(provider) => {
                     let provider = &catalog.providers[*provider];
                     (
                         provider.display_name.clone(),
@@ -428,7 +185,7 @@ pub fn render(
                         true,
                     )
                 }
-                Row::Model { provider, model } => {
+                ModelPickerRow::Model { provider, model } => {
                     let provider = &catalog.providers[*provider];
                     let model = &provider.models[*model];
                     let tag = if !provider.available {
@@ -457,7 +214,7 @@ pub fn render(
                 label: &label,
                 description: description.as_deref(),
                 tag,
-                selected: picker.selected == Some(index),
+                selected: picker.selected() == Some(index),
                 muted,
             }
             .render(
@@ -476,9 +233,7 @@ pub fn render(
         .selected_model()
         .map(|(provider, model)| {
             let chosen = picker
-                .efforts
-                .get(&(provider.name.clone(), model.id.clone()))
-                .and_then(Option::as_deref)
+                .staged_effort(&provider.name, &model.id)
                 .unwrap_or("Default");
             if model.effort_levels.is_empty() {
                 "Effort: provider default".into()
@@ -497,7 +252,7 @@ pub fn render(
         rows: if status.is_some() || applying {
             Rows::default()
         } else {
-            Rows::new(content, start, picker.rows.len(), row_height)
+            Rows::new(content, start, picker.rows().len(), row_height)
         },
         controls: layout.controls,
     }
@@ -508,6 +263,7 @@ pub(crate) mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     use serde_json::json;
+    use wisp_protocol::events::ModelCatalogSnapshot;
 
     pub(crate) fn catalog() -> ModelCatalogSnapshot {
         serde_json::from_value(json!({
@@ -525,49 +281,12 @@ pub(crate) mod tests {
                 {"name":"beta", "display_name":"Beta", "default_model":"one",
                     "available":true, "models":[{"id":"one", "lifecycle":"legacy", "effort_levels":["medium"]}]}
             ]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn press(picker: &mut ModelPicker, code: KeyCode) -> ModelPickerAction {
-        picker.handle_key(KeyEvent::new(code, KeyModifiers::NONE), false)
-    }
-
-    #[test]
-    fn commands_preserve_custom_names_and_default_effort_intent() {
-        assert_eq!(command("/model"), Some(ModelCommand::Picker));
-        assert_eq!(command("/provider"), Some(ModelCommand::ProviderStatus));
-        for (input, provider, model, effort, clear) in [
-            ("/model custom/new", None, Some("custom/new"), None, false),
-            (
-                " /model beta::alias high ",
-                Some("beta"),
-                Some("alias"),
-                Some("high"),
-                false,
-            ),
-            ("/model alias -", None, Some("alias"), None, true),
-            ("/provider beta", Some("beta"), None, None, false),
-        ] {
-            let Some(ModelCommand::Configure(value)) = command(input) else {
-                panic!("{input}")
-            };
-            assert_eq!(value.provider.as_deref(), provider);
-            assert_eq!(value.model.as_deref(), model);
-            assert_eq!(value.effort.as_deref(), effort);
-            assert_eq!(value.clear_effort, clear);
-            assert!(value.persist_model_selection);
-        }
-        for input in [
-            "/model ::name",
-            "/model alpha::",
-            "/model a b c d",
-            "/provider a b",
-        ] {
-            assert!(matches!(command(input), Some(ModelCommand::Invalid(_))));
-        }
-        for input in ["/skill test", "/models", "describe /model"] {
-            assert_eq!(command(input), None);
-        }
+        handle_key(picker, KeyEvent::new(code, KeyModifiers::NONE), false)
     }
 
     #[test]
@@ -607,12 +326,13 @@ pub(crate) mod tests {
         picker.update_catalog(catalog());
         for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Char('r')] {
             assert_eq!(
-                picker.handle_key(KeyEvent::new(code, KeyModifiers::NONE), true),
+                handle_key(&mut picker, KeyEvent::new(code, KeyModifiers::NONE), true),
                 ModelPickerAction::None
             );
         }
         assert_eq!(
-            picker.handle_key(
+            handle_key(
+                &mut picker,
                 KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
                 true
             ),
