@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from anyio.abc import Process
 
@@ -492,4 +494,5 @@ def test_cwd_flag_rejected_outside_rpc_mode(args: list[str], expected_fragment: 
         env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
     )
     assert result.exit_code != 0
-    assert expected_fragment in result.output
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert expected_fragment in plain_output
