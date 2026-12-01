@@ -313,7 +313,7 @@ async fn focused_composer_popups_keep_ctrl_c_interrupt_precedence_over_hidden_se
     assert_eq!(cancel["target_id"], "prompt-help");
 
     let (mut file_ui, file_clipboard) = selected_ui();
-    file_ui.file_picker.sync_editor(&file_ui.editor);
+    crate::file_picker::sync_editor(&mut file_ui.file_picker, &file_ui.editor);
     // Build the selection after opening file completion to exercise a stale
     // hidden editor selection behind the focused popup.
     file_ui

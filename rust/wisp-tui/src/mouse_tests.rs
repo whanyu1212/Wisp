@@ -753,11 +753,11 @@ async fn model_rows_are_selected_not_applied_and_refresh_invalidates_old_targets
     assert!(row_text(&buffer, y).contains("two"));
     ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
     assert!(receiver.try_recv().is_err());
-    let action = ui
-        .model_picker
-        .as_mut()
-        .unwrap()
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false);
+    let action = model_picker::handle_key(
+        ui.model_picker.as_mut().unwrap(),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        false,
+    );
     assert!(
         matches!(action, ModelPickerAction::Apply(config) if config.model.as_deref() == Some("two"))
     );
@@ -792,18 +792,18 @@ async fn session_and_connection_clicks_only_select_visible_rows() {
     ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
     assert!(receiver.try_recv().is_err());
     assert_eq!(
-        ui.session_picker
-            .as_mut()
-            .unwrap()
-            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        session_picker::handle_key(
+            ui.session_picker.as_mut().unwrap(),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ),
         SessionPickerAction::None,
     );
     draw(&mut ui, 80, 24);
     assert_eq!(
-        ui.session_picker
-            .as_mut()
-            .unwrap()
-            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        session_picker::handle_key(
+            ui.session_picker.as_mut().unwrap(),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ),
         SessionPickerAction::Selected("session-1".into())
     );
     ui.session_picker = None;
@@ -1057,7 +1057,11 @@ fn model_apply_lock_publishes_no_mouse_targets_and_rejects_selection() {
     let mut picker = ModelPicker::loading();
     picker.update_catalog(model_picker::tests::catalog());
     assert!(!picker.select_mouse(2, true));
-    let action = picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false);
+    let action = model_picker::handle_key(
+        &mut picker,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        false,
+    );
     assert!(
         matches!(action, ModelPickerAction::Apply(config) if config.model.as_deref() == Some("one"))
     );

@@ -1,23 +1,9 @@
-//! `/mcp`: browse MCP servers and add, remove, enable, disable, or reconnect them.
-//!
-//! Browsing happens in the centered overlay. Adding, enabling, and removing open
-//! a panel docked above the composer. Like a pending approval, its choices have no
-//! default: Enter acts only on a highlighted choice that has been painted, and
-//! number keys act only once the panel has been painted, so a key pressed before
-//! the panel appeared cannot confirm it.
-//!
-//! A pasted snippet is sent to the backend for parsing and not kept. Environment
-//! and header values the user types are held as [`SecretText`], rendered only as
-//! bullets, and sent once in a secret command.
-//!
-//! `l` signs in to an HTTP server with OAuth: the backend opens the sign-in page
-//! in the browser, and the list shows its URL until the browser returns. Esc
-//! cancels a sign-in in progress instead of closing the view.
+//! `/mcp` TUI dialog adapter and renderer over [`wisp_client::mcp_manager::McpManager`].
 
 use crate::{
     dialog::{self, Dialog, Hint},
     discovery_view::{DiscoveryAction, ReportView},
-    reducer::{McpChange, SecretText, UiAction, UiState},
+    reducer::UiState,
     session_picker::terminal_row,
     theme::Palette,
     ui::{choice_line, sanitize_for_terminal},
@@ -32,529 +18,129 @@ use ratatui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use wisp_protocol::events::{
-    McpServerLaunch, McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn,
+use wisp_client::mcp_manager::{
+    McpAction, McpAsk, McpConfirm, McpConfirmKind, McpEnvStep, McpFlow, McpManager, launch_rows,
+    sanitize_detail, server_detail, servers_of, sign_in_detail,
+};
+use wisp_protocol::events::{McpServerSnapshot, McpServerStatus, McpSignIn};
+
+pub(crate) use wisp_client::mcp_manager::{
+    header_forward_row, parse_header_template, shell_display, url_host,
 };
 
-/// Largest environment value the backend accepts.
-pub(crate) const MCP_ENV_VALUE_MAX_BYTES: usize = 16_384;
-/// Largest header value the backend accepts, counted in bytes so it also fits
-/// its character limit.
-const MCP_HEADER_VALUE_MAX_BYTES: usize = 8_192;
-/// Largest snippet the backend accepts, counted in bytes so it also fits its
-/// character limit.
-pub(crate) const MCP_SNIPPET_MAX_BYTES: usize = 65_536;
 /// Shown instead of a confirmation's details when they do not all fit.
 const ENLARGE_HINT: &str = "Make the terminal larger to see everything before confirming.";
-/// Most hinted tools one confirmation marks, so its list fits a docked panel and
-/// can be confirmed; `h` again offers the rest.
-const MARK_READ_ONLY_BATCH: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct McpView {
-    selected: Option<String>,
-    /// The server painted as selected; `e` and `d` act only on it.
-    rendered: Option<String>,
+    manager: McpManager,
     detail: ReportView,
-    flow: Option<Flow>,
-    notice: Option<String>,
 }
 
-/// A choice with no default, armed only once painted.
-#[derive(Default)]
-struct Pick {
-    selected: Option<usize>,
-    painted: bool,
-    rendered: Option<usize>,
-}
-
-impl Pick {
-    fn step(&mut self, code: KeyCode, count: usize) {
-        self.selected = Some(match (self.selected, code) {
-            (None, KeyCode::Down) => 0,
-            (None, _) => count - 1,
-            (Some(index), KeyCode::Down) => (index + 1) % count,
-            (Some(index), _) => (index + count - 1) % count,
-        });
-    }
-
-    /// The choice a key confirms, if the panel showing it has been painted.
-    fn chosen(&self, code: KeyCode, count: usize) -> Option<usize> {
-        if !self.painted {
-            return None;
-        }
-        match code {
-            KeyCode::Enter => self.selected.filter(|index| self.rendered == Some(*index)),
-            KeyCode::Char(key) => key
-                .to_digit(10)
-                .and_then(|digit| usize::try_from(digit).ok())
-                .filter(|digit| (1..=count).contains(digit))
-                .map(|digit| digit - 1),
-            _ => None,
-        }
-    }
-
-    fn invalidate(&mut self) {
-        self.painted = false;
-        self.rendered = None;
-    }
-
-    fn mark_painted(&mut self, visible: bool) {
-        self.painted = visible;
-        self.rendered = if visible { self.selected } else { None };
-    }
-}
-
-enum Flow {
-    /// Waiting for the user to paste a snippet.
-    Paste,
-    /// The snippet was sent to the backend to be parsed.
-    Previewing,
-    Env(EnvStep),
-    Confirm(Confirm),
-}
-
-/// Asking, one at a time, for the values a snippet's server needs: how to
-/// provide each environment variable, then each HTTP header's value. The
-/// snippet's own values are never used: they are usually placeholders.
-struct EnvStep {
-    server: McpServerPreview,
-    replace: bool,
-    answers: Vec<(String, EnvAnswer)>,
-    /// Header values entered so far, in `launch.header_names` order.
-    headers: Vec<(String, SecretText)>,
-    pick: Pick,
-    /// The value being typed, once the user chose to enter one. A header value
-    /// is always typed.
-    input: Option<String>,
-}
-
-/// What the current step asks for.
-enum Ask<'a> {
-    Env(&'a str),
-    Header(&'a str),
-}
-
-enum EnvAnswer {
-    Forward,
-    Value(SecretText),
-}
-
-impl EnvStep {
-    fn new(server: McpServerPreview, replace: bool) -> Self {
-        let mut step = Self {
-            server,
-            replace,
-            answers: Vec::new(),
-            headers: Vec::new(),
-            pick: Pick::default(),
-            input: None,
-        };
-        step.begin_header();
-        step
-    }
-
-    fn current(&self) -> Ask<'_> {
-        let launch = &self.server.launch;
-        match launch.env_names.get(self.answers.len()) {
-            Some(name) => Ask::Env(name),
-            None => Ask::Header(&launch.header_names[self.headers.len()]),
-        }
-    }
-
-    /// The question being asked, counting from one, and how many there are.
-    fn position(&self) -> (usize, usize) {
-        let launch = &self.server.launch;
-        (
-            self.answers.len() + self.headers.len() + 1,
-            launch.env_names.len() + launch.header_names.len(),
-        )
-    }
-
-    fn finished(&self) -> bool {
-        let launch = &self.server.launch;
-        self.answers.len() == launch.env_names.len()
-            && self.headers.len() == launch.header_names.len()
-    }
-
-    /// Start typing when the next question is a header's value.
-    fn begin_header(&mut self) {
-        if !self.finished() && matches!(self.current(), Ask::Header(_)) {
-            self.input = Some(String::new());
-        }
-    }
-}
-
-struct Confirm {
-    kind: ConfirmKind,
-    pick: Pick,
-}
-
-enum ConfirmKind {
-    Add {
-        name: String,
-        launch: McpServerLaunch,
-        env: Vec<(String, SecretText)>,
-        headers: Vec<(String, SecretText)>,
-        replace: bool,
-    },
-    Enable {
-        name: String,
-        launch: McpServerLaunch,
-    },
-    Remove {
-        name: String,
-    },
-    MarkReadOnly {
-        name: String,
-        tool_names: Vec<String>,
-        /// Hinted tools left for a later confirmation.
-        remaining: usize,
-    },
-}
-
-impl ConfirmKind {
-    fn title(&self) -> String {
-        match self {
-            Self::Add { name, replace, .. } if *replace => format!("Replace MCP server {name}"),
-            Self::Add { name, .. } => format!("Add MCP server {name}"),
-            Self::Enable { name, .. } => format!("Enable MCP server {name}"),
-            Self::Remove { name } => format!("Remove MCP server {name}"),
-            Self::MarkReadOnly { name, .. } => format!("Mark {name} tools read-only"),
-        }
-    }
-
-    fn choices(&self) -> [&'static str; 2] {
-        match self {
-            Self::Add { .. } => ["Save and connect", "Cancel"],
-            Self::Enable { .. } => ["Enable and connect", "Cancel"],
-            Self::Remove { .. } => ["Remove", "Keep"],
-            Self::MarkReadOnly { .. } => ["Mark read-only", "Cancel"],
-        }
-    }
-
-    fn footnote(&self) -> Option<&'static str> {
-        match self {
-            Self::Add { launch, .. } | Self::Enable { launch, .. } if launch.command.is_some() => {
-                Some("Wisp runs this command every time it starts.")
-            }
-            Self::Remove { .. } => Some("Its settings are deleted and the server stops."),
-            _ => None,
-        }
-    }
-
-    fn launch(&self) -> Option<&McpServerLaunch> {
-        match self {
-            Self::Add { launch, .. } | Self::Enable { launch, .. } => Some(launch),
-            Self::Remove { .. } | Self::MarkReadOnly { .. } => None,
-        }
-    }
-
-    /// The change confirming sends; it consumes the entered values.
-    fn into_change(self) -> McpChange {
-        match self {
-            Self::Add {
-                name,
-                launch,
-                env,
-                headers,
-                replace,
-            } => McpChange::Add {
-                name,
-                launch,
-                env,
-                headers,
-                replace,
-            },
-            Self::Enable { name, launch } => McpChange::SetEnabled {
-                name,
-                enabled: true,
-                expected: Some(launch),
-            },
-            Self::Remove { name } => McpChange::Remove(name),
-            Self::MarkReadOnly {
-                name, tool_names, ..
-            } => McpChange::MarkReadOnly { name, tool_names },
-        }
+fn into_discovery(action: McpAction) -> DiscoveryAction {
+    match action {
+        McpAction::None => DiscoveryAction::None,
+        McpAction::Close => DiscoveryAction::Close,
+        McpAction::Dispatch(action) => DiscoveryAction::Refresh(action),
     }
 }
 
 impl McpView {
     /// Whether the view shows a docked panel instead of the server list.
     pub fn docked(&self) -> bool {
-        self.flow.is_some()
+        self.manager.is_flow_active()
     }
 
     /// Whether `key` would act on a painted choice.
     pub fn key_activates(&self, key: KeyEvent) -> bool {
-        match &self.flow {
-            // Digits are text while a value is typed; only Enter submits it.
-            Some(Flow::Env(EnvStep { input: Some(_), .. })) => key.code == KeyCode::Enter,
-            Some(Flow::Env(_) | Flow::Confirm(_)) => {
-                matches!(key.code, KeyCode::Enter | KeyCode::Char('1' | '2'))
-            }
-            _ => matches!(key.code, KeyCode::Char('d' | 'e' | 'h' | 'l' | 'o')),
+        if self.manager.is_typing_secret() {
+            key.code == KeyCode::Enter
+        } else if self.manager.is_awaiting_choice() {
+            matches!(key.code, KeyCode::Enter | KeyCode::Char('1' | '2'))
+        } else {
+            matches!(key.code, KeyCode::Char('d' | 'e' | 'h' | 'l' | 'o'))
         }
     }
 
     pub fn invalidate(&mut self) {
-        self.rendered = None;
-        match &mut self.flow {
-            Some(Flow::Env(step)) => step.pick.invalidate(),
-            Some(Flow::Confirm(confirm)) => confirm.pick.invalidate(),
-            _ => {}
-        }
+        self.manager.invalidate();
     }
 
     /// Move past a finished snippet preview. Called before the view is measured
     /// and drawn, so the panel's height matches the step it shows.
     pub fn advance(&mut self, state: &UiState) {
-        if !matches!(self.flow, Some(Flow::Previewing)) || state.mcp_preview.loading() {
-            return;
-        }
-        if let Some(error) = &state.mcp_preview.error {
-            self.notice = Some(error.clone());
-            self.flow = Some(Flow::Paste);
-            return;
-        }
-        let Some(servers) = state.mcp_preview.snapshot.as_deref() else {
-            return;
-        };
-        let [server] = servers.as_slice() else {
-            self.notice = Some(format!(
-                "This snippet has {} servers. Paste one at a time, or run `wisp mcp import` \
-                 to add several.",
-                servers.len()
-            ));
-            self.flow = Some(Flow::Paste);
-            return;
-        };
-        let replace = servers_of(state)
-            .iter()
-            .any(|known| known.name == server.name);
-        let step = EnvStep::new(server.clone(), replace);
-        self.notice = None;
-        self.flow = Some(if step.finished() {
-            Flow::Confirm(confirm_add(step))
-        } else {
-            Flow::Env(step)
-        });
+        self.manager.advance(state);
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, state: &UiState) -> DiscoveryAction {
-        self.advance(state);
+        self.manager.advance(state);
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
             return DiscoveryAction::Close;
         }
-        let Some(flow) = self.flow.take() else {
-            return self.browse_key(key, state);
-        };
-        let (flow, action) = self.flow_key(flow, key);
-        self.flow = flow;
-        action
-    }
-
-    /// Show why the last request was not sent. A snippet that was not sent for
-    /// reading returns to the paste step instead of waiting for a reply.
-    pub fn request_rejected(&mut self, notice: &str) {
-        if matches!(self.flow, Some(Flow::Previewing)) {
-            self.flow = Some(Flow::Paste);
-        }
-        self.notice = Some(notice.to_owned());
-    }
-
-    /// Take a pasted snippet, or paste into the value being typed.
-    pub fn handle_paste(&mut self, text: &str, state: &UiState) -> DiscoveryAction {
-        match &mut self.flow {
-            Some(Flow::Paste) => {
-                if text.trim().is_empty() {
-                    return DiscoveryAction::None;
-                }
-                // Its reply would be taken for this snippet's.
-                if state.mcp_preview.loading() {
-                    self.notice = Some("Still reading the previous snippet; paste again.".into());
-                    return DiscoveryAction::None;
-                }
-                let Some(snippet) = SecretText::new(text.to_owned(), MCP_SNIPPET_MAX_BYTES) else {
-                    self.notice = Some("The snippet is too large to read.".into());
-                    return DiscoveryAction::None;
-                };
-                self.notice = None;
-                self.flow = Some(Flow::Previewing);
-                DiscoveryAction::Refresh(UiAction::PreviewMcpSnippet(snippet))
-            }
-            Some(Flow::Env(step @ EnvStep { input: Some(_), .. })) => {
-                let limit = if matches!(step.current(), Ask::Header(_)) {
-                    MCP_HEADER_VALUE_MAX_BYTES
-                } else {
-                    MCP_ENV_VALUE_MAX_BYTES
-                };
-                let Some(value) = step.input.as_mut() else {
-                    return DiscoveryAction::None;
-                };
-                // A copied token often ends with a newline; keep the value on one line.
-                for character in text.chars().filter(|character| !character.is_control()) {
-                    if value.len() + character.len_utf8() > limit {
-                        break;
-                    }
-                    value.push(character);
-                }
-                DiscoveryAction::None
-            }
-            _ => DiscoveryAction::None,
-        }
-    }
-
-    fn browse_key(&mut self, key: KeyEvent, state: &UiState) -> DiscoveryAction {
         if key.code == KeyCode::Esc {
-            // Esc first stops waiting for a sign-in; once that was asked for, it
-            // closes the view while the cancel finishes.
-            if state
-                .mcp_sign_in
-                .as_ref()
-                .is_some_and(|sign_in| !sign_in.cancel_requested)
-            {
-                return DiscoveryAction::Refresh(UiAction::CancelMcpSignIn);
+            return into_discovery(self.manager.escape(state));
+        }
+        if self.manager.is_flow_active() {
+            if self.manager.is_typing_secret() {
+                match key.code {
+                    KeyCode::Backspace => {
+                        self.manager.backspace_secret();
+                    }
+                    KeyCode::Enter => {
+                        self.manager.submit_secret();
+                    }
+                    KeyCode::Char(character)
+                        if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                    {
+                        self.manager.push_secret_char(character);
+                    }
+                    _ => {}
+                }
+                return DiscoveryAction::None;
             }
-            return DiscoveryAction::Close;
+            if self.manager.is_awaiting_choice() {
+                return match key.code {
+                    KeyCode::Up => {
+                        self.manager.step_choice(false);
+                        DiscoveryAction::None
+                    }
+                    KeyCode::Down => {
+                        self.manager.step_choice(true);
+                        DiscoveryAction::None
+                    }
+                    KeyCode::Enter => into_discovery(self.manager.confirm_choice()),
+                    KeyCode::Char('1') => into_discovery(self.manager.choose_index(0)),
+                    KeyCode::Char('2') => into_discovery(self.manager.choose_index(1)),
+                    _ => DiscoveryAction::None,
+                };
+            }
+            return DiscoveryAction::None;
         }
         if key.modifiers != KeyModifiers::NONE {
             return DiscoveryAction::None;
         }
-        let servers = servers_of(state);
         match key.code {
-            KeyCode::Char('r') => DiscoveryAction::Refresh(UiAction::LoadMcpStatus),
-            KeyCode::Char('c') => {
-                DiscoveryAction::Refresh(UiAction::ChangeMcpServers(McpChange::Reconnect))
-            }
+            KeyCode::Char('r') => into_discovery(self.manager.refresh()),
+            KeyCode::Char('c') => into_discovery(self.manager.reconnect()),
             KeyCode::Char('a') => {
-                if self.ready_for_change(state) {
-                    self.notice = None;
-                    self.flow = Some(Flow::Paste);
-                }
+                self.manager.begin_add(state);
                 DiscoveryAction::None
             }
-            KeyCode::Char(key @ ('l' | 'o')) => {
-                let Some(server) = self
-                    .rendered
-                    .as_deref()
-                    .and_then(|name| servers.iter().find(|server| server.name == name))
-                else {
-                    return DiscoveryAction::None;
-                };
-                let change = match (key, server.sign_in) {
-                    ('l', Some(_)) => McpChange::Login(server.name.clone()),
-                    // A disabled or failed server may still have a saved sign-in.
-                    ('o', Some(_)) => McpChange::Logout(server.name.clone()),
-                    ('l', None) => {
-                        let has_url = server
-                            .launch
-                            .as_ref()
-                            .is_some_and(|launch| launch.url.is_some());
-                        self.notice = Some(if has_url {
-                            "This server sends its own Authorization header, so it does not sign in."
-                                .into()
-                        } else {
-                            "Only servers added by URL sign in. To use a hosted server's OAuth, \
-                             remove this one and add the server by its URL."
-                                .into()
-                        });
-                        return DiscoveryAction::None;
-                    }
-                    _ => {
-                        self.notice = Some(format!("{} does not sign in.", server.name));
-                        return DiscoveryAction::None;
-                    }
-                };
-                if !self.ready_for_change(state) {
-                    return DiscoveryAction::None;
-                }
-                self.notice = None;
-                DiscoveryAction::Refresh(UiAction::ChangeMcpServers(change))
-            }
+            KeyCode::Char('l') => into_discovery(self.manager.sign_in(state)),
+            KeyCode::Char('o') => into_discovery(self.manager.sign_out(state)),
             KeyCode::Char('h') => {
-                let Some(server) = self
-                    .rendered
-                    .as_deref()
-                    .and_then(|name| servers.iter().find(|server| server.name == name))
-                else {
-                    return DiscoveryAction::None;
-                };
-                let hinted = &server.read_only_hint_tool_names;
-                if hinted.is_empty() {
-                    self.notice = Some(format!(
-                        "{} does not say any other tool is read-only.",
-                        server.name
-                    ));
-                    return DiscoveryAction::None;
-                }
-                if !self.ready_for_change(state) {
-                    return DiscoveryAction::None;
-                }
-                let tool_names: Vec<String> =
-                    hinted.iter().take(MARK_READ_ONLY_BATCH).cloned().collect();
-                self.open_confirm(ConfirmKind::MarkReadOnly {
-                    name: server.name.clone(),
-                    remaining: hinted.len() - tool_names.len(),
-                    tool_names,
-                });
+                self.manager.begin_mark_read_only(state);
                 DiscoveryAction::None
             }
-            KeyCode::Char(key @ ('d' | 'e')) => {
-                let Some(server) = self
-                    .rendered
-                    .as_deref()
-                    .and_then(|name| servers.iter().find(|server| server.name == name))
-                else {
-                    return DiscoveryAction::None;
-                };
-                let name = server.name.clone();
-                let disabling = key == 'e' && server.status != McpServerStatus::Disabled;
-                // A change made without a confirmation reports busy itself.
-                if !disabling && !self.ready_for_change(state) {
-                    return DiscoveryAction::None;
-                }
-                if key == 'd' {
-                    self.open_confirm(ConfirmKind::Remove { name });
-                    return DiscoveryAction::None;
-                }
-                if disabling {
-                    return DiscoveryAction::Refresh(UiAction::ChangeMcpServers(
-                        McpChange::SetEnabled {
-                            name,
-                            enabled: false,
-                            expected: None,
-                        },
-                    ));
-                }
-                match server.launch.clone() {
-                    Some(launch) => self.open_confirm(ConfirmKind::Enable { name, launch }),
-                    None => {
-                        self.notice =
-                            Some("Refresh with r to see what this server runs first.".into());
-                    }
-                }
+            KeyCode::Char('d') => {
+                self.manager.begin_remove(state);
                 DiscoveryAction::None
             }
-            KeyCode::Up | KeyCode::Down => {
-                let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
-                if names.is_empty() {
-                    return DiscoveryAction::None;
+            KeyCode::Char('e') => into_discovery(self.manager.toggle_enabled(state)),
+            code @ (KeyCode::Up | KeyCode::Down) => {
+                if self.manager.move_selection(code == KeyCode::Down, state) {
+                    self.detail = ReportView::default();
                 }
-                let current = self
-                    .selected
-                    .as_deref()
-                    .and_then(|name| names.iter().position(|known| *known == name))
-                    .unwrap_or(0);
-                let next = if key.code == KeyCode::Down {
-                    (current + 1).min(names.len() - 1)
-                } else {
-                    current.saturating_sub(1)
-                };
-                self.selected = Some(names[next].to_owned());
-                // `e` and `d` must wait for the new selection to be painted.
-                self.rendered = None;
-                self.detail = ReportView::default();
                 DiscoveryAction::None
             }
             code => {
@@ -564,157 +150,25 @@ impl McpView {
         }
     }
 
-    /// Whether a change can start now, so a confirmation is not built (and
-    /// values typed) only to be refused. Sets a notice when it cannot.
-    fn ready_for_change(&mut self, state: &UiState) -> bool {
-        let reason = if state.mcp.loading() {
-            "Wait for the current MCP update to finish."
-        } else if !state.can_select_model() {
-            "Finish the current operation before changing MCP servers."
-        } else {
-            return true;
-        };
-        self.notice = Some(reason.into());
-        false
+    /// Show why the last request was not sent. A snippet that was not sent for
+    /// reading returns to the paste step instead of waiting for a reply.
+    pub fn request_rejected(&mut self, notice: &str) {
+        self.manager.request_rejected(notice);
     }
 
-    fn open_confirm(&mut self, kind: ConfirmKind) {
-        self.notice = None;
-        self.flow = Some(Flow::Confirm(Confirm {
-            kind,
-            pick: Pick::default(),
-        }));
-    }
-
-    fn flow_key(&mut self, flow: Flow, key: KeyEvent) -> (Option<Flow>, DiscoveryAction) {
-        match flow {
-            Flow::Paste | Flow::Previewing => {
-                if key.code == KeyCode::Esc {
-                    self.notice = None;
-                    return (None, DiscoveryAction::None);
-                }
-                (Some(flow), DiscoveryAction::None)
-            }
-            Flow::Env(step) => self.env_key(step, key),
-            Flow::Confirm(mut confirm) => {
-                if key.code == KeyCode::Esc {
-                    return (None, DiscoveryAction::None);
-                }
-                if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-                    confirm.pick.step(key.code, 2);
-                    return (Some(Flow::Confirm(confirm)), DiscoveryAction::None);
-                }
-                match confirm.pick.chosen(key.code, 2) {
-                    Some(0) => {
-                        if let ConfirmKind::Add { name, .. } = &confirm.kind {
-                            self.selected = Some(name.clone());
-                        }
-                        let change = confirm.kind.into_change();
-                        (
-                            None,
-                            DiscoveryAction::Refresh(UiAction::ChangeMcpServers(change)),
-                        )
-                    }
-                    Some(_) => (None, DiscoveryAction::None),
-                    None => (Some(Flow::Confirm(confirm)), DiscoveryAction::None),
-                }
-            }
-        }
-    }
-
-    fn env_key(&mut self, mut step: EnvStep, key: KeyEvent) -> (Option<Flow>, DiscoveryAction) {
-        let header = matches!(step.current(), Ask::Header(_));
-        if let Some(value) = &mut step.input {
-            match key.code {
-                // A header has no other way to be provided, so Esc stops adding.
-                KeyCode::Esc if header => return (None, DiscoveryAction::None),
-                KeyCode::Esc => step.input = None,
-                KeyCode::Backspace => {
-                    value.pop();
-                }
-                KeyCode::Enter => {
-                    let mut typed = step.input.take().unwrap_or_default();
-                    if header {
-                        // HTTP refuses surrounding spaces, and a copied token
-                        // often has one; an empty value can never be sent.
-                        typed = typed.trim_matches([' ', '\t']).to_owned();
-                    }
-                    let limit = if header {
-                        MCP_HEADER_VALUE_MAX_BYTES
-                    } else {
-                        MCP_ENV_VALUE_MAX_BYTES
-                    };
-                    let secret = if header && typed.is_empty() {
-                        None
-                    } else {
-                        SecretText::env_value(typed, limit)
-                    };
-                    let name = match step.current() {
-                        Ask::Env(name) | Ask::Header(name) => name.to_owned(),
-                    };
-                    match secret {
-                        Some(secret) if header => step.headers.push((name, secret)),
-                        Some(secret) => {
-                            step.answers.push((name, EnvAnswer::Value(secret)));
-                            step.pick = Pick::default();
-                        }
-                        None => step.input = Some(String::new()),
-                    }
-                    step.begin_header();
-                }
-                KeyCode::Char(character)
-                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
-                        && value.len() + character.len_utf8()
-                            <= if header {
-                                MCP_HEADER_VALUE_MAX_BYTES
-                            } else {
-                                MCP_ENV_VALUE_MAX_BYTES
-                            } =>
-                {
-                    value.push(character);
-                }
-                _ => {}
-            }
-            return (Some(Self::next_env_flow(step)), DiscoveryAction::None);
-        }
-        if key.code == KeyCode::Esc {
-            return (None, DiscoveryAction::None);
-        }
-        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            step.pick.step(key.code, 2);
-            return (Some(Flow::Env(step)), DiscoveryAction::None);
-        }
-        match step.pick.chosen(key.code, 2) {
-            Some(0) => {
-                if let Ask::Env(name) = step.current() {
-                    let name = name.to_owned();
-                    step.answers.push((name, EnvAnswer::Forward));
-                }
-                step.pick = Pick::default();
-                step.begin_header();
-            }
-            Some(_) => step.input = Some(String::new()),
-            None => {}
-        }
-        (Some(Self::next_env_flow(step)), DiscoveryAction::None)
-    }
-
-    fn next_env_flow(step: EnvStep) -> Flow {
-        if step.finished() {
-            Flow::Confirm(confirm_add(step))
-        } else {
-            Flow::Env(step)
-        }
+    /// Take a pasted snippet, or paste into the value being typed.
+    pub fn handle_paste(&mut self, text: &str, state: &UiState) -> DiscoveryAction {
+        into_discovery(self.manager.handle_paste(text, state))
     }
 
     /// Rows the docked panel needs when it is `width` columns wide, borders
     /// included. A confirmation asks for every wrapped detail row, so a long
     /// command is shown whole whenever the terminal has room.
     pub fn panel_height(&self, width: u16) -> u16 {
-        match &self.flow {
+        match self.manager.flow() {
             None => 0,
-            Some(Flow::Paste | Flow::Previewing | Flow::Env(_)) => 7,
-            Some(Flow::Confirm(confirm)) => {
+            Some(McpFlow::Paste | McpFlow::Previewing | McpFlow::Env(_)) => 7,
+            Some(McpFlow::Confirm(confirm)) => {
                 let rows = confirm_details(&confirm.kind, panel_width(width)).len();
                 let footnote = if confirm.kind.footnote().is_some() {
                     2
@@ -734,13 +188,23 @@ impl McpView {
         state: &UiState,
         palette: Palette,
     ) -> dialog::Controls {
-        let notice = self.notice.as_deref();
-        match &mut self.flow {
+        let notice = self.manager.notice().map(str::to_owned);
+        match self.manager.flow() {
             None => self.render_browse(frame, area, state, palette),
-            Some(Flow::Paste) => render_paste(frame, area, false, notice, palette),
-            Some(Flow::Previewing) => render_paste(frame, area, true, notice, palette),
-            Some(Flow::Env(step)) => render_env(frame, area, step, palette),
-            Some(Flow::Confirm(confirm)) => render_confirm(frame, area, confirm, palette),
+            Some(McpFlow::Paste) => render_paste(frame, area, false, notice.as_deref(), palette),
+            Some(McpFlow::Previewing) => {
+                render_paste(frame, area, true, notice.as_deref(), palette)
+            }
+            Some(McpFlow::Env(step)) => {
+                let (controls, painted) = render_env(frame, area, step, palette);
+                self.manager.mark_flow_painted(painted);
+                controls
+            }
+            Some(McpFlow::Confirm(confirm)) => {
+                let (controls, painted) = render_confirm(frame, area, confirm, palette);
+                self.manager.mark_flow_painted(painted);
+                controls
+            }
         }
     }
 
@@ -825,7 +289,7 @@ impl McpView {
         }
         .render(frame, area, palette);
         let inner = layout.body;
-        self.rendered = None;
+        self.manager.mark_browse_rendered(None);
         if inner.width == 0 || inner.height == 0 {
             return layout.controls;
         }
@@ -843,7 +307,7 @@ impl McpView {
                 Style::default().fg(palette.warning),
             ));
         }
-        if let Some(notice) = &self.notice {
+        if let Some(notice) = self.manager.notice() {
             status.push(Line::styled(
                 terminal_row(notice, width),
                 Style::default().fg(palette.warning),
@@ -852,26 +316,20 @@ impl McpView {
         if let Some(sign_in) = &state.mcp_sign_in {
             status.push(sign_in_status(sign_in, width, palette));
         }
-        let Some(snapshot) = state.mcp.snapshot.as_deref() else {
+        let servers = servers_of(state);
+        if state.mcp.snapshot.is_none() {
             status.push(Line::raw(terminal_row("MCP status unavailable.", width)));
             frame.render_widget(Paragraph::new(status), inner);
             return layout.controls;
-        };
-        let servers = &snapshot.servers;
-        if servers.is_empty() {
+        }
+        let Some(selected) = self.manager.select_visible_server(servers) else {
             status.push(Line::raw(terminal_row(
                 "No MCP servers configured. Press a to add one.",
                 width,
             )));
             frame.render_widget(Paragraph::new(status), inner);
             return layout.controls;
-        }
-        let selected = self
-            .selected
-            .as_deref()
-            .and_then(|name| servers.iter().position(|server| server.name == name))
-            .unwrap_or(0);
-        self.selected = Some(servers[selected].name.clone());
+        };
 
         let available = usize::from(inner.height).saturating_sub(status.len());
         let list_rows = servers.len().min((available / 2).max(1)).min(available);
@@ -894,7 +352,8 @@ impl McpView {
             .collect();
         frame.render_widget(Paragraph::new(rows), list);
         if list.height > 0 {
-            self.rendered = self.selected.clone();
+            self.manager
+                .mark_browse_rendered(self.manager.selected().map(str::to_owned));
         }
         if detail.height > 1 {
             let [_, body] =
@@ -926,67 +385,6 @@ fn sign_in_status(
         terminal_row(&text, width),
         Style::default().fg(palette.primary),
     )
-}
-
-/// What a sign-in in progress waits for. The sign-in page's address is shown
-/// whole, so it can be copied when no browser opened; the browser must run on
-/// this machine, because the page returns to a local address.
-fn sign_in_detail(sign_in: &crate::reducer::McpSignInState) -> Vec<String> {
-    match &sign_in.url {
-        Some(url) => vec![
-            "If no browser opened, open this address in a browser on this machine:".into(),
-            url.clone(),
-        ],
-        None => vec!["Finding the sign-in page…".into()],
-    }
-}
-
-fn servers_of(state: &UiState) -> &[McpServerSnapshot] {
-    state
-        .mcp
-        .snapshot
-        .as_deref()
-        .map_or(&[][..], |snapshot| snapshot.servers.as_slice())
-}
-
-/// Build the add confirmation from a finished environment step: forwarded
-/// variables join `env_from`, and entered values travel separately.
-fn confirm_add(step: EnvStep) -> Confirm {
-    let EnvStep {
-        server,
-        replace,
-        answers,
-        headers,
-        ..
-    } = step;
-    let mut launch = server.launch;
-    let mut env = Vec::new();
-    let mut env_names = Vec::new();
-    for (name, answer) in answers {
-        match answer {
-            EnvAnswer::Forward => {
-                if !launch.env_from.contains(&name) {
-                    launch.env_from.push(name);
-                }
-            }
-            EnvAnswer::Value(value) => {
-                env_names.push(name.clone());
-                env.push((name, value));
-            }
-        }
-    }
-    launch.env_names = env_names;
-    launch.header_names = headers.iter().map(|(name, _)| name.clone()).collect();
-    Confirm {
-        kind: ConfirmKind::Add {
-            name: server.name,
-            launch,
-            env,
-            headers,
-            replace,
-        },
-        pick: Pick::default(),
-    }
 }
 
 fn server_row(
@@ -1030,125 +428,6 @@ fn server_row(
     }
 }
 
-/// What a server runs, how its environment is set, its error, and its tools.
-fn server_detail(server: &McpServerSnapshot) -> Vec<String> {
-    let mut rows = server.launch.as_ref().map(launch_rows).unwrap_or_default();
-    if let Some(error) = &server.error {
-        rows.push(error.clone());
-    }
-    match server.sign_in {
-        Some(McpSignIn::Required) => rows.push("Press l to sign in.".into()),
-        Some(McpSignIn::SignedIn) => rows.push("Signed in; press o to sign out.".into()),
-        Some(McpSignIn::Available) => {
-            rows.push("Press l to sign in, if the server asks for it.".into());
-        }
-        None => {}
-    }
-    if !server.tool_names.is_empty() {
-        // Only read-only tools can be called from a subagent or in plan mode.
-        // The mark leads, so a long name wraps after it.
-        rows.push("tools (read = read-only, set by tool_safety; c reconnects):".into());
-        if !server.read_only_hint_tool_names.is_empty() {
-            rows.push("(hint = the server says read-only; press h to mark it so)".into());
-        }
-        rows.extend(server.tool_names.iter().map(|name| {
-            let mark = if server.read_only_tool_names.contains(name) {
-                "read "
-            } else if server.read_only_hint_tool_names.contains(name) {
-                "hint "
-            } else {
-                "     "
-            };
-            format!("  {mark}{name}")
-        }));
-    }
-    rows
-}
-
-fn launch_rows(launch: &McpServerLaunch) -> Vec<String> {
-    let mut rows = Vec::new();
-    match (&launch.command, &launch.url) {
-        (Some(command), _) => rows.push(format!("runs: {}", shell_display(command, &launch.args))),
-        (None, Some(url)) => rows.push(format!("connects to: {url}")),
-        (None, None) => {}
-    }
-    if !launch.env_names.is_empty() {
-        rows.push(format!(
-            "sets: {} (values hidden)",
-            launch.env_names.join(", ")
-        ));
-    }
-    if !launch.env_from.is_empty() {
-        rows.push(format!("forwards: {}", launch.env_from.join(", ")));
-    }
-    if !launch.header_names.is_empty() {
-        rows.push(format!(
-            "sends headers: {} (values hidden)",
-            launch.header_names.join(", ")
-        ));
-    }
-    let host = launch.url.as_deref().map(url_host).unwrap_or_default();
-    for header in &launch.headers_from {
-        rows.push(header_forward_row(&header.header, &header.variable, host));
-    }
-    rows
-}
-
-/// One forwarded header: which variable's value leaves the machine, and for
-/// which host. Both are named on one row so neither can be missed.
-pub(crate) fn header_forward_row(header: &str, variable: &str, host: &str) -> String {
-    format!("sends ${variable} to {host} in header {header}")
-}
-
-/// The host (and port) part of an absolute URL.
-pub(crate) fn url_host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
-}
-
-/// Split a `headers_from` value, `${VAR}` or `Scheme ${VAR}`, into its scheme
-/// and variable, or None when it has any other shape.
-pub(crate) fn parse_header_template(template: &str) -> Option<(Option<&str>, &str)> {
-    let (scheme, reference) = match template.split_once(' ') {
-        Some((scheme, reference)) => (Some(scheme), reference),
-        None => (None, template),
-    };
-    if let Some(scheme) = scheme {
-        if scheme.is_empty()
-            || scheme.len() > 20
-            || !scheme.chars().all(|c| c.is_ascii_alphabetic())
-        {
-            return None;
-        }
-    }
-    let variable = reference.strip_prefix("${")?.strip_suffix('}')?;
-    let mut characters = variable.chars();
-    let valid = characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then_some((scheme, variable))
-}
-
-/// Quote a command line the way a POSIX shell would read it back.
-pub(crate) fn shell_display(command: &str, args: &[String]) -> String {
-    std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .map(|word| {
-            let plain = !word.is_empty()
-                && word.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || "@%_+=:,./-".contains(character)
-                });
-            if plain {
-                word.to_owned()
-            } else {
-                format!("'{}'", word.replace('\'', r"'\''"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Columns inside a docked panel's borders and padding.
 fn panel_width(width: u16) -> usize {
     usize::from(width.saturating_sub(4)).max(1)
@@ -1156,7 +435,7 @@ fn panel_width(width: u16) -> usize {
 
 /// The confirmation's detail rows at `width`, every one wrapped in full: a
 /// confirmation must never hide part of what it confirms.
-fn confirm_details(kind: &ConfirmKind, width: usize) -> Vec<String> {
+fn confirm_details(kind: &McpConfirmKind, width: usize) -> Vec<String> {
     let mut rows: Vec<String> = kind
         .launch()
         .map(launch_rows)
@@ -1164,10 +443,10 @@ fn confirm_details(kind: &ConfirmKind, width: usize) -> Vec<String> {
         .iter()
         .flat_map(|row| wrapped(row, width))
         .collect();
-    if matches!(kind, ConfirmKind::Add { replace: true, .. }) {
+    if matches!(kind, McpConfirmKind::Add { replace: true, .. }) {
         rows.extend(wrapped("Replaces the server saved under this name.", width));
     }
-    if let ConfirmKind::MarkReadOnly {
+    if let McpConfirmKind::MarkReadOnly {
         tool_names,
         remaining,
         ..
@@ -1195,7 +474,7 @@ fn confirm_details(kind: &ConfirmKind, width: usize) -> Vec<String> {
 
 /// Wrap sanitized text over as many rows as it needs.
 fn wrapped(content: &str, width: usize) -> Vec<String> {
-    let safe = sanitize_for_terminal(content).replace('\n', " ");
+    let safe = sanitize_detail(content).replace('\n', " ");
     let mut rows = vec![String::new()];
     let mut columns = 0;
     for grapheme in safe.graphemes(true) {
@@ -1278,13 +557,13 @@ fn render_paste(
 fn render_env(
     frame: &mut Frame<'_>,
     area: Rect,
-    step: &mut EnvStep,
+    step: &McpEnvStep,
     palette: Palette,
-) -> dialog::Controls {
+) -> (dialog::Controls, bool) {
     let (position, total) = step.position();
     let (name, header) = match step.current() {
-        Ask::Env(name) => (name.to_owned(), false),
-        Ask::Header(name) => (name.to_owned(), true),
+        McpAsk::Env(name) => (name.to_owned(), false),
+        McpAsk::Header(name) => (name.to_owned(), true),
     };
     let asked = if header {
         format!("header {name}")
@@ -1306,7 +585,7 @@ fn render_env(
                 key: key(KeyCode::Esc),
             },
         ]
-    } else if step.input.is_some() {
+    } else if step.input_char_count().is_some() {
         vec![
             Hint {
                 label: "Enter",
@@ -1360,10 +639,8 @@ fn render_env(
     let muted = Style::default().fg(palette.muted);
     // The input or the choices come first, so they stay usable in a small
     // terminal; explanations follow.
-    if let Some(value) = &step.input {
-        step.pick.mark_painted(false);
+    if let Some(count) = step.input_char_count() {
         const PROMPT: &str = "› ";
-        let count = value.chars().count();
         let room = width.saturating_sub(PROMPT.width() + 1);
         let masked = if count > room {
             format!("…{}", "•".repeat(room.saturating_sub(1)))
@@ -1390,7 +667,7 @@ fn render_env(
         if inner.height >= 1 && inner.width > 0 {
             frame.set_cursor_position((cursor_x.min(inner.right().saturating_sub(1)), inner.y));
         }
-        return layout.controls;
+        return (layout.controls, false);
     }
     let choices = [
         format!("Forward ${name} from Wisp's environment"),
@@ -1403,7 +680,7 @@ fn render_env(
             choice_line(
                 &(index + 1).to_string(),
                 label,
-                step.pick.selected == Some(index),
+                step.pick().selected() == Some(index),
                 width,
                 palette,
             )
@@ -1417,17 +694,15 @@ fn render_env(
     frame.render_widget(Paragraph::new(lines), inner);
     // Both choices must be on screen. This step only chooses how a value is
     // provided; the final confirmation shows the whole result.
-    step.pick
-        .mark_painted(inner.height >= 2 && inner.width >= 12);
-    layout.controls
+    (layout.controls, inner.height >= 2 && inner.width >= 12)
 }
 
 fn render_confirm(
     frame: &mut Frame<'_>,
     area: Rect,
-    confirm: &mut Confirm,
+    confirm: &McpConfirm,
     palette: Palette,
-) -> dialog::Controls {
+) -> (dialog::Controls, bool) {
     let title = confirm.kind.title();
     let measure_width = usize::from(area.width.saturating_sub(4));
     let details = confirm_details(&confirm.kind, measure_width);
@@ -1511,7 +786,7 @@ fn render_confirm(
         choice_line(
             &(index + 1).to_string(),
             label,
-            confirm.pick.selected == Some(index),
+            confirm.pick().selected() == Some(index),
             width,
             palette,
         )
@@ -1528,16 +803,16 @@ fn render_confirm(
         ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
-    confirm.pick.mark_painted(complete && inner.width >= 12);
-    layout.controls
+    (layout.controls, complete && inner.width >= 12)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reducer::{McpChange, SecretText, UiAction};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Modifier};
     use std::sync::Arc;
-    use wisp_protocol::events::McpStatusSnapshot;
+    use wisp_protocol::events::{McpServerLaunch, McpServerPreview, McpStatusSnapshot};
 
     const SECRET: &str = "s3cret-sentinel";
 
