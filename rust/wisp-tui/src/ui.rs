@@ -5284,7 +5284,7 @@ fn bounded_decision_preview(content: &str) -> String {
             preview.push(' ');
         } else {
             for character in grapheme.chars() {
-                if terminal_control_character(character) {
+                if crate::text_sanitize::is_terminal_control(character) {
                     preview.push('�');
                 } else {
                     preview.push(character);
@@ -5344,44 +5344,7 @@ impl std::io::Write for DecisionPreviewWriter {
 }
 
 pub(crate) fn sanitize_for_terminal(content: &str) -> String {
-    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-    let mut safe = String::with_capacity(normalized.len());
-    let mut column = 0_usize;
-    for grapheme in normalized.graphemes(true) {
-        match grapheme {
-            "\n" => {
-                safe.push('\n');
-                column = 0;
-            }
-            "\t" => {
-                let spaces = 4 - (column % 4);
-                safe.extend(std::iter::repeat_n(' ', spaces));
-                column += spaces;
-            }
-            _ => {
-                if grapheme.chars().any(terminal_control_character) {
-                    let mut safe_grapheme = String::with_capacity(grapheme.len());
-                    for character in grapheme.chars() {
-                        if terminal_control_character(character) {
-                            safe_grapheme.push('�');
-                        } else {
-                            safe_grapheme.push(character);
-                        }
-                    }
-                    column += safe_grapheme.as_str().width();
-                    safe.push_str(&safe_grapheme);
-                } else {
-                    safe.push_str(grapheme);
-                    column += grapheme.width();
-                }
-            }
-        }
-    }
-    safe
-}
-
-fn terminal_control_character(character: char) -> bool {
-    character.is_control() || crate::is_bidi_control(character)
+    crate::text_sanitize::sanitize_control_text(content)
 }
 
 #[cfg(test)]

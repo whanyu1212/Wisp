@@ -74,6 +74,7 @@ mod subagents_view;
 mod syntax;
 mod terminal;
 mod terminal_images;
+mod text_sanitize;
 mod theme;
 mod theme_picker;
 mod theme_preferences;
@@ -688,10 +689,12 @@ struct LiveUi {
     stream_trace: Option<stream_reveal::StreamTrace>,
 }
 
+const TUI_FRONTEND_LABEL: &str = "TUI";
+
 impl Default for LiveUi {
     fn default() -> Self {
         Self {
-            state: UiState::unconfigured(),
+            state: UiState::unconfigured().with_frontend_label(TUI_FRONTEND_LABEL),
             bindings: Bindings::default(),
             key_help: None,
             theme: ThemeSelection::default(),
@@ -8086,23 +8089,7 @@ fn sanitize_code_language(language: &str) -> String {
         .collect()
 }
 
-fn is_bidi_control(character: char) -> bool {
-    matches!(
-        character,
-        '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'
-            | '\u{202b}'
-            | '\u{202c}'
-            | '\u{202d}'
-            | '\u{202e}'
-            | '\u{2066}'
-            | '\u{2067}'
-            | '\u{2068}'
-            | '\u{2069}'
-    )
-}
+use crate::text_sanitize::is_bidi_control;
 
 enum Input {
     Key(KeyEvent),
@@ -11855,13 +11842,16 @@ mod tests {
     #[tokio::test]
     async fn positive_decision_keys_require_visible_current_context() {
         let (writer_tx, mut writer_rx) = mpsc::channel(WRITER_CHANNEL_CAPACITY);
-        let mut state = UiState::unconfigured();
-        state.view_status = ViewStatus::WaitingForApproval;
-        state.current_command = Some(ActiveCommand {
+        let mut live_ui = LiveUi {
+            render_pending: false,
+            ..LiveUi::default()
+        };
+        live_ui.state.view_status = ViewStatus::WaitingForApproval;
+        live_ui.state.current_command = Some(ActiveCommand {
             id: "prompt-1".into(),
             command_type: ActiveCommandType::Prompt,
         });
-        state.pending_approval = Some(PendingApproval {
+        live_ui.state.pending_approval = Some(PendingApproval {
             call_id: "call-1".into(),
             name: "read".into(),
             arguments: json!({"path": "/sensitive"}),
@@ -11871,11 +11861,6 @@ mod tests {
             session_only_yolo: false,
             command_prefix: None,
         });
-        let mut live_ui = LiveUi {
-            state,
-            render_pending: false,
-            ..LiveUi::default()
-        };
         let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
         let connection = ConnectionInfo {
             backend_version: "0.1.0".into(),
@@ -11983,7 +11968,7 @@ mod tests {
     async fn decision_responses_are_preflighted_before_state_changes() {
         let (writer_tx, mut writer_rx) = mpsc::channel(WRITER_CHANNEL_CAPACITY);
         let call_id = "c".repeat(32);
-        let mut approval_state = UiState::unconfigured();
+        let mut approval_state = UiState::unconfigured().with_frontend_label(TUI_FRONTEND_LABEL);
         approval_state.view_status = ViewStatus::WaitingForApproval;
         approval_state.pending_approval = Some(PendingApproval {
             call_id: call_id.clone(),
@@ -12142,7 +12127,7 @@ mod tests {
     async fn automatic_cancellation_denials_are_preflighted() {
         let (writer_tx, mut writer_rx) = mpsc::channel(WRITER_CHANNEL_CAPACITY);
         let call_id = "c".repeat(32);
-        let mut approval_state = UiState::unconfigured();
+        let mut approval_state = UiState::unconfigured().with_frontend_label(TUI_FRONTEND_LABEL);
         approval_state.view_status = ViewStatus::Running;
         approval_state.current_command = Some(ActiveCommand {
             id: "prompt-1".into(),

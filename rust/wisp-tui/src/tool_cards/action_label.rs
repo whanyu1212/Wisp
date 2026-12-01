@@ -82,7 +82,7 @@ impl<'a> Args<'a> {
     fn sanitize(raw: &str) -> Option<String> {
         let safe: String = one_line(&clip_chars(raw, GENERIC_VALUE_MAX_CHARS))
             .chars()
-            .filter(|c| !c.is_control() && !crate::is_bidi_control(*c))
+            .filter(|c| !c.is_control() && !crate::text_sanitize::is_bidi_control(*c))
             .collect();
         (!safe.is_empty()).then_some(safe)
     }

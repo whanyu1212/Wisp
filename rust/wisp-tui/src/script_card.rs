@@ -522,7 +522,9 @@ fn one_line(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .filter(|character| !character.is_control() && !crate::is_bidi_control(*character))
+        .filter(|character| {
+            !character.is_control() && !crate::text_sanitize::is_bidi_control(*character)
+        })
         .collect()
 }
 

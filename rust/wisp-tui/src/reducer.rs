@@ -36,9 +36,7 @@ use model_selection::ModelOperation;
 pub(crate) use discovery::McpSignInState;
 pub use event_projection::EventProjectionError;
 
-const DEFAULT_DENIAL_REASON: &str = "Denied from TUI";
-const CANCELLED_APPROVAL_REASON: &str = "Denied from TUI: cancelled";
-const CANCELLING_APPROVAL_REASON: &str = "Denied from TUI: cancelling";
+pub const DEFAULT_FRONTEND_LABEL: &str = "client";
 const CANCELLED_TRUST_REASON: &str = "Trust prompt cancelled";
 const RPC_CANCELLED_PREFIX: &str = "RPC command cancelled:";
 pub const SESSION_CATALOG_LIMIT: usize = 50;
@@ -95,7 +93,7 @@ pub struct ShellOutputAttachment {
 
 impl ShellOutputAttachment {
     pub(crate) fn chip_label(&self) -> String {
-        let short = crate::session_picker::terminal_row(&self.command, 14);
+        let short = crate::text_sanitize::single_line_truncated(&self.command, 14);
         format!("! {short}")
     }
 
@@ -985,6 +983,7 @@ pub struct UiState {
     pending_queue_submissions: std::collections::BTreeMap<String, PendingQueueSubmission>,
     pending_queue_restore: Option<PendingQueueRestore>,
     next_queue_order: u64,
+    frontend_label: String,
 }
 
 impl UiState {
@@ -1012,6 +1011,29 @@ impl UiState {
 
     pub fn unconfigured() -> Self {
         Self::with_provider(None, None, None)
+    }
+
+    pub fn with_frontend_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        let trimmed = label.trim();
+        self.frontend_label = if trimmed.is_empty() {
+            DEFAULT_FRONTEND_LABEL.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        self
+    }
+
+    pub fn default_denial_reason(&self) -> String {
+        format!("Denied from {}", self.frontend_label)
+    }
+
+    pub fn cancelled_approval_reason(&self) -> String {
+        format!("Denied from {}: cancelled", self.frontend_label)
+    }
+
+    pub fn cancelling_approval_reason(&self) -> String {
+        format!("Denied from {}: cancelling", self.frontend_label)
     }
 
     pub(crate) fn connection_request_active(&self) -> bool {
@@ -1101,6 +1123,7 @@ impl UiState {
             pending_queue_submissions: std::collections::BTreeMap::new(),
             pending_queue_restore: None,
             next_queue_order: 0,
+            frontend_label: DEFAULT_FRONTEND_LABEL.to_owned(),
         }
     }
 
@@ -3472,10 +3495,11 @@ fn answer_approval(
         return Err(ReduceError::NoMatchingApproval(call_id));
     }
     let id = ids.next_id(CommandKind::Approval);
+    let default_reason = (!approved && reason.is_none()).then(|| state.default_denial_reason());
     let selected_reason = if approved {
         None
     } else {
-        Some(reason.as_deref().unwrap_or(DEFAULT_DENIAL_REASON))
+        reason.as_deref().or(default_reason.as_deref())
     };
     let selected_scope = if approved {
         match scope {
@@ -3523,10 +3547,11 @@ fn answer_trust(
         return Err(ReduceError::NoMatchingTrust(request_id));
     }
     let id = ids.next_id(CommandKind::Trust);
+    let default_reason = (!trusted && reason.is_none()).then(|| state.default_denial_reason());
     let selected_reason = if trusted {
         None
     } else {
-        Some(reason.as_deref().unwrap_or(DEFAULT_DENIAL_REASON))
+        reason.as_deref().or(default_reason.as_deref())
     };
     let selected_transient = Some(if trusted {
         false
@@ -3572,7 +3597,7 @@ fn cancel(
             state,
             call_id,
             false,
-            Some(CANCELLED_APPROVAL_REASON.into()),
+            Some(state.cancelled_approval_reason()),
             None,
             ids,
         );
@@ -6614,11 +6639,12 @@ fn request_tool_approval(
     }
     if state.cancel_requested {
         let id = ids.next_id(CommandKind::Approval);
+        let reason = state.cancelling_approval_reason();
         let command = WispTypedClientRpcCommands::approval(
             &id,
             &pending.call_id,
             false,
-            Some(CANCELLING_APPROVAL_REASON),
+            Some(&reason),
             None,
         )?;
         state.pending_approval = None;
@@ -7461,7 +7487,7 @@ mod tests {
             if approved {
                 assert!(command.get("reason").is_none());
             } else {
-                assert_eq!(command["reason"], DEFAULT_DENIAL_REASON);
+                assert_eq!(command["reason"], state.default_denial_reason());
             }
         }
     }
@@ -11681,7 +11707,7 @@ mod tests {
         assert_eq!(command["type"], "approval");
         assert_eq!(command["call_id"], "call-1");
         assert_eq!(command["approved"], false);
-        assert_eq!(command["reason"], CANCELLING_APPROVAL_REASON);
+        assert_eq!(command["reason"], state.cancelling_approval_reason());
         assert!(state.cancel_requested);
         assert!(state.pending_approval.is_none());
         assert_eq!(state.view_status, ViewStatus::Running);
@@ -11712,10 +11738,65 @@ mod tests {
         let command = command_value(&effects[0]).unwrap();
         assert_eq!(command["type"], "approval");
         assert_eq!(command["approved"], false);
-        assert_eq!(command["reason"], CANCELLED_APPROVAL_REASON);
+        assert_eq!(command["reason"], state.cancelled_approval_reason());
         assert!(state.pending_approval.is_none());
         assert!(!state.cancel_requested);
         assert_eq!(state.view_status, ViewStatus::Running);
+    }
+
+    #[test]
+    fn frontend_label_parameterizes_denial_reasons() {
+        let default_state = UiState::unconfigured();
+        assert_eq!(default_state.default_denial_reason(), "Denied from client");
+        assert_eq!(
+            default_state.cancelled_approval_reason(),
+            "Denied from client: cancelled"
+        );
+        assert_eq!(
+            default_state.cancelling_approval_reason(),
+            "Denied from client: cancelling"
+        );
+
+        let blank_state = UiState::unconfigured().with_frontend_label("   ");
+        assert_eq!(blank_state.default_denial_reason(), "Denied from client");
+
+        let mut desktop_state =
+            UiState::new("fake".into(), None, None).with_frontend_label("Desktop");
+        desktop_state.view_status = ViewStatus::WaitingForApproval;
+        desktop_state.pending_approval = Some(PendingApproval {
+            call_id: "call-desktop".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            safety: "read".into(),
+            grants_allowed: false,
+            session_only_yolo: false,
+            command_prefix: None,
+        });
+        let mut ids = DeterministicIds::default();
+        let effects = reduce(
+            &mut desktop_state,
+            UiAction::ApprovalDecision {
+                call_id: "call-desktop".into(),
+                approved: false,
+                reason: None,
+                scope: None,
+            },
+            &mut ids,
+        )
+        .unwrap();
+        assert_eq!(
+            command_value(&effects[0]).unwrap()["reason"],
+            "Denied from Desktop"
+        );
+        assert_eq!(
+            desktop_state.cancelled_approval_reason(),
+            "Denied from Desktop: cancelled"
+        );
+        assert_eq!(
+            desktop_state.cancelling_approval_reason(),
+            "Denied from Desktop: cancelling"
+        );
     }
 
     #[test]
