@@ -184,6 +184,12 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.18.1 compatibility
+
+Use matching `0.18.1` backend and frontend versions. This patch fixes the docked TUI side-panel tab
+switch; the live-RPC schema bundle and saved-session format are unchanged from `0.18.0`. No
+migration is needed. See the [0.18.1 release checklist](../maintainers/releases/0.18.1-release.md).
+
 ## Wisp 0.18 compatibility
 
 0.18.0 reads existing 0.17.x sessions without migration. Session `schema_version` remains 6, the
