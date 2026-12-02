@@ -496,6 +496,7 @@ where
                     }
                 }
                 writer_res = receive_writer_outcome(&mut writer_outcome) => {
+                    writer_outcome = None;
                     match writer_res {
                         Ok(()) => break Err(DesktopBackendError::Client(ClientError::WriterStopped)),
                         Err(err) => break Err(err),
@@ -661,12 +662,12 @@ where
 async fn receive_writer_outcome(
     outcome: &mut Option<oneshot::Receiver<Result<(), DesktopBackendError>>>,
 ) -> Result<(), DesktopBackendError> {
-    let Some(rx) = outcome.take() else {
-        return pending().await;
-    };
-    match rx.await {
-        Ok(res) => res,
-        Err(_) => Err(DesktopBackendError::Client(ClientError::WriterStopped)),
+    match outcome {
+        Some(rx) => match rx.await {
+            Ok(res) => res,
+            Err(_) => Err(DesktopBackendError::Client(ClientError::WriterStopped)),
+        },
+        None => pending().await,
     }
 }
 
@@ -763,12 +764,16 @@ const fn permission_mode_label(mode: PermissionMode) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::future::Future;
     use std::os::unix::process::ExitStatusExt;
+    use std::pin::Pin;
     use std::process::ExitStatus;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
     struct FakeProcess {
         exited: Arc<std::sync::atomic::AtomicBool>,
+        on_terminate: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl Process for FakeProcess {
@@ -793,7 +798,75 @@ mod tests {
         async fn terminate_then_kill(&mut self) -> Result<CleanupOutcome, ClientError> {
             self.exited
                 .store(true, std::sync::atomic::Ordering::Release);
+            if let Some(notify) = &self.on_terminate {
+                notify.notify_one();
+            }
             Ok(CleanupOutcome::Terminated)
+        }
+    }
+
+    struct GatedFailWriter {
+        inner: DuplexStream,
+        current_line: Vec<u8>,
+        stall_next_frame: bool,
+        gated_tx: Option<oneshot::Sender<()>>,
+        fail_gate_rx: oneshot::Receiver<()>,
+    }
+
+    impl AsyncWrite for GatedFailWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            // Stall on the frame immediately following `get_skills` (`get_permission_mode`),
+            // once `run_backend_session` has queued all hydration commands and entered `tokio::select!`.
+            if self.stall_next_frame {
+                if let Some(tx) = self.gated_tx.take() {
+                    let _ = tx.send(());
+                }
+                return match Pin::new(&mut self.fail_gate_rx).poll(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(_) => Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "injected writer failure",
+                    ))),
+                };
+            }
+            match Pin::new(&mut self.inner).poll_write(cx, buf) {
+                Poll::Ready(Ok(n)) => {
+                    for &byte in &buf[..n] {
+                        if byte == b'\n' {
+                            if serde_json::from_slice::<Value>(&self.current_line)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("type").and_then(Value::as_str).map(str::to_owned)
+                                })
+                                .as_deref()
+                                == Some("get_skills")
+                            {
+                                self.stall_next_frame = true;
+                            }
+                            self.current_line.clear();
+                        } else {
+                            self.current_line.push(byte);
+                        }
+                    }
+                    Poll::Ready(Ok(n))
+                }
+                other => other,
+            }
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_shutdown(cx)
         }
     }
 
@@ -1015,7 +1088,10 @@ mod tests {
         let session = tokio::spawn(async move {
             run_backend_session(
                 BackendIo {
-                    process: FakeProcess { exited },
+                    process: FakeProcess {
+                        exited,
+                        on_terminate: None,
+                    },
                     stdin: client_stdin,
                     stdout: client_stdout,
                     stderr: client_stderr,
@@ -1068,7 +1144,10 @@ mod tests {
         let session = tokio::spawn(async move {
             run_backend_session(
                 BackendIo {
-                    process: FakeProcess { exited },
+                    process: FakeProcess {
+                        exited,
+                        on_terminate: None,
+                    },
                     stdin: client_stdin,
                     stdout: client_stdout,
                     stderr: client_stderr,
@@ -1123,7 +1202,10 @@ mod tests {
         let expected = wisp_client::lifecycle::python_package_version(env!("CARGO_PKG_VERSION"));
         let err = run_backend_session(
             BackendIo {
-                process: FakeProcess { exited },
+                process: FakeProcess {
+                    exited,
+                    on_terminate: None,
+                },
                 stdin: client_stdin,
                 stdout: client_stdout,
                 stderr: client_stderr,
@@ -1174,7 +1256,10 @@ mod tests {
         let expected = wisp_client::lifecycle::python_package_version(env!("CARGO_PKG_VERSION"));
         let err = run_backend_session(
             BackendIo {
-                process: FakeProcess { exited },
+                process: FakeProcess {
+                    exited,
+                    on_terminate: None,
+                },
                 stdin: client_stdin,
                 stdout: client_stdout,
                 stderr: client_stderr,
@@ -1208,5 +1293,150 @@ mod tests {
         assert!(!msg.contains('\x1b'));
         assert!(!msg.contains('\u{202e}'));
         assert_eq!(msg, "path \u{FFFD}[31m\u{FFFD}evil");
+    }
+
+    #[tokio::test]
+    async fn writer_failure_after_intervening_event_fails_session() {
+        let expected_version =
+            wisp_client::lifecycle::python_package_version(env!("CARGO_PKG_VERSION"));
+        let (client_stdin, server_stdin) = duplex(16384);
+        let (server_stdout, client_stdout) = duplex(16384);
+        let (server_stderr, client_stderr) = duplex(1024);
+
+        let (gated_tx, gated_rx) = oneshot::channel();
+        let (fail_gate_tx, fail_gate_rx) = oneshot::channel();
+        let gated_writer = GatedFailWriter {
+            inner: client_stdin,
+            current_line: Vec::new(),
+            stall_next_frame: false,
+            gated_tx: Some(gated_tx),
+            fail_gate_rx,
+        };
+
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let terminated = Arc::new(tokio::sync::Notify::new());
+        let event_one_seen = Arc::new(tokio::sync::Notify::new());
+        let event_two_seen = Arc::new(tokio::sync::Notify::new());
+
+        let terminated_server = Arc::clone(&terminated);
+        let event_one_seen_server = Arc::clone(&event_one_seen);
+        let event_two_seen_server = Arc::clone(&event_two_seen);
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_stdin);
+            let mut writer = server_stdout;
+            let _stderr = server_stderr;
+
+            let _handshake = read_json_line(&mut reader).await;
+            write_json_line(
+                &mut writer,
+                json!({
+                    "type": "rpc.handshake.accepted",
+                    "backend_package_version": expected_version,
+                    "capabilities": [],
+                    "limits": {
+                        "max_client_frame_bytes": 65536,
+                        "max_server_frame_bytes": 262144
+                    }
+                }),
+            )
+            .await;
+
+            // Drain startup hydration commands through `get_skills` so `get_permission_mode`
+            // reaches `writer_task` and stalls inside `GatedFailWriter::poll_write`.
+            loop {
+                let cmd = read_json_line(&mut reader).await;
+                if cmd["type"] == "get_skills" {
+                    break;
+                }
+            }
+            gated_rx.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+
+            write_json_line(
+                &mut writer,
+                json!({
+                    "type": "rpc.workspace",
+                    "timestamp": "2026-01-02T03:04:05Z",
+                    "cwd": "/tmp/first",
+                    "git_branch": null,
+                    "session_images_dir": null
+                }),
+            )
+            .await;
+            event_one_seen_server.notified().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+
+            write_json_line(
+                &mut writer,
+                json!({
+                    "type": "rpc.workspace",
+                    "timestamp": "2026-01-02T03:04:06Z",
+                    "cwd": "/tmp/second",
+                    "git_branch": null,
+                    "session_images_dir": null
+                }),
+            )
+            .await;
+            event_two_seen_server.notified().await;
+
+            // Unblock the stalled write with BrokenPipe while stdout stays open.
+            let _ = fail_gate_tx.send(());
+            terminated_server.notified().await;
+        });
+
+        let (snapshot_tx, mut snapshot_rx) =
+            watch::channel(BackendSnapshot::connecting(None, None));
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let expected = wisp_client::lifecycle::python_package_version(env!("CARGO_PKG_VERSION"));
+        let session = tokio::spawn(async move {
+            run_backend_session(
+                BackendIo {
+                    process: FakeProcess {
+                        exited,
+                        on_terminate: Some(terminated),
+                    },
+                    stdin: gated_writer,
+                    stdout: client_stdout,
+                    stderr: client_stderr,
+                },
+                &expected,
+                snapshot_tx,
+                shutdown_rx,
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while snapshot_rx.borrow().workspace_cwd.as_deref() != Some("/tmp/first") {
+                snapshot_rx.changed().await.unwrap();
+            }
+            event_one_seen.notify_one();
+            while snapshot_rx.borrow().workspace_cwd.as_deref() != Some("/tmp/second") {
+                snapshot_rx.changed().await.unwrap();
+            }
+            event_two_seen.notify_one();
+        })
+        .await
+        .expect("timed out waiting for intervening workspace events");
+
+        let err = tokio::time::timeout(Duration::from_secs(2), session)
+            .await
+            .expect("session hung instead of surfacing writer failure after select cancellation")
+            .unwrap()
+            .unwrap_err();
+        server.await.unwrap();
+
+        assert!(
+            matches!(
+                err,
+                DesktopBackendError::Client(ClientError::Io(ref io_err))
+                    if io_err.kind() == std::io::ErrorKind::BrokenPipe
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(matches!(
+            snapshot_rx.borrow().status,
+            ConnectionStatus::Failed(_)
+        ));
     }
 }
