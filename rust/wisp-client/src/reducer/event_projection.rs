@@ -768,6 +768,51 @@ impl BackendEvent {
                 });
                 Ok(Self::TrustReported { command_id, trust })
             }
+            WireEvent::RpcUpdateStatusReported(payload) => {
+                let command_id =
+                    exact_str(&payload.command_id, "rpc.update.status", "command_id", 256)?;
+                let update = event.update_status(&command_id).ok_or_else(|| {
+                    EventProjectionError::InvalidField {
+                        event_type: "rpc.update.status".to_owned(),
+                        field: "update",
+                    }
+                })?;
+                Ok(Self::UpdateStatusReported {
+                    command_id,
+                    update: std::sync::Arc::new(update),
+                })
+            }
+            WireEvent::RpcUpdateInstalled(payload) => {
+                let command_id = exact_str(
+                    &payload.command_id,
+                    "rpc.update.installed",
+                    "command_id",
+                    256,
+                )?;
+                let installed = event.update_installed(&command_id).ok_or_else(|| {
+                    EventProjectionError::InvalidField {
+                        event_type: "rpc.update.installed".to_owned(),
+                        field: "installed_version",
+                    }
+                })?;
+                Ok(Self::UpdateInstalled {
+                    command_id,
+                    installed: std::sync::Arc::new(installed),
+                })
+            }
+            WireEvent::RpcSettingsReported(payload) => {
+                let command_id = exact_str(&payload.command_id, "rpc.settings", "command_id", 256)?;
+                let settings = event.settings_snapshot(&command_id).ok_or_else(|| {
+                    EventProjectionError::InvalidField {
+                        event_type: "rpc.settings".to_owned(),
+                        field: "settings",
+                    }
+                })?;
+                Ok(Self::SettingsReported {
+                    command_id,
+                    settings: std::sync::Arc::new(settings),
+                })
+            }
             WireEvent::RpcGitDiffReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.git_diff", "command_id", 256)?;
                 let snapshot =
@@ -1190,6 +1235,9 @@ impl BackendEvent {
             | "rpc.mcp.login"
             | "rpc.permissions"
             | "rpc.trust"
+            | "rpc.update.status"
+            | "rpc.update.installed"
+            | "rpc.settings"
             | "rpc.codemode"
             | "rpc.subagents"
             | "rpc.processes"

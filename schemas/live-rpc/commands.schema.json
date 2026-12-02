@@ -360,6 +360,33 @@
       "title": "ChangeDirectoryCommand",
       "type": "object"
     },
+    "CheckUpdateCommand": {
+      "additionalProperties": false,
+      "description": "Check PyPI for a newer compatible Wisp release.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "type": {
+          "const": "check_update",
+          "default": "check_update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CheckUpdateCommand",
+      "type": "object"
+    },
     "ClearQueueCommand": {
       "additionalProperties": false,
       "description": "Clear one or both active queues.",
@@ -1507,6 +1534,33 @@
       "title": "GetSessionsCommand",
       "type": "object"
     },
+    "GetSettingsCommand": {
+      "additionalProperties": false,
+      "description": "Inspect sanitized user settings, effective settings, and active overrides.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "type": {
+          "const": "get_settings",
+          "default": "get_settings",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GetSettingsCommand",
+      "type": "object"
+    },
     "GetSkillsCommand": {
       "additionalProperties": false,
       "description": "Return the active immutable skill catalog snapshot.",
@@ -1687,6 +1741,43 @@
       "title": "InitCommand",
       "type": "object"
     },
+    "InstallUpdateCommand": {
+      "additionalProperties": false,
+      "description": "Install the latest compatible Wisp release via ``uv tool``.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "target_version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Target Version"
+        },
+        "type": {
+          "const": "install_update",
+          "default": "install_update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "InstallUpdateCommand",
+      "type": "object"
+    },
     "LoginMcpServerCommand": {
       "additionalProperties": false,
       "description": "Sign in to an HTTP MCP server with OAuth, then restart MCP servers.\n\nThe host opens the authorization page in the user's browser and reports it\nas ``rpc.mcp.login``; the command finishes when the browser returns, the\nsign-in times out, or the command is cancelled.",
@@ -1798,6 +1889,14 @@
       ],
       "title": "MarkMcpToolsReadOnlyCommand",
       "type": "object"
+    },
+    "McpToolExposure": {
+      "enum": [
+        "auto",
+        "direct",
+        "on_demand"
+      ],
+      "type": "string"
     },
     "NavigateSessionTreeCommand": {
       "additionalProperties": false,
@@ -2245,6 +2344,114 @@
       "maxLength": 64,
       "minLength": 1,
       "type": "string"
+    },
+    "RpcOpenAICompatibleSettingsInput": {
+      "additionalProperties": false,
+      "description": "OpenAI-compatible endpoint settings submitted through ``update_settings``.",
+      "properties": {
+        "base_url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Base Url",
+          "type": "string"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Ca Bundle"
+        },
+        "default_model": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Default Model",
+          "type": "string"
+        },
+        "provider_name": {
+          "default": "openai-compatible",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Provider Name",
+          "type": "string"
+        },
+        "requires_api_key": {
+          "default": true,
+          "title": "Requires Api Key",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider_name",
+        "base_url",
+        "default_model",
+        "requires_api_key"
+      ],
+      "title": "RpcOpenAICompatibleSettingsInput",
+      "type": "object"
+    },
+    "RpcRetrySettingsInput": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "max_retries"
+              ]
+            },
+            {
+              "required": [
+                "base_delay_seconds"
+              ]
+            },
+            {
+              "required": [
+                "max_delay_seconds"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "Partial retry settings submitted through ``update_settings``.",
+      "properties": {
+        "base_delay_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 300,
+              "type": "number"
+            }
+          ],
+          "title": "Base Delay Seconds"
+        },
+        "max_delay_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 300,
+              "type": "number"
+            }
+          ],
+          "title": "Max Delay Seconds"
+        },
+        "max_retries": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "title": "Max Retries"
+        }
+      },
+      "required": [],
+      "title": "RpcRetrySettingsInput",
+      "type": "object"
     },
     "RunShellCommand": {
       "additionalProperties": false,
@@ -2829,6 +3036,17 @@
       "title": "TrustCommand",
       "type": "object"
     },
+    "TuiImageProtocol": {
+      "enum": [
+        "auto",
+        "kitty-unicode",
+        "kitty",
+        "iterm2",
+        "sixel",
+        "halfblock"
+      ],
+      "type": "string"
+    },
     "UnrevertSessionTreeCommand": {
       "additionalProperties": false,
       "description": "Reverse the selected session's latest explicit tree navigation.",
@@ -2855,6 +3073,337 @@
       ],
       "title": "UnrevertSessionTreeCommand",
       "type": "object"
+    },
+    "UpdateSettingsCommand": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "provider"
+              ]
+            },
+            {
+              "required": [
+                "model"
+              ]
+            },
+            {
+              "required": [
+                "effort"
+              ]
+            },
+            {
+              "required": [
+                "protected_paths"
+              ]
+            },
+            {
+              "required": [
+                "retry"
+              ]
+            },
+            {
+              "required": [
+                "codex_read_timeout_seconds"
+              ]
+            },
+            {
+              "required": [
+                "context_reserve_tokens"
+              ]
+            },
+            {
+              "required": [
+                "auto_compaction_enabled"
+              ]
+            },
+            {
+              "required": [
+                "web_search"
+              ]
+            },
+            {
+              "required": [
+                "wake_on_process_exit"
+              ]
+            },
+            {
+              "required": [
+                "codemode"
+              ]
+            },
+            {
+              "required": [
+                "codemode_presentation"
+              ]
+            },
+            {
+              "required": [
+                "subagents"
+              ]
+            },
+            {
+              "required": [
+                "subagent_model"
+              ]
+            },
+            {
+              "required": [
+                "mcp_tool_exposure"
+              ]
+            },
+            {
+              "required": [
+                "openai_compatible"
+              ]
+            },
+            {
+              "required": [
+                "tui_images"
+              ]
+            },
+            {
+              "required": [
+                "tui_keybindings"
+              ]
+            },
+            {
+              "required": [
+                "clear"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "Atomically update or clear safe user-level settings in ``~/.wisp/settings.json``.",
+      "properties": {
+        "auto_compaction_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Auto Compaction Enabled"
+        },
+        "clear": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/UserSettingKey"
+              },
+              "maxItems": 18,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "title": "Clear"
+        },
+        "codemode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Codemode"
+        },
+        "codemode_presentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodemodePresentation"
+            }
+          ]
+        },
+        "codex_read_timeout_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            }
+          ],
+          "title": "Codex Read Timeout Seconds"
+        },
+        "context_reserve_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "title": "Context Reserve Tokens"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Effort"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "mcp_tool_exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolExposure"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Model"
+        },
+        "openai_compatible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcOpenAICompatibleSettingsInput"
+            }
+          ]
+        },
+        "protected_paths": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "maxItems": 256,
+              "type": "array"
+            }
+          ],
+          "title": "Protected Paths"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Provider"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcRetrySettingsInput"
+            }
+          ]
+        },
+        "subagent_model": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Subagent Model"
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Subagents"
+        },
+        "tui_images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TuiImageProtocol"
+            }
+          ]
+        },
+        "tui_keybindings": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "propertyNames": {
+                "maxLength": 64,
+                "minLength": 1
+              },
+              "type": "object"
+            }
+          ],
+          "title": "Tui Keybindings"
+        },
+        "type": {
+          "const": "update_settings",
+          "default": "update_settings",
+          "title": "Type",
+          "type": "string"
+        },
+        "wake_on_process_exit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Wake On Process Exit"
+        },
+        "web_search": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Web Search"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdateSettingsCommand",
+      "type": "object"
+    },
+    "UserSettingKey": {
+      "enum": [
+        "provider",
+        "model",
+        "effort",
+        "protected_paths",
+        "retry",
+        "codex_read_timeout_seconds",
+        "context_reserve_tokens",
+        "auto_compaction_enabled",
+        "web_search",
+        "wake_on_process_exit",
+        "codemode",
+        "codemode_presentation",
+        "subagents",
+        "subagent_model",
+        "mcp_tool_exposure",
+        "openai_compatible",
+        "tui_images",
+        "tui_keybindings"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2867,6 +3416,7 @@
       "cancel": "#/$defs/CancelCommand",
       "cancel_process": "#/$defs/CancelProcessCommand",
       "change_directory": "#/$defs/ChangeDirectoryCommand",
+      "check_update": "#/$defs/CheckUpdateCommand",
       "clear_queue": "#/$defs/ClearQueueCommand",
       "clone_session": "#/$defs/CloneSessionCommand",
       "compact": "#/$defs/CompactCommand",
@@ -2891,11 +3441,13 @@
       "get_session_stats": "#/$defs/GetSessionStatsCommand",
       "get_session_tree": "#/$defs/GetSessionTreeCommand",
       "get_sessions": "#/$defs/GetSessionsCommand",
+      "get_settings": "#/$defs/GetSettingsCommand",
       "get_skills": "#/$defs/GetSkillsCommand",
       "get_state": "#/$defs/GetStateCommand",
       "get_subagents": "#/$defs/GetSubagentsCommand",
       "get_trust": "#/$defs/GetTrustCommand",
       "init": "#/$defs/InitCommand",
+      "install_update": "#/$defs/InstallUpdateCommand",
       "login_mcp_server": "#/$defs/LoginMcpServerCommand",
       "logout_mcp_server": "#/$defs/LogoutMcpServerCommand",
       "mark_mcp_tools_read_only": "#/$defs/MarkMcpToolsReadOnlyCommand",
@@ -2922,7 +3474,8 @@
       "steer": "#/$defs/SteerCommand",
       "store_api_key": "#/$defs/StoreApiKeyCommand",
       "trust": "#/$defs/TrustCommand",
-      "unrevert_session_tree": "#/$defs/UnrevertSessionTreeCommand"
+      "unrevert_session_tree": "#/$defs/UnrevertSessionTreeCommand",
+      "update_settings": "#/$defs/UpdateSettingsCommand"
     },
     "propertyName": "type"
   },
@@ -3115,6 +3668,18 @@
     },
     {
       "$ref": "#/$defs/DeleteSessionCommand"
+    },
+    {
+      "$ref": "#/$defs/CheckUpdateCommand"
+    },
+    {
+      "$ref": "#/$defs/InstallUpdateCommand"
+    },
+    {
+      "$ref": "#/$defs/GetSettingsCommand"
+    },
+    {
+      "$ref": "#/$defs/UpdateSettingsCommand"
     }
   ],
   "title": "Wisp typed-client RPC commands",
@@ -3160,6 +3725,9 @@
     "change_directory": {
       "path": "src",
       "type": "change_directory"
+    },
+    "check_update": {
+      "type": "check_update"
     },
     "clear_queue": {
       "type": "clear_queue"
@@ -3247,6 +3815,9 @@
       "limit": 50,
       "type": "get_sessions"
     },
+    "get_settings": {
+      "type": "get_settings"
+    },
     "get_skills": {
       "type": "get_skills"
     },
@@ -3261,6 +3832,10 @@
     },
     "init": {
       "type": "init"
+    },
+    "install_update": {
+      "target_version": "0.2.0",
+      "type": "install_update"
     },
     "login_mcp_server": {
       "name": "fixture",
@@ -3385,6 +3960,10 @@
     },
     "unrevert_session_tree": {
       "type": "unrevert_session_tree"
+    },
+    "update_settings": {
+      "type": "update_settings",
+      "web_search": true
     }
   }
 }

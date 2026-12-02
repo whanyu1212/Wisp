@@ -173,6 +173,7 @@ fn extract_discriminator_mapping(schema: &serde_json::Value) -> BTreeMap<String,
 struct OptionalFieldConstraints {
     non_nullable: HashSet<(String, String)>,
     non_empty_arrays: HashSet<(String, String)>,
+    presence_collections: HashSet<(String, String)>,
 }
 
 fn collect_optional_field_constraints(
@@ -216,14 +217,23 @@ fn collect_object_optional_constraints(
         if required_set.contains(prop_name.as_str()) {
             continue;
         }
-        if !schema_allows_null(prop_schema) {
+        let non_nullable = !schema_allows_null(prop_schema);
+        let non_empty_array = schema_is_non_empty_array(prop_schema);
+        if non_nullable {
             constraints
                 .non_nullable
                 .insert((struct_name.to_owned(), prop_name.clone()));
         }
-        if schema_is_non_empty_array(prop_schema) {
+        if non_empty_array {
             constraints
                 .non_empty_arrays
+                .insert((struct_name.to_owned(), prop_name.clone()));
+        } else if non_nullable
+            && prop_schema.get("default").is_none()
+            && schema_is_presence_collection(prop_schema)
+        {
+            constraints
+                .presence_collections
                 .insert((struct_name.to_owned(), prop_name.clone()));
         }
     }
@@ -269,6 +279,24 @@ fn schema_is_non_empty_array(schema: &serde_json::Value) -> bool {
             .get(*key)
             .and_then(|v| v.as_array())
             .is_some_and(|branches| branches.iter().any(is_non_empty_direct))
+    })
+}
+
+fn schema_is_presence_collection(schema: &serde_json::Value) -> bool {
+    let is_collection_direct =
+        |node: &serde_json::Value| match node.get("type").and_then(|t| t.as_str()) {
+            Some("array") => true,
+            Some("object") => node.get("properties").is_none(),
+            _ => false,
+        };
+    if is_collection_direct(schema) {
+        return true;
+    }
+    ["anyOf", "oneOf"].iter().any(|key| {
+        schema
+            .get(*key)
+            .and_then(|v| v.as_array())
+            .is_some_and(|branches| branches.iter().any(is_collection_direct))
     })
 }
 
@@ -338,6 +366,23 @@ fn enforce_optional_field_constraints(
                 );
                 field.attrs.push(syn::parse_quote!(
                     #[serde(deserialize_with = "crate::strict_de::deserialize_non_empty_vec")]
+                ));
+            } else if constraints.presence_collections.contains(&key)
+                && matches!(outer_ty.as_deref(), Some("Vec" | "HashMap"))
+            {
+                assert!(
+                    !has_serde_flag_or_meta(&field.attrs, "deserialize_with"),
+                    "unexpected existing deserialize_with on {struct_name}.{}",
+                    key.1
+                );
+                let inner_ty = &field.ty;
+                field.ty = syn::parse_quote!(::std::option::Option<#inner_ty>);
+                strip_skip_serializing_if_from_attrs(&mut field.attrs);
+                field.attrs.push(syn::parse_quote!(
+                    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+                ));
+                field.attrs.push(syn::parse_quote!(
+                    #[serde(deserialize_with = "crate::strict_de::deserialize_non_null_option")]
                 ));
             } else if constraints.non_nullable.contains(&key)
                 && outer_ty.as_deref() == Some("Option")

@@ -3,8 +3,10 @@ use std::collections::{BTreeSet, HashSet};
 use serde_json::{Value, json};
 use wisp_protocol::{
     commands::{
-        self, AgentMode, ApprovalScope, CodemodePresentation, CodemodeSetting, ModelConfiguration,
-        PermissionMode, QueueKind, QueueMode, SessionTreeView, WispTypedClientRpcCommands,
+        self, AgentMode, ApprovalScope, CodemodePresentation, CodemodeSetting, McpToolExposure,
+        ModelConfiguration, OpenAICompatibleSettingsInput, PermissionMode, QueueKind, QueueMode,
+        RetrySettingsInput, SessionTreeView, TuiImageProtocol, UserSettingKey, UserSettingsUpdate,
+        WispTypedClientRpcCommands,
     },
     events::{self, McpHeaderFrom, McpServerLaunch, WispCurrentLiveEventOutput},
     handshake_request::{self, RpcHandshakeRequest},
@@ -218,6 +220,34 @@ fn canonical_fixtures_and_builders_pass_draft_2020_12_schema_validation() {
         WispTypedClientRpcCommands::trust("tr2", "req1", true, None, Some(false)).unwrap(),
         WispTypedClientRpcCommands::shutdown("sd1").unwrap(),
         WispTypedClientRpcCommands::run_shell("rs1", "git status").unwrap(),
+        WispTypedClientRpcCommands::check_update("cu1").unwrap(),
+        WispTypedClientRpcCommands::install_update("iu1", Some("0.2.0")).unwrap(),
+        WispTypedClientRpcCommands::get_settings("gs3").unwrap(),
+        WispTypedClientRpcCommands::update_settings(
+            "us1",
+            &UserSettingsUpdate {
+                provider: Some("openai".into()),
+                protected_paths: Some(vec![]),
+                retry: Some(RetrySettingsInput {
+                    max_retries: Some(3),
+                    base_delay_seconds: Some(0.5),
+                    max_delay_seconds: Some(10.0),
+                }),
+                mcp_tool_exposure: Some(McpToolExposure::OnDemand),
+                openai_compatible: Some(OpenAICompatibleSettingsInput {
+                    provider_name: "local-llm".into(),
+                    base_url: "http://127.0.0.1:8080/v1".into(),
+                    default_model: "qwen".into(),
+                    requires_api_key: false,
+                    ca_bundle: None,
+                }),
+                tui_images: Some(TuiImageProtocol::Kitty),
+                tui_keybindings: Some(std::collections::HashMap::new()),
+                clear: vec![UserSettingKey::Effort],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
     ];
 
     for built in built_commands {
@@ -756,9 +786,18 @@ fn schema_constraints_stay_in_parity_with_rust_validators() {
         "commands.schema.json:$.$defs.MarkMcpToolsReadOnlyCommand.properties.tool_names:array.minItems=1",
         "commands.schema.json:$.$defs.PromptCommand.properties.images.anyOf[0]:array.maxItems=6",
         "commands.schema.json:$.$defs.PromptCommand.properties.images.anyOf[0]:array.minItems=1",
+        "commands.schema.json:$.$defs.RpcRetrySettingsInput.properties.base_delay_seconds.anyOf[0]:number.maximum=300",
+        "commands.schema.json:$.$defs.RpcRetrySettingsInput.properties.max_delay_seconds.anyOf[0]:number.maximum=300",
+        "commands.schema.json:$.$defs.RpcRetrySettingsInput.properties.max_retries.anyOf[0]:integer.maximum=10",
+        "commands.schema.json:$.$defs.RpcRetrySettingsInput:allOf=1",
         "commands.schema.json:$.$defs.RunShellCommand.properties.timeout.anyOf[0]:integer.maximum=3600",
         "commands.schema.json:$.$defs.SteerCommand.properties.images.anyOf[0]:array.maxItems=6",
         "commands.schema.json:$.$defs.SteerCommand.properties.images.anyOf[0]:array.minItems=1",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.maxItems=18",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.minItems=1",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.uniqueItems=true",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.protected_paths.anyOf[0]:array.maxItems=256",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand:allOf=1",
         "events.schema.json:$.$defs.CompactionCompleted.allOf[0].else.properties.will_retry:const=false",
         "events.schema.json:$.$defs.CompactionCompleted.allOf[0].if.properties.reason:const=\"overflow\"",
         "events.schema.json:$.$defs.CompactionCompleted.allOf[0].then.else.properties.will_retry:const=false",
@@ -803,6 +842,9 @@ fn schema_constraints_stay_in_parity_with_rust_validators() {
         "events.schema.json:$.$defs.RpcProjectFilesReported.properties.entries:array.maxItems=10000",
         "events.schema.json:$.$defs.RpcProjectFilesReported.properties.generation:integer.maximum=9007199254740991",
         "events.schema.json:$.$defs.RpcProjectFilesReported:allOf=1",
+        "events.schema.json:$.$defs.RpcRetrySettingsSnapshot.properties.base_delay_seconds.anyOf[0]:number.maximum=300",
+        "events.schema.json:$.$defs.RpcRetrySettingsSnapshot.properties.max_delay_seconds.anyOf[0]:number.maximum=300",
+        "events.schema.json:$.$defs.RpcRetrySettingsSnapshot.properties.max_retries.anyOf[0]:integer.maximum=10",
         "events.schema.json:$.$defs.RpcSessionCloned:allOf=1",
         "events.schema.json:$.$defs.RpcSessionCloned:x-wisp-cross-field-invariants=1",
         "events.schema.json:$.$defs.RpcSessionForked:x-wisp-cross-field-invariants=1",
@@ -820,6 +862,10 @@ fn schema_constraints_stay_in_parity_with_rust_validators() {
         "events.schema.json:$.$defs.RpcSettingsReloaded.properties.overridden:array.maxItems=32",
         "events.schema.json:$.$defs.RpcSettingsReloaded.properties.restart_required:array.maxItems=32",
         "events.schema.json:$.$defs.RpcSettingsReloaded.properties.unchanged:array.maxItems=32",
+        "events.schema.json:$.$defs.RpcSettingsSnapshot.properties.applied:array.maxItems=32",
+        "events.schema.json:$.$defs.RpcSettingsSnapshot.properties.overrides:array.maxItems=32",
+        "events.schema.json:$.$defs.RpcSettingsSnapshot.properties.restart_required:array.maxItems=32",
+        "events.schema.json:$.$defs.RpcSettingsSnapshot.properties.user_only_fields:array.maxItems=32",
         "events.schema.json:$.$defs.RpcStartupHistoryPreview.properties.lines:array.maxItems=8",
         "events.schema.json:$.$defs.RpcStartupHistoryPreview.properties.lines:array.minItems=1",
         "events.schema.json:$.$defs.RunSetup.properties.tool_names:array.maxItems=4096",

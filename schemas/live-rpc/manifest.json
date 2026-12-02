@@ -4,10 +4,10 @@
   "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "schema_hashes": {
     "client-handshake.schema.json": "2ba0112f0a8df9451f6a70aeeadb35c613474c66a167f4ff135ca9fabeebebdd",
-    "commands.schema.json": "08da67ee673b3fd9ec56d92ed6bc2dd9644664c4cdb3ce84c302c444cf27a537",
-    "events.schema.json": "3fea9c148346f7b7c564ddd54981f7fd2f13ab7debf290b9df8a90914a01f63a",
-    "rust-commands.schema.json": "cc8d80f747d6d6cef55cc6bdfff598c252ed3b6df77764b2a6715bc9a1046cab",
-    "rust-events.schema.json": "926bdd95c94fff3e734fe3b063400fc235e162ca662709c60a9342c98d5e6f9d",
+    "commands.schema.json": "4bff7d943ae86308042fc62c1d277f3dfda5db150738b0884e04a236dfa5bbe2",
+    "events.schema.json": "131552469c313cceef641111959ea681136485b6c4acae8e5483a1c9451c8d98",
+    "rust-commands.schema.json": "46f83986cb2d55853d05ccbce70bd06cde77356777f2d8ee99737f06947bc575",
+    "rust-events.schema.json": "1e716e9fa685d111cb85713054ac74b7f66c5ee5561306cd843810eb785fd756",
     "server-handshake.schema.json": "d2e352d42b90576a4151b42967603ec0d6301d5c81c8c405b531ab665f3e4c4b"
   },
   "schemas": {

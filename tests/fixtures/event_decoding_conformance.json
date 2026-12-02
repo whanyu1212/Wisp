@@ -3813,6 +3813,662 @@
    "accepted": false
   },
   {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "command_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "applied"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "overrides"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "restart_required"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "settings_path"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user_only_fields"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "auth_path"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "auto_compaction_enabled"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "codemode"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "codemode_presentation"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "codex_read_timeout_seconds"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "context_reserve_tokens"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "effort"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "mcp_servers"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "mcp_tool_exposure"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "model"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "openai_compatible"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "protected_paths"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "provider"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "retry"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "session_dir"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "subagent_model"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "subagents"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "tui_images"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "tui_keybindings"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "wake_on_process_exit"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "web_search"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "effective"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "retry",
+    "base_delay_seconds"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "retry",
+    "max_delay_seconds"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "retry",
+    "max_retries"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "effective",
+    "retry"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
+    "tui_keybindings",
+    "submit"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "effective",
+    "tui_keybindings"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "overrides",
+    0,
+    "field"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "overrides",
+    0,
+    "source"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "overrides",
+    0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "auth_path"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "auto_compaction_enabled"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "codemode"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "codemode_presentation"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "codex_read_timeout_seconds"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "context_reserve_tokens"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "effort"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "mcp_servers"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "mcp_tool_exposure"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "model"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "openai_compatible"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "protected_paths"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "provider"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "retry"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "session_dir"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "subagent_model"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "subagents"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "tui_images"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "tui_keybindings"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "wake_on_process_exit"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "web_search"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "user"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "tui_keybindings",
+    "submit"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "add_unknown",
+   "path": [
+    "settings",
+    "user",
+    "tui_keybindings"
+   ],
+   "accepted": false
+  },
+  {
    "event": "rpc.settings.reloaded",
    "operation": "remove",
    "path": [
@@ -4775,6 +5431,135 @@
    "operation": "add_unknown",
    "path": [
     "trust"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "remove",
+   "path": [
+    "command_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "remove",
+   "path": [
+    "installed_version"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "remove",
+   "path": [
+    "previous_version"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "remove",
+   "path": [
+    "restart_required"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.installed",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "command_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update",
+    "can_install"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update",
+    "current_version"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update",
+    "latest_version"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update",
+    "update_available"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "remove",
+   "path": [
+    "update",
+    "update_command"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.update.status",
+   "operation": "add_unknown",
+   "path": [
+    "update"
    ],
    "accepted": false
   },

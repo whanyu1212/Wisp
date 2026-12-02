@@ -1534,6 +1534,18 @@ pub enum BackendEvent {
         command_id: String,
         trust: Result<std::sync::Arc<wisp_protocol::events::TrustState>, String>,
     },
+    UpdateStatusReported {
+        command_id: String,
+        update: std::sync::Arc<wisp_protocol::events::UpdateStatusSnapshot>,
+    },
+    UpdateInstalled {
+        command_id: String,
+        installed: std::sync::Arc<wisp_protocol::events::UpdateInstalled>,
+    },
+    SettingsReported {
+        command_id: String,
+        settings: std::sync::Arc<wisp_protocol::events::SettingsSnapshot>,
+    },
     CodemodeReported {
         command_id: String,
         codemode: Result<std::sync::Arc<wisp_protocol::events::CodemodeState>, String>,
@@ -6248,6 +6260,9 @@ fn handle_backend_event(
         | BackendEvent::McpLoginStarted { .. }
         | BackendEvent::PermissionsReported { .. }
         | BackendEvent::TrustReported { .. }
+        | BackendEvent::UpdateStatusReported { .. }
+        | BackendEvent::UpdateInstalled { .. }
+        | BackendEvent::SettingsReported { .. }
         | BackendEvent::CodemodeReported { .. }
         | BackendEvent::SubagentsReported { .. }
         | BackendEvent::ProcessesReported { .. }
@@ -9272,6 +9287,111 @@ mod tests {
                     assert_eq!(deleted.session.session_id, "s2");
                     assert_eq!(deleted.session.session_path, "/tmp/s2.jsonl");
                     assert!(deleted.scratch_removed);
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+
+        let update_status_value = serde_json::json!({
+            "type": "rpc.update.status",
+            "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "upd-1",
+            "update": {
+                "current_version": "0.1.0",
+                "latest_version": "0.2.0",
+                "update_available": true,
+                "can_install": true,
+                "update_command": "wisp update"
+            }
+        });
+        let live_update_status =
+            wisp_protocol::events::deserialize(update_status_value.clone()).unwrap();
+        for event in [
+            BackendEvent::from_live(&live_update_status).unwrap(),
+            BackendEvent::from_projection_value(&update_status_value).unwrap(),
+        ] {
+            match event {
+                BackendEvent::UpdateStatusReported { command_id, update } => {
+                    assert_eq!(command_id, "upd-1");
+                    assert!(update.update_available);
+                    assert_eq!(update.latest_version, "0.2.0");
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+
+        let update_installed_value = serde_json::json!({
+            "type": "rpc.update.installed",
+            "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "upd-2",
+            "previous_version": "0.1.0",
+            "installed_version": "0.2.0",
+            "restart_required": true
+        });
+        let live_update_installed =
+            wisp_protocol::events::deserialize(update_installed_value.clone()).unwrap();
+        for event in [
+            BackendEvent::from_live(&live_update_installed).unwrap(),
+            BackendEvent::from_projection_value(&update_installed_value).unwrap(),
+        ] {
+            match event {
+                BackendEvent::UpdateInstalled {
+                    command_id,
+                    installed,
+                } => {
+                    assert_eq!(command_id, "upd-2");
+                    assert_eq!(installed.installed_version, "0.2.0");
+                    assert!(installed.restart_required);
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+
+        let settings_value = serde_json::json!({
+            "type": "rpc.settings",
+            "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "set-1",
+            "settings": {
+                "settings_path": "/tmp/.wisp/settings.json",
+                "user_only_fields": ["protected_paths"],
+                "user": {
+                    "provider": "openai",
+                    "tui_keybindings": {}
+                },
+                "effective": {
+                    "provider": "openai",
+                    "session_dir": "/tmp/.wisp/sessions",
+                    "auth_path": "/tmp/.wisp/auth.json",
+                    "protected_paths": [".env"],
+                    "retry": {
+                        "max_retries": 2,
+                        "base_delay_seconds": 0.5,
+                        "max_delay_seconds": 30.0
+                    },
+                    "codex_read_timeout_seconds": 300.0,
+                    "context_reserve_tokens": 16384,
+                    "auto_compaction_enabled": true,
+                    "web_search": false,
+                    "tui_keybindings": {}
+                },
+                "overrides": [{"field": "provider", "source": "env"}],
+                "applied": ["web_search"],
+                "restart_required": []
+            }
+        });
+        let live_settings = wisp_protocol::events::deserialize(settings_value.clone()).unwrap();
+        for event in [
+            BackendEvent::from_live(&live_settings).unwrap(),
+            BackendEvent::from_projection_value(&settings_value).unwrap(),
+        ] {
+            match event {
+                BackendEvent::SettingsReported {
+                    command_id,
+                    settings,
+                } => {
+                    assert_eq!(command_id, "set-1");
+                    assert_eq!(settings.effective.provider, "openai");
+                    assert_eq!(settings.applied, vec!["web_search".to_owned()]);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }

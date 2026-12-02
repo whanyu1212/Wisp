@@ -35,6 +35,8 @@ _SequentialRpcCommandType = TypeAliasType(
         "get_messages",
         "get_project_files",
         "get_git_diff",
+        "check_update",
+        "install_update",
         "get_sessions",
         "new_session",
         "select_session",
@@ -169,10 +171,13 @@ _ACTIVE_COMMAND_BYPASS_COMMANDS = QUEUE_RPC_COMMAND_TYPES | {
     "revoke_command_rule",
     "get_codemode",
     "get_subagents",
+    "get_settings",
     "get_skills",
     "get_trust",
     "trust",
 }
+
+_NON_BLOCKING_AUXILIARY_COMMANDS = frozenset({"get_project_files", "get_git_diff", "check_update"})
 
 
 def _bypasses_active_command(command_type: str) -> bool:
@@ -245,7 +250,7 @@ class RpcCoordinator:
 
     def _ordered_auxiliary_pending(self) -> bool:
         return any(
-            command.command_type not in {"get_project_files", "get_git_diff"}
+            command.command_type not in _NON_BLOCKING_AUXILIARY_COMMANDS
             for command in self.auxiliary_commands.values()
         )
 
@@ -253,7 +258,7 @@ class RpcCoordinator:
         """Cancel discovery reads, which only a live client needs."""
 
         for command in self.auxiliary_commands.values():
-            if command.command_type in {"get_project_files", "get_git_diff"}:
+            if command.command_type in _NON_BLOCKING_AUXILIARY_COMMANDS:
                 command.cancel_scope.cancel()
 
     def _shutdown_is_next(self) -> bool:
@@ -567,20 +572,30 @@ class RpcCoordinator:
             return False
         selected_type = command.command_type
         running = self.running_command
-        if selected_type == "reload" and (
+        if selected_type in {"reload", "update_settings"} and (
             running is not None
             or self.auxiliary_commands
             or self.queued_commands
             or self.pending_prompt_queue_commands
         ):
-            await reject(command, "Settings reload is idle-only; wait for active work to finish")
+            rejection = (
+                "Settings updates are idle-only; wait for active work to finish"
+                if selected_type == "update_settings"
+                else "Settings reload is idle-only; wait for active work to finish"
+            )
+            await reject(command, rejection)
             return False
         if selected_type == "shutdown":
             self._cancel_background_reads()
-        if selected_type in {"get_project_files", "get_git_diff"} and (
+        if selected_type in _NON_BLOCKING_AUXILIARY_COMMANDS and (
             self.input_closed or any(c.command_type == "shutdown" for c in self.queued_commands)
         ):
-            await reject(command, "Project file discovery unavailable during shutdown")
+            rejection = (
+                "Update checks are unavailable during shutdown"
+                if selected_type == "check_update"
+                else "Project file discovery unavailable during shutdown"
+            )
+            await reject(command, rejection)
             return False
         if running is None and selected_type == "shutdown":
             await self._enqueue_command(
@@ -605,7 +620,7 @@ class RpcCoordinator:
         ):
             await self._hold_for_prompt_run(command, reject=reject)
             return False
-        if selected_type in {"get_project_files", "get_git_diff"} or (
+        if selected_type in _NON_BLOCKING_AUXILIARY_COMMANDS or (
             running is not None
             and running.command_type in _PROMPT_RUN_COMMAND_TYPES
             and command.allows_prompt_read

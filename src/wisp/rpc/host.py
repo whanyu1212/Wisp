@@ -1078,17 +1078,25 @@ class RpcHost:
         )
         settings_reloader = None
         if config_overrides is not None:
-            startup_keybindings: dict[str, list[str]] | None = None
-            if CAPABILITY_TUI_SETTINGS in options.negotiated_capabilities:
-                reload_settings = await anyio.to_thread.run_sync(
-                    partial(
-                        resolve_settings,
-                        project_dir=project_context_root,
-                        trust_project=agent.trusted,
-                    )
+            reload_settings = await anyio.to_thread.run_sync(
+                partial(
+                    resolve_settings,
+                    project_dir=project_context_root,
+                    trust_project=agent.trusted,
                 )
-                startup_keybindings = reload_settings.tui_keybindings
-            settings_reloader = RpcSettingsReloader(project_configuration, startup_keybindings)
+            )
+            startup_keybindings = (
+                reload_settings.tui_keybindings
+                if CAPABILITY_TUI_SETTINGS in options.negotiated_capabilities
+                else None
+            )
+            settings_reloader = RpcSettingsReloader(
+                project_configuration,
+                startup_keybindings,
+                startup_tui_images=reload_settings.tui_images,
+                startup_tui_keybindings=reload_settings.tui_keybindings,
+                has_startup_tui_snapshot=True,
+            )
         host = cls(
             settings_reloader=settings_reloader,
             project_configuration=project_configuration,
@@ -1171,6 +1179,7 @@ class RpcHost:
                 defer_until_after_flush=after_flush.append,
                 outbound_frame_limit=self._outbound_frame_limit,
                 change_directory=self._change_directory,
+                project_configuration=self.project_configuration,
                 settings_reloader=self.settings_reloader,
                 project_trust_gate=self.trust_gate,
                 apply_project_trust=self.apply_project_trust,

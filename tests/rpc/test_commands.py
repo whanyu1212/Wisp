@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from wisp.rpc import (
     BeginDeviceCodeCommand,
+    CheckUpdateCommand,
     ClearQueueCommand,
     CloneSessionCommand,
     CompactCommand,
@@ -25,11 +26,15 @@ from wisp.rpc import (
     GetSessionsCommand,
     GetSessionStatsCommand,
     GetSessionTreeCommand,
+    GetSettingsCommand,
     GetSkillsCommand,
     GetStateCommand,
     GetTrustCommand,
+    InstallUpdateCommand,
     NavigateSessionTreeCommand,
     PopQueueCommand,
+    RpcOpenAICompatibleSettingsInput,
+    RpcRetrySettingsInput,
     SelectSessionCommand,
     SetQueueModeCommand,
     SetSessionNameCommand,
@@ -37,6 +42,7 @@ from wisp.rpc import (
     SteerCommand,
     StoreApiKeyCommand,
     UnrevertSessionTreeCommand,
+    UpdateSettingsCommand,
 )
 from wisp.rpc.commands import (
     MAX_RPC_API_KEY_CHARS,
@@ -614,3 +620,49 @@ def test_delete_session_command_rejects_empty_and_oversized_session_id() -> None
         DeleteSessionCommand(session_id="")
     with pytest.raises(ValidationError):
         DeleteSessionCommand(session_id="a" * 129)
+
+
+def test_update_and_settings_commands_round_trip_and_validate() -> None:
+    commands: list[RpcCommand] = [
+        CheckUpdateCommand(id="upd-1"),
+        InstallUpdateCommand(id="upd-2", target_version="0.2.0"),
+        GetSettingsCommand(id="set-1"),
+        UpdateSettingsCommand(
+            id="set-2",
+            protected_paths=(),
+            retry=RpcRetrySettingsInput(
+                max_retries=3, base_delay_seconds=0.5, max_delay_seconds=15.0
+            ),
+            mcp_tool_exposure="on_demand",
+            openai_compatible=RpcOpenAICompatibleSettingsInput(
+                provider_name="local-llm",
+                base_url="http://127.0.0.1:8080/v1",
+                default_model="qwen",
+                requires_api_key=False,
+            ),
+            tui_images="kitty",
+            tui_keybindings={"submit": ("enter",)},
+            clear=("effort",),
+        ),
+    ]
+    for cmd in commands:
+        assert rpc_command_from_json(cmd.to_json_line()) == cmd
+
+    for bad_payload in [
+        {"type": "update_settings"},
+        {"type": "update_settings", "clear": []},
+        {"type": "update_settings", "clear": ["model", "model"]},
+        {"type": "update_settings", "model": "gpt-5", "clear": ["model"]},
+        {"type": "update_settings", "mcp_servers": {}},
+        {"type": "update_settings", "session_dir": "/tmp"},
+        {"type": "update_settings", "auth_path": "/tmp/auth.json"},
+        {"type": "update_settings", "retry": {}},
+        {
+            "type": "update_settings",
+            "retry": {"base_delay_seconds": 10.0, "max_delay_seconds": 1.0},
+        },
+        {"type": "update_settings", "codex_read_timeout_seconds": 0},
+        {"type": "install_update", "target_version": ""},
+    ]:
+        with pytest.raises(ValidationError):
+            RpcCommandAdapter.validate_python(bad_payload)

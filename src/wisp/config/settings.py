@@ -26,7 +26,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -46,7 +46,7 @@ from typing_extensions import TypeAliasType
 
 from wisp.mcp.config import MAX_MCP_SERVERS, McpServerConfig, McpToolExposure
 from wisp.openai_compatible import OpenAICompatibleSettings
-from wisp.retry import RetrySettings
+from wisp.retry import RetryPolicy, RetrySettings
 from wisp.validation import redact_validation_error_inputs
 
 if TYPE_CHECKING:
@@ -80,6 +80,29 @@ _USER_ONLY_SETTINGS_FIELDS = frozenset(
         "openai_compatible",
         "tui_keybindings",
         "tui_images",
+    }
+)
+USER_ONLY_SETTINGS_FIELDS = _USER_ONLY_SETTINGS_FIELDS
+SAFE_EDITABLE_USER_SETTINGS_FIELDS = frozenset(
+    {
+        "provider",
+        "model",
+        "effort",
+        "protected_paths",
+        "retry",
+        "codex_read_timeout_seconds",
+        "context_reserve_tokens",
+        "auto_compaction_enabled",
+        "web_search",
+        "wake_on_process_exit",
+        "codemode",
+        "codemode_presentation",
+        "subagents",
+        "subagent_model",
+        "mcp_tool_exposure",
+        "openai_compatible",
+        "tui_images",
+        "tui_keybindings",
     }
 )
 
@@ -321,6 +344,19 @@ def resolve_settings(
         else WispSettings()
     )
 
+    return resolve_settings_from_layers(
+        user_settings=user_settings,
+        project_settings=project_settings,
+    )
+
+
+def resolve_settings_from_layers(
+    *,
+    user_settings: WispSettings,
+    project_settings: WispSettings,
+) -> ResolvedSettings:
+    """Combine pre-loaded user and project settings using standard precedence."""
+
     # Project layer wins over user layer key by key. Keep provenance for a model
     # inherited from the user layer so WispConfig can couple it to the user provider
     # only after explicit/environment provider overrides have also been applied.
@@ -379,6 +415,147 @@ def user_settings_path(*, home_dir: Path | None = None) -> Path:
 
     home = home_dir if home_dir is not None else Path.home()
     return (home / ".wisp" / PROJECT_SETTINGS_FILENAME).expanduser()
+
+
+def read_user_settings(*, home_dir: Path | None = None) -> WispSettings:
+    """Read and strictly validate the user settings file.
+
+    Args:
+        home_dir (Path | None): User home override, primarily for isolated callers.
+
+    Returns:
+        WispSettings: Validated user settings, or empty defaults when missing.
+
+    Raises:
+        SettingsDocumentError: When an existing file cannot be read or validated.
+    """
+
+    return _load_settings_file_strict(
+        user_settings_path(home_dir=home_dir),
+        secure_permissions=True,
+    )
+
+
+def read_project_settings(project_dir: Path, *, trusted: bool) -> WispSettings:
+    """Read the project settings layer, respecting project trust and user-only fields.
+
+    Args:
+        project_dir (Path): Project root containing ``.wisp/settings.json``.
+        trusted (bool): Whether the project is trusted.
+
+    Returns:
+        WispSettings: Project-owned settings when trusted, or empty settings otherwise.
+    """
+
+    if not trusted:
+        return WispSettings()
+    return _load_settings_file(
+        project_dir / PROJECT_SETTINGS_DIRNAME / PROJECT_SETTINGS_FILENAME,
+        ignored_fields=_USER_ONLY_SETTINGS_FIELDS,
+    )
+
+
+def _format_settings_validation_error(exc: ValidationError) -> str:
+    redacted = redact_validation_error_inputs(exc, field="mcp_servers")
+    first_error = redacted.errors()[0] if redacted.errors() else None
+    if first_error is None:
+        return "invalid value"
+    location = ".".join(str(part) for part in first_error.get("loc", ()))
+    message = first_error.get("msg", "invalid value")
+    return f"{location}: {message}" if location else str(message)
+
+
+def merge_user_settings_document(
+    data: Mapping[str, object],
+    updates: Mapping[str, object],
+    *,
+    clear: Collection[str] = (),
+) -> tuple[dict[str, object], WispSettings]:
+    """Merge and validate safe user-level updates against a raw settings document."""
+
+    update_keys = set(updates)
+    clear_keys = set(clear)
+    invalid_keys = (update_keys | clear_keys) - SAFE_EDITABLE_USER_SETTINGS_FIELDS
+    if invalid_keys:
+        joined = ", ".join(sorted(invalid_keys))
+        raise ValueError(f"Settings cannot be updated for unsupported fields: {joined}")
+    overlap = update_keys & clear_keys
+    if overlap:
+        joined = ", ".join(sorted(overlap))
+        raise ValueError(f"Settings cannot both set and clear the same fields: {joined}")
+
+    candidate = dict(data)
+    for key in clear_keys:
+        candidate.pop(key, None)
+    for key, value in updates.items():
+        if key == "retry" and isinstance(value, Mapping):
+            existing = candidate.get("retry")
+            merged_retry = dict(existing) if isinstance(existing, Mapping) else {}
+            merged_retry.update(value)
+            candidate["retry"] = merged_retry
+        else:
+            candidate[key] = value
+    try:
+        validated = WispSettings.model_validate(candidate)
+    except ValidationError as exc:
+        detail = _format_settings_validation_error(exc)
+        raise SettingsDocumentError(f"Updated user settings are invalid ({detail})") from None
+    if validated.retry is not None:
+        try:
+            RetryPolicy.model_validate(validated.retry.model_dump(exclude_none=True))
+        except ValidationError as exc:
+            first_error = exc.errors()[0] if exc.errors() else None
+            message = first_error.get("msg", "invalid value") if first_error else "invalid value"
+            raise SettingsDocumentError(
+                f"Updated user settings are invalid (retry: {message})"
+            ) from None
+    return candidate, validated
+
+
+def update_user_settings(
+    updates: Mapping[str, object],
+    *,
+    clear: Collection[str] = (),
+    home_dir: Path | None = None,
+) -> WispSettings:
+    """Atomically validate, merge, and persist safe user-level settings.
+
+    Preserves unknown keys and read-only user settings (``mcp_servers``,
+    ``session_dir``, ``auth_path``). Validates the merged candidate before
+    replacing ``~/.wisp/settings.json``.
+
+    Args:
+        updates (Mapping[str, object]): Safe editable setting values to write.
+        clear (Collection[str]): Safe editable setting keys to remove.
+        home_dir (Path | None): User home override, primarily for isolated callers.
+
+    Returns:
+        WispSettings: The validated settings document persisted to disk.
+
+    Raises:
+        ValueError: If any key is unsupported or appears in both ``updates`` and ``clear``.
+        SettingsDocumentError: If the existing file is corrupt/unreadable or the
+            merged candidate fails validation.
+        OSError: If the settings file or lock cannot be accessed.
+    """
+
+    update_keys = set(updates)
+    clear_keys = set(clear)
+    invalid_keys = (update_keys | clear_keys) - SAFE_EDITABLE_USER_SETTINGS_FIELDS
+    if invalid_keys:
+        joined = ", ".join(sorted(invalid_keys))
+        raise ValueError(f"Settings cannot be updated for unsupported fields: {joined}")
+    overlap = update_keys & clear_keys
+    if overlap:
+        joined = ", ".join(sorted(overlap))
+        raise ValueError(f"Settings cannot both set and clear the same fields: {joined}")
+
+    path = user_settings_path(home_dir=home_dir)
+    with user_settings_lock(path):
+        data = read_settings_document(path) or {}
+        candidate, validated = merge_user_settings_document(data, updates, clear=clear)
+        replace_settings_document(path, candidate)
+        return validated
 
 
 def persist_user_model_selection(
@@ -827,6 +1004,9 @@ def _validate_tui_keybindings_map(value: Any) -> dict[str, list[str]]:
             f"serialized bindings may use at most {_MAX_TUI_KEYBINDINGS_BYTES} UTF-8 bytes"
         )
     return bindings
+
+
+validate_tui_keybindings_map = _validate_tui_keybindings_map
 
 
 def _coalesce_paths(*values: list[str] | None) -> tuple[str, ...] | None:

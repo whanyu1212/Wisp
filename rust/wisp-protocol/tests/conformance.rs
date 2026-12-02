@@ -565,7 +565,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 76);
+    assert_eq!(fixtures.len(), 79);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -618,6 +618,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcSessionTreeUnreverted(_) => "rpc.session.tree.unreverted",
             Wire::RpcSessionsReported(_) => "rpc.sessions",
             Wire::RpcSettingsReloaded(_) => "rpc.settings.reloaded",
+            Wire::RpcSettingsReported(_) => "rpc.settings",
             Wire::RpcShellCompleted(_) => "rpc.shell.completed",
             Wire::RpcShellProgress(_) => "rpc.shell.progress",
             Wire::RpcSkillsReported(_) => "rpc.skills",
@@ -625,6 +626,8 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcStateReported(_) => "rpc.state",
             Wire::RpcSubagentsReported(_) => "rpc.subagents",
             Wire::RpcTrustReported(_) => "rpc.trust",
+            Wire::RpcUpdateInstalled(_) => "rpc.update.installed",
+            Wire::RpcUpdateStatusReported(_) => "rpc.update.status",
             Wire::RpcWorkspaceReported(_) => "rpc.workspace",
             Wire::SessionDirectoryChanged(_) => "session.directory_changed",
             Wire::SessionSaved(_) => "session.saved",
@@ -1276,4 +1279,160 @@ fn upfront_trust_and_session_deletion_round_trip() {
         })
     );
     assert_eq!(deleted_event.session_deleted("other"), None);
+}
+
+#[test]
+fn settings_and_update_commands_and_events_round_trip() {
+    use commands::{
+        McpToolExposure, RetrySettingsInput, TuiImageProtocol, UserSettingKey, UserSettingsUpdate,
+        WispTypedClientRpcCommands,
+    };
+    use std::collections::HashMap;
+
+    let commands = [
+        WispTypedClientRpcCommands::check_update("upd-check-1").unwrap(),
+        WispTypedClientRpcCommands::install_update("upd-inst-1", Some("0.2.0")).unwrap(),
+        WispTypedClientRpcCommands::get_settings("set-get-1").unwrap(),
+        WispTypedClientRpcCommands::update_settings(
+            "set-upd-1",
+            &UserSettingsUpdate {
+                protected_paths: Some(vec![]),
+                tui_keybindings: Some(HashMap::new()),
+                retry: Some(RetrySettingsInput {
+                    max_retries: Some(3),
+                    base_delay_seconds: Some(0.5),
+                    max_delay_seconds: Some(15.0),
+                }),
+                mcp_tool_exposure: Some(McpToolExposure::OnDemand),
+                tui_images: Some(TuiImageProtocol::KittyUnicode),
+                clear: vec![UserSettingKey::Model],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    ];
+    let serialized: Vec<Value> = commands
+        .iter()
+        .map(|command| serde_json::to_value(command).unwrap())
+        .collect();
+    assert_eq!(serialized[0]["type"], "check_update");
+    assert_eq!(serialized[1]["type"], "install_update");
+    assert_eq!(serialized[1]["target_version"], "0.2.0");
+    assert_eq!(serialized[2]["type"], "get_settings");
+    assert_eq!(serialized[3]["type"], "update_settings");
+    assert_eq!(serialized[3]["protected_paths"], serde_json::json!([]));
+    assert_eq!(serialized[3]["tui_keybindings"], serde_json::json!({}));
+    assert_eq!(serialized[3]["clear"], serde_json::json!(["model"]));
+
+    // Presence-based empty collections deserialize cleanly, while null or empty update_settings fails.
+    assert!(
+        commands::deserialize(serde_json::json!({
+            "type": "update_settings",
+            "protected_paths": []
+        }))
+        .is_ok()
+    );
+    assert!(
+        commands::deserialize(serde_json::json!({
+            "type": "update_settings",
+            "tui_keybindings": {}
+        }))
+        .is_ok()
+    );
+    for invalid in [
+        serde_json::json!({"type": "update_settings"}),
+        serde_json::json!({"type": "update_settings", "protected_paths": null}),
+        serde_json::json!({"type": "update_settings", "tui_keybindings": null}),
+        serde_json::json!({"type": "update_settings", "clear": []}),
+        serde_json::json!({"type": "update_settings", "clear": ["model", "model"]}),
+        serde_json::json!({"type": "update_settings", "model": "gpt-5", "clear": ["model"]}),
+        serde_json::json!({"type": "update_settings", "retry": {"base_delay_seconds": 10.0, "max_delay_seconds": 1.0}}),
+    ] {
+        assert!(
+            commands::deserialize(invalid.clone()).is_err(),
+            "expected rejection for {invalid}"
+        );
+    }
+
+    let status_event = events::deserialize(serde_json::json!({
+        "type": "rpc.update.status",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "command_id": "upd-check-1",
+        "update": {
+            "current_version": "0.1.0",
+            "latest_version": "0.2.0",
+            "update_available": true,
+            "can_install": true,
+            "update_command": "wisp update"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        status_event.update_status("upd-check-1"),
+        Some(events::UpdateStatusSnapshot {
+            current_version: "0.1.0".to_owned(),
+            latest_version: "0.2.0".to_owned(),
+            update_available: true,
+            can_install: true,
+            update_command: Some("wisp update".to_owned()),
+        })
+    );
+    assert_eq!(status_event.update_status("other"), None);
+
+    let installed_event = events::deserialize(serde_json::json!({
+        "type": "rpc.update.installed",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "command_id": "upd-inst-1",
+        "previous_version": "0.1.0",
+        "installed_version": "0.2.0",
+        "restart_required": true
+    }))
+    .unwrap();
+    assert_eq!(
+        installed_event.update_installed("upd-inst-1"),
+        Some(events::UpdateInstalled {
+            previous_version: "0.1.0".to_owned(),
+            installed_version: "0.2.0".to_owned(),
+            restart_required: true,
+        })
+    );
+
+    let settings_event = events::deserialize(serde_json::json!({
+        "type": "rpc.settings",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "command_id": "set-get-1",
+        "settings": {
+            "settings_path": "/home/user/.wisp/settings.json",
+            "user_only_fields": ["protected_paths"],
+            "user": {
+                "provider": "openai",
+                "tui_keybindings": {"submit": ["enter"]}
+            },
+            "effective": {
+                "provider": "openai",
+                "session_dir": "/home/user/.wisp/sessions",
+                "auth_path": "/home/user/.wisp/auth.json",
+                "protected_paths": [".env"],
+                "retry": {
+                    "max_retries": 2,
+                    "base_delay_seconds": 0.5,
+                    "max_delay_seconds": 30.0
+                },
+                "codex_read_timeout_seconds": 300.0,
+                "context_reserve_tokens": 16384,
+                "auto_compaction_enabled": true,
+                "web_search": false,
+                "tui_keybindings": {"submit": ["enter"]}
+            },
+            "overrides": [{"field": "provider", "source": "env"}],
+            "applied": ["web_search"],
+            "restart_required": []
+        }
+    }))
+    .unwrap();
+    let projected = settings_event.settings_snapshot("set-get-1").unwrap();
+    assert_eq!(projected.effective.provider, "openai");
+    assert_eq!(projected.overrides.len(), 1);
+    assert_eq!(projected.applied, vec!["web_search".to_owned()]);
+    assert_eq!(settings_event.settings_snapshot("other"), None);
 }
