@@ -3106,13 +3106,17 @@ impl LiveUi {
     }
 
     fn click_panel_tab_action(&mut self, action: top_bar::TabAction) {
+        let was_visible = self.side_panel.visible();
         let was_docked = self.is_unfocused_docked();
         let prev_width = self.side_panel.current_docked_width();
         match action {
             top_bar::TabAction::Mode(mode) => self.side_panel.click_tab(mode),
             top_bar::TabAction::Close => self.side_panel.close(),
         }
-        self.start_docked_slide(was_docked, prev_width);
+        // Switching tabs can move keyboard focus without opening or closing the panel.
+        if was_visible != self.side_panel.visible() {
+            self.start_docked_slide(was_docked, prev_width);
+        }
     }
 
     fn advance_activity_animation(&mut self) -> bool {

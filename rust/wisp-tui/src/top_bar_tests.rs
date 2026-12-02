@@ -419,6 +419,41 @@ fn docked_active_tab_connects_to_surface() {
 }
 
 #[tokio::test]
+async fn switching_docked_tabs_keeps_panel_and_conversation_geometry() {
+    let mut app = ui();
+    assert!(app.panel_slide_motion_enabled());
+    draw(&mut app, DOCKED);
+    let geometry = |app: &LiveUi| {
+        let frame = app.mouse_frame.as_ref().unwrap();
+        (
+            frame.panel_border,
+            frame.conversation.transcript,
+            frame.conversation.editor.as_ref().unwrap().area,
+        )
+    };
+    let before = geometry(&app);
+    assert!(before.0.is_some());
+
+    for mode in [
+        PanelMode::Shortcuts,
+        PanelMode::LiveWork,
+        PanelMode::Files,
+        PanelMode::Shortcuts,
+        PanelMode::Files,
+    ] {
+        click_tab(&mut app, DOCKED, mode.label()).await;
+        draw(&mut app, DOCKED);
+        assert_eq!(geometry(&app), before, "{} first frame", mode.label());
+        assert!(!app.panel_slide_active());
+        assert_eq!(app.side_panel.active_tab(), Some(mode));
+        assert_eq!(
+            app.active_overlay(),
+            (mode == PanelMode::Shortcuts).then_some(OverlayKind::SidePanel)
+        );
+    }
+}
+
+#[tokio::test]
 async fn docked_slide_animates_without_reflow_and_respects_motion() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut app = ui();
