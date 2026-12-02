@@ -3533,7 +3533,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-python"
-version = "0.17.2"
+version = "0.18.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
@@ -3553,7 +3553,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-tui"
-version = "0.17.2"
+version = "0.18.0"
 dependencies = [
  "arboard",
  "base64",

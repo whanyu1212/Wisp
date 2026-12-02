@@ -10,7 +10,50 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.17.2 — Unreleased
+## 0.18.0 — Unreleased
+
+- **Shared Rust client crate (`rust/wisp-client`) and GPUI desktop connection.** Extracts
+  terminal-independent framing, process lifecycle, reducer state, transcript, tool cards, composer
+  images, slash-command parser, and picker state machines from `rust/wisp-tui` into `rust/wisp-client`
+  with zero terminal or UI crate dependencies, and wires the standalone `desktop/` GPUI shell
+  (`wisp-desktop`) to `wisp-client` with live RPC handshake, hydration, and clean shutdown.
+  [#1194](https://github.com/whanyu1212/Wisp/pull/1194),
+  [#1195](https://github.com/whanyu1212/Wisp/pull/1195),
+  [#1196](https://github.com/whanyu1212/Wisp/pull/1196),
+  [#1197](https://github.com/whanyu1212/Wisp/pull/1197),
+  [#1202](https://github.com/whanyu1212/Wisp/pull/1202)
+- **Direct RPC launch and concurrent store hardening.** Adds `--cwd` / `--project-dir` to
+  `wisp --mode rpc` (reporting startup workspace, session, and auth errors as post-handshake `error`
+  events), hardens `~/.wisp/trust.json` updates with per-path thread locks, interprocess file locking,
+  and atomic private replacement, and replaces whole-catalog fingerprinting in `get_sessions` with
+  append-tolerant keyset pagination. [#1198](https://github.com/whanyu1212/Wisp/pull/1198)
+- **RPC handshake capability negotiation and TUI decoupling.** Negotiates `client_opens_urls` and
+  `tui_settings` during the RPC handshake so non-TUI frontends can handle OAuth browser launches and
+  skip TUI-only `tui_keybindings` reload notices, removes TUI-specific phrasing from shared command
+  descriptions, and advertises `/diff` at order 48.
+  [#1199](https://github.com/whanyu1212/Wisp/pull/1199)
+- **Upfront project trust and session deletion RPC commands.** Adds `get_trust`, `set_trust`,
+  `forget_trust`, and safe inactive `delete_session` commands across Python RPC, `schemas/live-rpc/`,
+  `wisp-protocol`, and `wisp-client`. [#1200](https://github.com/whanyu1212/Wisp/pull/1200)
+- **User settings and update RPC commands.** Adds `check_update`, `install_update`
+  (`rpc.update.status`, `rpc.update.installed`), `get_settings`, and idle-only `update_settings`
+  (`rpc.settings`) commands and events across Python RPC, `schemas/live-rpc/`, `wisp-protocol`, and
+  `wisp-client`. [#1201](https://github.com/whanyu1212/Wisp/pull/1201)
+- **Faster TUI/CLI startup and Rust protocol decoding.** Defers eager CLI, TUI launcher, and
+  pre-handshake RPC imports via PEP 562 lazy package roots, replaces per-entry JSON re-serialization
+  in `project_files_report` with exact UTF-8 byte-length accounting (with startup benchmarks recorded
+  in `benchmarks/evidence/rust_tui_startup_evidence.md`), and replaces per-frame runtime `jsonschema`
+  validation and DOM round-trips in `wisp-protocol` with compile-time schema codegen (`typify`),
+  single-pass streaming duplicate-key/object-only decoding, and typed Rust validators (`jsonschema`
+  removed from `wisp-tui` runtime dependencies).
+  [#1191](https://github.com/whanyu1212/Wisp/pull/1191),
+  [#1192](https://github.com/whanyu1212/Wisp/pull/1192),
+  [#1193](https://github.com/whanyu1212/Wisp/pull/1193)
+
+<!-- Keeps links to the pre-release "0.17.2 — Unreleased" heading working. -->
+<a id="0172--unreleased"></a>
+
+## 0.17.2 — 2026-11-30
 
 - **Adaptive Live-first `Session` side panel.** Prioritizes active background processes and
   subagents above a compact `Plan` section while running, scales the selected process peek well

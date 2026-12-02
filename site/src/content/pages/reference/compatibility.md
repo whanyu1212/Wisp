@@ -184,6 +184,26 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.18 compatibility
+
+0.18.0 reads existing 0.17.x sessions without migration. Session `schema_version` remains 6, the
+event-envelope format remains 1, and saved permission/credential/trust files remain compatible (with
+`~/.wisp/trust.json` updates hardened with file locking and atomic replacement).
+
+The live JSONL-RPC contract expands with:
+
+- Direct launch via `wisp --mode rpc --cwd <dir>` (or `--project-dir <dir>`) and post-handshake
+  `error` reporting for startup workspace/session/auth failures (`#1198`).
+- Handshake capability negotiation (`client_opens_urls`, `tui_settings`) and shared command catalog
+  alignment (`#1199`).
+- New trust, session management, settings, and update commands/events: `get_trust`, `set_trust`,
+  `forget_trust`, `delete_session`, `check_update`, `install_update` (`rpc.update.status`,
+  `rpc.update.installed`), `get_settings`, and `update_settings` (`rpc.settings`) (`#1200`, `#1201`).
+
+Backend, `wisp-tui`, `wisp-desktop`, and external RPC clients must upgrade together to `0.18.0` and
+use the `0.18.0` live-RPC schema bundle. See the
+[0.18.0 release checklist](../maintainers/releases/0.18.0-release.md).
+
 ## Wisp 0.17.2 compatibility
 
 Use matching 0.17.2 backend and TUI versions. This patch upgrades the `Session` side panel layout
