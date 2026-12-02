@@ -1,3 +1,3 @@
 """Wisp: a terminal-first coding agent."""
 
-__version__ = "0.17.2"
+__version__ = "0.18.0"
