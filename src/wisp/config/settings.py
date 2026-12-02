@@ -436,12 +436,19 @@ def read_user_settings(*, home_dir: Path | None = None) -> WispSettings:
     )
 
 
-def read_project_settings(project_dir: Path, *, trusted: bool) -> WispSettings:
+def read_project_settings(
+    project_dir: Path,
+    *,
+    trusted: bool,
+    strict: bool = False,
+) -> WispSettings:
     """Read the project settings layer, respecting project trust and user-only fields.
 
     Args:
         project_dir (Path): Project root containing ``.wisp/settings.json``.
         trusted (bool): Whether the project is trusted.
+        strict (bool): When ``True``, raise ``SettingsDocumentError`` if an
+            existing settings file is unreadable, malformed, or invalid.
 
     Returns:
         WispSettings: Project-owned settings when trusted, or empty settings otherwise.
@@ -449,7 +456,8 @@ def read_project_settings(project_dir: Path, *, trusted: bool) -> WispSettings:
 
     if not trusted:
         return WispSettings()
-    return _load_settings_file(
+    loader = _load_settings_file_strict if strict else _load_settings_file
+    return loader(
         project_dir / PROJECT_SETTINGS_DIRNAME / PROJECT_SETTINGS_FILENAME,
         ignored_fields=_USER_ONLY_SETTINGS_FIELDS,
     )

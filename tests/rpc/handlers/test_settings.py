@@ -699,3 +699,83 @@ def test_tui_settings_effective_values_env_override_and_coordinator_idle_check(
             await fixture.runtime.aclose()
 
     anyio.run(scenario)
+
+
+def test_update_settings_rejects_malformed_trusted_project_before_writing(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    settings_file = user_settings_path(home_dir=home)
+    _write_json(settings_file, {"provider": "fake", "web_search": False})
+    project_file = project / ".wisp" / "settings.json"
+    project_file.parent.mkdir(parents=True, exist_ok=True)
+    project_file.write_text("{malformed project json", encoding="utf-8")
+
+    async def scenario() -> None:
+        fixture = await build_rpc_executor_fixture(tmp_path / "sessions")
+        try:
+            config = WispConfig.from_env(
+                provider="fake",
+                session_dir=tmp_path / "sessions",
+                auth_path=tmp_path / "auth.json",
+                project_dir=project,
+                trusted=True,
+            )
+            proj_cfg = RpcProjectConfiguration(
+                startup_config=config,
+                startup_trusted=True,
+                config_overrides=_ConfigOverrides(
+                    session_dir=tmp_path / "sessions",
+                    auth_path=tmp_path / "auth.json",
+                ),
+                project_context_root=project,
+                runtime_builder=lambda _cfg: anyio.sleep(0),  # type: ignore[arg-type, return-value]
+                configure_overrides=fixture.configure_overrides,
+            )
+            reloader = RpcSettingsReloader(project=proj_cfg)
+
+            await handle_rpc_get_settings_command(
+                GetSettingsCommand(id="get-bad-proj"),
+                agent=fixture.agent,
+                runtime=fixture.runtime,
+                sessions=fixture.sessions,
+                configure_overrides=fixture.configure_overrides,
+                write_event=fixture.writer,
+                project_configuration=proj_cfg,
+                settings_reloader=reloader,
+                home_dir=home,
+            )
+            get_fin = next(
+                e
+                for e in fixture.events
+                if isinstance(e, RpcCommandFinished) and e.command_id == "get-bad-proj"
+            )
+            assert get_fin.ok is True, get_fin.error
+
+            await handle_rpc_update_settings_command(
+                UpdateSettingsCommand(id="upd-bad-proj", web_search=True),
+                running_command=None,
+                agent=fixture.agent,
+                runtime=fixture.runtime,
+                sessions=fixture.sessions,
+                configure_overrides=fixture.configure_overrides,
+                write_event=fixture.writer,
+                project_configuration=proj_cfg,
+                settings_reloader=reloader,
+                home_dir=home,
+            )
+            upd_fin = next(
+                e
+                for e in fixture.events
+                if isinstance(e, RpcCommandFinished) and e.command_id == "upd-bad-proj"
+            )
+            assert upd_fin.ok is False
+            assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+                "provider": "fake",
+                "web_search": False,
+            }
+        finally:
+            await fixture.runtime.aclose()
+
+    anyio.run(scenario)

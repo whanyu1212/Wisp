@@ -125,13 +125,17 @@ async def handle_rpc_update_settings_command(
         return
 
     changed_keys = tuple(sorted(set(updates) | set(clear_keys)))
+    project_source = (
+        settings_reloader.project if settings_reloader is not None else project_configuration
+    )
     project_root = (
-        project_configuration.project_context_root
-        if project_configuration is not None
+        project_source.project_context_root
+        if project_source is not None
         else agent.project_context_root
     )
-    project_trusted = (
-        project_configuration.trusted if project_configuration is not None else agent.trusted
+    project_trusted = project_source.trusted if project_source is not None else agent.trusted
+    strict_project = (
+        settings_reloader is not None and settings_reloader.project.config_overrides is not None
     )
 
     try:
@@ -147,6 +151,7 @@ async def handle_rpc_update_settings_command(
                 home_dir=home_dir,
                 project_root=project_root,
                 project_trusted=project_trusted,
+                strict_project=strict_project,
             )
         )
     except (OSError, SettingsDocumentError, ValueError) as exc:
@@ -250,13 +255,14 @@ def _preview_settings_layers(
     home_dir: Path | None,
     project_root: Path | None,
     project_trusted: bool,
+    strict_project: bool = False,
 ) -> tuple[WispSettings, WispSettings, WispSettings]:
     path = user_settings_path(home_dir=home_dir)
     existing_user_settings = read_user_settings(home_dir=home_dir)
     raw = read_settings_document(path) or {}
     _, preview_user_settings = merge_user_settings_document(raw, updates, clear=clear_keys)
     project_settings = (
-        read_project_settings(project_root, trusted=project_trusted)
+        read_project_settings(project_root, trusted=project_trusted, strict=strict_project)
         if project_root is not None
         else WispSettings()
     )

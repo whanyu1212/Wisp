@@ -1059,3 +1059,15 @@ def test_update_user_settings_merges_partial_retry_and_rejects_incompatible_boun
             "base_delay_seconds": 2.0,
         }
     }
+
+
+def test_read_project_settings_strict_raises_on_malformed_trusted_file(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    settings_file = project / ".wisp" / "settings.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text("{malformed json", encoding="utf-8")
+
+    assert read_project_settings(project, trusted=True) == WispSettings()
+    assert read_project_settings(project, trusted=False, strict=True) == WispSettings()
+    with pytest.raises(SettingsDocumentError):
+        read_project_settings(project, trusted=True, strict=True)
