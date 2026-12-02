@@ -1,6 +1,6 @@
 //! Pure typed Rust schema bounds and cross-field invariant validation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{ProtocolDecodeError, commands, events, handshake_request, handshake_response};
 
@@ -175,6 +175,9 @@ pub(crate) fn validate_command(
                     "RPC value violates the canonical schema",
                 )?;
             }
+        }
+        Cmd::UpdateSettingsCommand(c) => {
+            validate_update_settings_command(c)?;
         }
         _ => {}
     }
@@ -496,6 +499,31 @@ pub(crate) fn validate_event(
                 "RPC value violates the canonical schema",
             )?;
         }
+        Ev::RpcSettingsReported(e) => {
+            let s = &e.settings;
+            check(
+                s.user_only_fields.len() <= 32
+                    && s.overrides.len() <= 32
+                    && s.applied.len() <= 32
+                    && s.restart_required.len() <= 32,
+                "RPC value violates the canonical schema",
+            )?;
+            if let Some(retry) = &s.user.retry {
+                validate_retry_snapshot(retry)?;
+            }
+            if let Some(timeout) = s.user.codex_read_timeout_seconds {
+                check(
+                    timeout.is_finite() && timeout > 0.0,
+                    "RPC value violates the canonical schema",
+                )?;
+            }
+            validate_retry_snapshot(&s.effective.retry)?;
+            check(
+                s.effective.codex_read_timeout_seconds.is_finite()
+                    && s.effective.codex_read_timeout_seconds > 0.0,
+                "RPC value violates the canonical schema",
+            )?;
+        }
         Ev::RpcStartupHistoryPreview(e) => {
             check(
                 (1..=8).contains(&e.lines.len()),
@@ -630,6 +658,187 @@ fn validate_edit_locations(
         check(
             location.old_line.get() <= i64::MAX as u64
                 && location.new_line.get() <= i64::MAX as u64,
+            "RPC value violates the canonical schema",
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_update_settings_command(
+    c: &commands::generated::UpdateSettingsCommand,
+) -> Result<(), ProtocolDecodeError> {
+    use commands::generated::UserSettingKey as Key;
+
+    let has_field_update = c.provider.is_some()
+        || c.model.is_some()
+        || c.effort.is_some()
+        || c.protected_paths.is_some()
+        || c.retry.is_some()
+        || c.codex_read_timeout_seconds.is_some()
+        || c.context_reserve_tokens.is_some()
+        || c.auto_compaction_enabled.is_some()
+        || c.web_search.is_some()
+        || c.wake_on_process_exit.is_some()
+        || c.codemode.is_some()
+        || c.codemode_presentation.is_some()
+        || c.subagents.is_some()
+        || c.subagent_model.is_some()
+        || c.mcp_tool_exposure.is_some()
+        || c.openai_compatible.is_some()
+        || c.tui_images.is_some()
+        || c.tui_keybindings.is_some();
+
+    check(
+        has_field_update || !c.clear.is_empty(),
+        "RPC value violates the canonical schema",
+    )?;
+    check(
+        c.clear.len() <= 18,
+        "RPC value violates the canonical schema",
+    )?;
+    if !c.clear.is_empty() {
+        check(
+            all_unique(c.clear.iter().map(user_setting_key_str)),
+            "RPC value violates a canonical cross-field invariant",
+        )?;
+        for key in &c.clear {
+            let collides = match key {
+                Key::Provider => c.provider.is_some(),
+                Key::Model => c.model.is_some(),
+                Key::Effort => c.effort.is_some(),
+                Key::ProtectedPaths => c.protected_paths.is_some(),
+                Key::Retry => c.retry.is_some(),
+                Key::CodexReadTimeoutSeconds => c.codex_read_timeout_seconds.is_some(),
+                Key::ContextReserveTokens => c.context_reserve_tokens.is_some(),
+                Key::AutoCompactionEnabled => c.auto_compaction_enabled.is_some(),
+                Key::WebSearch => c.web_search.is_some(),
+                Key::WakeOnProcessExit => c.wake_on_process_exit.is_some(),
+                Key::Codemode => c.codemode.is_some(),
+                Key::CodemodePresentation => c.codemode_presentation.is_some(),
+                Key::Subagents => c.subagents.is_some(),
+                Key::SubagentModel => c.subagent_model.is_some(),
+                Key::McpToolExposure => c.mcp_tool_exposure.is_some(),
+                Key::OpenaiCompatible => c.openai_compatible.is_some(),
+                Key::TuiImages => c.tui_images.is_some(),
+                Key::TuiKeybindings => c.tui_keybindings.is_some(),
+            };
+            check(
+                !collides,
+                "RPC value violates a canonical cross-field invariant",
+            )?;
+        }
+    }
+    if let Some(paths) = &c.protected_paths {
+        check(
+            paths.len() <= 256,
+            "RPC value violates the canonical schema",
+        )?;
+    }
+    if let Some(retry) = &c.retry {
+        check(
+            retry.max_retries.is_some()
+                || retry.base_delay_seconds.is_some()
+                || retry.max_delay_seconds.is_some(),
+            "RPC value violates a canonical cross-field invariant",
+        )?;
+        validate_retry_bounds(
+            retry.max_retries,
+            retry.base_delay_seconds,
+            retry.max_delay_seconds,
+        )?;
+        if let (Some(base), Some(max)) = (retry.base_delay_seconds, retry.max_delay_seconds) {
+            check(
+                max >= base,
+                "RPC value violates a canonical cross-field invariant",
+            )?;
+        }
+    }
+    if let Some(timeout) = c.codex_read_timeout_seconds {
+        check(
+            timeout.is_finite() && timeout > 0.0,
+            "RPC value violates the canonical schema",
+        )?;
+    }
+    if let Some(bindings) = &c.tui_keybindings {
+        check(
+            bindings.len() <= 64,
+            "RPC value violates a canonical cross-field invariant",
+        )?;
+        let mut sorted: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (action, chords) in bindings {
+            check(
+                chords.len() <= 8,
+                "RPC value violates a canonical cross-field invariant",
+            )?;
+            sorted.insert(
+                action.as_str(),
+                chords.iter().map(|chord| chord.as_str()).collect(),
+            );
+        }
+        let serialized = serde_json::to_vec(&sorted)
+            .map_err(|_| invariant_err("RPC value violates a canonical cross-field invariant"))?;
+        check(
+            serialized.len() <= 64 * 1024,
+            "RPC value violates a canonical cross-field invariant",
+        )?;
+    }
+    Ok(())
+}
+
+fn user_setting_key_str(key: &commands::generated::UserSettingKey) -> &'static str {
+    use commands::generated::UserSettingKey as Key;
+    match key {
+        Key::Provider => "provider",
+        Key::Model => "model",
+        Key::Effort => "effort",
+        Key::ProtectedPaths => "protected_paths",
+        Key::Retry => "retry",
+        Key::CodexReadTimeoutSeconds => "codex_read_timeout_seconds",
+        Key::ContextReserveTokens => "context_reserve_tokens",
+        Key::AutoCompactionEnabled => "auto_compaction_enabled",
+        Key::WebSearch => "web_search",
+        Key::WakeOnProcessExit => "wake_on_process_exit",
+        Key::Codemode => "codemode",
+        Key::CodemodePresentation => "codemode_presentation",
+        Key::Subagents => "subagents",
+        Key::SubagentModel => "subagent_model",
+        Key::McpToolExposure => "mcp_tool_exposure",
+        Key::OpenaiCompatible => "openai_compatible",
+        Key::TuiImages => "tui_images",
+        Key::TuiKeybindings => "tui_keybindings",
+    }
+}
+
+fn validate_retry_snapshot(
+    retry: &events::wire::RpcRetrySettingsSnapshot,
+) -> Result<(), ProtocolDecodeError> {
+    validate_retry_bounds(
+        retry.max_retries,
+        retry.base_delay_seconds,
+        retry.max_delay_seconds,
+    )
+}
+
+fn validate_retry_bounds(
+    max_retries: Option<i64>,
+    base_delay_seconds: Option<f64>,
+    max_delay_seconds: Option<f64>,
+) -> Result<(), ProtocolDecodeError> {
+    if let Some(retries) = max_retries {
+        check(
+            (0..=10).contains(&retries),
+            "RPC value violates the canonical schema",
+        )?;
+    }
+    if let Some(base) = base_delay_seconds {
+        check(
+            base.is_finite() && base > 0.0 && base <= 300.0,
+            "RPC value violates the canonical schema",
+        )?;
+    }
+    if let Some(max) = max_delay_seconds {
+        check(
+            max.is_finite() && max > 0.0 && max <= 300.0,
             "RPC value violates the canonical schema",
         )?;
     }

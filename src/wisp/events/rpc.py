@@ -10,6 +10,7 @@ from typing_extensions import TypeAliasType
 
 from wisp.events._base import ManagedProcessState, QueueMode, WispEvent
 from wisp.events.tools import PROCESS_COMMAND_SUMMARY_MAX_CHARS, TOOL_PROGRESS_TAIL_MAX_BYTES
+from wisp.mcp.config import McpToolExposure
 from wisp.project_files import (
     MAX_PROJECT_FILES,
     MAX_PROJECT_PATH_CHARS,
@@ -34,6 +35,10 @@ DEFAULT_AGENT_MODE: AgentMode = "build"
 CodemodeSetting = TypeAliasType("CodemodeSetting", Literal["automatic", "always", "never"])
 CodemodePresentation = TypeAliasType(
     "CodemodePresentation", Literal["direct_and_codemode", "codemode_only"]
+)
+TuiImageProtocol = TypeAliasType(
+    "TuiImageProtocol",
+    Literal["auto", "kitty-unicode", "kitty", "iterm2", "sixel", "halfblock"],
 )
 
 MAX_RPC_MODEL_CATALOG_PROVIDERS = 128
@@ -885,3 +890,158 @@ class RpcShellCompleted(WispEvent):
     cancelled: bool = False
     duration_ms: int = Field(default=0, ge=0, strict=True)
     error: str | None = Field(default=None, min_length=1, max_length=2_048)
+
+
+class UpdateStatusSnapshot(BaseModel):
+    """Release status and update capability for the running Wisp installation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    current_version: str = Field(min_length=1, max_length=64)
+    latest_version: str = Field(min_length=1, max_length=64)
+    update_available: bool = False
+    can_install: bool = False
+    update_command: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class RpcUpdateStatusReported(WispEvent):
+    """PyPI release check result returned by ``check_update``."""
+
+    type: Literal["rpc.update.status"] = "rpc.update.status"
+    command_id: str = Field(min_length=1, max_length=256)
+    update: UpdateStatusSnapshot
+
+
+class RpcUpdateInstalled(WispEvent):
+    """Confirmation that ``install_update`` installed a newer Wisp release."""
+
+    type: Literal["rpc.update.installed"] = "rpc.update.installed"
+    command_id: str = Field(min_length=1, max_length=256)
+    previous_version: str = Field(min_length=1, max_length=64)
+    installed_version: str = Field(min_length=1, max_length=64)
+    restart_required: bool = True
+
+
+class RpcRetrySettingsSnapshot(BaseModel):
+    """User-configured retry bounds without exposing unrelated internals."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    max_retries: int | None = Field(default=None, ge=0, le=10)
+    base_delay_seconds: float | None = Field(default=None, gt=0, le=300, allow_inf_nan=False)
+    max_delay_seconds: float | None = Field(default=None, gt=0, le=300, allow_inf_nan=False)
+
+
+class RpcOpenAICompatibleSettingsSnapshot(BaseModel):
+    """Sanitized OpenAI-compatible endpoint configuration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider_name: str = Field(min_length=1, max_length=64)
+    base_url: str = Field(min_length=1, max_length=2048)
+    default_model: str = Field(min_length=1, max_length=256)
+    requires_api_key: bool = True
+    ca_bundle: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class RpcSettingsMcpServerSummary(BaseModel):
+    """Sanitized MCP server entry persisted in user settings (no secret values)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    enabled: bool = True
+    launch: RpcMcpServerLaunch
+
+
+RpcSettingOverrideSource = TypeAliasType(
+    "RpcSettingOverrideSource",
+    Literal["cli", "env", "project", "session"],
+)
+
+
+class RpcSettingOverride(BaseModel):
+    """Identifies a higher-precedence layer overriding a setting."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    field: ReloadSettingName
+    source: RpcSettingOverrideSource
+
+
+class RpcUserSettingsValues(BaseModel):
+    """Sanitized representation of persisted user settings in ``~/.wisp/settings.json``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    session_dir: str | None = None
+    auth_path: str | None = None
+    protected_paths: tuple[str, ...] | None = None
+    retry: RpcRetrySettingsSnapshot | None = None
+    codex_read_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    context_reserve_tokens: int | None = Field(default=None, ge=0)
+    auto_compaction_enabled: bool | None = None
+    web_search: bool | None = None
+    wake_on_process_exit: bool | None = None
+    codemode: bool | None = None
+    codemode_presentation: CodemodePresentation | None = None
+    subagents: bool | None = None
+    subagent_model: str | None = None
+    mcp_servers: tuple[RpcSettingsMcpServerSummary, ...] = ()
+    mcp_tool_exposure: McpToolExposure | None = None
+    openai_compatible: RpcOpenAICompatibleSettingsSnapshot | None = None
+    tui_images: TuiImageProtocol | None = None
+    tui_keybindings: dict[str, tuple[str, ...]] | None = None
+
+
+class RpcEffectiveSettingsValues(BaseModel):
+    """Active runtime setting values resolved across CLI, env, project, user, and defaults."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: str = Field(min_length=1, max_length=MAX_RPC_PROVIDER_ID_CHARS)
+    model: str | None = None
+    effort: str | None = None
+    session_dir: str = Field(min_length=1, max_length=4096)
+    auth_path: str = Field(min_length=1, max_length=4096)
+    protected_paths: tuple[str, ...] = ()
+    retry: RpcRetrySettingsSnapshot
+    codex_read_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    context_reserve_tokens: int = Field(ge=0)
+    auto_compaction_enabled: bool
+    web_search: bool
+    wake_on_process_exit: bool | None = None
+    codemode: bool | None = None
+    codemode_presentation: CodemodePresentation = "direct_and_codemode"
+    subagents: bool = False
+    subagent_model: str | None = None
+    mcp_servers: tuple[RpcSettingsMcpServerSummary, ...] = ()
+    mcp_tool_exposure: McpToolExposure = "auto"
+    openai_compatible: RpcOpenAICompatibleSettingsSnapshot | None = None
+    tui_images: TuiImageProtocol | None = None
+    tui_keybindings: dict[str, tuple[str, ...]]
+
+
+class RpcSettingsSnapshot(BaseModel):
+    """Sanitized user and effective settings with override and reload attribution."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    settings_path: Path
+    user_only_fields: tuple[ReloadSettingName, ...] = Field(default=(), max_length=32)
+    user: RpcUserSettingsValues
+    effective: RpcEffectiveSettingsValues
+    overrides: tuple[RpcSettingOverride, ...] = Field(default=(), max_length=32)
+    applied: tuple[ReloadSettingName, ...] = Field(default=(), max_length=32)
+    restart_required: tuple[ReloadSettingName, ...] = Field(default=(), max_length=32)
+
+
+class RpcSettingsReported(WispEvent):
+    """Sanitized settings report returned by ``get_settings`` and ``update_settings``."""
+
+    type: Literal["rpc.settings"] = "rpc.settings"
+    command_id: str = Field(min_length=1, max_length=256)
+    settings: RpcSettingsSnapshot

@@ -23,6 +23,7 @@ from wisp.rpc.commands import (
     CancelCommand,
     CancelProcessCommand,
     ChangeDirectoryCommand,
+    CheckUpdateCommand,
     ClearQueueCommand,
     CloneSessionCommand,
     CompactCommand,
@@ -47,11 +48,13 @@ from wisp.rpc.commands import (
     GetSessionsCommand,
     GetSessionStatsCommand,
     GetSessionTreeCommand,
+    GetSettingsCommand,
     GetSkillsCommand,
     GetStateCommand,
     GetSubagentsCommand,
     GetTrustCommand,
     InitCommand,
+    InstallUpdateCommand,
     LoginMcpServerCommand,
     LogoutMcpServerCommand,
     MarkMcpToolsReadOnlyCommand,
@@ -81,6 +84,7 @@ from wisp.rpc.commands import (
     StoreApiKeyCommand,
     TrustCommand,
     UnrevertSessionTreeCommand,
+    UpdateSettingsCommand,
 )
 from wisp.rpc.handlers.inspection import rpc_workspace_report
 from wisp.rpc.handlers.mcp import (
@@ -102,7 +106,7 @@ from wisp.rpc.working_directory import DirectoryMove, directory_move_events
 from wisp.runtime.api import WispRuntime
 from wisp.sessions.jsonl import JsonlSessionStore
 
-from .configuration import _RpcConfigureOverrides
+from .configuration import RpcProjectConfiguration, _RpcConfigureOverrides
 from .coordinator import (
     RpcCoordinator,
     _RpcCommandCompleted,
@@ -132,6 +136,10 @@ from .handlers.inspection import (
     handle_rpc_skills_command,
     handle_rpc_state_command,
 )
+from .handlers.settings import (
+    handle_rpc_get_settings_command,
+    handle_rpc_update_settings_command,
+)
 from .handlers.subagents import handle_rpc_subagents_command
 from .handlers.trust import (
     ApplyProjectTrust,
@@ -139,6 +147,10 @@ from .handlers.trust import (
     handle_rpc_forget_trust_command,
     handle_rpc_get_trust_command,
     handle_rpc_set_trust_command,
+)
+from .handlers.update import (
+    start_rpc_check_update_command,
+    start_rpc_install_update_command,
 )
 from .lifecycle import RpcCommandLifecycle, RpcEventWriter
 from .session.mutation import (
@@ -213,12 +225,14 @@ class RpcCommandExecutor:
         mcp_servers: RpcMcpServers | None = None,
         outbound_frame_limit: int | None = None,
         change_directory: DirectoryChanger | None = None,
+        project_configuration: RpcProjectConfiguration | None = None,
         settings_reloader: RpcSettingsReloader | None = None,
         project_trust_gate: RpcProjectTrustGate | None = None,
         apply_project_trust: ApplyProjectTrust | None = None,
         record_trust_decision: Callable[[Path, bool], None] | None = None,
         clear_trust_decision: Callable[[Path], None] | None = None,
     ) -> None:
+        self.project_configuration = project_configuration
         self.settings_reloader = settings_reloader
         self.project_trust_gate = project_trust_gate
         self.apply_project_trust = apply_project_trust
@@ -428,6 +442,61 @@ class RpcCommandExecutor:
         if isinstance(known, RunShellCommand):
             self.coordinator.running_command = running_command
             return self._dispatch_run_shell(known, running_command)
+        if isinstance(known, CheckUpdateCommand):
+            return _RpcDispatchResult(
+                running_command=start_rpc_check_update_command(
+                    known,
+                    session_state=self.session_state,
+                    task_group=self.task_group,
+                    send=self.send,
+                    write_event=self.write_event,
+                    running_command_factory=self.running_command_factory,
+                    command_completed_factory=self.command_completed_factory,
+                )
+            )
+        if isinstance(known, InstallUpdateCommand):
+            self.coordinator.running_command = running_command
+            return _RpcDispatchResult(
+                running_command=start_rpc_install_update_command(
+                    known,
+                    running_command=running_command,
+                    session_state=self.session_state,
+                    task_group=self.task_group,
+                    send=self.send,
+                    write_event=self.write_event,
+                    mcp_connecting=self.runtime.mcp_connecting,
+                    running_command_factory=self.running_command_factory,
+                    command_completed_factory=self.command_completed_factory,
+                )
+                or running_command
+            )
+        if isinstance(known, GetSettingsCommand):
+            self.coordinator.running_command = running_command
+            await handle_rpc_get_settings_command(
+                known,
+                agent=self.agent,
+                runtime=self.runtime,
+                sessions=self.sessions,
+                configure_overrides=self.configure_overrides,
+                write_event=self.write_event,
+                project_configuration=self.project_configuration,
+                settings_reloader=self.settings_reloader,
+            )
+            return _RpcDispatchResult(running_command=running_command)
+        if isinstance(known, UpdateSettingsCommand):
+            self.coordinator.running_command = running_command
+            await handle_rpc_update_settings_command(
+                known,
+                running_command=running_command,
+                agent=self.agent,
+                runtime=self.runtime,
+                sessions=self.sessions,
+                configure_overrides=self.configure_overrides,
+                write_event=self.write_event,
+                project_configuration=self.project_configuration,
+                settings_reloader=self.settings_reloader,
+            )
+            return _RpcDispatchResult(running_command=running_command)
         if known is not None:
             assert_never(known)
         self.coordinator.running_command = running_command

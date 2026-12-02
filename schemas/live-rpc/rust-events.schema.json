@@ -1410,6 +1410,14 @@
       "title": "McpStatusUpdated",
       "type": "object"
     },
+    "McpToolExposure": {
+      "enum": [
+        "auto",
+        "direct",
+        "on_demand"
+      ],
+      "type": "string"
+    },
     "MessageCompleted": {
       "additionalProperties": false,
       "properties": {
@@ -3010,6 +3018,202 @@
       "title": "RpcDeviceCodeReported",
       "type": "object"
     },
+    "RpcEffectiveSettingsValues": {
+      "additionalProperties": false,
+      "description": "Active runtime setting values resolved across CLI, env, project, user, and defaults.",
+      "properties": {
+        "auth_path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "RpcEffectiveSettingsValuesAuthPath",
+          "type": "string"
+        },
+        "auto_compaction_enabled": {
+          "title": "RpcEffectiveSettingsValuesAutoCompactionEnabled",
+          "type": "boolean"
+        },
+        "codemode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesCodemode"
+        },
+        "codemode_presentation": {
+          "$ref": "#/$defs/CodemodePresentation",
+          "default": "direct_and_codemode",
+          "title": "RpcEffectiveSettingsValuesCodemodePresentation"
+        },
+        "codex_read_timeout_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "RpcEffectiveSettingsValuesCodexReadTimeoutSeconds",
+          "type": "number"
+        },
+        "context_reserve_tokens": {
+          "minimum": 0,
+          "title": "RpcEffectiveSettingsValuesContextReserveTokens",
+          "type": "integer"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesEffort"
+        },
+        "mcp_servers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcSettingsMcpServerSummary"
+          },
+          "title": "RpcEffectiveSettingsValuesMcpServers",
+          "type": "array"
+        },
+        "mcp_tool_exposure": {
+          "$ref": "#/$defs/McpToolExposure",
+          "default": "auto",
+          "title": "RpcEffectiveSettingsValuesMcpToolExposure"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesModel"
+        },
+        "openai_compatible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcOpenAICompatibleSettingsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesOpenaiCompatible"
+        },
+        "protected_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcEffectiveSettingsValuesProtectedPaths",
+          "type": "array"
+        },
+        "provider": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "RpcEffectiveSettingsValuesProvider",
+          "type": "string"
+        },
+        "retry": {
+          "$ref": "#/$defs/RpcRetrySettingsSnapshot",
+          "title": "RpcEffectiveSettingsValuesRetry"
+        },
+        "session_dir": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "RpcEffectiveSettingsValuesSessionDir",
+          "type": "string"
+        },
+        "subagent_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesSubagentModel"
+        },
+        "subagents": {
+          "default": false,
+          "title": "RpcEffectiveSettingsValuesSubagents",
+          "type": "boolean"
+        },
+        "tui_images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TuiImageProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesTuiImages"
+        },
+        "tui_keybindings": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "RpcEffectiveSettingsValuesTuiKeybindings",
+          "type": "object"
+        },
+        "wake_on_process_exit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcEffectiveSettingsValuesWakeOnProcessExit"
+        },
+        "web_search": {
+          "title": "RpcEffectiveSettingsValuesWebSearch",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "effort",
+        "session_dir",
+        "auth_path",
+        "protected_paths",
+        "retry",
+        "codex_read_timeout_seconds",
+        "context_reserve_tokens",
+        "auto_compaction_enabled",
+        "web_search",
+        "wake_on_process_exit",
+        "codemode",
+        "codemode_presentation",
+        "subagents",
+        "subagent_model",
+        "mcp_servers",
+        "mcp_tool_exposure",
+        "openai_compatible",
+        "tui_images",
+        "tui_keybindings"
+      ],
+      "title": "RpcEffectiveSettingsValues",
+      "type": "object"
+    },
     "RpcGitDiffEdit": {
       "additionalProperties": false,
       "description": "One successful edit or write call in the active session path that targeted a file.\n\n``entry_id`` names the session entry holding the call's result. It identifies\nthe call even when a provider reuses ``call_id``, so a frontend finds its card.",
@@ -4440,6 +4644,58 @@
       "title": "RpcModelSelectionSnapshot",
       "type": "object"
     },
+    "RpcOpenAICompatibleSettingsSnapshot": {
+      "additionalProperties": false,
+      "description": "Sanitized OpenAI-compatible endpoint configuration.",
+      "properties": {
+        "base_url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "RpcOpenAICompatibleSettingsSnapshotBaseUrl",
+          "type": "string"
+        },
+        "ca_bundle": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcOpenAICompatibleSettingsSnapshotCaBundle"
+        },
+        "default_model": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "RpcOpenAICompatibleSettingsSnapshotDefaultModel",
+          "type": "string"
+        },
+        "provider_name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "RpcOpenAICompatibleSettingsSnapshotProviderName",
+          "type": "string"
+        },
+        "requires_api_key": {
+          "default": true,
+          "title": "RpcOpenAICompatibleSettingsSnapshotRequiresApiKey",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider_name",
+        "base_url",
+        "default_model",
+        "requires_api_key",
+        "ca_bundle"
+      ],
+      "title": "RpcOpenAICompatibleSettingsSnapshot",
+      "type": "object"
+    },
     "RpcPermissionsReported": {
       "additionalProperties": false,
       "description": "Permission snapshot returned by a permission inspection or change.",
@@ -4768,6 +5024,61 @@
         "in_progress"
       ],
       "title": "RpcProjectFilesReported",
+      "type": "object"
+    },
+    "RpcRetrySettingsSnapshot": {
+      "additionalProperties": false,
+      "description": "User-configured retry bounds without exposing unrelated internals.",
+      "properties": {
+        "base_delay_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 300,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcRetrySettingsSnapshotBaseDelaySeconds"
+        },
+        "max_delay_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 300,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcRetrySettingsSnapshotMaxDelaySeconds"
+        },
+        "max_retries": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcRetrySettingsSnapshotMaxRetries"
+        }
+      },
+      "required": [
+        "max_retries",
+        "base_delay_seconds",
+        "max_delay_seconds"
+      ],
+      "title": "RpcRetrySettingsSnapshot",
       "type": "object"
     },
     "RpcSessionCloned": {
@@ -5779,6 +6090,63 @@
       "title": "RpcSessionsReported",
       "type": "object"
     },
+    "RpcSettingOverride": {
+      "additionalProperties": false,
+      "description": "Identifies a higher-precedence layer overriding a setting.",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/ReloadSettingName",
+          "title": "RpcSettingOverrideField"
+        },
+        "source": {
+          "$ref": "#/$defs/RpcSettingOverrideSource",
+          "title": "RpcSettingOverrideSource"
+        }
+      },
+      "required": [
+        "field",
+        "source"
+      ],
+      "title": "RpcSettingOverride",
+      "type": "object"
+    },
+    "RpcSettingOverrideSource": {
+      "enum": [
+        "cli",
+        "env",
+        "project",
+        "session"
+      ],
+      "type": "string"
+    },
+    "RpcSettingsMcpServerSummary": {
+      "additionalProperties": false,
+      "description": "Sanitized MCP server entry persisted in user settings (no secret values).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "RpcSettingsMcpServerSummaryEnabled",
+          "type": "boolean"
+        },
+        "launch": {
+          "$ref": "#/$defs/RpcMcpServerLaunch",
+          "title": "RpcSettingsMcpServerSummaryLaunch"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "RpcSettingsMcpServerSummaryName",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "launch"
+      ],
+      "title": "RpcSettingsMcpServerSummary",
+      "type": "object"
+    },
     "RpcSettingsReloaded": {
       "additionalProperties": false,
       "description": "Reload summary with public session state, never credentials or raw settings.",
@@ -5852,6 +6220,109 @@
         "restart_required"
       ],
       "title": "RpcSettingsReloaded",
+      "type": "object"
+    },
+    "RpcSettingsReported": {
+      "additionalProperties": false,
+      "description": "Sanitized settings report returned by ``get_settings`` and ``update_settings``.",
+      "properties": {
+        "command_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "RpcSettingsReportedCommandId",
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/RpcSettingsSnapshot",
+          "title": "RpcSettingsReportedSettings"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcSettingsReportedTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.settings",
+          "enum": [
+            "rpc.settings"
+          ],
+          "title": "RpcSettingsReportedType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "settings"
+      ],
+      "title": "RpcSettingsReported",
+      "type": "object"
+    },
+    "RpcSettingsSnapshot": {
+      "additionalProperties": false,
+      "description": "Sanitized user and effective settings with override and reload attribution.",
+      "properties": {
+        "applied": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReloadSettingName"
+          },
+          "maxItems": 32,
+          "title": "RpcSettingsSnapshotApplied",
+          "type": "array"
+        },
+        "effective": {
+          "$ref": "#/$defs/RpcEffectiveSettingsValues",
+          "title": "RpcSettingsSnapshotEffective"
+        },
+        "overrides": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcSettingOverride"
+          },
+          "maxItems": 32,
+          "title": "RpcSettingsSnapshotOverrides",
+          "type": "array"
+        },
+        "restart_required": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReloadSettingName"
+          },
+          "maxItems": 32,
+          "title": "RpcSettingsSnapshotRestartRequired",
+          "type": "array"
+        },
+        "settings_path": {
+          "format": "path",
+          "title": "RpcSettingsSnapshotSettingsPath",
+          "type": "string"
+        },
+        "user": {
+          "$ref": "#/$defs/RpcUserSettingsValues",
+          "title": "RpcSettingsSnapshotUser"
+        },
+        "user_only_fields": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReloadSettingName"
+          },
+          "maxItems": 32,
+          "title": "RpcSettingsSnapshotUserOnlyFields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "settings_path",
+        "user_only_fields",
+        "user",
+        "effective",
+        "overrides",
+        "applied",
+        "restart_required"
+      ],
+      "title": "RpcSettingsSnapshot",
       "type": "object"
     },
     "RpcShellCompleted": {
@@ -6540,6 +7011,385 @@
         "trust"
       ],
       "title": "RpcTrustReported",
+      "type": "object"
+    },
+    "RpcUpdateInstalled": {
+      "additionalProperties": false,
+      "description": "Confirmation that ``install_update`` installed a newer Wisp release.",
+      "properties": {
+        "command_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "RpcUpdateInstalledCommandId",
+          "type": "string"
+        },
+        "installed_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "RpcUpdateInstalledInstalledVersion",
+          "type": "string"
+        },
+        "previous_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "RpcUpdateInstalledPreviousVersion",
+          "type": "string"
+        },
+        "restart_required": {
+          "default": true,
+          "title": "RpcUpdateInstalledRestartRequired",
+          "type": "boolean"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcUpdateInstalledTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.update.installed",
+          "enum": [
+            "rpc.update.installed"
+          ],
+          "title": "RpcUpdateInstalledType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "previous_version",
+        "installed_version",
+        "restart_required"
+      ],
+      "title": "RpcUpdateInstalled",
+      "type": "object"
+    },
+    "RpcUpdateStatusReported": {
+      "additionalProperties": false,
+      "description": "PyPI release check result returned by ``check_update``.",
+      "properties": {
+        "command_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "RpcUpdateStatusReportedCommandId",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcUpdateStatusReportedTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.update.status",
+          "enum": [
+            "rpc.update.status"
+          ],
+          "title": "RpcUpdateStatusReportedType",
+          "type": "string"
+        },
+        "update": {
+          "$ref": "#/$defs/UpdateStatusSnapshot",
+          "title": "RpcUpdateStatusReportedUpdate"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "update"
+      ],
+      "title": "RpcUpdateStatusReported",
+      "type": "object"
+    },
+    "RpcUserSettingsValues": {
+      "additionalProperties": false,
+      "description": "Sanitized representation of persisted user settings in ``~/.wisp/settings.json``.",
+      "properties": {
+        "auth_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesAuthPath"
+        },
+        "auto_compaction_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesAutoCompactionEnabled"
+        },
+        "codemode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesCodemode"
+        },
+        "codemode_presentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodemodePresentation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesCodemodePresentation"
+        },
+        "codex_read_timeout_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesCodexReadTimeoutSeconds"
+        },
+        "context_reserve_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesContextReserveTokens"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesEffort"
+        },
+        "mcp_servers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcSettingsMcpServerSummary"
+          },
+          "title": "RpcUserSettingsValuesMcpServers",
+          "type": "array"
+        },
+        "mcp_tool_exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesMcpToolExposure"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesModel"
+        },
+        "openai_compatible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcOpenAICompatibleSettingsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesOpenaiCompatible"
+        },
+        "protected_paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesProtectedPaths"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesProvider"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcRetrySettingsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesRetry"
+        },
+        "session_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesSessionDir"
+        },
+        "subagent_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesSubagentModel"
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesSubagents"
+        },
+        "tui_images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TuiImageProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesTuiImages"
+        },
+        "tui_keybindings": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesTuiKeybindings"
+        },
+        "wake_on_process_exit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesWakeOnProcessExit"
+        },
+        "web_search": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesWebSearch"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "effort",
+        "session_dir",
+        "auth_path",
+        "protected_paths",
+        "retry",
+        "codex_read_timeout_seconds",
+        "context_reserve_tokens",
+        "auto_compaction_enabled",
+        "web_search",
+        "wake_on_process_exit",
+        "codemode",
+        "codemode_presentation",
+        "subagents",
+        "subagent_model",
+        "mcp_servers",
+        "mcp_tool_exposure",
+        "openai_compatible",
+        "tui_images",
+        "tui_keybindings"
+      ],
+      "title": "RpcUserSettingsValues",
       "type": "object"
     },
     "RpcWorkspaceReported": {
@@ -8915,6 +9765,17 @@
       "title": "TrustState",
       "type": "object"
     },
+    "TuiImageProtocol": {
+      "enum": [
+        "auto",
+        "kitty-unicode",
+        "kitty",
+        "iterm2",
+        "sixel",
+        "halfblock"
+      ],
+      "type": "string"
+    },
     "TurnCompleted": {
       "additionalProperties": false,
       "properties": {
@@ -8993,6 +9854,57 @@
         "turn"
       ],
       "title": "TurnStarted",
+      "type": "object"
+    },
+    "UpdateStatusSnapshot": {
+      "additionalProperties": false,
+      "description": "Release status and update capability for the running Wisp installation.",
+      "properties": {
+        "can_install": {
+          "default": false,
+          "title": "UpdateStatusSnapshotCanInstall",
+          "type": "boolean"
+        },
+        "current_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "UpdateStatusSnapshotCurrentVersion",
+          "type": "string"
+        },
+        "latest_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "UpdateStatusSnapshotLatestVersion",
+          "type": "string"
+        },
+        "update_available": {
+          "default": false,
+          "title": "UpdateStatusSnapshotUpdateAvailable",
+          "type": "boolean"
+        },
+        "update_command": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "UpdateStatusSnapshotUpdateCommand"
+        }
+      },
+      "required": [
+        "current_version",
+        "latest_version",
+        "update_available",
+        "can_install",
+        "update_command"
+      ],
+      "title": "UpdateStatusSnapshot",
       "type": "object"
     },
     "UsageCost": {
@@ -9369,6 +10281,7 @@
       "rpc.session.tree.navigated": "#/$defs/RpcSessionTreeNavigated",
       "rpc.session.tree.unreverted": "#/$defs/RpcSessionTreeUnreverted",
       "rpc.sessions": "#/$defs/RpcSessionsReported",
+      "rpc.settings": "#/$defs/RpcSettingsReported",
       "rpc.settings.reloaded": "#/$defs/RpcSettingsReloaded",
       "rpc.shell.completed": "#/$defs/RpcShellCompleted",
       "rpc.shell.progress": "#/$defs/RpcShellProgress",
@@ -9377,6 +10290,8 @@
       "rpc.state": "#/$defs/RpcStateReported",
       "rpc.subagents": "#/$defs/RpcSubagentsReported",
       "rpc.trust": "#/$defs/RpcTrustReported",
+      "rpc.update.installed": "#/$defs/RpcUpdateInstalled",
+      "rpc.update.status": "#/$defs/RpcUpdateStatusReported",
       "rpc.workspace": "#/$defs/RpcWorkspaceReported",
       "session.directory_changed": "#/$defs/SessionDirectoryChanged",
       "session.saved": "#/$defs/SessionSaved",
@@ -9630,6 +10545,15 @@
     },
     {
       "$ref": "#/$defs/RpcSessionDeleted"
+    },
+    {
+      "$ref": "#/$defs/RpcUpdateStatusReported"
+    },
+    {
+      "$ref": "#/$defs/RpcUpdateInstalled"
+    },
+    {
+      "$ref": "#/$defs/RpcSettingsReported"
     }
   ],
   "title": "Wisp current live event output"

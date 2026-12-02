@@ -413,6 +413,155 @@ pub mod commands {
         }
     }
 
+    /// Terminal image protocol preference persisted in user settings.
+    #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum TuiImageProtocol {
+        #[default]
+        Auto,
+        KittyUnicode,
+        Kitty,
+        Iterm2,
+        Sixel,
+        Halfblock,
+    }
+
+    impl TuiImageProtocol {
+        const fn into_wire(self) -> generated::TuiImageProtocol {
+            match self {
+                Self::Auto => generated::TuiImageProtocol::Auto,
+                Self::KittyUnicode => generated::TuiImageProtocol::KittyUnicode,
+                Self::Kitty => generated::TuiImageProtocol::Kitty,
+                Self::Iterm2 => generated::TuiImageProtocol::Iterm2,
+                Self::Sixel => generated::TuiImageProtocol::Sixel,
+                Self::Halfblock => generated::TuiImageProtocol::Halfblock,
+            }
+        }
+    }
+
+    /// MCP tool exposure mode persisted in user settings.
+    #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum McpToolExposure {
+        #[default]
+        Auto,
+        Direct,
+        OnDemand,
+    }
+
+    impl McpToolExposure {
+        const fn into_wire(self) -> generated::McpToolExposure {
+            match self {
+                Self::Auto => generated::McpToolExposure::Auto,
+                Self::Direct => generated::McpToolExposure::Direct,
+                Self::OnDemand => generated::McpToolExposure::OnDemand,
+            }
+        }
+    }
+
+    /// Safe editable user-level setting keys accepted by `update_settings`.
+    #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum UserSettingKey {
+        Provider,
+        Model,
+        Effort,
+        ProtectedPaths,
+        Retry,
+        CodexReadTimeoutSeconds,
+        ContextReserveTokens,
+        AutoCompactionEnabled,
+        WebSearch,
+        WakeOnProcessExit,
+        Codemode,
+        CodemodePresentation,
+        Subagents,
+        SubagentModel,
+        McpToolExposure,
+        OpenaiCompatible,
+        TuiImages,
+        TuiKeybindings,
+    }
+
+    impl UserSettingKey {
+        const fn into_wire(self) -> generated::UserSettingKey {
+            match self {
+                Self::Provider => generated::UserSettingKey::Provider,
+                Self::Model => generated::UserSettingKey::Model,
+                Self::Effort => generated::UserSettingKey::Effort,
+                Self::ProtectedPaths => generated::UserSettingKey::ProtectedPaths,
+                Self::Retry => generated::UserSettingKey::Retry,
+                Self::CodexReadTimeoutSeconds => generated::UserSettingKey::CodexReadTimeoutSeconds,
+                Self::ContextReserveTokens => generated::UserSettingKey::ContextReserveTokens,
+                Self::AutoCompactionEnabled => generated::UserSettingKey::AutoCompactionEnabled,
+                Self::WebSearch => generated::UserSettingKey::WebSearch,
+                Self::WakeOnProcessExit => generated::UserSettingKey::WakeOnProcessExit,
+                Self::Codemode => generated::UserSettingKey::Codemode,
+                Self::CodemodePresentation => generated::UserSettingKey::CodemodePresentation,
+                Self::Subagents => generated::UserSettingKey::Subagents,
+                Self::SubagentModel => generated::UserSettingKey::SubagentModel,
+                Self::McpToolExposure => generated::UserSettingKey::McpToolExposure,
+                Self::OpenaiCompatible => generated::UserSettingKey::OpenaiCompatible,
+                Self::TuiImages => generated::UserSettingKey::TuiImages,
+                Self::TuiKeybindings => generated::UserSettingKey::TuiKeybindings,
+            }
+        }
+    }
+
+    /// Partial retry settings update payload for `update_settings`.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RetrySettingsInput {
+        pub max_retries: Option<i64>,
+        pub base_delay_seconds: Option<f64>,
+        pub max_delay_seconds: Option<f64>,
+    }
+
+    /// OpenAI-compatible endpoint settings payload for `update_settings`.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct OpenAICompatibleSettingsInput {
+        pub provider_name: String,
+        pub base_url: String,
+        pub default_model: String,
+        pub requires_api_key: bool,
+        pub ca_bundle: Option<String>,
+    }
+
+    impl Default for OpenAICompatibleSettingsInput {
+        fn default() -> Self {
+            Self {
+                provider_name: "openai-compatible".to_owned(),
+                base_url: String::new(),
+                default_model: String::new(),
+                requires_api_key: true,
+                ca_bundle: None,
+            }
+        }
+    }
+
+    /// Partial user settings mutation payload for `update_settings`.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct UserSettingsUpdate {
+        pub provider: Option<String>,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+        pub protected_paths: Option<Vec<String>>,
+        pub retry: Option<RetrySettingsInput>,
+        pub codex_read_timeout_seconds: Option<f64>,
+        pub context_reserve_tokens: Option<u64>,
+        pub auto_compaction_enabled: Option<bool>,
+        pub web_search: Option<bool>,
+        pub wake_on_process_exit: Option<bool>,
+        pub codemode: Option<bool>,
+        pub codemode_presentation: Option<CodemodePresentation>,
+        pub subagents: Option<bool>,
+        pub subagent_model: Option<String>,
+        pub mcp_tool_exposure: Option<McpToolExposure>,
+        pub openai_compatible: Option<OpenAICompatibleSettingsInput>,
+        pub tui_images: Option<TuiImageProtocol>,
+        pub tui_keybindings: Option<std::collections::HashMap<String, Vec<String>>>,
+        pub clear: Vec<UserSettingKey>,
+    }
+
     /// Lifetime granted by an approved tool request.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ApprovalScope {
@@ -1816,6 +1965,133 @@ pub mod commands {
                 },
             ))
         }
+
+        /// Check PyPI for a newer compatible Wisp release.
+        pub fn check_update(id: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::CheckUpdateCommand(
+                generated::CheckUpdateCommand {
+                    id: Some(parse_field(id)?),
+                    type_: "check_update".to_owned(),
+                },
+            ))
+        }
+
+        /// Install the latest compatible Wisp release through `uv tool`.
+        pub fn install_update(
+            id: &str,
+            target_version: Option<&str>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::InstallUpdateCommand(
+                generated::InstallUpdateCommand {
+                    id: Some(parse_field(id)?),
+                    target_version: target_version.map(parse_field).transpose()?,
+                    type_: "install_update".to_owned(),
+                },
+            ))
+        }
+
+        /// Inspect sanitized user settings, effective settings, and active overrides.
+        pub fn get_settings(id: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::GetSettingsCommand(
+                generated::GetSettingsCommand {
+                    id: Some(parse_field(id)?),
+                    type_: "get_settings".to_owned(),
+                },
+            ))
+        }
+
+        /// Atomically update or clear safe user-level settings in `~/.wisp/settings.json`.
+        pub fn update_settings(
+            id: &str,
+            update: &UserSettingsUpdate,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            let protected_paths = update
+                .protected_paths
+                .as_ref()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .map(|path| parse_field(path))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let tui_keybindings = update
+                .tui_keybindings
+                .as_ref()
+                .map(|bindings| {
+                    bindings
+                        .iter()
+                        .map(|(action, chords)| {
+                            let parsed_action = parse_field(action)?;
+                            let parsed_chords = chords
+                                .iter()
+                                .map(|chord| parse_field(chord))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            Ok((parsed_action, parsed_chords))
+                        })
+                        .collect::<Result<std::collections::HashMap<_, _>, super::ProtocolDecodeError>>()
+                })
+                .transpose()?;
+            let retry = update
+                .retry
+                .as_ref()
+                .map(|retry| generated::RpcRetrySettingsInput {
+                    base_delay_seconds: retry.base_delay_seconds,
+                    max_delay_seconds: retry.max_delay_seconds,
+                    max_retries: retry.max_retries,
+                });
+            let openai_compatible = update
+                .openai_compatible
+                .as_ref()
+                .map(|endpoint| {
+                    Ok(generated::RpcOpenAiCompatibleSettingsInput {
+                        base_url: parse_field(&endpoint.base_url)?,
+                        ca_bundle: endpoint.ca_bundle.as_deref().map(parse_field).transpose()?,
+                        default_model: parse_field(&endpoint.default_model)?,
+                        provider_name: parse_field(&endpoint.provider_name)?,
+                        requires_api_key: endpoint.requires_api_key,
+                    })
+                })
+                .transpose()?;
+            build_command(
+                generated::WispTypedClientRpcCommands::UpdateSettingsCommand(
+                    generated::UpdateSettingsCommand {
+                        auto_compaction_enabled: update.auto_compaction_enabled,
+                        clear: update
+                            .clear
+                            .iter()
+                            .copied()
+                            .map(UserSettingKey::into_wire)
+                            .collect(),
+                        codemode: update.codemode,
+                        codemode_presentation: update
+                            .codemode_presentation
+                            .map(CodemodePresentation::into_wire),
+                        codex_read_timeout_seconds: update.codex_read_timeout_seconds,
+                        context_reserve_tokens: update.context_reserve_tokens,
+                        effort: update.effort.as_deref().map(parse_field).transpose()?,
+                        id: Some(parse_field(id)?),
+                        mcp_tool_exposure: update.mcp_tool_exposure.map(McpToolExposure::into_wire),
+                        model: update.model.as_deref().map(parse_field).transpose()?,
+                        openai_compatible,
+                        protected_paths,
+                        provider: update.provider.as_deref().map(parse_field).transpose()?,
+                        retry,
+                        subagent_model: update
+                            .subagent_model
+                            .as_deref()
+                            .map(parse_field)
+                            .transpose()?,
+                        subagents: update.subagents,
+                        tui_images: update.tui_images.map(TuiImageProtocol::into_wire),
+                        tui_keybindings,
+                        type_: "update_settings".to_owned(),
+                        wake_on_process_exit: update.wake_on_process_exit,
+                        web_search: update.web_search,
+                    },
+                ),
+            )
+        }
     }
 
     pub fn deserialize(
@@ -1865,6 +2141,151 @@ pub mod events {
         pub session_path: String,
         #[serde(default)]
         pub scratch_removed: bool,
+    }
+
+    /// Release status and update capability for the running Wisp installation.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct UpdateStatusSnapshot {
+        pub current_version: String,
+        pub latest_version: String,
+        #[serde(default)]
+        pub update_available: bool,
+        #[serde(default)]
+        pub can_install: bool,
+        pub update_command: Option<String>,
+    }
+
+    /// Confirmation that `install_update` installed a newer Wisp release.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct UpdateInstalled {
+        pub previous_version: String,
+        pub installed_version: String,
+        #[serde(default = "default_true")]
+        pub restart_required: bool,
+    }
+
+    fn default_true() -> bool {
+        true
+    }
+
+    /// User-configured retry bounds without exposing unrelated internals.
+    #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+    pub struct RetrySettingsSnapshot {
+        pub max_retries: Option<i64>,
+        pub base_delay_seconds: Option<f64>,
+        pub max_delay_seconds: Option<f64>,
+    }
+
+    /// Sanitized OpenAI-compatible endpoint configuration.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct OpenAICompatibleSettingsSnapshot {
+        pub provider_name: String,
+        pub base_url: String,
+        pub default_model: String,
+        #[serde(default = "default_true")]
+        pub requires_api_key: bool,
+        pub ca_bundle: Option<String>,
+    }
+
+    /// Sanitized MCP server entry persisted in user settings (no secret values).
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct SettingsMcpServerSummary {
+        pub name: String,
+        #[serde(default = "default_true")]
+        pub enabled: bool,
+        pub launch: McpServerLaunch,
+    }
+
+    /// Higher-precedence layer overriding a setting.
+    #[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SettingOverrideSource {
+        Cli,
+        Env,
+        Project,
+        Session,
+    }
+
+    /// Identifies one overridden setting field and its source layer.
+    #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+    pub struct SettingOverride {
+        pub field: String,
+        pub source: SettingOverrideSource,
+    }
+
+    /// Sanitized representation of persisted user settings in `~/.wisp/settings.json`.
+    #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+    pub struct UserSettingsValues {
+        pub provider: Option<String>,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+        pub session_dir: Option<String>,
+        pub auth_path: Option<String>,
+        pub protected_paths: Option<Vec<String>>,
+        pub retry: Option<RetrySettingsSnapshot>,
+        pub codex_read_timeout_seconds: Option<f64>,
+        pub context_reserve_tokens: Option<u64>,
+        pub auto_compaction_enabled: Option<bool>,
+        pub web_search: Option<bool>,
+        pub wake_on_process_exit: Option<bool>,
+        pub codemode: Option<bool>,
+        pub codemode_presentation: Option<crate::commands::CodemodePresentation>,
+        pub subagents: Option<bool>,
+        pub subagent_model: Option<String>,
+        #[serde(default)]
+        pub mcp_servers: Vec<SettingsMcpServerSummary>,
+        pub mcp_tool_exposure: Option<crate::commands::McpToolExposure>,
+        pub openai_compatible: Option<OpenAICompatibleSettingsSnapshot>,
+        pub tui_images: Option<crate::commands::TuiImageProtocol>,
+        #[serde(default)]
+        pub tui_keybindings: Option<std::collections::HashMap<String, Vec<String>>>,
+    }
+
+    /// Active runtime setting values resolved across CLI, env, project, user, and defaults.
+    #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+    pub struct EffectiveSettingsValues {
+        pub provider: String,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+        pub session_dir: String,
+        pub auth_path: String,
+        #[serde(default)]
+        pub protected_paths: Vec<String>,
+        pub retry: RetrySettingsSnapshot,
+        pub codex_read_timeout_seconds: f64,
+        pub context_reserve_tokens: u64,
+        pub auto_compaction_enabled: bool,
+        pub web_search: bool,
+        pub wake_on_process_exit: Option<bool>,
+        pub codemode: Option<bool>,
+        #[serde(default)]
+        pub codemode_presentation: crate::commands::CodemodePresentation,
+        #[serde(default)]
+        pub subagents: bool,
+        pub subagent_model: Option<String>,
+        #[serde(default)]
+        pub mcp_servers: Vec<SettingsMcpServerSummary>,
+        #[serde(default)]
+        pub mcp_tool_exposure: crate::commands::McpToolExposure,
+        pub openai_compatible: Option<OpenAICompatibleSettingsSnapshot>,
+        pub tui_images: Option<crate::commands::TuiImageProtocol>,
+        pub tui_keybindings: std::collections::HashMap<String, Vec<String>>,
+    }
+
+    /// Sanitized user and effective settings with override and reload attribution.
+    #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+    pub struct SettingsSnapshot {
+        pub settings_path: String,
+        #[serde(default)]
+        pub user_only_fields: Vec<String>,
+        pub user: UserSettingsValues,
+        pub effective: EffectiveSettingsValues,
+        #[serde(default)]
+        pub overrides: Vec<SettingOverride>,
+        #[serde(default)]
+        pub applied: Vec<String>,
+        #[serde(default)]
+        pub restart_required: Vec<String>,
     }
 
     /// The session's codemode setting and whether its next run would offer the tool.
@@ -2097,6 +2518,72 @@ pub mod events {
         pub attempt: u32,
     }
 
+    fn retry_snapshot_from_wire(wire: &wire::RpcRetrySettingsSnapshot) -> RetrySettingsSnapshot {
+        RetrySettingsSnapshot {
+            max_retries: wire.max_retries,
+            base_delay_seconds: wire.base_delay_seconds,
+            max_delay_seconds: wire.max_delay_seconds,
+        }
+    }
+
+    fn settings_mcp_summary_from_wire(
+        wire: &wire::RpcSettingsMcpServerSummary,
+    ) -> SettingsMcpServerSummary {
+        SettingsMcpServerSummary {
+            name: owned_str(&wire.name),
+            enabled: wire.enabled,
+            launch: McpServerLaunch::from(&wire.launch),
+        }
+    }
+
+    fn openai_compatible_from_wire(
+        wire: &wire::RpcOpenAiCompatibleSettingsSnapshot,
+    ) -> OpenAICompatibleSettingsSnapshot {
+        OpenAICompatibleSettingsSnapshot {
+            provider_name: owned_str(&wire.provider_name),
+            base_url: owned_str(&wire.base_url),
+            default_model: owned_str(&wire.default_model),
+            requires_api_key: wire.requires_api_key,
+            ca_bundle: wire.ca_bundle.as_deref().map(|value| owned_str(value)),
+        }
+    }
+
+    fn codemode_presentation_from_wire(
+        wire: &wire::CodemodePresentation,
+    ) -> crate::commands::CodemodePresentation {
+        match wire {
+            wire::CodemodePresentation::DirectAndCodemode => {
+                crate::commands::CodemodePresentation::DirectAndCodemode
+            }
+            wire::CodemodePresentation::CodemodeOnly => {
+                crate::commands::CodemodePresentation::CodemodeOnly
+            }
+        }
+    }
+
+    fn mcp_tool_exposure_from_wire(
+        wire: &wire::McpToolExposure,
+    ) -> crate::commands::McpToolExposure {
+        match wire {
+            wire::McpToolExposure::Auto => crate::commands::McpToolExposure::Auto,
+            wire::McpToolExposure::Direct => crate::commands::McpToolExposure::Direct,
+            wire::McpToolExposure::OnDemand => crate::commands::McpToolExposure::OnDemand,
+        }
+    }
+
+    fn tui_image_protocol_from_wire(
+        wire: &wire::TuiImageProtocol,
+    ) -> crate::commands::TuiImageProtocol {
+        match wire {
+            wire::TuiImageProtocol::Auto => crate::commands::TuiImageProtocol::Auto,
+            wire::TuiImageProtocol::KittyUnicode => crate::commands::TuiImageProtocol::KittyUnicode,
+            wire::TuiImageProtocol::Kitty => crate::commands::TuiImageProtocol::Kitty,
+            wire::TuiImageProtocol::Iterm2 => crate::commands::TuiImageProtocol::Iterm2,
+            wire::TuiImageProtocol::Sixel => crate::commands::TuiImageProtocol::Sixel,
+            wire::TuiImageProtocol::Halfblock => crate::commands::TuiImageProtocol::Halfblock,
+        }
+    }
+
     fn owned_str(value: &str) -> String {
         value.to_owned()
     }
@@ -2296,6 +2783,156 @@ pub mod events {
                 session_id: owned_str(&event.session_id),
                 session_path: owned_str(&event.session_path),
                 scratch_removed: event.scratch_removed,
+            })
+        }
+
+        /// Project release check status for one exact command.
+        pub fn update_status(&self, id: &str) -> Option<UpdateStatusSnapshot> {
+            let wire::WispCurrentLiveEventOutput::RpcUpdateStatusReported(event) = self.payload()
+            else {
+                return None;
+            };
+            if event.command_id.as_str() != id {
+                return None;
+            }
+            Some(UpdateStatusSnapshot {
+                current_version: owned_str(&event.update.current_version),
+                latest_version: owned_str(&event.update.latest_version),
+                update_available: event.update.update_available,
+                can_install: event.update.can_install,
+                update_command: event
+                    .update
+                    .update_command
+                    .as_deref()
+                    .map(|value| owned_str(value)),
+            })
+        }
+
+        /// Project release installation confirmation for one exact command.
+        pub fn update_installed(&self, id: &str) -> Option<UpdateInstalled> {
+            let wire::WispCurrentLiveEventOutput::RpcUpdateInstalled(event) = self.payload() else {
+                return None;
+            };
+            if event.command_id.as_str() != id {
+                return None;
+            }
+            Some(UpdateInstalled {
+                previous_version: owned_str(&event.previous_version),
+                installed_version: owned_str(&event.installed_version),
+                restart_required: event.restart_required,
+            })
+        }
+
+        /// Project sanitized settings snapshot for one exact command.
+        pub fn settings_snapshot(&self, id: &str) -> Option<SettingsSnapshot> {
+            let wire::WispCurrentLiveEventOutput::RpcSettingsReported(event) = self.payload()
+            else {
+                return None;
+            };
+            if event.command_id.as_str() != id {
+                return None;
+            }
+            let s = &event.settings;
+            Some(SettingsSnapshot {
+                settings_path: s.settings_path.clone(),
+                user_only_fields: s.user_only_fields.iter().map(|f| owned_str(f)).collect(),
+                user: UserSettingsValues {
+                    provider: s.user.provider.clone(),
+                    model: s.user.model.clone(),
+                    effort: s.user.effort.clone(),
+                    session_dir: s.user.session_dir.clone(),
+                    auth_path: s.user.auth_path.clone(),
+                    protected_paths: s.user.protected_paths.clone(),
+                    retry: s.user.retry.as_ref().map(retry_snapshot_from_wire),
+                    codex_read_timeout_seconds: s.user.codex_read_timeout_seconds,
+                    context_reserve_tokens: s.user.context_reserve_tokens,
+                    auto_compaction_enabled: s.user.auto_compaction_enabled,
+                    web_search: s.user.web_search,
+                    wake_on_process_exit: s.user.wake_on_process_exit,
+                    codemode: s.user.codemode,
+                    codemode_presentation: s
+                        .user
+                        .codemode_presentation
+                        .as_ref()
+                        .map(codemode_presentation_from_wire),
+                    subagents: s.user.subagents,
+                    subagent_model: s.user.subagent_model.clone(),
+                    mcp_servers: s
+                        .user
+                        .mcp_servers
+                        .iter()
+                        .map(settings_mcp_summary_from_wire)
+                        .collect(),
+                    mcp_tool_exposure: s
+                        .user
+                        .mcp_tool_exposure
+                        .as_ref()
+                        .map(mcp_tool_exposure_from_wire),
+                    openai_compatible: s
+                        .user
+                        .openai_compatible
+                        .as_ref()
+                        .map(openai_compatible_from_wire),
+                    tui_images: s.user.tui_images.as_ref().map(tui_image_protocol_from_wire),
+                    tui_keybindings: s.user.tui_keybindings.clone(),
+                },
+                effective: EffectiveSettingsValues {
+                    provider: owned_str(&s.effective.provider),
+                    model: s.effective.model.clone(),
+                    effort: s.effective.effort.clone(),
+                    session_dir: owned_str(&s.effective.session_dir),
+                    auth_path: owned_str(&s.effective.auth_path),
+                    protected_paths: s.effective.protected_paths.clone(),
+                    retry: retry_snapshot_from_wire(&s.effective.retry),
+                    codex_read_timeout_seconds: s.effective.codex_read_timeout_seconds,
+                    context_reserve_tokens: s.effective.context_reserve_tokens,
+                    auto_compaction_enabled: s.effective.auto_compaction_enabled,
+                    web_search: s.effective.web_search,
+                    wake_on_process_exit: s.effective.wake_on_process_exit,
+                    codemode: s.effective.codemode,
+                    codemode_presentation: codemode_presentation_from_wire(
+                        &s.effective.codemode_presentation,
+                    ),
+                    subagents: s.effective.subagents,
+                    subagent_model: s.effective.subagent_model.clone(),
+                    mcp_servers: s
+                        .effective
+                        .mcp_servers
+                        .iter()
+                        .map(settings_mcp_summary_from_wire)
+                        .collect(),
+                    mcp_tool_exposure: mcp_tool_exposure_from_wire(&s.effective.mcp_tool_exposure),
+                    openai_compatible: s
+                        .effective
+                        .openai_compatible
+                        .as_ref()
+                        .map(openai_compatible_from_wire),
+                    tui_images: s
+                        .effective
+                        .tui_images
+                        .as_ref()
+                        .map(tui_image_protocol_from_wire),
+                    tui_keybindings: s.effective.tui_keybindings.clone(),
+                },
+                overrides: s
+                    .overrides
+                    .iter()
+                    .map(|item| SettingOverride {
+                        field: owned_str(&item.field),
+                        source: match item.source {
+                            wire::RpcSettingOverrideSource::Cli => SettingOverrideSource::Cli,
+                            wire::RpcSettingOverrideSource::Env => SettingOverrideSource::Env,
+                            wire::RpcSettingOverrideSource::Project => {
+                                SettingOverrideSource::Project
+                            }
+                            wire::RpcSettingOverrideSource::Session => {
+                                SettingOverrideSource::Session
+                            }
+                        },
+                    })
+                    .collect(),
+                applied: s.applied.iter().map(|f| owned_str(f)).collect(),
+                restart_required: s.restart_required.iter().map(|f| owned_str(f)).collect(),
             })
         }
 

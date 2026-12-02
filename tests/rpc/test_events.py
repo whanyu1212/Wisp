@@ -21,6 +21,8 @@ from wisp.events import (
     RpcConnectionCatalogSnapshot,
     RpcConnectionMethodSnapshot,
     RpcConnectionProviderSnapshot,
+    RpcEffectiveSettingsValues,
+    RpcMcpServerLaunch,
     RpcMessageSnapshot,
     RpcMessagesReported,
     RpcMessageToolCallSnapshot,
@@ -30,6 +32,7 @@ from wisp.events import (
     RpcModelCatalogSnapshot,
     RpcModelProviderSnapshot,
     RpcModelSelectionSnapshot,
+    RpcRetrySettingsSnapshot,
     RpcSessionCloned,
     RpcSessionDeleted,
     RpcSessionNameChanged,
@@ -39,11 +42,19 @@ from wisp.events import (
     RpcSessionTreeNavigated,
     RpcSessionTreeNode,
     RpcSessionTreeReported,
+    RpcSettingOverride,
+    RpcSettingsMcpServerSummary,
+    RpcSettingsReported,
+    RpcSettingsSnapshot,
     RpcStateReported,
     RpcStateSnapshot,
     RpcTrustReported,
+    RpcUpdateInstalled,
+    RpcUpdateStatusReported,
+    RpcUserSettingsValues,
     ToolResultReady,
     TrustState,
+    UpdateStatusSnapshot,
     wisp_event_from_json,
 )
 
@@ -722,3 +733,67 @@ def test_queue_images_must_align(event_type: type[QueueUpdated] | type[QueueItem
     aligned = event_type(steering=("one", "two"), steering_images=((image,), ()), **extra)
     assert aligned.steering_images == ((image,), ())
     assert event_type(steering=("one",), **extra).steering_images == ()
+
+
+def test_update_and_settings_events_round_trip_and_reject_non_finite_floats() -> None:
+    status_event = RpcUpdateStatusReported(
+        command_id="upd-1",
+        update=UpdateStatusSnapshot(
+            current_version="0.1.0",
+            latest_version="0.2.0",
+            update_available=True,
+            can_install=True,
+            update_command="wisp update",
+        ),
+    )
+    installed_event = RpcUpdateInstalled(
+        command_id="upd-2",
+        previous_version="0.1.0",
+        installed_version="0.2.0",
+    )
+    settings_event = RpcSettingsReported(
+        command_id="set-1",
+        settings=RpcSettingsSnapshot(
+            settings_path=Path("/tmp/.wisp/settings.json"),
+            user_only_fields=("protected_paths",),
+            user=RpcUserSettingsValues(
+                provider="openai",
+                mcp_servers=(
+                    RpcSettingsMcpServerSummary(
+                        name="github",
+                        enabled=True,
+                        launch=RpcMcpServerLaunch(command="npx", env_names=("TOKEN",)),
+                    ),
+                ),
+                tui_keybindings={"submit": ("enter",)},
+            ),
+            effective=RpcEffectiveSettingsValues(
+                provider="openai",
+                session_dir="/tmp/.wisp/sessions",
+                auth_path="/tmp/.wisp/auth.json",
+                protected_paths=(".env",),
+                retry=RpcRetrySettingsSnapshot(
+                    max_retries=2,
+                    base_delay_seconds=0.5,
+                    max_delay_seconds=30.0,
+                ),
+                codex_read_timeout_seconds=300.0,
+                context_reserve_tokens=16_384,
+                auto_compaction_enabled=True,
+                web_search=False,
+                tui_keybindings={"submit": ("enter",)},
+            ),
+            overrides=(RpcSettingOverride(field="provider", source="env"),),
+            applied=("web_search",),
+            restart_required=(),
+        ),
+    )
+
+    for event in (status_event, installed_event, settings_event):
+        assert wisp_event_from_json(event.model_dump_json()) == event
+
+    for bad_float in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValidationError):
+            RpcRetrySettingsSnapshot(base_delay_seconds=bad_float)
+        with pytest.raises(ValidationError):
+            RpcUserSettingsValues(codex_read_timeout_seconds=bad_float)

@@ -341,6 +341,10 @@ _COMMAND_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     "set_trust": {"trusted": True},
     "forget_trust": {},
     "delete_session": {"session_id": "session-1"},
+    "check_update": {},
+    "install_update": {"target_version": "0.2.0"},
+    "get_settings": {},
+    "update_settings": {"web_search": True},
     "unrevert_session_tree": {},
 }
 _CONTEXT_ESTIMATE = {
@@ -657,6 +661,52 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
         "applied": ("web_search",),
         "restart_required": ("mcp_servers",),
     },
+    "rpc.settings": {
+        "command_id": "settings-1",
+        "settings": {
+            "settings_path": Path("/home/user/.wisp/settings.json"),
+            "user_only_fields": ("protected_paths", "web_search"),
+            "user": {
+                "provider": "fixture",
+                "tui_keybindings": {"submit": ("enter",)},
+            },
+            "effective": {
+                "provider": "fixture",
+                "session_dir": "/home/user/.wisp/sessions",
+                "auth_path": "/home/user/.wisp/auth.json",
+                "protected_paths": (".env",),
+                "retry": {
+                    "max_retries": 2,
+                    "base_delay_seconds": 0.5,
+                    "max_delay_seconds": 30.0,
+                },
+                "codex_read_timeout_seconds": 300.0,
+                "context_reserve_tokens": 16_384,
+                "auto_compaction_enabled": True,
+                "web_search": False,
+                "tui_keybindings": {"submit": ("enter",)},
+            },
+            "overrides": ({"field": "provider", "source": "env"},),
+            "applied": ("web_search",),
+            "restart_required": (),
+        },
+    },
+    "rpc.update.status": {
+        "command_id": "update-1",
+        "update": {
+            "current_version": "0.1.0",
+            "latest_version": "0.2.0",
+            "update_available": True,
+            "can_install": True,
+            "update_command": "wisp update",
+        },
+    },
+    "rpc.update.installed": {
+        "command_id": "update-2",
+        "previous_version": "0.1.0",
+        "installed_version": "0.2.0",
+        "restart_required": True,
+    },
     "rpc.processes": {"command_id": "command-1", "processes": (_RPC_PROCESS,)},
     "rpc.process_output": {
         "command_id": "command-1",
@@ -940,6 +990,54 @@ def _add_command_semantic_constraints(schema: JsonObject) -> None:
                     "required": ["approved"],
                 },
                 "then": {"not": {"required": ["scope"]}},
+            }
+        ],
+    )
+
+    retry_input = _named_definition(definitions, "RpcRetrySettingsInput")
+    retry_input["allOf"] = cast(
+        JsonValue,
+        [
+            {
+                "anyOf": [
+                    {"required": ["max_retries"]},
+                    {"required": ["base_delay_seconds"]},
+                    {"required": ["max_delay_seconds"]},
+                ]
+            }
+        ],
+    )
+
+    update_settings = _named_definition(definitions, "UpdateSettingsCommand")
+    update_settings_properties = _object_member(update_settings, "properties")
+    clear_schema = _object_member(update_settings_properties, "clear")
+    clear_array = _single_non_null_variant(clear_schema)
+    clear_array["uniqueItems"] = True
+    update_settings["allOf"] = cast(
+        JsonValue,
+        [
+            {
+                "anyOf": [
+                    {"required": ["provider"]},
+                    {"required": ["model"]},
+                    {"required": ["effort"]},
+                    {"required": ["protected_paths"]},
+                    {"required": ["retry"]},
+                    {"required": ["codex_read_timeout_seconds"]},
+                    {"required": ["context_reserve_tokens"]},
+                    {"required": ["auto_compaction_enabled"]},
+                    {"required": ["web_search"]},
+                    {"required": ["wake_on_process_exit"]},
+                    {"required": ["codemode"]},
+                    {"required": ["codemode_presentation"]},
+                    {"required": ["subagents"]},
+                    {"required": ["subagent_model"]},
+                    {"required": ["mcp_tool_exposure"]},
+                    {"required": ["openai_compatible"]},
+                    {"required": ["tui_images"]},
+                    {"required": ["tui_keybindings"]},
+                    {"required": ["clear"]},
+                ]
             }
         ],
     )

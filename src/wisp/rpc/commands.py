@@ -22,6 +22,7 @@ from pydantic import (
 )
 from typing_extensions import TypeAliasType
 
+from wisp.config.settings import validate_tui_keybindings_map
 from wisp.events import (
     MAX_RPC_MODEL_EFFORT_CHARS,
     MAX_RPC_MODEL_ID_CHARS,
@@ -34,9 +35,10 @@ from wisp.events import (
     QueueKind,
     QueueMode,
     RpcMcpServerLaunch,
+    TuiImageProtocol,
 )
 from wisp.images import MAX_IMAGE_BYTES
-from wisp.mcp.config import MAX_MCP_TOOL_OVERRIDES
+from wisp.mcp.config import MAX_MCP_TOOL_OVERRIDES, McpToolExposure
 from wisp.project_files import (
     MAX_PROJECT_PATH_CHARS,
     PROJECT_DIRECTORY_PATTERN,
@@ -63,6 +65,10 @@ RpcMcpToolName = TypeAliasType(
 MAX_RPC_COMMAND_TYPE_CHARS = 64
 MAX_RPC_SHELL_COMMAND_CHARS = 32_768
 MAX_RPC_API_KEY_CHARS = 8_192
+MAX_RPC_UPDATE_VERSION_CHARS = 64
+MAX_RPC_SETTINGS_CLEAR_FIELDS = 18
+MAX_RPC_PROTECTED_PATHS = 256
+MAX_RPC_PROTECTED_PATH_CHARS = 512
 # Base64 of the largest image Wisp accepts: 4 characters per 3 bytes, padded.
 MAX_RPC_IMAGE_BASE64_CHARS = -(-MAX_IMAGE_BYTES // 3) * 4
 # Six full-size images stay under the 64 MiB live frame limit, so an image-heavy
@@ -907,6 +913,177 @@ class RunShellCommand(RpcCommandModel):
         return self
 
 
+UserSettingKey = TypeAliasType(
+    "UserSettingKey",
+    Literal[
+        "provider",
+        "model",
+        "effort",
+        "protected_paths",
+        "retry",
+        "codex_read_timeout_seconds",
+        "context_reserve_tokens",
+        "auto_compaction_enabled",
+        "web_search",
+        "wake_on_process_exit",
+        "codemode",
+        "codemode_presentation",
+        "subagents",
+        "subagent_model",
+        "mcp_tool_exposure",
+        "openai_compatible",
+        "tui_images",
+        "tui_keybindings",
+    ],
+)
+
+_UPDATE_SETTINGS_FIELDS: tuple[str, ...] = (
+    "provider",
+    "model",
+    "effort",
+    "protected_paths",
+    "retry",
+    "codex_read_timeout_seconds",
+    "context_reserve_tokens",
+    "auto_compaction_enabled",
+    "web_search",
+    "wake_on_process_exit",
+    "codemode",
+    "codemode_presentation",
+    "subagents",
+    "subagent_model",
+    "mcp_tool_exposure",
+    "openai_compatible",
+    "tui_images",
+    "tui_keybindings",
+)
+
+
+class RpcRetrySettingsInput(BaseModel):
+    """Partial retry settings submitted through ``update_settings``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    max_retries: int | None = Field(default=None, ge=0, le=10)
+    base_delay_seconds: float | None = Field(default=None, gt=0, le=300, allow_inf_nan=False)
+    max_delay_seconds: float | None = Field(default=None, gt=0, le=300, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_retry_bounds(self) -> Self:
+        if (
+            self.max_retries is None
+            and self.base_delay_seconds is None
+            and self.max_delay_seconds is None
+        ):
+            raise ValueError("retry settings update requires at least one field")
+        if (
+            self.base_delay_seconds is not None
+            and self.max_delay_seconds is not None
+            and self.max_delay_seconds < self.base_delay_seconds
+        ):
+            raise ValueError("max_delay_seconds must be at least base_delay_seconds")
+        return self
+
+
+class RpcOpenAICompatibleSettingsInput(BaseModel):
+    """OpenAI-compatible endpoint settings submitted through ``update_settings``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+
+    provider_name: str = Field(default="openai-compatible", min_length=1, max_length=64)
+    base_url: str = Field(min_length=1, max_length=2048)
+    default_model: str = Field(min_length=1, max_length=256)
+    requires_api_key: bool = True
+    ca_bundle: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class CheckUpdateCommand(RpcCommandModel):
+    """Check PyPI for a newer compatible Wisp release."""
+
+    type: Literal["check_update"] = "check_update"
+
+
+class InstallUpdateCommand(RpcCommandModel):
+    """Install the latest compatible Wisp release via ``uv tool``."""
+
+    type: Literal["install_update"] = "install_update"
+    target_version: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_RPC_UPDATE_VERSION_CHARS,
+    )
+
+
+class GetSettingsCommand(RpcCommandModel):
+    """Inspect sanitized user settings, effective settings, and active overrides."""
+
+    type: Literal["get_settings"] = "get_settings"
+
+
+class UpdateSettingsCommand(RpcCommandModel):
+    """Atomically update or clear safe user-level settings in ``~/.wisp/settings.json``."""
+
+    type: Literal["update_settings"] = "update_settings"
+    provider: str | None = Field(default=None, min_length=1, max_length=MAX_RPC_PROVIDER_ID_CHARS)
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_RPC_MODEL_ID_CHARS)
+    effort: str | None = Field(default=None, min_length=1, max_length=MAX_RPC_MODEL_EFFORT_CHARS)
+    protected_paths: (
+        tuple[Annotated[str, Field(max_length=MAX_RPC_PROTECTED_PATH_CHARS)], ...] | None
+    ) = Field(
+        default=None,
+        max_length=MAX_RPC_PROTECTED_PATHS,
+        strict=False,
+    )
+    retry: RpcRetrySettingsInput | None = None
+    codex_read_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    context_reserve_tokens: int | None = Field(default=None, ge=0)
+    auto_compaction_enabled: bool | None = None
+    web_search: bool | None = None
+    wake_on_process_exit: bool | None = None
+    codemode: bool | None = None
+    codemode_presentation: CodemodePresentation | None = None
+    subagents: bool | None = None
+    subagent_model: str | None = Field(
+        default=None, min_length=1, max_length=MAX_RPC_MODEL_ID_CHARS
+    )
+    mcp_tool_exposure: McpToolExposure | None = None
+    openai_compatible: RpcOpenAICompatibleSettingsInput | None = None
+    tui_images: TuiImageProtocol | None = None
+    tui_keybindings: (
+        dict[
+            Annotated[str, Field(min_length=1, max_length=64)],
+            tuple[Annotated[str, Field(min_length=1, max_length=64)], ...],
+        ]
+        | None
+    ) = Field(default=None, strict=False)
+    clear: tuple[UserSettingKey, ...] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_RPC_SETTINGS_CLEAR_FIELDS,
+        strict=False,
+    )
+
+    @model_validator(mode="after")
+    def _validate_settings_mutation(self) -> Self:
+        has_updates = any(getattr(self, field) is not None for field in _UPDATE_SETTINGS_FIELDS)
+        if not has_updates and self.clear is None:
+            raise ValueError("update_settings commands require at least one field or clear key")
+        if self.clear is not None:
+            if len(set(self.clear)) != len(self.clear):
+                raise ValueError("update_settings clear keys must be unique")
+            overlap = [key for key in self.clear if getattr(self, key) is not None]
+            if overlap:
+                joined = ", ".join(sorted(overlap))
+                raise ValueError(
+                    f"update_settings cannot both set and clear the same fields: {joined}"
+                )
+        if self.tui_keybindings is not None:
+            validate_tui_keybindings_map(
+                {action: list(chords) for action, chords in self.tui_keybindings.items()}
+            )
+        return self
+
+
 RpcCommand = TypeAliasType(
     "RpcCommand",
     Annotated[
@@ -972,7 +1149,11 @@ RpcCommand = TypeAliasType(
         | GetTrustCommand
         | SetTrustCommand
         | ForgetTrustCommand
-        | DeleteSessionCommand,
+        | DeleteSessionCommand
+        | CheckUpdateCommand
+        | InstallUpdateCommand
+        | GetSettingsCommand
+        | UpdateSettingsCommand,
         Field(discriminator="type"),
     ],
 )

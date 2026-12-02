@@ -15,10 +15,15 @@ from wisp.config.runtime import WispConfig
 from wisp.config.settings import (
     BROWSER_PROFILE_SUBPATH,
     DEFAULT_PROTECTED_PATHS,
+    SAFE_EDITABLE_USER_SETTINGS_FIELDS,
+    SettingsDocumentError,
     WispSettings,
     persist_user_model_selection,
+    read_project_settings,
+    read_user_settings,
     resolve_settings,
     try_persist_user_model_selection,
+    update_user_settings,
     user_settings_path,
 )
 from wisp.mcp.credentials import mcp_auth_path
@@ -920,3 +925,149 @@ def test_persist_user_settings_does_not_overwrite_settings_it_could_not_read(
     data = json.loads(real_read_text(path, encoding="utf-8"))
     assert data == {"provider": "user-provider", "model": "user-model"}
     assert "effort" not in data
+
+
+def test_read_and_update_user_settings_preserves_unknown_and_readonly_fields(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    path = user_settings_path(home_dir=home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "provider": "openai",
+                "effort": "high",
+                "session_dir": "/custom/sessions",
+                "auth_path": "/custom/auth.json",
+                "mcp_servers": {
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "server"],
+                        "env": {"GITHUB_TOKEN": "ghp_secret_value"},
+                    }
+                },
+                "future_setting": {"nested": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = read_user_settings(home_dir=home)
+    assert loaded.provider == "openai"
+    assert loaded.mcp_servers is not None and loaded.mcp_servers[0].name == "github"
+
+    updated = update_user_settings(
+        {"web_search": True, "protected_paths": []},
+        clear=("effort",),
+        home_dir=home,
+    )
+    assert updated.web_search is True
+    assert updated.protected_paths == []
+    assert updated.effort is None
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["session_dir"] == "/custom/sessions"
+    assert raw["auth_path"] == "/custom/auth.json"
+    assert raw["mcp_servers"]["github"]["env"]["GITHUB_TOKEN"] == "ghp_secret_value"
+    assert raw["future_setting"] == {"nested": True}
+    assert raw["protected_paths"] == []
+    assert "effort" not in raw
+
+
+def test_update_user_settings_rejects_readonly_overlapping_invalid_and_corrupt(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    path = user_settings_path(home_dir=home)
+    _write_settings(home, provider="openai", web_search=False)
+
+    for readonly_key in ("mcp_servers", "session_dir", "auth_path", "unknown_field"):
+        assert readonly_key not in SAFE_EDITABLE_USER_SETTINGS_FIELDS
+        with pytest.raises(ValueError, match="unsupported fields"):
+            update_user_settings({readonly_key: "value"}, home_dir=home)
+
+    with pytest.raises(ValueError, match="both set and clear"):
+        update_user_settings({"web_search": True}, clear=("web_search",), home_dir=home)
+
+    with pytest.raises(SettingsDocumentError, match="invalid"):
+        update_user_settings(
+            {"openai_compatible": {"base_url": "http://example.com/v1", "default_model": "m"}},
+            home_dir=home,
+        )
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "provider": "openai",
+        "web_search": False,
+    }
+
+    path.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(SettingsDocumentError):
+        read_user_settings(home_dir=home)
+    with pytest.raises(SettingsDocumentError):
+        update_user_settings({"web_search": True}, home_dir=home)
+    assert path.read_text(encoding="utf-8") == "{not valid json"
+
+
+def test_read_project_settings_respects_trust_and_user_only_fields(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    _write_settings(
+        project,
+        provider="project-provider",
+        protected_paths=[],
+        web_search=True,
+    )
+
+    untrusted = read_project_settings(project, trusted=False)
+    assert untrusted == WispSettings()
+
+    trusted = read_project_settings(project, trusted=True)
+    assert trusted.provider == "project-provider"
+    assert trusted.protected_paths is None
+    assert trusted.web_search is None
+
+
+def test_update_user_settings_merges_partial_retry_and_rejects_incompatible_bounds(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    path = user_settings_path(home_dir=home)
+    _write_settings(
+        home,
+        retry={"max_retries": 4, "max_delay_seconds": 60.0},
+    )
+
+    merged = update_user_settings({"retry": {"base_delay_seconds": 2.0}}, home_dir=home)
+    assert merged.retry is not None
+    assert merged.retry.max_retries == 4
+    assert merged.retry.base_delay_seconds == 2.0
+    assert merged.retry.max_delay_seconds == 60.0
+
+    for bad_retry in ({"base_delay_seconds": 120.0}, {"max_delay_seconds": 0.1}):
+        with pytest.raises(SettingsDocumentError, match="retry"):
+            update_user_settings({"retry": bad_retry}, home_dir=home)
+
+    # With default max_delay_seconds (30.0s), base_delay_seconds=60.0 is rejected.
+    fresh_home = tmp_path / "fresh_home"
+    with pytest.raises(SettingsDocumentError, match="retry"):
+        update_user_settings({"retry": {"base_delay_seconds": 60.0}}, home_dir=fresh_home)
+    assert not user_settings_path(home_dir=fresh_home).exists()
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "retry": {
+            "max_retries": 4,
+            "max_delay_seconds": 60.0,
+            "base_delay_seconds": 2.0,
+        }
+    }
+
+
+def test_read_project_settings_strict_raises_on_malformed_trusted_file(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    settings_file = project / ".wisp" / "settings.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text("{malformed json", encoding="utf-8")
+
+    assert read_project_settings(project, trusted=True) == WispSettings()
+    assert read_project_settings(project, trusted=False, strict=True) == WispSettings()
+    with pytest.raises(SettingsDocumentError):
+        read_project_settings(project, trusted=True, strict=True)

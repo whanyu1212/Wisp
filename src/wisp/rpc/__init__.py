@@ -12,6 +12,7 @@ if TYPE_CHECKING:
         ApprovalScope,
         BeginDeviceCodeCommand,
         CancelCommand,
+        CheckUpdateCommand,
         ClearQueueCommand,
         CloneSessionCommand,
         CompactCommand,
@@ -34,11 +35,13 @@ if TYPE_CHECKING:
         GetSessionsCommand,
         GetSessionStatsCommand,
         GetSessionTreeCommand,
+        GetSettingsCommand,
         GetSkillsCommand,
         GetStateCommand,
         GetSubagentsCommand,
         GetTrustCommand,
         InitCommand,
+        InstallUpdateCommand,
         LoginMcpServerCommand,
         LogoutMcpServerCommand,
         MarkMcpToolsReadOnlyCommand,
@@ -52,6 +55,8 @@ if TYPE_CHECKING:
         RemoveMcpServerCommand,
         RevokeCommandRuleCommand,
         RpcCommand,
+        RpcOpenAICompatibleSettingsInput,
+        RpcRetrySettingsInput,
         SelectSessionCommand,
         SetCodemodeCommand,
         SetMcpServerEnabledCommand,
@@ -65,6 +70,8 @@ if TYPE_CHECKING:
         StoreApiKeyCommand,
         TrustCommand,
         UnrevertSessionTreeCommand,
+        UpdateSettingsCommand,
+        UserSettingKey,
     )
 
 __all__ = [
@@ -125,6 +132,13 @@ __all__ = [
     "SetTrustCommand",
     "ForgetTrustCommand",
     "DeleteSessionCommand",
+    "CheckUpdateCommand",
+    "InstallUpdateCommand",
+    "GetSettingsCommand",
+    "UpdateSettingsCommand",
+    "UserSettingKey",
+    "RpcRetrySettingsInput",
+    "RpcOpenAICompatibleSettingsInput",
     "UnrevertSessionTreeCommand",
 ]
 

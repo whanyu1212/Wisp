@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
+from pathlib import Path
 
 import anyio
 
 from wisp.coding import CodingSession, CodingSessionConfiguration
 from wisp.config.runtime import WispConfig
-from wisp.config.settings import ResolvedSettings, resolve_settings
+from wisp.config.settings import ResolvedSettings, TuiImageProtocol, resolve_settings
 from wisp.events import CodemodePresentation, RpcModelSelectionSnapshot, RpcSettingsReloaded
 from wisp.providers.catalog import startup_effort
 from wisp.rpc.configuration import RpcProjectConfiguration
@@ -47,8 +49,11 @@ class RpcSettingsReloader:
 
     project: RpcProjectConfiguration
     startup_keybindings: dict[str, list[str]] | None = None
+    startup_tui_images: TuiImageProtocol | None = None
+    startup_tui_keybindings: dict[str, list[str]] | None = None
+    has_startup_tui_snapshot: bool = False
 
-    def _candidate(self) -> tuple[WispConfig, ResolvedSettings]:
+    def _candidate(self, *, home_dir: Path | None = None) -> tuple[WispConfig, ResolvedSettings]:
         overrides = self.project.config_overrides
         if overrides is None:
             raise ValueError(
@@ -57,6 +62,7 @@ class RpcSettingsReloader:
         settings = resolve_settings(
             project_dir=self.project.project_context_root,
             trust_project=self.project.trusted,
+            home_dir=home_dir,
             strict=True,
         )
         return overrides.build(
@@ -65,12 +71,32 @@ class RpcSettingsReloader:
             settings=settings,
         ), settings
 
+    def prepare_candidate(
+        self,
+        *,
+        agent: CodingSession,
+        runtime: WispRuntime,
+        config: WispConfig,
+        settings: ResolvedSettings,
+        command_id: str,
+    ) -> _ReloadPlan:
+        """Prepare and validate a candidate configuration without committing state."""
+
+        return self._prepare(
+            agent=agent,
+            runtime=runtime,
+            config=config,
+            settings=settings,
+            command_id=command_id,
+        )
+
     async def reload(
         self,
         *,
         agent: CodingSession,
         runtime: WispRuntime,
         command_id: str,
+        home_dir: Path | None = None,
     ) -> RpcSettingsReloaded:
         """Validate a candidate, then commit live settings without an intervening await.
 
@@ -78,6 +104,7 @@ class RpcSettingsReloader:
             agent (CodingSession): Idle session whose next run uses these settings.
             runtime (WispRuntime): Existing providers; no connections are rebuilt.
             command_id (str): Identifier correlating the reload report.
+            home_dir (Path | None): User home override, primarily for isolated callers.
 
         Returns:
             RpcSettingsReloaded: Applied, unchanged, overridden and restart-only fields.
@@ -89,7 +116,9 @@ class RpcSettingsReloader:
         """
         if agent.busy or runtime.mcp_connecting:
             raise RuntimeError("Settings reload is idle-only; wait for active work to finish")
-        config, settings = await anyio.to_thread.run_sync(self._candidate)
+        config, settings = await anyio.to_thread.run_sync(
+            partial(self._candidate, home_dir=home_dir)
+        )
         plan = self._prepare(
             agent=agent, runtime=runtime, config=config, settings=settings, command_id=command_id
         )
