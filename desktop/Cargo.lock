@@ -8436,7 +8436,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-desktop"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "gpui-kit",
  "serde",
