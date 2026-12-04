@@ -17,16 +17,20 @@ async def discover_skill_catalog(
     project_root: Path | None,
     trusted: bool,
     protected_paths: tuple[str, ...],
+    home_dir: Path | None = None,
+    plugins_root: Path | None = None,
 ) -> SkillCatalog:
-    """Discover user skills and trust-eligible project skills off the event loop."""
+    """Discover user, enabled plugin, and trust-eligible project skills off the event loop."""
 
+    resolved_home = home_dir if home_dir is not None else Path.home()
     return await anyio.to_thread.run_sync(
         partial(
             discover_skills,
-            home_dir=Path.home(),
+            home_dir=resolved_home,
             project_root=project_root if trusted else None,
             protected_paths=protected_paths,
             package_root=bundled_skills_root(),
+            plugins_root=plugins_root,
         ),
         abandon_on_cancel=True,
     )

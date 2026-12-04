@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing_extensions import TypeAliasType
+
+SKILL_SEGMENT_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+SKILL_NAME_PATTERN = rf"^{SKILL_SEGMENT_PATTERN}(?::{SKILL_SEGMENT_PATTERN})?$"
+MAX_SKILL_SEGMENT_LENGTH = 64
 
 SkillSource = TypeAliasType(
     "SkillSource",
@@ -16,6 +20,7 @@ SkillSource = TypeAliasType(
         "project:agents",
         "user:wisp",
         "user:agents",
+        "user:plugin",
         "package:wisp",
     ],
 )
@@ -47,11 +52,21 @@ class SkillInvocationEvidence(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
+    name: str = Field(pattern=SKILL_NAME_PATTERN, max_length=129)
     original_content: str
     request: str
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     instructions_truncated: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def _validate_segment_lengths(cls, value: str) -> str:
+        for segment in value.split(":"):
+            if len(segment) > MAX_SKILL_SEGMENT_LENGTH:
+                raise ValueError(
+                    f"skill name segment exceeds {MAX_SKILL_SEGMENT_LENGTH} characters"
+                )
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +81,8 @@ class SkillEntry:
     compatibility: str | None = None
     metadata: tuple[tuple[str, str], ...] = ()
     allowed_tools: str | None = None
+    plugin_root: Path | None = None
+    plugin_data: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +102,26 @@ class SkillCatalog:
 
     entries: tuple[SkillEntry, ...] = ()
     diagnostics: tuple[SkillDiagnostic, ...] = ()
+    aliases: tuple[tuple[str, str], ...] = ()
 
     def get(self, name: str) -> SkillEntry | None:
-        """Return one skill by its validated name."""
+        """Return one skill by its validated canonical name or unique plugin alias."""
 
-        return next((entry for entry in self.entries if entry.name == name), None)
+        exact = next((entry for entry in self.entries if entry.name == name), None)
+        if exact is not None:
+            return exact
+        for alias, target in self.aliases:
+            if alias == name:
+                return next((entry for entry in self.entries if entry.name == target), None)
+        return None
+
+    def alias_for(self, canonical_name: str) -> str | None:
+        """Return the unambiguous unprefixed alias for ``canonical_name``, if any."""
+
+        for alias, target in self.aliases:
+            if target == canonical_name:
+                return alias
+        return None
 
     def names(self) -> tuple[str, ...]:
         """Return skill names in deterministic catalog order."""
