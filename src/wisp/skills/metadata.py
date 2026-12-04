@@ -159,6 +159,10 @@ def read_skill_metadata(
     directory_name: str,
     skill_file: Path,
     max_frontmatter_bytes: int,
+    allow_default_name: bool = False,
+    name_prefix: str | None = None,
+    plugin_root: Path | None = None,
+    plugin_data: Path | None = None,
 ) -> tuple[SkillEntry, int, tuple[SkillDiagnostic, ...]]:
     """Read only frontmatter from an open SKILL.md descriptor and validate it."""
 
@@ -173,6 +177,10 @@ def read_skill_metadata(
             skill_root=skill_root,
             directory_name=directory_name,
             skill_file=skill_file,
+            allow_default_name=allow_default_name,
+            name_prefix=name_prefix,
+            plugin_root=plugin_root,
+            plugin_data=plugin_data,
         )
     except SkillMetadataError as exc:
         exc.bytes_read = consumed
@@ -228,6 +236,10 @@ def _parse_entry(
     skill_root: Path,
     directory_name: str,
     skill_file: Path,
+    allow_default_name: bool = False,
+    name_prefix: str | None = None,
+    plugin_root: Path | None = None,
+    plugin_data: Path | None = None,
 ) -> tuple[SkillEntry, tuple[SkillDiagnostic, ...]]:
     try:
         for token in yaml.scan(frontmatter):
@@ -257,17 +269,31 @@ def _parse_entry(
     if not all(type(key) is str for key in raw):
         raise SkillMetadataError("invalid-metadata", "frontmatter keys must be strings")
 
-    name = _required_string(raw, "name", strip=False)
-    if len(name) > 64 or _SKILL_NAME.fullmatch(name) is None:
-        raise SkillMetadataError(
-            "invalid-metadata",
-            "name must be 1-64 lowercase letters, digits, or single hyphen-separated words",
-        )
-    if name != directory_name:
-        raise SkillMetadataError(
-            "invalid-metadata",
-            f"declared name {name!r} does not match parent directory {directory_name!r}",
-        )
+    if allow_default_name:
+        raw_name = raw.get("name", _MISSING)
+        if raw_name is _MISSING:
+            skill_name = directory_name.strip().lower()
+        else:
+            skill_name = _required_string(raw, "name", strip=False)
+        if len(skill_name) > 64 or _SKILL_NAME.fullmatch(skill_name) is None:
+            raise SkillMetadataError(
+                "invalid-metadata",
+                "name must be 1-64 lowercase letters, digits, or single hyphen-separated words",
+            )
+    else:
+        skill_name = _required_string(raw, "name", strip=False)
+        if len(skill_name) > 64 or _SKILL_NAME.fullmatch(skill_name) is None:
+            raise SkillMetadataError(
+                "invalid-metadata",
+                "name must be 1-64 lowercase letters, digits, or single hyphen-separated words",
+            )
+        if skill_name != directory_name:
+            raise SkillMetadataError(
+                "invalid-metadata",
+                f"declared name {skill_name!r} does not match parent directory {directory_name!r}",
+            )
+
+    canonical_name = f"{name_prefix}:{skill_name}" if name_prefix is not None else skill_name
 
     description = _required_string(raw, "description")
     if len(description) > 1024:
@@ -293,7 +319,7 @@ def _parse_entry(
     )
     return (
         SkillEntry(
-            name=name,
+            name=canonical_name,
             description=description,
             source=source,
             root=skill_root,
@@ -301,6 +327,8 @@ def _parse_entry(
             compatibility=compatibility,
             metadata=metadata,
             allowed_tools=allowed_tools,
+            plugin_root=plugin_root,
+            plugin_data=plugin_data,
         ),
         diagnostics,
     )

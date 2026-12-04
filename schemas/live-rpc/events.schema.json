@@ -8147,8 +8147,8 @@
           "type": "boolean"
         },
         "name": {
-          "maxLength": 64,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 129,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?::[a-z0-9]+(?:-[a-z0-9]+)*)?$",
           "title": "Name",
           "type": "string"
         },
@@ -8236,6 +8236,7 @@
         "project:agents",
         "user:wisp",
         "user:agents",
+        "user:plugin",
         "package:wisp"
       ],
       "type": "string"

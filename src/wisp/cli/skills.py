@@ -62,6 +62,7 @@ def skills_command(
         catalog = SkillCatalog(
             entries=catalog.entries,
             diagnostics=(*resolution_diagnostics, *catalog.diagnostics),
+            aliases=catalog.aliases,
         )
     _render_catalog(catalog)
     if project_root is None:
@@ -81,7 +82,9 @@ def _render_catalog(catalog: SkillCatalog) -> None:
         typer.echo(f"Skills ({len(catalog.entries)}):")
         for entry in catalog.entries:
             description = _display_text(entry.description)
-            typer.echo(f"{entry.name} [{entry.source}]")
+            alias = catalog.alias_for(entry.name)
+            alias_suffix = f" (alias: {alias})" if alias is not None else ""
+            typer.echo(f"{entry.name} [{entry.source}]{alias_suffix}")
             typer.echo(f"  {description}")
     else:
         typer.echo("No skills found.")

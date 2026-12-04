@@ -12,6 +12,8 @@ pub enum SkillSource {
     UserWisp,
     #[serde(rename = "user:agents")]
     UserAgents,
+    #[serde(rename = "user:plugin")]
+    UserPlugin,
     #[serde(rename = "package:wisp")]
     PackageWisp,
 }
@@ -23,6 +25,7 @@ impl SkillSource {
             Self::ProjectAgents => "project:agents",
             Self::UserWisp => "user:wisp",
             Self::UserAgents => "user:agents",
+            Self::UserPlugin => "user:plugin",
             Self::PackageWisp => "package:wisp",
         }
     }
@@ -38,15 +41,27 @@ pub struct SkillCatalogEntry {
 impl SkillCatalogEntry {
     /// Only insert intact names accepted by Python's explicit skill directive grammar.
     pub fn is_invocable(&self) -> bool {
-        !self.name.is_empty()
-            && self.name.len() <= 64
-            && self.name.split('-').all(|part| {
-                !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            })
+        let mut segments = self.name.split(':');
+        let Some(first) = segments.next() else {
+            return false;
+        };
+        let second = segments.next();
+        if segments.next().is_some() {
+            return false;
+        }
+        is_valid_skill_segment(first) && second.is_none_or(is_valid_skill_segment)
     }
+}
+
+fn is_valid_skill_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 64
+        && segment.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -200,6 +215,7 @@ impl From<&crate::events::wire::SkillSource> for SkillSource {
             crate::events::wire::SkillSource::ProjectAgents => Self::ProjectAgents,
             crate::events::wire::SkillSource::UserWisp => Self::UserWisp,
             crate::events::wire::SkillSource::UserAgents => Self::UserAgents,
+            crate::events::wire::SkillSource::UserPlugin => Self::UserPlugin,
             crate::events::wire::SkillSource::PackageWisp => Self::PackageWisp,
         }
     }

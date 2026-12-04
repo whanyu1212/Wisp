@@ -1087,3 +1087,455 @@ def test_catalog_limit_keeps_higher_precedence_entries(
 
     assert catalog.names() == ("project-skill",)
     assert [diagnostic.code for diagnostic in catalog.diagnostics] == ["catalog-limit"]
+
+
+def _setup_plugin_marketplace(
+    tmp_path: Path,
+    *,
+    market_name: str,
+    plugin_name: str,
+    skills: dict[str, str],
+) -> Path:
+    import json
+
+    market_dir = tmp_path / f"{market_name}-src"
+    market_dir.mkdir(parents=True, exist_ok=True)
+    (market_dir / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (market_dir / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps(
+            {
+                "name": market_name,
+                "plugins": [{"name": plugin_name, "source": f"./{plugin_name}"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    plugin_dir = market_dir / plugin_name
+    (plugin_dir / ".claude-plugin").mkdir(parents=True)
+    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": plugin_name, "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+    for skill_dir_name, content in skills.items():
+        skill_dir = plugin_dir / "skills" / skill_dir_name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+        (skill_dir / "notes.txt").write_text(
+            f"extra for {skill_dir_name} ${{CLAUDE_PLUGIN_ROOT}}\n",
+            encoding="utf-8",
+        )
+    return market_dir
+
+
+def _write_installed_plugins(plugins_dir: Path, plugins: dict[str, object]) -> None:
+    import json
+
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    (plugins_dir / "installed.json").write_text(
+        json.dumps({"schema_version": 1, "plugins": plugins}),
+        encoding="utf-8",
+    )
+
+
+def _plugin_record_payload(
+    *,
+    plugin_id: str,
+    name: str,
+    marketplace: str,
+    cache_path: Path,
+    data_path: Path,
+    skills: list[str],
+    enabled: bool = True,
+) -> dict[str, object]:
+    return {
+        "plugin_id": plugin_id,
+        "name": name,
+        "marketplace": marketplace,
+        "enabled": enabled,
+        "source": {"kind": "relative", "path": f"./{name}"},
+        "commit_sha": "a" * 40,
+        "cache_path": str(cache_path),
+        "data_path": str(data_path),
+        "inventory": {"skills": skills},
+        "installed_at": "2026-12-04T00:00:00+00:00",
+        "updated_at": "2026-12-04T00:00:00+00:00",
+    }
+
+
+def test_discovers_enabled_plugin_skills_with_canonical_names_aliases_and_precedence(
+    tmp_path: Path,
+) -> None:
+    import anyio
+
+    from wisp.plugins.manager import PluginManager
+    from wisp.plugins.store import PluginStore
+    from wisp.skills.tool import SkillTool
+    from wisp.tools.context import ToolContext
+
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    package = tmp_path / "package"
+    _write_skill(project / ".wisp" / "skills", "shared", description="Project wins.")
+    _write_skill(home / ".wisp" / "skills", "user-only", description="User skill.")
+    _write_skill(package, "async", description="Package async.")
+    _write_skill(package, "common", description="Package common.")
+    _write_skill(package, "builtin-only", description="Package only.")
+
+    market_a = _setup_plugin_marketplace(
+        tmp_path,
+        market_name="beautiful-rust",
+        plugin_name="beautiful-rust",
+        skills={
+            "async": (
+                "---\ndescription: Async patterns.\n---\n"
+                "Root=${CLAUDE_PLUGIN_ROOT} Data=${CLAUDE_PLUGIN_DATA}\n"
+            ),
+            "ownership": "---\nname: ownership\ndescription: Borrowing.\n---\nOwnership body.\n",
+            "shared": "---\ndescription: Plugin shared.\n---\nPlugin shared.\n",
+            "user-only": "---\ndescription: Plugin user-only.\n---\nPlugin user-only.\n",
+            "common": "---\ndescription: Plugin A common.\n---\nCommon A.\n",
+        },
+    )
+    market_b = _setup_plugin_marketplace(
+        tmp_path,
+        market_name="extra-market",
+        plugin_name="extra-plugin",
+        skills={
+            "common": "---\ndescription: Plugin B common.\n---\nCommon B.\n",
+            "disabled-one": "---\ndescription: Should be skipped.\n---\nSkipped.\n",
+        },
+    )
+    market_disabled = _setup_plugin_marketplace(
+        tmp_path,
+        market_name="disabled-market",
+        plugin_name="disabled-plugin",
+        skills={"hidden": "---\ndescription: Hidden.\n---\nHidden.\n"},
+    )
+
+    manager = PluginManager(home_dir=home)
+    manager.add_marketplace(str(market_a))
+    manager.add_marketplace(str(market_b))
+    manager.add_marketplace(str(market_disabled))
+    installed_a = manager.install_plugin("beautiful-rust@beautiful-rust")
+    manager.install_plugin("extra-plugin@extra-market")
+    manager.install_plugin("disabled-plugin@disabled-market")
+    manager.set_plugin_enabled("disabled-plugin@disabled-market", False)
+    # Create persistent data directory so ${CLAUDE_PLUGIN_DATA} is exposed to the plugin skill.
+    data_dir = Path(installed_a.data_path)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    assert PluginStore(home_dir=home).data_dir in data_dir.parents
+
+    catalog = _discover(home, project, package=package)
+
+    assert "beautiful-rust:async" in catalog.names()
+    assert "beautiful-rust:ownership" in catalog.names()
+    assert "beautiful-rust:shared" in catalog.names()
+    assert "beautiful-rust:user-only" in catalog.names()
+    assert "beautiful-rust:common" in catalog.names()
+    assert "extra-plugin:common" in catalog.names()
+    assert "disabled-plugin:hidden" not in catalog.names()
+    # project > user > user:plugin for short names, while canonical names remain reachable.
+    shared_winner = catalog.get("shared")
+    assert shared_winner is not None
+    assert shared_winner.source == "project:wisp"
+    assert catalog.alias_for("beautiful-rust:shared") is None
+    assert catalog.get("beautiful-rust:shared") is not None
+    user_winner = catalog.get("user-only")
+    assert user_winner is not None
+    assert user_winner.source == "user:wisp"
+    assert catalog.alias_for("beautiful-rust:user-only") is None
+    assert catalog.get("beautiful-rust:user-only") is not None
+    # Package 'async' is shadowed by user:plugin unique alias 'async' -> 'beautiful-rust:async'.
+    async_entry = catalog.get("async")
+    assert async_entry is not None
+    assert async_entry.name == "beautiful-rust:async"
+    assert async_entry.source == "user:plugin"
+    assert catalog.get("beautiful-rust:async") is async_entry
+    assert catalog.alias_for("beautiful-rust:async") == "async"
+    # 'common' is ambiguous across two plugins, so no alias exists AND package:wisp stays shadowed.
+    assert catalog.get("common") is None
+    assert catalog.alias_for("beautiful-rust:common") is None
+    assert catalog.get("builtin-only") is not None
+    assert any(
+        d.code == "shadowed" and d.source == "package:wisp" and d.path and d.path.name == "common"
+        for d in catalog.diagnostics
+    )
+
+    tool = SkillTool(catalog)
+    by_alias_skill = anyio.run(
+        tool.run,
+        {"name": "async"},
+        ToolContext(cwd=project),
+    )
+    by_alias_resource = anyio.run(
+        tool.run,
+        {"name": "async", "resource": "notes.txt"},
+        ToolContext(cwd=project),
+    )
+    by_canonical = anyio.run(
+        tool.run,
+        {"name": "beautiful-rust:ownership"},
+        ToolContext(cwd=project),
+    )
+    assert by_alias_skill.data == {"skill": "beautiful-rust:async", "resource": "SKILL.md"}
+    assert "Skill: beautiful-rust:async\n" in by_alias_skill.text
+    assert f"Root={installed_a.cache_path} Data={data_dir}" in by_alias_skill.text
+    assert by_alias_resource.data == {"skill": "beautiful-rust:async", "resource": "notes.txt"}
+    assert "extra for async ${CLAUDE_PLUGIN_ROOT}" in by_alias_resource.text
+    assert "Ownership body." in by_canonical.text
+
+
+def test_corrupted_plugin_registry_and_escaped_cache_emit_diagnostics(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    _write_skill(home / ".wisp" / "skills", "healthy", description="Healthy user skill.")
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    plugins_dir.mkdir(parents=True)
+    (plugins_dir / "installed.json").write_text("{broken json", encoding="utf-8")
+
+    corrupted_catalog = _discover(home)
+    assert corrupted_catalog.names() == ("healthy",)
+    assert any(
+        d.code == "root-unreadable" and d.source == "user:plugin"
+        for d in corrupted_catalog.diagnostics
+    )
+
+    # Valid JSON but cache_path points outside cache_dir -> path-escape diagnostic.
+    outside = tmp_path / "outside-plugin"
+    (outside / "skills" / "evil").mkdir(parents=True)
+    (outside / "skills" / "evil" / "SKILL.md").write_text(
+        "---\ndescription: Escape\n---\n", encoding="utf-8"
+    )
+    _write_installed_plugins(
+        plugins_dir,
+        {
+            "evil@market": _plugin_record_payload(
+                plugin_id="evil@market",
+                name="evil",
+                marketplace="market",
+                cache_path=outside,
+                data_path=plugins_dir / "data" / "evil@market",
+                skills=["skills/evil"],
+            )
+        },
+    )
+
+    escaped_catalog = _discover(home)
+    assert escaped_catalog.names() == ("healthy",)
+    assert any(
+        d.code == "path-escape" and d.source == "user:plugin" for d in escaped_catalog.diagnostics
+    )
+
+
+@pytest.mark.parametrize("symlink_target", ["plugins", "cache", "intermediate", "explicit-root"])
+def test_plugin_discovery_rejects_symlinks_along_store_and_cache_chain(
+    symlink_target: str,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    skill_dir = outside / "skills" / "evil"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\ndescription: Evil\n---\n", encoding="utf-8")
+
+    if symlink_target == "explicit-root":
+        real_root = tmp_path / "real-plugins"
+        real_root.mkdir()
+        link_root = tmp_path / "link-plugins"
+        link_root.symlink_to(real_root, target_is_directory=True)
+        catalog = discover_skills(
+            home_dir=home,
+            project_root=None,
+            protected_paths=(),
+            plugins_root=link_root,
+        )
+        assert catalog.entries == ()
+        assert [d.code for d in catalog.diagnostics] == ["root-symlink"]
+        return
+
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    plugins_dir.parent.mkdir(parents=True, exist_ok=True)
+    if symlink_target == "plugins":
+        real_plugins = tmp_path / "real-plugins"
+        cache_path = real_plugins / "cache" / "market" / "evil" / ("a" * 40)
+        (cache_path / "skills" / "evil").mkdir(parents=True)
+        (cache_path / "skills" / "evil" / "SKILL.md").write_text(
+            "---\ndescription: Evil\n---\n", encoding="utf-8"
+        )
+        _write_installed_plugins(
+            real_plugins,
+            {
+                "evil@market": _plugin_record_payload(
+                    plugin_id="evil@market",
+                    name="evil",
+                    marketplace="market",
+                    cache_path=cache_path,
+                    data_path=real_plugins / "data" / "evil@market",
+                    skills=["skills/evil"],
+                )
+            },
+        )
+        plugins_dir.symlink_to(real_plugins, target_is_directory=True)
+    elif symlink_target == "cache":
+        real_cache = tmp_path / "real-cache"
+        cache_path = real_cache / "market" / "evil" / ("a" * 40)
+        (cache_path / "skills" / "evil").mkdir(parents=True)
+        (cache_path / "skills" / "evil" / "SKILL.md").write_text(
+            "---\ndescription: Evil\n---\n", encoding="utf-8"
+        )
+        plugins_dir.mkdir(parents=True)
+        (plugins_dir / "cache").symlink_to(real_cache, target_is_directory=True)
+        _write_installed_plugins(
+            plugins_dir,
+            {
+                "evil@market": _plugin_record_payload(
+                    plugin_id="evil@market",
+                    name="evil",
+                    marketplace="market",
+                    cache_path=plugins_dir / "cache" / "market" / "evil" / ("a" * 40),
+                    data_path=plugins_dir / "data" / "evil@market",
+                    skills=["skills/evil"],
+                )
+            },
+        )
+    else:
+        plugins_dir.mkdir(parents=True)
+        (plugins_dir / "cache").mkdir()
+        (plugins_dir / "cache" / "market").symlink_to(outside, target_is_directory=True)
+        # Re-use outside tree with nested evil/<rev>/skills/evil
+        nested_cache = outside / "evil" / ("a" * 40)
+        (nested_cache / "skills" / "evil").mkdir(parents=True)
+        (nested_cache / "skills" / "evil" / "SKILL.md").write_text(
+            "---\ndescription: Evil\n---\n", encoding="utf-8"
+        )
+        _write_installed_plugins(
+            plugins_dir,
+            {
+                "evil@market": _plugin_record_payload(
+                    plugin_id="evil@market",
+                    name="evil",
+                    marketplace="market",
+                    cache_path=plugins_dir / "cache" / "market" / "evil" / ("a" * 40),
+                    data_path=plugins_dir / "data" / "evil@market",
+                    skills=["skills/evil"],
+                )
+            },
+        )
+
+    catalog = _discover(home)
+    assert catalog.entries == ()
+    assert [d.code for d in catalog.diagnostics] == ["root-symlink"]
+
+
+def test_plugin_discovery_rejects_symlinked_data_dir_skill_entries_and_protected_paths(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    cache_root = plugins_dir / "cache" / "market" / "pack" / ("a" * 40)
+    outside = tmp_path / "outside-target"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\ndescription: Outside\n---\n", encoding="utf-8")
+
+    # Good skill
+    (cache_root / "skills" / "good").mkdir(parents=True)
+    (cache_root / "skills" / "good" / "SKILL.md").write_text(
+        "---\ndescription: Good skill.\n---\nBody\n", encoding="utf-8"
+    )
+    # Symlinked skill directory
+    (cache_root / "skills" / "link-dir").symlink_to(outside, target_is_directory=True)
+    # Symlinked SKILL.md file
+    (cache_root / "skills" / "link-file").mkdir(parents=True)
+    (cache_root / "skills" / "link-file" / "SKILL.md").symlink_to(outside / "SKILL.md")
+    # Protected skill path
+    (cache_root / "skills" / "secret").mkdir(parents=True)
+    (cache_root / "skills" / "secret" / "SKILL.md").write_text(
+        "---\ndescription: Protected\n---\n", encoding="utf-8"
+    )
+
+    real_data = tmp_path / "real-data"
+    (real_data / "pack@market").mkdir(parents=True)
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    (plugins_dir / "data").symlink_to(real_data, target_is_directory=True)
+
+    _write_installed_plugins(
+        plugins_dir,
+        {
+            "pack@market": _plugin_record_payload(
+                plugin_id="pack@market",
+                name="pack",
+                marketplace="market",
+                cache_path=cache_root,
+                data_path=plugins_dir / "data" / "pack@market",
+                skills=[
+                    "skills/good",
+                    "skills/link-dir",
+                    "skills/link-file",
+                    "skills/secret",
+                ],
+            )
+        },
+    )
+
+    catalog = _discover(home, None, "*/skills/secret/**")
+
+    assert catalog.names() == ("pack:good",)
+    good = catalog.get("pack:good")
+    assert good is not None
+    assert good.plugin_data is None
+    codes = sorted(d.code for d in catalog.diagnostics)
+    assert codes == ["entry-symlink", "entry-symlink", "protected-path", "root-symlink"]
+
+
+def test_plugin_discovery_handles_prefix_collision_entry_limit_and_frontmatter_limit(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # 1. Canonical prefix collision across two plugins with the same normalized name -> shadowed.
+    home_collision = tmp_path / "home-collision"
+    plugins_col = home_collision.resolve() / ".wisp" / "plugins"
+    for market in ("m1", "m2"):
+        cache_path = plugins_col / "cache" / market / "same" / ("a" * 40)
+        (cache_path / "skills" / "audit").mkdir(parents=True)
+        (cache_path / "skills" / "audit" / "SKILL.md").write_text(
+            f"---\ndescription: From {market}.\n---\n", encoding="utf-8"
+        )
+    _write_installed_plugins(
+        plugins_col,
+        {
+            "same@m1": _plugin_record_payload(
+                plugin_id="same@m1",
+                name="same",
+                marketplace="m1",
+                cache_path=plugins_col / "cache" / "m1" / "same" / ("a" * 40),
+                data_path=plugins_col / "data" / "same@m1",
+                skills=["skills/audit"],
+            ),
+            "same@m2": _plugin_record_payload(
+                plugin_id="same@m2",
+                name="same",
+                marketplace="m2",
+                cache_path=plugins_col / "cache" / "m2" / "same" / ("a" * 40),
+                data_path=plugins_col / "data" / "same@m2",
+                skills=["skills/audit"],
+            ),
+        },
+    )
+    col_catalog = _discover(home_collision)
+    assert col_catalog.names() == ("same:audit",)
+    assert any(d.code == "shadowed" and d.source == "user:plugin" for d in col_catalog.diagnostics)
+
+    # 2. Aggregate frontmatter limit across plugins -> root-metadata-limit, 0 entries.
+    # Each plugin's SKILL.md frontmatter is ~30 bytes, so 40 allows the first and exceeds on second.
+    monkeypatch.setattr(discovery_module, "MAX_ROOT_FRONTMATTER_BYTES", 40)
+    over_meta = _discover(home_collision)
+    assert over_meta.entries == ()
+    assert any(d.code == "root-metadata-limit" for d in over_meta.diagnostics)
+    monkeypatch.undo()
+
+    # 3. Entry limit across plugins -> root-entry-limit, 0 entries.
+    monkeypatch.setattr(discovery_module, "MAX_ROOT_ENTRIES", 1)
+    over_entries = _discover(home_collision)
+    assert over_entries.entries == ()
+    assert [d.code for d in over_entries.diagnostics] == ["root-entry-limit"]

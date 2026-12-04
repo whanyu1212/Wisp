@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from wisp.plugins.manifests import validate_relative_subpath
+from wisp.plugins.models import (
+    CACHE_DIR_NAME,
+    INSTALLED_FILENAME,
+    InstalledPluginRecord,
+    PluginError,
+)
+from wisp.plugins.store import PluginStore
 from wisp.skills import filesystem as skill_filesystem
 from wisp.skills.metadata import SkillMetadataError, read_skill_metadata
 from wisp.skills.models import (
+    MAX_SKILL_SEGMENT_LENGTH,
     SkillCatalog,
     SkillDiagnostic,
     SkillDiagnosticCode,
@@ -88,14 +98,17 @@ def discover_skills(
     project_root: Path | None,
     protected_paths: tuple[str, ...],
     package_root: Path | None = None,
+    plugins_root: Path | None = None,
 ) -> SkillCatalog:
-    """Discover one immutable skill catalog from allowed user and project roots.
+    """Discover one immutable skill catalog from allowed user, plugin, and project roots.
 
+    Precedence order is ``project > user > user:plugin > package:wisp``.
     ``project_root=None`` is the trust boundary: project skill paths are not even
     constructed, much less inspected, until the caller has resolved project trust.
     """
 
-    roots: list[_SkillRoot] = []
+    pre_plugin_roots: list[_SkillRoot] = []
+    package_roots: list[_SkillRoot] = []
     diagnostics: list[SkillDiagnostic] = []
     project: Path | None = None
     project_specs: tuple[tuple[SkillSource, tuple[str, str]], ...] = (
@@ -113,11 +126,13 @@ def discover_skills(
     home, home_diagnostics = _resolve_source_base(home_dir, home_specs)
     diagnostics.extend(home_diagnostics)
     if project is not None and project != home:
-        roots.extend(
+        pre_plugin_roots.extend(
             _SkillRoot(source, project, components) for source, components in project_specs
         )
     if home is not None:
-        roots.extend(_SkillRoot(source, home, components) for source, components in home_specs)
+        pre_plugin_roots.extend(
+            _SkillRoot(source, home, components) for source, components in home_specs
+        )
     if package_root is not None:
         package, package_diagnostics = _resolve_source_base(
             package_root,
@@ -125,7 +140,7 @@ def discover_skills(
         )
         diagnostics.extend(package_diagnostics)
         if package is not None:
-            roots.append(_SkillRoot("package:wisp", package, ()))
+            package_roots.append(_SkillRoot("package:wisp", package, ()))
 
     context = ToolContext(
         cwd=project or home or home_dir,
@@ -134,40 +149,92 @@ def discover_skills(
     selected: dict[str, SkillEntry] = {}
     directory_links: dict[Path, Path] = {}
     catalog_limit_reported = False
-    for root in roots:
+
+    for root in pre_plugin_roots:
         scan = _scan_root(root, context=context)
         directory_links.update(scan.directory_links)
         diagnostics.extend(scan.diagnostics)
         for entry in scan.entries:
-            winner = selected.get(entry.name)
-            if winner is not None:
-                diagnostics.append(
-                    _diagnostic(
-                        "shadowed",
-                        "warning",
-                        (
-                            f"skill {entry.name!r} from {entry.source} is shadowed by "
-                            f"the higher-precedence {winner.source} skill"
-                        ),
-                        root.source,
-                        entry.root,
-                    )
+            catalog_limit_reported = _record_selected_entry(
+                entry,
+                source=root.source,
+                root_path=root.path,
+                selected=selected,
+                aliases={},
+                diagnostics=diagnostics,
+                catalog_limit_reported=catalog_limit_reported,
+            )
+
+    if plugins_root is None:
+        plugin_store_spec = (
+            _SkillRoot("user:plugin", home, (".wisp", "plugins")) if home is not None else None
+        )
+    else:
+        expanded_plugins_root = plugins_root.expanduser()
+        if _is_link_like(expanded_plugins_root):
+            diagnostics.append(
+                _diagnostic(
+                    "root-symlink",
+                    "error",
+                    "plugin store root must not be a symlink or junction",
+                    "user:plugin",
+                    expanded_plugins_root,
                 )
-                continue
-            if len(selected) >= MAX_CATALOG_SKILLS:
-                if not catalog_limit_reported:
-                    diagnostics.append(
-                        _diagnostic(
-                            "catalog-limit",
-                            "error",
-                            f"skill catalog exceeds the {MAX_CATALOG_SKILLS}-skill limit",
-                            root.source,
-                            root.path,
-                        )
-                    )
-                    catalog_limit_reported = True
-                continue
-            selected[entry.name] = entry
+            )
+            plugin_store_spec = None
+        else:
+            resolved_plugins, plugin_base_diags = _resolve_source_base(
+                plugins_root,
+                (("user:plugin", ()),),
+            )
+            diagnostics.extend(plugin_base_diags)
+            plugin_store_spec = (
+                _SkillRoot("user:plugin", resolved_plugins, ())
+                if resolved_plugins is not None
+                else None
+            )
+
+    if plugin_store_spec is not None:
+        plugin_entries, plugin_diagnostics = _scan_plugin_skills(plugin_store_spec, context=context)
+    else:
+        plugin_entries, plugin_diagnostics = (), ()
+    diagnostics.extend(plugin_diagnostics)
+    plugin_short_owners: dict[str, list[str]] = {}
+    for entry in plugin_entries:
+        catalog_limit_reported = _record_selected_entry(
+            entry,
+            source="user:plugin",
+            root_path=entry.root,
+            selected=selected,
+            aliases={},
+            diagnostics=diagnostics,
+            catalog_limit_reported=catalog_limit_reported,
+        )
+        if entry.name in selected and selected[entry.name] is entry and ":" in entry.name:
+            _, short_name = entry.name.split(":", 1)
+            plugin_short_owners.setdefault(short_name, []).append(entry.name)
+
+    aliases: dict[str, str] = {}
+    for short_name, owners in sorted(plugin_short_owners.items()):
+        if len(owners) == 1 and short_name not in selected:
+            aliases[short_name] = owners[0]
+
+    shadowed_plugin_names = frozenset(plugin_short_owners)
+    for root in package_roots:
+        scan = _scan_root(root, context=context)
+        directory_links.update(scan.directory_links)
+        diagnostics.extend(scan.diagnostics)
+        for entry in scan.entries:
+            catalog_limit_reported = _record_selected_entry(
+                entry,
+                source=root.source,
+                root_path=root.path,
+                selected=selected,
+                aliases=aliases,
+                shadowed_plugin_names=shadowed_plugin_names,
+                diagnostics=diagnostics,
+                catalog_limit_reported=catalog_limit_reported,
+            )
 
     # Compare link text only, after precedence and limits have selected the catalog.
     # Never resolve an alias or open metadata through it, even for this comparison.
@@ -191,7 +258,560 @@ def discover_skills(
         diagnostics=tuple(
             d for d in diagnostics if d.code != "entry-symlink" or d.path not in redundant
         ),
+        aliases=tuple(sorted(aliases.items())),
     )
+
+
+def _record_selected_entry(
+    entry: SkillEntry,
+    *,
+    source: SkillSource,
+    root_path: Path,
+    selected: dict[str, SkillEntry],
+    aliases: dict[str, str],
+    diagnostics: list[SkillDiagnostic],
+    catalog_limit_reported: bool,
+    shadowed_plugin_names: frozenset[str] = frozenset(),
+) -> bool:
+    winner = selected.get(entry.name)
+    if winner is None and entry.name in aliases:
+        winner = selected.get(aliases[entry.name])
+    if winner is not None:
+        diagnostics.append(
+            _diagnostic(
+                "shadowed",
+                "warning",
+                (
+                    f"skill {entry.name!r} from {entry.source} is shadowed by "
+                    f"the higher-precedence {winner.source} skill"
+                ),
+                source,
+                entry.root,
+            )
+        )
+        return catalog_limit_reported
+    if entry.name in shadowed_plugin_names:
+        diagnostics.append(
+            _diagnostic(
+                "shadowed",
+                "warning",
+                (
+                    f"skill {entry.name!r} from {entry.source} is shadowed by "
+                    "higher-precedence user:plugin skills"
+                ),
+                source,
+                entry.root,
+            )
+        )
+        return catalog_limit_reported
+    if len(selected) >= MAX_CATALOG_SKILLS:
+        if not catalog_limit_reported:
+            diagnostics.append(
+                _diagnostic(
+                    "catalog-limit",
+                    "error",
+                    f"skill catalog exceeds the {MAX_CATALOG_SKILLS}-skill limit",
+                    source,
+                    root_path,
+                )
+            )
+            return True
+        return catalog_limit_reported
+    selected[entry.name] = entry
+    return catalog_limit_reported
+
+
+def _close_opened_root(opened: _OpenedRoot) -> None:
+    if opened.fd is not None:
+        os.close(opened.fd)
+    for guard in opened.guards:
+        _close_windows_handle(guard)
+
+
+def _normalize_plugin_prefix(plugin_name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", plugin_name.strip().lower()).strip("-")
+
+
+def _scan_plugin_skills(
+    store_spec: _SkillRoot,
+    *,
+    context: ToolContext,
+) -> tuple[tuple[SkillEntry, ...], tuple[SkillDiagnostic, ...]]:
+    installed_candidate = store_spec.path / INSTALLED_FILENAME
+    cache_candidate = store_spec.path / CACHE_DIR_NAME
+    try:
+        store_present = (
+            _is_link_like(store_spec.path)
+            or _is_link_like(cache_candidate)
+            or _is_link_like(installed_candidate)
+            or installed_candidate.exists()
+        )
+    except OSError:
+        store_present = True
+    if not store_present:
+        return (), ()
+
+    opened_store, open_diag = _open_skill_root(store_spec)
+    if opened_store is None:
+        return ((), (open_diag,)) if open_diag is not None else ((), ())
+    _close_opened_root(opened_store)
+
+    store = PluginStore(root=store_spec.path)
+    try:
+        registry = store.load_installed_plugins()
+    except PluginError as exc:
+        return (
+            (),
+            (
+                _diagnostic(
+                    "root-unreadable",
+                    "error",
+                    f"cannot read installed plugins registry: {exc}",
+                    "user:plugin",
+                    store.installed_path,
+                ),
+            ),
+        )
+
+    cache_dir = store.cache_dir
+    data_dir = store.data_dir
+    if _is_link_like(cache_dir):
+        return (
+            (),
+            (
+                _diagnostic(
+                    "root-symlink",
+                    "error",
+                    "plugin cache directory must not be a symlink or junction",
+                    "user:plugin",
+                    cache_dir,
+                ),
+            ),
+        )
+
+    entries: list[SkillEntry] = []
+    diagnostics: list[SkillDiagnostic] = []
+    frontmatter_bytes = 0
+    inspected_entries = 0
+    data_dir_symlink = _is_link_like(data_dir)
+    data_dir_symlink_reported = False
+
+    for plugin_id in sorted(registry.plugins):
+        record = registry.plugins[plugin_id]
+        if not record.enabled or not record.inventory.skills:
+            continue
+        if inspected_entries >= MAX_ROOT_ENTRIES:
+            diagnostics.append(
+                _diagnostic(
+                    "root-entry-limit",
+                    "error",
+                    f"plugin skills exceed the {MAX_ROOT_ENTRIES}-entry limit",
+                    "user:plugin",
+                    cache_dir,
+                )
+            )
+            return (), tuple(diagnostics)
+
+        (
+            plugin_entries,
+            consumed,
+            inspected_delta,
+            plugin_diags,
+            data_dir_symlink_reported,
+            aborted_for_limit,
+        ) = _scan_one_plugin(
+            record,
+            store_spec=store_spec,
+            cache_dir=cache_dir,
+            data_dir=data_dir,
+            data_dir_symlink=data_dir_symlink,
+            data_dir_symlink_reported=data_dir_symlink_reported,
+            context=context,
+            frontmatter_budget=MAX_ROOT_FRONTMATTER_BYTES - frontmatter_bytes,
+            entry_budget=MAX_ROOT_ENTRIES - inspected_entries,
+        )
+        frontmatter_bytes += consumed
+        inspected_entries += inspected_delta
+        diagnostics.extend(plugin_diags)
+        if aborted_for_limit or frontmatter_bytes > MAX_ROOT_FRONTMATTER_BYTES:
+            return (), tuple(diagnostics)
+        entries.extend(plugin_entries)
+
+    return tuple(entries), tuple(diagnostics)
+
+
+def _scan_one_plugin(
+    record: InstalledPluginRecord,
+    *,
+    store_spec: _SkillRoot,
+    cache_dir: Path,
+    data_dir: Path,
+    data_dir_symlink: bool,
+    data_dir_symlink_reported: bool,
+    context: ToolContext,
+    frontmatter_budget: int,
+    entry_budget: int,
+) -> tuple[tuple[SkillEntry, ...], int, int, tuple[SkillDiagnostic, ...], bool, bool]:
+    prefix = _normalize_plugin_prefix(record.name)
+    cache_root = Path(record.cache_path)
+    if not prefix or len(prefix) > MAX_SKILL_SEGMENT_LENGTH:
+        return (
+            (),
+            0,
+            1,
+            (
+                _diagnostic(
+                    "invalid-metadata",
+                    "error",
+                    f"plugin name {record.name!r} cannot form a valid skill prefix",
+                    "user:plugin",
+                    cache_root,
+                ),
+            ),
+            data_dir_symlink_reported,
+            False,
+        )
+
+    if (
+        not cache_root.is_absolute()
+        or ".." in cache_root.parts
+        or cache_root == cache_dir
+        or not cache_root.is_relative_to(cache_dir)
+    ):
+        return (
+            (),
+            0,
+            1,
+            (
+                _diagnostic(
+                    "path-escape",
+                    "error",
+                    "plugin cache path escapes the plugin cache directory",
+                    "user:plugin",
+                    cache_root,
+                ),
+            ),
+            data_dir_symlink_reported,
+            False,
+        )
+
+    cache_rel_parts = cache_root.relative_to(cache_dir).parts
+    plugin_cache_spec = _SkillRoot(
+        "user:plugin",
+        store_spec.base,
+        (*store_spec.components, "cache", *cache_rel_parts),
+    )
+    opened_cache, cache_diag = _open_skill_root(plugin_cache_spec)
+    if opened_cache is None:
+        if cache_diag is not None:
+            return (), 0, 1, (cache_diag,), data_dir_symlink_reported, False
+        return (
+            (),
+            0,
+            1,
+            (
+                _diagnostic(
+                    "root-unreadable",
+                    "error",
+                    "plugin cache directory does not exist",
+                    "user:plugin",
+                    cache_root,
+                ),
+            ),
+            data_dir_symlink_reported,
+            False,
+        )
+    _close_opened_root(opened_cache)
+
+    diagnostics: list[SkillDiagnostic] = []
+    safe_data_root: Path | None = None
+    data_candidate = Path(record.data_path)
+    if data_dir_symlink:
+        if not data_dir_symlink_reported:
+            diagnostics.append(
+                _diagnostic(
+                    "root-symlink",
+                    "error",
+                    "plugin data directory must not be a symlink or junction",
+                    "user:plugin",
+                    data_dir,
+                )
+            )
+            data_dir_symlink_reported = True
+    elif (
+        data_candidate.is_absolute()
+        and ".." not in data_candidate.parts
+        and data_candidate != data_dir
+        and data_candidate.is_relative_to(data_dir)
+    ):
+        data_rel_parts = data_candidate.relative_to(data_dir).parts
+        data_spec = _SkillRoot(
+            "user:plugin",
+            store_spec.base,
+            (*store_spec.components, "data", *data_rel_parts),
+        )
+        opened_data, data_diag = _open_skill_root(data_spec)
+        if opened_data is not None:
+            _close_opened_root(opened_data)
+            safe_data_root = data_candidate
+        elif data_diag is not None and data_diag.code == "root-symlink":
+            diagnostics.append(data_diag)
+
+    entries: list[SkillEntry] = []
+    consumed_total = 0
+    inspected_count = 0
+
+    for rel_skill in sorted(record.inventory.skills):
+        inspected_count += 1
+        if inspected_count > entry_budget:
+            diagnostics.append(
+                _diagnostic(
+                    "root-entry-limit",
+                    "error",
+                    f"plugin skills exceed the {MAX_ROOT_ENTRIES}-entry limit",
+                    "user:plugin",
+                    cache_dir,
+                )
+            )
+            return (
+                (),
+                consumed_total,
+                inspected_count,
+                tuple(diagnostics),
+                data_dir_symlink_reported,
+                True,
+            )
+        try:
+            normalized = validate_relative_subpath(rel_skill, field_name="skill", allow_dot=True)
+        except PluginError as exc:
+            diagnostics.append(
+                _diagnostic(
+                    "path-escape",
+                    "error",
+                    f"invalid plugin skill path {rel_skill!r}: {exc}",
+                    "user:plugin",
+                    cache_root,
+                )
+            )
+            continue
+
+        parts = () if normalized == "." else PurePosixPath(normalized).parts
+        skill_root_spec = _SkillRoot(
+            "user:plugin",
+            store_spec.base,
+            (*store_spec.components, "cache", *cache_rel_parts, *parts),
+        )
+        directory_name = prefix if normalized == "." else skill_root_spec.path.name
+        try:
+            entry, consumed, entry_diags = _read_plugin_skill(
+                skill_root_spec,
+                directory_name=directory_name,
+                name_prefix=prefix,
+                plugin_root=cache_root,
+                plugin_data=safe_data_root,
+                context=context,
+            )
+        except (OSError, RuntimeError) as exc:
+            diagnostics.append(
+                _diagnostic(
+                    "file-unreadable",
+                    "error",
+                    f"cannot inspect plugin skill metadata: {exc}",
+                    "user:plugin",
+                    skill_root_spec.path / "SKILL.md",
+                )
+            )
+            continue
+
+        consumed_total += consumed
+        if consumed_total > frontmatter_budget:
+            diagnostics.append(
+                _diagnostic(
+                    "root-metadata-limit",
+                    "error",
+                    (
+                        "plugin skills exceed the "
+                        f"{MAX_ROOT_FRONTMATTER_BYTES}-byte aggregate frontmatter limit"
+                    ),
+                    "user:plugin",
+                    cache_root,
+                )
+            )
+            return (
+                (),
+                consumed_total,
+                inspected_count,
+                tuple(diagnostics),
+                data_dir_symlink_reported,
+                True,
+            )
+        diagnostics.extend(entry_diags)
+        if entry is not None:
+            entries.append(entry)
+
+    return (
+        tuple(entries),
+        consumed_total,
+        inspected_count,
+        tuple(diagnostics),
+        data_dir_symlink_reported,
+        False,
+    )
+
+
+def _read_plugin_skill(
+    skill_root_spec: _SkillRoot,
+    *,
+    directory_name: str,
+    name_prefix: str,
+    plugin_root: Path,
+    plugin_data: Path | None,
+    context: ToolContext,
+) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
+    skill_root = skill_root_spec.path
+    skill_file = skill_root / "SKILL.md"
+    if _is_link_like(skill_root) or _is_link_like(skill_file):
+        return (
+            None,
+            0,
+            (
+                _diagnostic(
+                    "entry-symlink",
+                    "error",
+                    "skill directories and metadata files must not be symlinks or junctions",
+                    "user:plugin",
+                    skill_file,
+                ),
+            ),
+        )
+    if is_protected_path(skill_file, context):
+        return (
+            None,
+            0,
+            (
+                _diagnostic(
+                    "protected-path",
+                    "error",
+                    "skill metadata path is protected",
+                    "user:plugin",
+                    skill_file,
+                ),
+            ),
+        )
+
+    opened_root, open_diagnostic = _open_skill_root(skill_root_spec)
+    if opened_root is None:
+        if open_diagnostic is not None:
+            return None, 0, (open_diagnostic,)
+        return (
+            None,
+            0,
+            (
+                _diagnostic(
+                    "file-unreadable",
+                    "error",
+                    "plugin skill directory does not exist",
+                    "user:plugin",
+                    skill_root,
+                ),
+            ),
+        )
+
+    skill_fd = opened_root.fd
+    try:
+        if skill_fd is None:
+            try:
+                metadata_fd = _open_path_metadata(skill_file)
+            except FileNotFoundError:
+                return None, 0, ()
+            except OSError as exc:
+                return _metadata_open_error("user:plugin", skill_file, exc)
+            try:
+                resolved_file = _resolved_open_file(metadata_fd, path=skill_file)
+                escape = _path_escape_diagnostic(
+                    resolved_file,
+                    resolved_root=plugin_root,
+                    source="user:plugin",
+                    skill_file=skill_file,
+                )
+                if escape is not None:
+                    return None, 0, (escape,)
+                if is_protected_path(resolved_file, context):
+                    return (
+                        None,
+                        0,
+                        (
+                            _diagnostic(
+                                "protected-path",
+                                "error",
+                                "opened skill metadata target is protected",
+                                "user:plugin",
+                                skill_file,
+                            ),
+                        ),
+                    )
+                return _read_open_metadata(
+                    metadata_fd,
+                    source="user:plugin",
+                    resolved_skill_root=resolved_file.parent,
+                    directory_name=directory_name,
+                    skill_file=skill_file,
+                    allow_default_name=True,
+                    name_prefix=name_prefix,
+                    plugin_root=plugin_root,
+                    plugin_data=plugin_data,
+                )
+            finally:
+                os.close(metadata_fd)
+
+        identity_error = _skill_directory_identity_error(
+            skill_fd,
+            skill_root=skill_root,
+            source="user:plugin",
+            skill_file=skill_file,
+        )
+        if identity_error is not None:
+            return None, 0, (identity_error,)
+        try:
+            metadata_fd = _open_relative(
+                "SKILL.md",
+                _FILE_FLAGS,
+                directory_fd=skill_fd,
+                directory_path=skill_root,
+            )
+        except FileNotFoundError:
+            return None, 0, ()
+        except OSError as exc:
+            return _metadata_open_error("user:plugin", skill_file, exc)
+
+        try:
+            entry, consumed, diags = _read_open_metadata(
+                metadata_fd,
+                source="user:plugin",
+                resolved_skill_root=skill_root,
+                directory_name=directory_name,
+                skill_file=skill_file,
+                allow_default_name=True,
+                name_prefix=name_prefix,
+                plugin_root=plugin_root,
+                plugin_data=plugin_data,
+            )
+            identity_error = _skill_directory_identity_error(
+                skill_fd,
+                skill_root=skill_root,
+                source="user:plugin",
+                skill_file=skill_file,
+            )
+            if identity_error is not None:
+                return None, consumed, (*diags, identity_error)
+            return entry, consumed, diags
+        finally:
+            os.close(metadata_fd)
+    finally:
+        if skill_fd is not None:
+            os.close(skill_fd)
+        for guard in opened_root.guards:
+            _close_windows_handle(guard)
 
 
 def _resolve_source_base(
@@ -817,6 +1437,10 @@ def _read_open_metadata(
     resolved_skill_root: Path,
     directory_name: str,
     skill_file: Path,
+    allow_default_name: bool = False,
+    name_prefix: str | None = None,
+    plugin_root: Path | None = None,
+    plugin_data: Path | None = None,
 ) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
     if not stat.S_ISREG(os.fstat(metadata_fd).st_mode):
         return (
@@ -840,6 +1464,10 @@ def _read_open_metadata(
             directory_name=directory_name,
             skill_file=skill_file,
             max_frontmatter_bytes=MAX_FRONTMATTER_BYTES,
+            allow_default_name=allow_default_name,
+            name_prefix=name_prefix,
+            plugin_root=plugin_root,
+            plugin_data=plugin_data,
         )
     except SkillMetadataError as exc:
         return (

@@ -112,7 +112,14 @@ fn actionable_skill_names_match_the_backend_directive_grammar() {
         .unwrap()
         .entries
         .remove(0);
-    for name in ["review", "a-2-b", &"a".repeat(64)] {
+    for name in [
+        "review",
+        "a-2-b",
+        "beautiful-rust:async",
+        "a:b",
+        &"a".repeat(64),
+        &format!("{}:{}", "a".repeat(64), "b".repeat(64)),
+    ] {
         entry.name = name.into();
         assert!(entry.is_invocable(), "{name}");
     }
@@ -122,14 +129,30 @@ fn actionable_skill_names_match_the_backend_directive_grammar() {
         "a--b",
         "-a",
         "a-",
+        ":a",
+        "a:",
+        "a:b:c",
+        "A:b",
         "a b",
         "a\n/quit",
         "a\u{1b}",
         &"a".repeat(65),
+        &format!("{}:b", "a".repeat(65)),
     ] {
         entry.name = name.into();
         assert!(!entry.is_invocable(), "{name}");
     }
+
+    let mut plugin_event = fixture("rpc.skills");
+    plugin_event["catalog"]["entries"][0]["source"] = json!("user:plugin");
+    plugin_event["catalog"]["entries"][0]["name"] = json!("beautiful-rust:ownership");
+    let decoded = events::deserialize(plugin_event)
+        .unwrap()
+        .skill_catalog("skills-1")
+        .unwrap()
+        .clone();
+    assert_eq!(decoded.entries[0].source.as_str(), "user:plugin");
+    assert!(decoded.entries[0].is_invocable());
 }
 
 #[test]

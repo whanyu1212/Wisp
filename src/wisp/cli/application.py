@@ -14,6 +14,7 @@ from rich.console import Console
 from wisp import __version__
 from wisp.cli.auth import auth_app
 from wisp.cli.mcp import mcp_app
+from wisp.cli.plugins import plugin_app
 from wisp.cli.startup_pipe import PreviewWorkspace, StartupPreviewPipe
 
 from . import options as _cli_options
@@ -99,6 +100,7 @@ app = typer.Typer(
 app.add_typer(auth_app, name="auth")
 app.add_typer(_cli_trust.trust_app, name="trust")
 app.add_typer(mcp_app, name="mcp")
+app.add_typer(plugin_app, name="plugin")
 app.command("skills")(_cli_skills.skills_command)
 app.command("update")(_cli_update.update_command)
 

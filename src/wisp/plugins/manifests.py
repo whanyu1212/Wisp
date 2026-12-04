@@ -218,7 +218,9 @@ def validate_git_sha(sha: object, *, field_name: str = "sha") -> str:
     return sha.lower()
 
 
-def _redact_url_credentials(text: str) -> str:
+def redact_url_credentials(text: str) -> str:
+    """Redact userinfo (tokens or passwords) embedded in git URLs."""
+
     return _URL_USERINFO_PATTERN.sub(r"\1<redacted>@", text)
 
 
@@ -244,7 +246,7 @@ def validate_git_url(url: object, *, allow_local: bool = False, field_name: str 
         raise PluginValidationError(f"{field_name} must not have leading or trailing whitespace")
     if url.startswith("-"):
         raise PluginSecurityError(
-            f"{field_name} must not start with '-': {_redact_url_credentials(url)!r}"
+            f"{field_name} must not start with '-': {redact_url_credentials(url)!r}"
         )
     if any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):
         raise PluginSecurityError(f"{field_name} contains whitespace or control characters")
@@ -252,26 +254,25 @@ def validate_git_url(url: object, *, allow_local: bool = False, field_name: str 
     lower = url.lower()
     if lower.startswith(("ext::", "fd::")):
         raise PluginSecurityError(
-            f"{field_name} uses a disallowed git transport: {_redact_url_credentials(url)!r}"
+            f"{field_name} uses a disallowed git transport: {redact_url_credentials(url)!r}"
         )
     if lower.startswith(("https://", "ssh://")):
         parsed = urlparse(url)
         host = parsed.hostname or ""
         if not host or host.startswith("-"):
             raise PluginValidationError(
-                f"{field_name} must contain a valid hostname: {_redact_url_credentials(url)!r}"
+                f"{field_name} must contain a valid hostname: {redact_url_credentials(url)!r}"
             )
         if not parsed.path or parsed.path == "/":
             raise PluginValidationError(
-                f"{field_name} must include a repository path: {_redact_url_credentials(url)!r}"
+                f"{field_name} must include a repository path: {redact_url_credentials(url)!r}"
             )
         return url
     if allow_local and lower.startswith("file://"):
         parsed = urlparse(url)
         if parsed.netloc not in {"", "localhost"} or not parsed.path:
             raise PluginValidationError(
-                f"{field_name} must use a valid local file:// path: "
-                f"{_redact_url_credentials(url)!r}"
+                f"{field_name} must use a valid local file:// path: {redact_url_credentials(url)!r}"
             )
         return url
     if _SCP_GIT_URL_PATTERN.fullmatch(url):
@@ -279,12 +280,12 @@ def validate_git_url(url: object, *, allow_local: bool = False, field_name: str 
         host, _, path = rest.partition(":")
         if not host or host.startswith("-") or not path:
             raise PluginValidationError(
-                f"{field_name} must contain a valid host and path: {_redact_url_credentials(url)!r}"
+                f"{field_name} must contain a valid host and path: {redact_url_credentials(url)!r}"
             )
         return url
     raise PluginValidationError(
         f"{field_name} must use https://, ssh://, or git@host:path syntax: "
-        f"{_redact_url_credentials(url)!r}"
+        f"{redact_url_credentials(url)!r}"
     )
 
 

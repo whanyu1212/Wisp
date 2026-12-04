@@ -5,9 +5,9 @@
   "schema_hashes": {
     "client-handshake.schema.json": "2ba0112f0a8df9451f6a70aeeadb35c613474c66a167f4ff135ca9fabeebebdd",
     "commands.schema.json": "4bff7d943ae86308042fc62c1d277f3dfda5db150738b0884e04a236dfa5bbe2",
-    "events.schema.json": "131552469c313cceef641111959ea681136485b6c4acae8e5483a1c9451c8d98",
+    "events.schema.json": "4ed08ee4b1358142d86e596f866791ac756f8c4a4cd93538ef3515040ff65ef3",
     "rust-commands.schema.json": "46f83986cb2d55853d05ccbce70bd06cde77356777f2d8ee99737f06947bc575",
-    "rust-events.schema.json": "1e716e9fa685d111cb85713054ac74b7f66c5ee5561306cd843810eb785fd756",
+    "rust-events.schema.json": "84334bc807fad400adbe1d95ff50e847a480849fc78f2b1b928597c15ad91dda",
     "server-handshake.schema.json": "d2e352d42b90576a4151b42967603ec0d6301d5c81c8c405b531ab665f3e4c4b"
   },
   "schemas": {

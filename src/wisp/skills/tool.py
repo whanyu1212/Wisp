@@ -6,6 +6,7 @@ from functools import partial
 
 import anyio
 
+from wisp.skills.invocation import interpolate_plugin_variables
 from wisp.skills.loading import load_skill_resource
 from wisp.skills.models import SkillCatalog
 from wisp.skills.prompt import format_skill_content
@@ -56,18 +57,31 @@ class SkillTool:
             ),
             abandon_on_cancel=True,
         )
+        if entry.source == "user:plugin" and resource.resource == "SKILL.md":
+            interpolated = interpolate_plugin_variables(
+                resource.text,
+                entry=entry,
+                max_bytes=max(0, context.max_output_bytes),
+                max_lines=max(0, context.max_output_lines),
+            )
+            content = interpolated.text
+            interpolated_truncated = interpolated.truncated
+        else:
+            content = resource.text
+            interpolated_truncated = False
+
         bounded = _bound_skill_content(
             format_skill_content(
-                name=name,
+                name=entry.name,
                 resource=resource.resource,
-                content=resource.text,
+                content=content,
             ),
             context=context,
         )
         return ToolResult(
             text=bounded.text,
-            data={"skill": name, "resource": resource.resource},
-            truncated=resource.truncated or bounded.truncated,
+            data={"skill": entry.name, "resource": resource.resource},
+            truncated=resource.truncated or interpolated_truncated or bounded.truncated,
         )
 
 
