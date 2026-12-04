@@ -223,7 +223,11 @@ def _used_skill_names(entries: Sequence[SessionEntry]) -> tuple[str, ...]:
         if not isinstance(entry, MessageSessionEntry):
             continue
         message = entry.message
-        if message.role == "user" and message.skill_invocation is not None:
+        if (
+            message.role == "user"
+            and message.skill_invocation is not None
+            and message.skill_invocation.original_content.startswith("/skill:")
+        ):
             used.setdefault(message.skill_invocation.name, None)
         if message.role == "assistant":
             for call in message.tool_calls or ():

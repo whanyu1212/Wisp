@@ -583,6 +583,7 @@ fn showcase_state(worked: bool) -> UiState {
                 source: SkillSource::PackageWisp,
             })
             .collect(),
+        commands: Vec::new(),
         diagnostics: Vec::new(),
         project_trusted: true,
     }));

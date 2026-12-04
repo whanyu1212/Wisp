@@ -4827,6 +4827,15 @@
    "operation": "remove",
    "path": [
     "catalog",
+    "commands"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.skills",
+   "operation": "remove",
+   "path": [
+    "catalog",
     "diagnostics"
    ],
    "accepted": true
@@ -6432,6 +6441,15 @@
    "operation": "add_unknown",
    "path": [],
    "accepted": false
+  },
+  {
+   "event": "skill.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "catalog",
+    "commands"
+   ],
+   "accepted": true
   },
   {
    "event": "skill.catalog.updated",

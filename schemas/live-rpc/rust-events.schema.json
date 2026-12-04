@@ -4731,6 +4731,45 @@
       "title": "RpcPermissionsReported",
       "type": "object"
     },
+    "RpcPluginCommandEntry": {
+      "additionalProperties": false,
+      "description": "One plugin prompt command descriptor returned to RPC frontends.",
+      "properties": {
+        "argument_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcPluginCommandEntryArgumentHint"
+        },
+        "description": {
+          "title": "RpcPluginCommandEntryDescription",
+          "type": "string"
+        },
+        "name": {
+          "title": "RpcPluginCommandEntryName",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SkillSource",
+          "default": "user:plugin",
+          "title": "RpcPluginCommandEntrySource"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "argument_hint",
+        "source"
+      ],
+      "title": "RpcPluginCommandEntry",
+      "type": "object"
+    },
     "RpcProcessOutputChunk": {
       "additionalProperties": false,
       "description": "A run of text one stream printed with nothing from the other in between.",
@@ -6534,6 +6573,14 @@
       "additionalProperties": false,
       "description": "Current immutable skill catalog and project-trust state.",
       "properties": {
+        "commands": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginCommandEntry"
+          },
+          "title": "RpcSkillCatalogSnapshotCommands",
+          "type": "array"
+        },
         "diagnostics": {
           "default": [],
           "items": {
@@ -6558,6 +6605,7 @@
       },
       "required": [
         "entries",
+        "commands",
         "diagnostics",
         "project_trusted"
       ],

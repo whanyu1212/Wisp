@@ -328,7 +328,7 @@ fn user_content(message: &Value, index: usize) -> Result<String, HistoryProjecti
     };
     let name = BoundedText::head(
         object_string(invocation, index, "skill_invocation.name")?,
-        128,
+        129,
         1,
     )
     .text;
@@ -343,8 +343,16 @@ fn user_content(message: &Value, index: usize) -> Result<String, HistoryProjecti
         || bounded_request.dropped_lines > 0;
     let instructions_truncated =
         object_bool(invocation, index, "skill_invocation.instructions_truncated")?;
+    let is_plugin_command = invocation
+        .get("original_content")
+        .and_then(Value::as_str)
+        .is_some_and(|orig| orig.starts_with('/') && !orig.starts_with("/skill:"));
     let request = request.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut content = format!("skill /skill:{name}");
+    let mut content = if is_plugin_command {
+        format!("command /{name}")
+    } else {
+        format!("skill /skill:{name}")
+    };
     if !request.is_empty() {
         content.push(' ');
         content.push_str(&request);
@@ -1897,6 +1905,20 @@ mod tests {
             transcript.entries()[0]
                 .content
                 .contains("skill /skill:dsa explain heap")
+        );
+
+        let mut cmd_user = message("user", "expanded plugin command");
+        cmd_user["skill_invocation"] = json!({
+            "name": "pack:review",
+            "original_content": "/pack:review foo.rs",
+            "request": "foo.rs",
+            "request_truncated": false,
+            "instructions_truncated": false
+        });
+        let cmd_transcript = project_rpc_messages(&[cmd_user]).unwrap();
+        assert_eq!(
+            cmd_transcript.entries()[0].content,
+            "command /pack:review foo.rs"
         );
         let card = transcript
             .entries()

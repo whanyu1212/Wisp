@@ -146,6 +146,14 @@ fn actionable_skill_names_match_the_backend_directive_grammar() {
     let mut plugin_event = fixture("rpc.skills");
     plugin_event["catalog"]["entries"][0]["source"] = json!("user:plugin");
     plugin_event["catalog"]["entries"][0]["name"] = json!("beautiful-rust:ownership");
+    plugin_event["catalog"]["commands"] = json!([
+        {
+            "name": "commit-commands:commit",
+            "description": "Create a commit",
+            "argument_hint": "[message]",
+            "source": "user:plugin"
+        }
+    ]);
     let decoded = events::deserialize(plugin_event)
         .unwrap()
         .skill_catalog("skills-1")
@@ -153,6 +161,19 @@ fn actionable_skill_names_match_the_backend_directive_grammar() {
         .clone();
     assert_eq!(decoded.entries[0].source.as_str(), "user:plugin");
     assert!(decoded.entries[0].is_invocable());
+    assert_eq!(decoded.commands.len(), 1);
+    assert_eq!(decoded.commands[0].name, "commit-commands:commit");
+    assert_eq!(
+        decoded.commands[0].argument_hint.as_deref(),
+        Some("[message]")
+    );
+    assert!(decoded.commands[0].is_invocable());
+
+    let mut cmd = decoded.commands[0].clone();
+    for bad_cmd in ["single", "skill:demo", "a:b:c", "A:b", "", ":a", "a:"] {
+        cmd.name = bad_cmd.into();
+        assert!(!cmd.is_invocable(), "{bad_cmd}");
+    }
 }
 
 #[test]

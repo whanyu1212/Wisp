@@ -7,6 +7,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any, Literal
 
 from wisp.skills.discovery import MAX_FRONTMATTER_BYTES
 from wisp.skills.filesystem import (
@@ -21,7 +22,7 @@ from wisp.skills.filesystem import (
     open_relative,
     resolved_open_file,
 )
-from wisp.skills.models import SkillEntry
+from wisp.skills.models import PluginCommandEntry, SkillEntry
 from wisp.tools.common import _truncate_text
 from wisp.tools.context import ToolContext
 from wisp.tools.files.paths import is_protected_path
@@ -43,20 +44,57 @@ def load_skill_resource(
     *,
     context: ToolContext,
 ) -> SkillResource:
-    """Load one UTF-8 resource without allowing links or root escape."""
+    """Load one UTF-8 skill resource without allowing links or root escape."""
 
     normalized = _normalize_resource(resource)
-    candidate = entry.root.joinpath(*PurePosixPath(normalized).parts)
+    frontmatter_mode: Literal["none", "required"] = (
+        "required" if normalized == "SKILL.md" else "none"
+    )
+    return _load_bounded_file(
+        entry.root,
+        normalized,
+        context=context,
+        frontmatter_mode=frontmatter_mode,
+        label="Skill resource",
+    )
+
+
+def load_plugin_command_body(
+    entry: PluginCommandEntry,
+    *,
+    context: ToolContext,
+) -> SkillResource:
+    """Load one UTF-8 plugin command markdown body, skipping optional YAML frontmatter."""
+
+    normalized = _normalize_resource(entry.relative_path)
+    return _load_bounded_file(
+        entry.root,
+        normalized,
+        context=context,
+        frontmatter_mode="optional",
+        label="Plugin command",
+    )
+
+
+def _load_bounded_file(
+    root: Path,
+    normalized: str,
+    *,
+    context: ToolContext,
+    frontmatter_mode: Literal["none", "required", "optional"],
+    label: str,
+) -> SkillResource:
+    candidate = root.joinpath(*PurePosixPath(normalized).parts)
     try:
         if is_protected_path(candidate, context):
-            raise ToolError(f"Skill resource is protected: {normalized}")
+            raise ToolError(f"{label} is protected: {normalized}")
 
         if USE_DESCRIPTOR_TRAVERSAL:
-            file_fd = _open_resource_by_descriptor(entry.root, normalized)
+            file_fd = _open_resource_by_descriptor(root, normalized)
             resolved = candidate
             guards: tuple[int, ...] = ()
         elif PATH_FALLBACK_SUPPORTED:
-            file_fd, resolved, guards = _open_resource_by_path(entry.root, normalized)
+            file_fd, resolved, guards = _open_resource_by_path(root, normalized)
         else:
             raise ToolError("Secure skill resource loading is unavailable on this platform")
     except ToolError:
@@ -64,16 +102,18 @@ def load_skill_resource(
     except (OSError, RuntimeError) as exc:
         detail = exc.strerror if isinstance(exc, OSError) else type(exc).__name__
         raise ToolError(
-            f"Cannot open skill resource {normalized}: {detail or type(exc).__name__}"
+            f"Cannot open {label.lower()} {normalized}: {detail or type(exc).__name__}"
         ) from None
 
     try:
         if is_protected_path(resolved, context):
-            raise ToolError(f"Skill resource is protected: {normalized}")
+            raise ToolError(f"{label} is protected: {normalized}")
         if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-            raise ToolError(f"Skill resource is not a regular file: {normalized}")
-        if normalized == "SKILL.md":
+            raise ToolError(f"{label} is not a regular file: {normalized}")
+        if frontmatter_mode == "required":
             _skip_frontmatter(file_fd)
+        elif frontmatter_mode == "optional":
+            _skip_optional_frontmatter(file_fd)
         text, stream_truncated = _read_bounded_text(
             file_fd,
             max_bytes=max(0, context.max_output_bytes),
@@ -193,21 +233,33 @@ def _resource_open_error(resource: str, exc: OSError) -> ToolError:
     return ToolError(f"Cannot open skill resource {resource}: {exc.strerror or type(exc).__name__}")
 
 
+def _consume_frontmatter_body(stream: Any, *, opening: bytes, error_prefix: str) -> None:
+    consumed = len(opening)
+    while True:
+        remaining = MAX_FRONTMATTER_BYTES - consumed
+        line = stream.readline(max(0, remaining) + 1)
+        consumed += len(line)
+        if consumed > MAX_FRONTMATTER_BYTES or not line:
+            raise ToolError(f"{error_prefix} no longer has bounded YAML frontmatter")
+        if line in {b"---\n", b"---\r\n", b"---"}:
+            return
+
+
 def _skip_frontmatter(file_fd: int) -> None:
-    consumed = 0
     with os.fdopen(os.dup(file_fd), "rb", buffering=0) as stream:
         opening = stream.readline(MAX_FRONTMATTER_BYTES + 1)
-        consumed += len(opening)
         if opening not in {b"---\n", b"---\r\n"}:
             raise ToolError("SKILL.md no longer has valid YAML frontmatter")
-        while True:
-            remaining = MAX_FRONTMATTER_BYTES - consumed
-            line = stream.readline(max(0, remaining) + 1)
-            consumed += len(line)
-            if consumed > MAX_FRONTMATTER_BYTES or not line:
-                raise ToolError("SKILL.md no longer has bounded YAML frontmatter")
-            if line in {b"---\n", b"---\r\n", b"---"}:
-                return
+        _consume_frontmatter_body(stream, opening=opening, error_prefix="SKILL.md")
+
+
+def _skip_optional_frontmatter(file_fd: int) -> None:
+    with os.fdopen(os.dup(file_fd), "rb", buffering=0) as stream:
+        opening = stream.readline(5)
+        if opening not in {b"---\n", b"---\r\n"}:
+            os.lseek(file_fd, 0, os.SEEK_SET)
+            return
+        _consume_frontmatter_body(stream, opening=opening, error_prefix="Plugin command")
 
 
 def _read_bounded_text(
@@ -247,4 +299,4 @@ def _read_bounded_text(
         raise ToolError(f"Skill resource is not valid UTF-8: {resource}") from exc
 
 
-__all__ = ["SkillResource", "load_skill_resource"]
+__all__ = ["SkillResource", "load_plugin_command_body", "load_skill_resource"]

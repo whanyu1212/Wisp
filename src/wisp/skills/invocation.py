@@ -8,18 +8,20 @@ import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import anyio
 
-from wisp.skills.loading import load_skill_resource
+from wisp.skills.loading import load_plugin_command_body, load_skill_resource
 from wisp.skills.models import (
     MAX_SKILL_SEGMENT_LENGTH,
     SKILL_NAME_PATTERN,
+    SKILL_SEGMENT_PATTERN,
     SkillCatalog,
     SkillEntry,
     SkillInvocationEvidence,
 )
-from wisp.skills.prompt import format_skill_content
+from wisp.skills.prompt import format_plugin_command_content, format_skill_content
 from wisp.tools.context import ToolContext
 from wisp.tools.result import ToolError
 from wisp.tools.truncation import TruncatedText, truncate_text
@@ -27,16 +29,30 @@ from wisp.tools.truncation import TruncatedText, truncate_text
 _SKILL_INVOCATION = re.compile(
     rf"^/skill:(?P<name>{SKILL_NAME_PATTERN[1:-1]})(?:(?:[ \t]+|\r?\n)(?P<request>[\s\S]*))?$"
 )
+_PLUGIN_COMMAND_INVOCATION = re.compile(
+    rf"^/(?P<plugin>{SKILL_SEGMENT_PATTERN}):(?P<command>{SKILL_SEGMENT_PATTERN})"
+    r"(?:(?:[ \t]+|\r?\n)(?P<request>[\s\S]*))?$"
+)
 _PLUGIN_VAR_TOKEN = re.compile(r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA)\}")
 _INTERPOLATION_TOKEN = re.compile(
     r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA)\}|\$(ARGUMENTS|[1-9][0-9]*)\b"
 )
 _EXPANSION_HEADER = "[WISP EXPLICIT SKILL]"
+_COMMAND_EXPANSION_HEADER = "[WISP PLUGIN COMMAND]"
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedSkillInvocation:
     """One syntactically valid explicit invocation before resource loading."""
+
+    name: str
+    original_content: str
+    request: str
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPluginCommandInvocation:
+    """One syntactically valid explicit plugin command directive."""
 
     name: str
     original_content: str
@@ -54,6 +70,25 @@ def parse_skill_invocation(content: str) -> ParsedSkillInvocation | None:
         return None
     return ParsedSkillInvocation(
         name=name,
+        original_content=content,
+        request=match.group("request") or "",
+    )
+
+
+def parse_plugin_command_invocation(content: str) -> ParsedPluginCommandInvocation | None:
+    """Parse a complete leading ``/<plugin>:<command>`` directive."""
+
+    match = _PLUGIN_COMMAND_INVOCATION.fullmatch(content)
+    if match is None:
+        return None
+    plugin = match.group("plugin")
+    command = match.group("command")
+    if plugin == "skill":
+        return None
+    if len(plugin) > MAX_SKILL_SEGMENT_LENGTH or len(command) > MAX_SKILL_SEGMENT_LENGTH:
+        return None
+    return ParsedPluginCommandInvocation(
+        name=f"{plugin}:{command}",
         original_content=content,
         request=match.group("request") or "",
     )
@@ -120,12 +155,17 @@ def _bounded_substitute(
     return TruncatedText(text=bounded.text, truncated=bounded.truncated or overflowed)
 
 
-def _replace_plugin_var(match: re.Match[str], *, entry: SkillEntry) -> str:
+def _replace_plugin_var(
+    match: re.Match[str],
+    *,
+    plugin_root: Path | None,
+    plugin_data: Path | None,
+) -> str:
     env_var = match.group(1)
     if env_var == "CLAUDE_PLUGIN_ROOT":
-        return str(entry.plugin_root) if entry.plugin_root is not None else match.group(0)
+        return str(plugin_root) if plugin_root is not None else match.group(0)
     if env_var == "CLAUDE_PLUGIN_DATA":
-        return str(entry.plugin_data) if entry.plugin_data is not None else match.group(0)
+        return str(plugin_data) if plugin_data is not None else match.group(0)
     return match.group(0)
 
 
@@ -143,17 +183,22 @@ def interpolate_plugin_variables(
     return _bounded_substitute(
         text,
         pattern=_PLUGIN_VAR_TOKEN,
-        replacer=partial(_replace_plugin_var, entry=entry),
+        replacer=partial(
+            _replace_plugin_var,
+            plugin_root=entry.plugin_root,
+            plugin_data=entry.plugin_data,
+        ),
         max_bytes=max_bytes,
         max_lines=max_lines,
     )
 
 
-def _interpolate_plugin_invocation(
+def _interpolate_plugin_template(
     text: str,
     *,
     request: str,
-    entry: SkillEntry,
+    plugin_root: Path | None,
+    plugin_data: Path | None,
     max_bytes: int,
     max_lines: int,
 ) -> TruncatedText:
@@ -161,10 +206,12 @@ def _interpolate_plugin_invocation(
 
     def _replace(match: re.Match[str]) -> str:
         if match.group(1) is not None:
-            return _replace_plugin_var(match, entry=entry)
+            return _replace_plugin_var(match, plugin_root=plugin_root, plugin_data=plugin_data)
         arg_token = match.group(2)
         if arg_token == "ARGUMENTS":
             return request
+        if not positional or len(arg_token) > len(str(len(positional))):
+            return ""
         index = int(arg_token)
         return positional[index - 1] if 1 <= index <= len(positional) else ""
 
@@ -198,10 +245,11 @@ async def expand_skill_invocation(
     )
     content_sha256 = hashlib.sha256(resource.text.encode("utf-8")).hexdigest()
     if entry.source == "user:plugin":
-        rendered = _interpolate_plugin_invocation(
+        rendered = _interpolate_plugin_template(
             resource.text,
             request=invocation.request,
-            entry=entry,
+            plugin_root=entry.plugin_root,
+            plugin_data=entry.plugin_data,
             max_bytes=max(0, context.max_output_bytes),
             max_lines=max(0, context.max_output_lines),
         )
@@ -233,9 +281,65 @@ async def expand_skill_invocation(
     return expanded, evidence
 
 
+async def expand_plugin_command_invocation(
+    content: str,
+    *,
+    catalog: SkillCatalog,
+    context: ToolContext,
+) -> tuple[str, SkillInvocationEvidence | None]:
+    """Resolve and expand an explicit ``/<plugin>:<command>`` directive."""
+
+    invocation = parse_plugin_command_invocation(content)
+    if invocation is None:
+        return content, None
+    entry = catalog.get_command(invocation.name)
+    if entry is None:
+        available = ", ".join(catalog.command_names()) or "none"
+        raise ToolError(
+            f"Unknown plugin command {invocation.name!r}; available plugin commands: {available}"
+        )
+    resource = await anyio.to_thread.run_sync(
+        partial(load_plugin_command_body, entry, context=context),
+        abandon_on_cancel=True,
+    )
+    content_sha256 = hashlib.sha256(resource.text.encode("utf-8")).hexdigest()
+    rendered = _interpolate_plugin_template(
+        resource.text,
+        request=invocation.request,
+        plugin_root=entry.plugin_root,
+        plugin_data=entry.plugin_data,
+        max_bytes=max(0, context.max_output_bytes),
+        max_lines=max(0, context.max_output_lines),
+    )
+    evidence = SkillInvocationEvidence(
+        name=entry.name,
+        original_content=invocation.original_content,
+        request=invocation.request,
+        content_sha256=content_sha256,
+        instructions_truncated=resource.truncated or rendered.truncated,
+    )
+    request = invocation.request or "Execute these command instructions for the current task."
+    command_content = format_plugin_command_content(
+        name=entry.name,
+        resource=resource.resource,
+        content=rendered.text,
+    )
+    expanded = (
+        f"{_COMMAND_EXPANSION_HEADER}\n"
+        f"Command: {entry.name}\n"
+        f"Content-SHA256: {content_sha256}\n\n"
+        f"{command_content}\n\n"
+        f"[USER REQUEST]\n{request}"
+    )
+    return expanded, evidence
+
+
 __all__ = [
+    "ParsedPluginCommandInvocation",
     "ParsedSkillInvocation",
+    "expand_plugin_command_invocation",
     "expand_skill_invocation",
     "interpolate_plugin_variables",
+    "parse_plugin_command_invocation",
     "parse_skill_invocation",
 ]

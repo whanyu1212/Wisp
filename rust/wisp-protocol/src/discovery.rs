@@ -38,6 +38,32 @@ pub struct SkillCatalogEntry {
     pub source: SkillSource,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PluginCommandEntry {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    pub source: SkillSource,
+}
+
+impl PluginCommandEntry {
+    /// Only insert intact `<plugin>:<command>` names accepted by Python's command grammar.
+    pub fn is_invocable(&self) -> bool {
+        let mut segments = self.name.split(':');
+        let Some(plugin) = segments.next() else {
+            return false;
+        };
+        let Some(command) = segments.next() else {
+            return false;
+        };
+        if segments.next().is_some() || plugin == "skill" {
+            return false;
+        }
+        is_valid_skill_segment(plugin) && is_valid_skill_segment(command)
+    }
+}
+
 impl SkillCatalogEntry {
     /// Only insert intact names accepted by Python's explicit skill directive grammar.
     pub fn is_invocable(&self) -> bool {
@@ -92,6 +118,8 @@ pub struct SkillDiagnostic {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct SkillCatalogSnapshot {
     pub entries: Vec<SkillCatalogEntry>,
+    #[serde(default)]
+    pub commands: Vec<PluginCommandEntry>,
     pub diagnostics: Vec<SkillDiagnostic>,
     pub project_trusted: bool,
 }
@@ -231,6 +259,17 @@ impl From<&crate::events::wire::RpcSkillCatalogEntry> for SkillCatalogEntry {
     }
 }
 
+impl From<&crate::events::wire::RpcPluginCommandEntry> for PluginCommandEntry {
+    fn from(wire: &crate::events::wire::RpcPluginCommandEntry) -> Self {
+        Self {
+            name: wire.name.clone(),
+            description: wire.description.clone(),
+            argument_hint: wire.argument_hint.clone(),
+            source: SkillSource::from(&wire.source),
+        }
+    }
+}
+
 impl From<&crate::events::wire::SkillDiagnosticSeverity> for SkillDiagnosticSeverity {
     fn from(wire: &crate::events::wire::SkillDiagnosticSeverity) -> Self {
         match wire {
@@ -256,6 +295,7 @@ impl From<&crate::events::wire::RpcSkillCatalogSnapshot> for SkillCatalogSnapsho
     fn from(wire: &crate::events::wire::RpcSkillCatalogSnapshot) -> Self {
         Self {
             entries: wire.entries.iter().map(SkillCatalogEntry::from).collect(),
+            commands: wire.commands.iter().map(PluginCommandEntry::from).collect(),
             diagnostics: wire.diagnostics.iter().map(SkillDiagnostic::from).collect(),
             project_trusted: wire.project_trusted,
         }

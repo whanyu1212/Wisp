@@ -1449,6 +1449,7 @@ mod tests {
         let mut state = UiState::unconfigured();
         state.skills.snapshot = Some(Arc::new(SkillCatalogSnapshot {
             entries: vec![],
+            commands: vec![],
             diagnostics: vec![],
             project_trusted: true,
         }));

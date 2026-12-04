@@ -4893,6 +4893,44 @@
       "title": "RpcPermissionsReported",
       "type": "object"
     },
+    "RpcPluginCommandEntry": {
+      "additionalProperties": false,
+      "description": "One plugin prompt command descriptor returned to RPC frontends.",
+      "properties": {
+        "argument_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argument Hint"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SkillSource",
+          "default": "user:plugin"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "argument_hint",
+        "source"
+      ],
+      "title": "RpcPluginCommandEntry",
+      "type": "object"
+    },
     "RpcProcessOutputChunk": {
       "additionalProperties": false,
       "description": "A run of text one stream printed with nothing from the other in between.",
@@ -6859,6 +6897,14 @@
       "additionalProperties": false,
       "description": "Current immutable skill catalog and project-trust state.",
       "properties": {
+        "commands": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginCommandEntry"
+          },
+          "title": "Commands",
+          "type": "array"
+        },
         "diagnostics": {
           "default": [],
           "items": {
@@ -6883,6 +6929,7 @@
       },
       "required": [
         "entries",
+        "commands",
         "diagnostics",
         "project_trusted"
       ],
@@ -11641,6 +11688,7 @@
     },
     "rpc.skills": {
       "catalog": {
+        "commands": [],
         "diagnostics": [],
         "entries": [],
         "project_trusted": false
@@ -11854,6 +11902,7 @@
     },
     "skill.catalog.updated": {
       "catalog": {
+        "commands": [],
         "diagnostics": [],
         "entries": [],
         "project_trusted": false

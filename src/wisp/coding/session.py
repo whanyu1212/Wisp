@@ -198,7 +198,10 @@ from wisp.sessions.replay import (
     replay_session_entries,
     with_directory_notes,
 )
-from wisp.skills.invocation import expand_skill_invocation
+from wisp.skills.invocation import (
+    expand_plugin_command_invocation,
+    expand_skill_invocation,
+)
 from wisp.skills.models import SkillCatalog
 from wisp.skills.prompt import build_skill_index
 from wisp.skills.tool import SkillTool
@@ -1045,11 +1048,18 @@ class CodingSession:
         image_bytes: Sequence[bytes] = (),
         context: ToolContext | None = None,
     ) -> Message:
+        tool_context = context or self.tool_context
         expanded, evidence = await expand_skill_invocation(
             content,
             catalog=self.skill_catalog,
-            context=context or self.tool_context,
+            context=tool_context,
         )
+        if evidence is None:
+            expanded, evidence = await expand_plugin_command_invocation(
+                content,
+                catalog=self.skill_catalog,
+                context=tool_context,
+            )
         return Message(
             role="user",
             content=expanded,

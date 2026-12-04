@@ -26,6 +26,7 @@ from wisp.events import (
     RpcModelCatalogSnapshot,
     RpcModelProviderSnapshot,
     RpcModelSelectionSnapshot,
+    RpcPluginCommandEntry,
     RpcSkillCatalogEntry,
     RpcSkillCatalogSnapshot,
     RpcSkillDiagnostic,
@@ -284,6 +285,15 @@ def rpc_skill_catalog_snapshot(agent: CodingSession) -> RpcSkillCatalogSnapshot:
                 source=entry.source,
             )
             for entry in catalog.entries
+        ),
+        commands=tuple(
+            RpcPluginCommandEntry(
+                name=command.name,
+                description=command.description,
+                argument_hint=command.argument_hint,
+                source=command.source,
+            )
+            for command in catalog.commands
         ),
         diagnostics=tuple(
             RpcSkillDiagnostic(
