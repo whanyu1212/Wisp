@@ -2883,7 +2883,8 @@ fn render_composer(
             let context = prompt_highlighting::Context::new(
                 state.command_catalog.as_deref(),
                 state.project_files.snapshot.as_deref(),
-            );
+            )
+            .with_skills(state.skills.snapshot.as_deref());
             let mut highlighted_line = None;
             let mut highlights = Vec::new();
             let rows = visible_rows
@@ -7729,7 +7730,8 @@ mod tests {
         let mut editor = PromptEditor::default();
         editor.insert_paste(&format!("/help {}\ncontinued", "x".repeat(2_001)));
         let layout = composer_layout(&editor, 80);
-        let context = prompt_highlighting::Context::new(state.command_catalog.as_deref(), None);
+        let context = prompt_highlighting::Context::new(state.command_catalog.as_deref(), None)
+            .with_skills(state.skills.snapshot.as_deref());
         let highlights = prompt_highlighting::line_highlights(
             &layout.lines[0].text,
             layout.lines[0].truncated,

@@ -37,6 +37,14 @@ _SequentialRpcCommandType = TypeAliasType(
         "get_git_diff",
         "check_update",
         "install_update",
+        "get_plugins",
+        "add_plugin_marketplace",
+        "remove_plugin_marketplace",
+        "update_plugin_marketplace",
+        "install_plugin",
+        "uninstall_plugin",
+        "set_plugin_enabled",
+        "update_plugin",
         "get_sessions",
         "new_session",
         "select_session",
@@ -177,7 +185,9 @@ _ACTIVE_COMMAND_BYPASS_COMMANDS = QUEUE_RPC_COMMAND_TYPES | {
     "trust",
 }
 
-_NON_BLOCKING_AUXILIARY_COMMANDS = frozenset({"get_project_files", "get_git_diff", "check_update"})
+_NON_BLOCKING_AUXILIARY_COMMANDS = frozenset(
+    {"get_project_files", "get_git_diff", "check_update", "get_plugins"}
+)
 
 
 def _bypasses_active_command(command_type: str) -> bool:
@@ -593,7 +603,11 @@ class RpcCoordinator:
             rejection = (
                 "Update checks are unavailable during shutdown"
                 if selected_type == "check_update"
-                else "Project file discovery unavailable during shutdown"
+                else (
+                    "Plugin inspection is unavailable during shutdown"
+                    if selected_type == "get_plugins"
+                    else "Project file discovery unavailable during shutdown"
+                )
             )
             await reject(command, rejection)
             return False

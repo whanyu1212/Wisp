@@ -129,6 +129,15 @@ impl BackendEvent {
             WireEvent::SkillCatalogUpdated(payload) => Ok(Self::SkillCatalogUpdated(
                 discovery_report(&payload.catalog, || event.updated_skill_catalog()),
             )),
+            WireEvent::RpcPluginsReported(payload) => {
+                let command_id = exact_str(&payload.command_id, "rpc.plugins", "command_id", 256)?;
+                let snapshot =
+                    discovery_report(&payload.snapshot, || event.plugins_snapshot(&command_id));
+                Ok(Self::PluginsReported {
+                    command_id,
+                    snapshot,
+                })
+            }
             WireEvent::RpcMcpStatusReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.mcp", "command_id", 256)?;
                 let status = discovery_report(&payload.status, || event.mcp_status(&command_id));

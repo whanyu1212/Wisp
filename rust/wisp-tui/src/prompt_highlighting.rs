@@ -4,7 +4,9 @@ use std::{collections::HashSet, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use wisp_protocol::events::{CommandDescriptor, ProjectFileKind, ProjectFileSnapshot};
+use wisp_protocol::events::{
+    CommandDescriptor, ProjectFileKind, ProjectFileSnapshot, SkillCatalogSnapshot,
+};
 
 pub(crate) const MAX_LINE_BYTES: usize = 32 * 1024;
 const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
@@ -48,6 +50,7 @@ struct Fence {
 
 pub(crate) struct Context<'a> {
     catalog: Option<&'a [CommandDescriptor]>,
+    skills: Option<&'a SkillCatalogSnapshot>,
     files: HashSet<&'a str>,
     directories: HashSet<&'a str>,
     paths_complete: bool,
@@ -74,12 +77,39 @@ impl<'a> Context<'a> {
         }
         Self {
             catalog,
+            skills: None,
             files,
             directories,
             paths_complete: project_files
                 .is_some_and(|snapshot| !snapshot.truncated && !snapshot.entries.is_empty()),
         }
     }
+
+    pub(crate) fn with_skills(mut self, skills: Option<&'a SkillCatalogSnapshot>) -> Self {
+        self.skills = skills;
+        self
+    }
+}
+
+fn is_known_directive(token: &str, skills: Option<&SkillCatalogSnapshot>) -> bool {
+    let Some(catalog) = skills else {
+        return false;
+    };
+    if let Some(skill_name) = token.strip_prefix("/skill:") {
+        return catalog
+            .entries
+            .iter()
+            .any(|entry| entry.name == skill_name && entry.is_invocable());
+    }
+    if let Some(command_name) = token.strip_prefix('/')
+        && wisp_client::commands::is_plugin_command_token(token)
+    {
+        return catalog
+            .commands
+            .iter()
+            .any(|command| command.name == command_name && command.is_invocable());
+    }
+    false
 }
 
 pub(crate) fn document_highlights(
@@ -126,11 +156,11 @@ pub(crate) fn line_highlights(
     let line_truncated = line_truncated || scan_end < line.len();
     let mut highlights = Vec::new();
 
-    if line_index == 0 && line_count == 1 {
+    if line_index == 0 {
         let command_start = line[..scan_end]
             .find(|character: char| !character.is_whitespace())
             .unwrap_or(scan_end);
-        if line[command_start..scan_end].starts_with('!') {
+        if line_count == 1 && line[command_start..scan_end].starts_with('!') {
             highlights.push(Highlight {
                 columns: display_columns(line, command_start)
                     ..display_columns(line, command_start + 1),
@@ -143,10 +173,13 @@ pub(crate) fn line_highlights(
             .map_or(scan_end, |offset| command_start + offset);
         let token = &line[command_start..token_end];
         let token_complete = token_end < scan_end || !line_truncated;
-        if token_complete
+        let directive =
+            command_start == 0 && token_complete && is_known_directive(token, context.skills);
+        let slash_command = line_count == 1
+            && token_complete
             && token.starts_with('/')
-            && crate::commands::is_supported_token(token, context.catalog)
-        {
+            && crate::commands::is_supported_token(token, context.catalog);
+        if directive || slash_command {
             highlights.push(Highlight {
                 columns: display_columns(line, command_start)..display_columns(line, token_end),
                 kind: Kind::Command,
@@ -636,6 +669,54 @@ mod tests {
         };
         assert!(highlights(":q", false, 0, 1, Some(&[quit]), None).is_empty());
         assert!(highlights("/help", false, 0, 2, Some(&catalog), None).is_empty());
+    }
+
+    #[test]
+    fn skill_and_plugin_command_directives_highlight_at_byte_zero() {
+        use wisp_protocol::events::{PluginCommandEntry, SkillCatalogEntry, SkillSource};
+
+        let catalog = [command("plugin")];
+        let skills = SkillCatalogSnapshot {
+            entries: vec![SkillCatalogEntry {
+                name: "review".into(),
+                description: "Review changes".into(),
+                source: SkillSource::UserWisp,
+            }],
+            commands: vec![PluginCommandEntry {
+                name: "demo:lint".into(),
+                description: "Run linter".into(),
+                argument_hint: None,
+                source: SkillSource::UserPlugin,
+            }],
+            diagnostics: vec![],
+            project_trusted: true,
+        };
+        let ctx = Context::new(Some(&catalog), None).with_skills(Some(&skills));
+
+        assert_eq!(
+            line_highlights("/plugin install demo", false, 0, 1, &ctx),
+            vec![Highlight {
+                columns: 0..7,
+                kind: Kind::Command
+            }]
+        );
+        assert_eq!(
+            line_highlights("/skill:review file.rs", false, 0, 1, &ctx),
+            vec![Highlight {
+                columns: 0..13,
+                kind: Kind::Command
+            }]
+        );
+        assert_eq!(
+            line_highlights("/demo:lint src/lib.rs", false, 0, 2, &ctx),
+            vec![Highlight {
+                columns: 0..10,
+                kind: Kind::Command
+            }]
+        );
+        assert!(line_highlights(" /demo:lint", false, 0, 1, &ctx).is_empty());
+        assert!(line_highlights("/demo:unknown", false, 0, 1, &ctx).is_empty());
+        assert!(line_highlights("/demo:lint", false, 1, 2, &ctx).is_empty());
     }
 
     #[test]

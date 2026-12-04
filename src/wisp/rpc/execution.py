@@ -17,6 +17,7 @@ from wisp.config.settings import SettingsDocumentError
 from wisp.events import RpcPermissionsReported, WispEvent
 from wisp.rpc.commands import (
     AddMcpServerCommand,
+    AddPluginMarketplaceCommand,
     ApprovalCommand,
     BackgroundToolCallCommand,
     BeginDeviceCodeCommand,
@@ -41,6 +42,7 @@ from wisp.rpc.commands import (
     GetMessagesCommand,
     GetModelCatalogCommand,
     GetPermissionsCommand,
+    GetPluginsCommand,
     GetProcessesCommand,
     GetProcessOutputCommand,
     GetProjectFilesCommand,
@@ -54,6 +56,7 @@ from wisp.rpc.commands import (
     GetSubagentsCommand,
     GetTrustCommand,
     InitCommand,
+    InstallPluginCommand,
     InstallUpdateCommand,
     LoginMcpServerCommand,
     LogoutMcpServerCommand,
@@ -68,12 +71,14 @@ from wisp.rpc.commands import (
     ReconnectMcpCommand,
     ReloadCommand,
     RemoveMcpServerCommand,
+    RemovePluginMarketplaceCommand,
     RevokeCommandRuleCommand,
     RunShellCommand,
     SelectSessionCommand,
     SetCodemodeCommand,
     SetMcpServerEnabledCommand,
     SetPermissionsCommand,
+    SetPluginEnabledCommand,
     SetQueueModeCommand,
     SetSessionNameCommand,
     SetSubagentModelCommand,
@@ -83,7 +88,10 @@ from wisp.rpc.commands import (
     SteerCommand,
     StoreApiKeyCommand,
     TrustCommand,
+    UninstallPluginCommand,
     UnrevertSessionTreeCommand,
+    UpdatePluginCommand,
+    UpdatePluginMarketplaceCommand,
     UpdateSettingsCommand,
 )
 from wisp.rpc.handlers.inspection import rpc_workspace_report
@@ -91,6 +99,10 @@ from wisp.rpc.handlers.mcp import (
     McpServerCommand,
     RpcMcpServers,
     handle_rpc_mcp_snippet_preview_command,
+)
+from wisp.rpc.handlers.plugins import (
+    start_rpc_get_plugins_command,
+    start_rpc_plugin_mutation_command,
 )
 from wisp.rpc.handlers.processes import (
     handle_background_tool_call,
@@ -231,7 +243,11 @@ class RpcCommandExecutor:
         apply_project_trust: ApplyProjectTrust | None = None,
         record_trust_decision: Callable[[Path, bool], None] | None = None,
         clear_trust_decision: Callable[[Path], None] | None = None,
+        plugins_home_dir: Path | None = None,
+        plugins_root: Path | None = None,
     ) -> None:
+        self.plugins_home_dir = plugins_home_dir
+        self.plugins_root = plugins_root
         self.project_configuration = project_configuration
         self.settings_reloader = settings_reloader
         self.project_trust_gate = project_trust_gate
@@ -350,6 +366,49 @@ class RpcCommandExecutor:
         if isinstance(known, GetSkillsCommand):
             self.coordinator.running_command = running_command
             return self._dispatch_skills(known, running_command)
+        if isinstance(known, GetPluginsCommand):
+            return _RpcDispatchResult(
+                running_command=start_rpc_get_plugins_command(
+                    known,
+                    session_state=self.session_state,
+                    task_group=self.task_group,
+                    send=self.send,
+                    write_event=self.write_event,
+                    home_dir=self.plugins_home_dir,
+                    plugins_root=self.plugins_root,
+                    running_command_factory=self.running_command_factory,
+                    command_completed_factory=self.command_completed_factory,
+                )
+            )
+        if isinstance(
+            known,
+            (
+                AddPluginMarketplaceCommand,
+                RemovePluginMarketplaceCommand,
+                UpdatePluginMarketplaceCommand,
+                InstallPluginCommand,
+                UninstallPluginCommand,
+                SetPluginEnabledCommand,
+                UpdatePluginCommand,
+            ),
+        ):
+            self.coordinator.running_command = running_command
+            return _RpcDispatchResult(
+                running_command=start_rpc_plugin_mutation_command(
+                    known,
+                    running_command=running_command,
+                    agent=self.agent,
+                    session_state=self.session_state,
+                    task_group=self.task_group,
+                    send=self.send,
+                    write_event=self.write_event,
+                    home_dir=self.plugins_home_dir,
+                    plugins_root=self.plugins_root,
+                    running_command_factory=self.running_command_factory,
+                    command_completed_factory=self.command_completed_factory,
+                )
+                or running_command
+            )
         if isinstance(known, PreviewMcpSnippetCommand):
             self.coordinator.running_command = running_command
             handle_rpc_mcp_snippet_preview_command(known, write_event=self.write_event)

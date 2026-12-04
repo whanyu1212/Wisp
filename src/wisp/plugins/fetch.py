@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from wisp.plugins.manifests import (
     is_link_like,
+    redact_url_credentials,
     resolve_contained_path,
     validate_git_ref,
     validate_git_sha,
@@ -70,7 +71,12 @@ class MaterializedTree:
     content_sha256: str
 
 
-def parse_marketplace_source(raw: object, *, ref: str | None = None) -> MarketplaceSourceSpec:
+def parse_marketplace_source(
+    raw: object,
+    *,
+    ref: str | None = None,
+    base_dir: Path | None = None,
+) -> MarketplaceSourceSpec:
     """Parse a marketplace source string into a normalized ``MarketplaceSourceSpec``.
 
     Supports local directory paths, ``file://`` URLs, GitHub ``owner/repo``
@@ -81,7 +87,9 @@ def parse_marketplace_source(raw: object, *, ref: str | None = None) -> Marketpl
         raise PluginValidationError("Marketplace source must be a non-empty string")
     candidate = raw.strip()
     if candidate.startswith("-"):
-        raise PluginSecurityError(f"Marketplace source must not start with '-': {candidate!r}")
+        raise PluginSecurityError(
+            f"Marketplace source must not start with '-': {redact_url_credentials(candidate)!r}"
+        )
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
         raise PluginSecurityError("Marketplace source contains control characters")
 
@@ -90,8 +98,9 @@ def parse_marketplace_source(raw: object, *, ref: str | None = None) -> Marketpl
     if candidate.lower().startswith("file://"):
         parsed = urlparse(candidate)
         if parsed.netloc not in {"", "localhost"}:
+            redacted = redact_url_credentials(candidate)
             raise PluginValidationError(
-                f"file:// marketplace URL must refer to localhost: {candidate!r}"
+                f"file:// marketplace URL must refer to localhost: {redacted!r}"
             )
         decoded_path = unquote(parsed.path)
         if not decoded_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded_path):
@@ -107,11 +116,12 @@ def parse_marketplace_source(raw: object, *, ref: str | None = None) -> Marketpl
             ref=validated_ref,
         )
 
-    if _looks_like_local_path(candidate):
+    if _looks_like_local_path(candidate, base_dir=base_dir):
         expanded = Path(candidate).expanduser()
-        if is_link_like(expanded):
-            raise PluginSecurityError(f"Marketplace path must not be a symlink: {expanded}")
-        local_path = os.path.abspath(str(expanded))
+        target = expanded if expanded.is_absolute() or base_dir is None else base_dir / expanded
+        if is_link_like(target):
+            raise PluginSecurityError(f"Marketplace path must not be a symlink: {target}")
+        local_path = os.path.abspath(str(target))
         return MarketplaceSourceSpec(
             kind="local",
             raw=candidate,
@@ -388,15 +398,16 @@ def _promote_staging_dir(staging_dir: Path, dest_dir: Path) -> bool:
         raise
 
 
-def _looks_like_local_path(candidate: str) -> bool:
-    if candidate.startswith(("/", "./", "../", "~")):
+def _looks_like_local_path(candidate: str, *, base_dir: Path | None = None) -> bool:
+    if candidate in {".", ".."} or candidate.startswith(("/", "./", "../", "~")):
         return True
     if _DRIVE_PREFIX_PATTERN.match(candidate):
         return True
     if "://" in candidate or candidate.startswith("git@"):
         return False
     expanded = Path(candidate).expanduser()
-    return expanded.exists() or is_link_like(expanded)
+    target = expanded if expanded.is_absolute() or base_dir is None else base_dir / expanded
+    return target.exists() or is_link_like(target)
 
 
 def _remaining_timeout(deadline: float, total_timeout: float) -> float:

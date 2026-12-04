@@ -1135,6 +1135,14 @@ impl LiveUi {
                     | "get_project_files"
                     | "get_git_diff"
                     | "get_sessions"
+                    | "get_plugins"
+                    | "add_plugin_marketplace"
+                    | "remove_plugin_marketplace"
+                    | "update_plugin_marketplace"
+                    | "install_plugin"
+                    | "uninstall_plugin"
+                    | "set_plugin_enabled"
+                    | "update_plugin"
             )
         ) || (command_type == Some("configure")
             && (value.get("mode").is_some()
@@ -4515,6 +4523,13 @@ impl LiveUi {
                 self.notice = None;
                 self.render_pending = true;
                 self.dispatch(action, writer, limit).await
+            }
+            Command::Plugin(command) => {
+                self.editor.clear();
+                self.notice = None;
+                self.render_pending = true;
+                self.dispatch(UiAction::Plugin(command), writer, limit)
+                    .await
             }
             Command::Search(enabled) => {
                 self.editor.clear();
@@ -14780,6 +14795,34 @@ mod tests {
                 matches!(rejection, Some(UiAction::RejectModelRequest { .. })),
                 !finishes,
                 "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_plugin_command_rejections() {
+        let mut ui = LiveUi::default();
+        for command_type in [
+            "get_plugins",
+            "add_plugin_marketplace",
+            "remove_plugin_marketplace",
+            "update_plugin_marketplace",
+            "install_plugin",
+            "uninstall_plugin",
+            "set_plugin_enabled",
+            "update_plugin",
+        ] {
+            let value = json!({"type": command_type, "id": "plugin-1"});
+            let rejection = ui.oversized_command_rejection(&value, 8);
+            assert!(
+                matches!(
+                    rejection,
+                    Some(UiAction::BackendEvent(BackendEvent::CommandFinished {
+                        ok: false,
+                        ..
+                    }))
+                ),
+                "{command_type}"
             );
         }
     }

@@ -300,3 +300,38 @@ def test_tree_digest_prevents_boundary_collision(tmp_path: Path) -> None:
     _, _, digest_a = materialize_directory(dir_a, tmp_path / "out-a")
     _, _, digest_b = materialize_directory(dir_b, tmp_path / "out-b")
     assert digest_a != digest_b
+
+
+def test_parse_marketplace_source_uses_base_dir_for_relative_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proc_dir = tmp_path / "proc"
+    base_dir = tmp_path / "session"
+    (proc_dir / "rel-market").mkdir(parents=True)
+    (proc_dir / "org" / "repo").mkdir(parents=True)
+    (base_dir / "rel-market").mkdir(parents=True)
+    (base_dir / "bare-market").mkdir(parents=True)
+    monkeypatch.chdir(proc_dir)
+
+    spec_rel = parse_marketplace_source("./rel-market", base_dir=base_dir)
+    assert spec_rel.kind == "local"
+    assert spec_rel.local_path == str((base_dir / "rel-market").resolve())
+
+    spec_dot = parse_marketplace_source(".", base_dir=base_dir)
+    assert spec_dot.kind == "local"
+    assert spec_dot.local_path == str(base_dir.resolve())
+
+    spec_bare = parse_marketplace_source("bare-market", base_dir=base_dir)
+    assert spec_bare.kind == "local"
+    assert spec_bare.local_path == str((base_dir / "bare-market").resolve())
+
+    # Keep owner/repo shorthand as GitHub when absent from base_dir even if in proc cwd.
+    spec_gh = parse_marketplace_source("org/repo", base_dir=base_dir)
+    assert spec_gh.kind == "github"
+    assert spec_gh.repo == "org/repo"
+
+    symlink_market = base_dir / "link-market"
+    symlink_market.symlink_to(base_dir / "rel-market")
+    with pytest.raises(PluginSecurityError, match="symlink"):
+        parse_marketplace_source("./link-market", base_dir=base_dir)

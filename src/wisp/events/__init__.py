@@ -91,6 +91,7 @@ from wisp.events.rpc import (
     RpcGitDiffEdit,
     RpcGitDiffFile,
     RpcGitDiffReported,
+    RpcInstalledPluginSummary,
     RpcMcpHeaderFrom,
     RpcMcpLoginStarted,
     RpcMcpServerLaunch,
@@ -109,6 +110,10 @@ from wisp.events.rpc import (
     RpcOpenAICompatibleSettingsSnapshot,
     RpcPermissionsReported,
     RpcPluginCommandEntry,
+    RpcPluginDiagnostic,
+    RpcPluginMarketplaceSummary,
+    RpcPluginsReported,
+    RpcPluginsSnapshot,
     RpcProcessesReported,
     RpcProcessOutputChunk,
     RpcProcessOutputReported,
@@ -388,7 +393,12 @@ __all__ = [
     "RpcSkillInvocationSnapshot",
     "RpcSkillsReported",
     "RpcProcessOutputChunk",
+    "RpcInstalledPluginSummary",
     "RpcPluginCommandEntry",
+    "RpcPluginDiagnostic",
+    "RpcPluginMarketplaceSummary",
+    "RpcPluginsReported",
+    "RpcPluginsSnapshot",
     "RpcProcessOutputReported",
     "RpcProcessSnapshot",
     "RpcProcessesReported",
@@ -540,7 +550,8 @@ KnownWispEvent = TypeAliasType(
         | RpcSessionDeleted
         | RpcUpdateStatusReported
         | RpcUpdateInstalled
-        | RpcSettingsReported,
+        | RpcSettingsReported
+        | RpcPluginsReported,
         Field(discriminator="type"),
     ],
 )

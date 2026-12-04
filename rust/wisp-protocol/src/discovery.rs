@@ -50,18 +50,23 @@ pub struct PluginCommandEntry {
 impl PluginCommandEntry {
     /// Only insert intact `<plugin>:<command>` names accepted by Python's command grammar.
     pub fn is_invocable(&self) -> bool {
-        let mut segments = self.name.split(':');
-        let Some(plugin) = segments.next() else {
-            return false;
-        };
-        let Some(command) = segments.next() else {
-            return false;
-        };
-        if segments.next().is_some() || plugin == "skill" {
-            return false;
-        }
-        is_valid_skill_segment(plugin) && is_valid_skill_segment(command)
+        is_valid_plugin_command_name(&self.name)
     }
+}
+
+/// Returns whether `name` is an intact `<plugin>:<command>` directive accepted by Python.
+pub fn is_valid_plugin_command_name(name: &str) -> bool {
+    let mut segments = name.split(':');
+    let Some(plugin) = segments.next() else {
+        return false;
+    };
+    let Some(command) = segments.next() else {
+        return false;
+    };
+    if segments.next().is_some() || plugin == "skill" {
+        return false;
+    }
+    is_valid_skill_segment(plugin) && is_valid_skill_segment(command)
 }
 
 impl SkillCatalogEntry {
@@ -236,6 +241,101 @@ pub struct McpStatusSnapshot {
     pub servers: Vec<McpServerSnapshot>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginDiagnosticSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+impl PluginDiagnosticSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PluginDiagnostic {
+    pub code: String,
+    pub severity: PluginDiagnosticSeverity,
+    pub message: String,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum MarketplaceSourceKind {
+    Github,
+    Git,
+    Local,
+}
+
+impl MarketplaceSourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Git => "git",
+            Self::Local => "local",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PluginMarketplaceSummary {
+    pub name: String,
+    pub source_kind: MarketplaceSourceKind,
+    pub source: String,
+    #[serde(rename = "ref", default)]
+    pub git_ref: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub plugin_count: u64,
+    pub updated_at: String,
+    #[serde(default)]
+    pub diagnostics: Vec<PluginDiagnostic>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct InstalledPluginSummary {
+    pub plugin_id: String,
+    pub name: String,
+    pub marketplace: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    pub enabled: bool,
+    pub commit_sha: String,
+    #[serde(default)]
+    pub skill_names: Vec<String>,
+    #[serde(default)]
+    pub command_names: Vec<String>,
+    #[serde(default)]
+    pub mcp_server_names: Vec<String>,
+    #[serde(default)]
+    pub unsupported_hooks: Vec<String>,
+    #[serde(default)]
+    pub unsupported_agents: Vec<String>,
+    #[serde(default)]
+    pub unsupported_lsp: Vec<String>,
+    #[serde(default)]
+    pub diagnostics: Vec<PluginDiagnostic>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+pub struct PluginsSnapshot {
+    #[serde(default)]
+    pub marketplaces: Vec<PluginMarketplaceSummary>,
+    #[serde(default)]
+    pub plugins: Vec<InstalledPluginSummary>,
+}
+
 impl From<&crate::events::wire::SkillSource> for SkillSource {
     fn from(wire: &crate::events::wire::SkillSource) -> Self {
         match wire {
@@ -376,6 +476,111 @@ impl From<&crate::events::wire::RpcMcpStatusSnapshot> for McpStatusSnapshot {
     fn from(wire: &crate::events::wire::RpcMcpStatusSnapshot) -> Self {
         Self {
             servers: wire.servers.iter().map(McpServerSnapshot::from).collect(),
+        }
+    }
+}
+
+fn plugin_diagnostic_code_str(code: &crate::events::wire::PluginDiagnosticCode) -> &'static str {
+    use crate::events::wire::PluginDiagnosticCode;
+    match code {
+        PluginDiagnosticCode::UnsupportedHooks => "unsupported-hooks",
+        PluginDiagnosticCode::UnsupportedAgents => "unsupported-agents",
+        PluginDiagnosticCode::UnsupportedLsp => "unsupported-lsp",
+        PluginDiagnosticCode::McpConfirmationRequired => "mcp-confirmation-required",
+        PluginDiagnosticCode::MissingComponentPath => "missing-component-path",
+        PluginDiagnosticCode::InvalidMcpConfig => "invalid-mcp-config",
+        PluginDiagnosticCode::FallbackManifest => "fallback-manifest",
+    }
+}
+
+impl From<&crate::events::wire::PluginDiagnosticSeverity> for PluginDiagnosticSeverity {
+    fn from(wire: &crate::events::wire::PluginDiagnosticSeverity) -> Self {
+        match wire {
+            crate::events::wire::PluginDiagnosticSeverity::Info => Self::Info,
+            crate::events::wire::PluginDiagnosticSeverity::Warning => Self::Warning,
+            crate::events::wire::PluginDiagnosticSeverity::Error => Self::Error,
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcPluginDiagnostic> for PluginDiagnostic {
+    fn from(wire: &crate::events::wire::RpcPluginDiagnostic) -> Self {
+        Self {
+            code: plugin_diagnostic_code_str(&wire.code).to_owned(),
+            severity: PluginDiagnosticSeverity::from(&wire.severity),
+            message: wire.message.clone(),
+            path: wire.path.clone(),
+        }
+    }
+}
+
+impl From<&crate::events::wire::MarketplaceSourceKind> for MarketplaceSourceKind {
+    fn from(wire: &crate::events::wire::MarketplaceSourceKind) -> Self {
+        match wire {
+            crate::events::wire::MarketplaceSourceKind::Github => Self::Github,
+            crate::events::wire::MarketplaceSourceKind::Git => Self::Git,
+            crate::events::wire::MarketplaceSourceKind::Local => Self::Local,
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcPluginMarketplaceSummary> for PluginMarketplaceSummary {
+    fn from(wire: &crate::events::wire::RpcPluginMarketplaceSummary) -> Self {
+        Self {
+            name: wire.name.to_string(),
+            source_kind: MarketplaceSourceKind::from(&wire.source_kind),
+            source: wire.source.to_string(),
+            git_ref: wire.ref_.clone(),
+            commit_sha: wire.commit_sha.clone(),
+            plugin_count: wire.plugin_count,
+            updated_at: wire.updated_at.to_string(),
+            diagnostics: wire
+                .diagnostics
+                .iter()
+                .map(PluginDiagnostic::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcInstalledPluginSummary> for InstalledPluginSummary {
+    fn from(wire: &crate::events::wire::RpcInstalledPluginSummary) -> Self {
+        Self {
+            plugin_id: wire.plugin_id.to_string(),
+            name: wire.name.to_string(),
+            marketplace: wire.marketplace.to_string(),
+            version: wire.version.clone(),
+            description: wire.description.clone(),
+            enabled: wire.enabled,
+            commit_sha: wire.commit_sha.to_string(),
+            skill_names: wire.skill_names.clone(),
+            command_names: wire.command_names.clone(),
+            mcp_server_names: wire.mcp_server_names.clone(),
+            unsupported_hooks: wire.unsupported_hooks.clone(),
+            unsupported_agents: wire.unsupported_agents.clone(),
+            unsupported_lsp: wire.unsupported_lsp.clone(),
+            diagnostics: wire
+                .diagnostics
+                .iter()
+                .map(PluginDiagnostic::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcPluginsSnapshot> for PluginsSnapshot {
+    fn from(wire: &crate::events::wire::RpcPluginsSnapshot) -> Self {
+        Self {
+            marketplaces: wire
+                .marketplaces
+                .iter()
+                .map(PluginMarketplaceSummary::from)
+                .collect(),
+            plugins: wire
+                .plugins
+                .iter()
+                .map(InstalledPluginSummary::from)
+                .collect(),
         }
     }
 }

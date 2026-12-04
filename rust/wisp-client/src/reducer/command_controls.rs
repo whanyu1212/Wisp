@@ -29,6 +29,7 @@ impl UiState {
             || self.permissions.changing()
             || self.codemode.changing()
             || self.subagents.changing()
+            || self.plugins.mutating()
     }
 
     pub fn command_catalog_loading(&self) -> bool {

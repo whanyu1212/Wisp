@@ -45,6 +45,7 @@ pub(crate) enum Command {
     Diff,
     Queue,
     Skills,
+    Plugin(wisp_client::commands::PluginCommand),
     Mcp,
     Permissions(Option<wisp_protocol::commands::PermissionMode>),
     Codemode(Option<wisp_protocol::commands::CodemodeSetting>),
@@ -141,6 +142,7 @@ pub(crate) fn classify(text: &str, catalog: Option<&[CommandDescriptor]>) -> Opt
             SharedCommand::Diff => Command::Diff,
             SharedCommand::Queue => Command::Queue,
             SharedCommand::Skills => Command::Skills,
+            SharedCommand::Plugin(command) => Command::Plugin(command),
             SharedCommand::Mcp => Command::Mcp,
             SharedCommand::Permissions(mode) => Command::Permissions(mode),
             SharedCommand::Codemode(setting) => Command::Codemode(setting),
@@ -1286,10 +1288,128 @@ pub(crate) mod tests {
             Some(Command::Shell(cmd)) if cmd == max_cmd
         ));
         let over_limit = format!("!{max_cmd}a");
+        assert!(over_limit.len() > MAX_SHELL_COMMAND_CHARS);
         assert!(matches!(
             classify(&over_limit, None),
             Some(Command::Invalid(msg)) if msg.contains("32768")
         ));
         assert!(classify("!git status\nmore", None).is_none());
+    }
+
+    #[test]
+    fn plugin_commands_parse_and_plugin_prompt_directives_pass_through() {
+        use wisp_client::commands::PluginCommand;
+        use wisp_protocol::events::{PluginCommandEntry, SkillSource};
+
+        assert!(matches!(
+            classify("/plugin", None),
+            Some(Command::Plugin(PluginCommand::List {
+                enabled_only: false
+            }))
+        ));
+        assert!(matches!(
+            classify("/plugin list --enabled-only", None),
+            Some(Command::Plugin(PluginCommand::List { enabled_only: true }))
+        ));
+        assert!(matches!(
+            classify("/plugin marketplace", None),
+            Some(Command::Plugin(PluginCommand::MarketplaceList))
+        ));
+        assert!(matches!(
+            classify(
+                "/plugin marketplace add '/tmp/my repo' --name local-m --ref=v1",
+                None
+            ),
+            Some(Command::Plugin(PluginCommand::MarketplaceAdd {
+                source,
+                name: Some(name),
+                git_ref: Some(git_ref),
+            })) if source == "/tmp/my repo" && name == "local-m" && git_ref == "v1"
+        ));
+        assert!(matches!(
+            classify("/plugin marketplace remove local-m --force", None),
+            Some(Command::Plugin(PluginCommand::MarketplaceRemove {
+                name,
+                force: true
+            })) if name == "local-m"
+        ));
+        assert!(matches!(
+            classify("/plugin marketplace update", None),
+            Some(Command::Plugin(PluginCommand::MarketplaceUpdate {
+                name: None
+            }))
+        ));
+        assert!(matches!(
+            classify("/plugin install demo@local-m", None),
+            Some(Command::Plugin(PluginCommand::Install { spec })) if spec == "demo@local-m"
+        ));
+        assert!(matches!(
+            classify("/plugin uninstall demo@local-m --purge-data", None),
+            Some(Command::Plugin(PluginCommand::Uninstall {
+                spec,
+                purge_data: true
+            })) if spec == "demo@local-m"
+        ));
+        assert!(matches!(
+            classify("/plugin enable demo@local-m", None),
+            Some(Command::Plugin(PluginCommand::SetEnabled {
+                spec,
+                enabled: true
+            })) if spec == "demo@local-m"
+        ));
+        assert!(matches!(
+            classify("/plugin disable demo@local-m", None),
+            Some(Command::Plugin(PluginCommand::SetEnabled {
+                spec,
+                enabled: false
+            })) if spec == "demo@local-m"
+        ));
+        assert!(matches!(
+            classify("/plugin update", None),
+            Some(Command::Plugin(PluginCommand::Update { spec: None }))
+        ));
+        assert!(matches!(
+            classify("/plugin marketplace add \"unclosed", None),
+            Some(Command::Invalid(_))
+        ));
+        assert!(matches!(
+            classify("/plugin unknown", None),
+            Some(Command::Invalid(_))
+        ));
+
+        // Plugin prompt commands pass through to Python prompt expansion.
+        assert!(classify("/beautiful-rust:review check ownership", None).is_none());
+        assert!(classify("/demo:lint\nfile.rs", None).is_none());
+
+        // Plugin prompt commands complete at byte 0 with argument hints.
+        let mut skills = skills();
+        skills.commands.push(PluginCommandEntry {
+            name: "demo:review".into(),
+            description: "Review module".into(),
+            argument_hint: Some("<path>".into()),
+            source: SkillSource::UserPlugin,
+        });
+        let mut completion = Completion::default();
+        let mut editor = PromptEditor::default();
+        editor.insert_paste("  /demo:re");
+        completion.sync(&editor, None);
+        assert!(completion.view(None, Some(&skills)).is_none());
+
+        editor.clear();
+        editor.insert_paste("/demo:re");
+        completion.sync(&editor, None);
+        let view = completion.view(None, Some(&skills)).unwrap();
+        assert_eq!(view.items.len(), 1);
+        let item = view.items[0];
+        assert_eq!(item.spelling(), "/demo:review");
+        assert_eq!(item.description(), "[user:plugin] Review module (<path>)");
+        assert!(!completion.is_exact(item));
+        completion.mark_rendered("/demo:review".into());
+        let item = completion.view(None, Some(&skills)).unwrap().items[0];
+        let (range, replacement) = completion.replacement(item, &editor).unwrap();
+        editor.replace_range(range, &replacement);
+        assert_eq!(editor.text(), "/demo:review ");
+        completion.sync(&editor, None);
+        assert!(completion.view(None, Some(&skills)).is_none());
     }
 }

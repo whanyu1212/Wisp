@@ -82,6 +82,9 @@ macro_rules! validated_wire_wrapper {
                     Some("preview_mcp_snippet") => {
                         value["snippet"] = serde_json::Value::String("<redacted>".into());
                     }
+                    Some("add_plugin_marketplace") => {
+                        value["source"] = serde_json::Value::String("<redacted>".into());
+                    }
                     _ => {}
                 }
                 formatter
@@ -1198,6 +1201,131 @@ pub mod commands {
                 generated::GetSkillsCommand {
                     id: Some(parse_field(id)?),
                     type_: "get_skills".to_owned(),
+                },
+            ))
+        }
+
+        /// Inspect registered plugin marketplaces and installed plugins.
+        pub fn get_plugins(id: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::GetPluginsCommand(
+                generated::GetPluginsCommand {
+                    id: Some(parse_field(id)?),
+                    type_: "get_plugins".to_owned(),
+                },
+            ))
+        }
+
+        /// Fetch and register a plugin marketplace.
+        pub fn add_plugin_marketplace(
+            id: &str,
+            source: &str,
+            name: Option<&str>,
+            git_ref: Option<&str>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(
+                generated::WispTypedClientRpcCommands::AddPluginMarketplaceCommand(
+                    generated::AddPluginMarketplaceCommand {
+                        id: Some(parse_field(id)?),
+                        name: name.map(parse_field).transpose()?,
+                        ref_: git_ref.map(parse_field).transpose()?,
+                        source: parse_field(source)?,
+                        type_: "add_plugin_marketplace".to_owned(),
+                    },
+                ),
+            )
+        }
+
+        /// Remove a registered plugin marketplace.
+        pub fn remove_plugin_marketplace(
+            id: &str,
+            name: &str,
+            force: bool,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(
+                generated::WispTypedClientRpcCommands::RemovePluginMarketplaceCommand(
+                    generated::RemovePluginMarketplaceCommand {
+                        force,
+                        id: Some(parse_field(id)?),
+                        name: parse_field(name)?,
+                        type_: "remove_plugin_marketplace".to_owned(),
+                    },
+                ),
+            )
+        }
+
+        /// Update one or all registered plugin marketplaces.
+        pub fn update_plugin_marketplace(
+            id: &str,
+            name: Option<&str>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(
+                generated::WispTypedClientRpcCommands::UpdatePluginMarketplaceCommand(
+                    generated::UpdatePluginMarketplaceCommand {
+                        id: Some(parse_field(id)?),
+                        name: name.map(parse_field).transpose()?,
+                        type_: "update_plugin_marketplace".to_owned(),
+                    },
+                ),
+            )
+        }
+
+        /// Install a plugin from a registered marketplace and refresh live skills.
+        pub fn install_plugin(id: &str, spec: &str) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::InstallPluginCommand(
+                generated::InstallPluginCommand {
+                    id: Some(parse_field(id)?),
+                    spec: parse_field(spec)?,
+                    type_: "install_plugin".to_owned(),
+                },
+            ))
+        }
+
+        /// Uninstall an installed plugin and refresh live skills.
+        pub fn uninstall_plugin(
+            id: &str,
+            spec: &str,
+            purge_data: bool,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(
+                generated::WispTypedClientRpcCommands::UninstallPluginCommand(
+                    generated::UninstallPluginCommand {
+                        id: Some(parse_field(id)?),
+                        purge_data,
+                        spec: parse_field(spec)?,
+                        type_: "uninstall_plugin".to_owned(),
+                    },
+                ),
+            )
+        }
+
+        /// Enable or disable an installed plugin and refresh live skills.
+        pub fn set_plugin_enabled(
+            id: &str,
+            spec: &str,
+            enabled: bool,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(
+                generated::WispTypedClientRpcCommands::SetPluginEnabledCommand(
+                    generated::SetPluginEnabledCommand {
+                        enabled,
+                        id: Some(parse_field(id)?),
+                        spec: parse_field(spec)?,
+                        type_: "set_plugin_enabled".to_owned(),
+                    },
+                ),
+            )
+        }
+
+        /// Update one or all installed plugins and refresh live skills.
+        pub fn update_plugin(
+            id: &str,
+            spec: Option<&str>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            build_command(generated::WispTypedClientRpcCommands::UpdatePluginCommand(
+                generated::UpdatePluginCommand {
+                    id: Some(parse_field(id)?),
+                    spec: spec.map(parse_field).transpose()?,
+                    type_: "update_plugin".to_owned(),
                 },
             ))
         }
@@ -2371,9 +2499,11 @@ pub mod events {
         SessionStats, SessionTokenUsage,
     };
     pub use crate::discovery::{
-        McpHeaderFrom, McpServerLaunch, McpServerPreview, McpServerSnapshot, McpServerStatus,
-        McpSignIn, McpStatusSnapshot, PluginCommandEntry, SkillCatalogEntry, SkillCatalogSnapshot,
-        SkillDiagnostic, SkillDiagnosticSeverity, SkillSource,
+        InstalledPluginSummary, MarketplaceSourceKind, McpHeaderFrom, McpServerLaunch,
+        McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn, McpStatusSnapshot,
+        PluginCommandEntry, PluginDiagnostic, PluginDiagnosticSeverity, PluginMarketplaceSummary,
+        PluginsSnapshot, SkillCatalogEntry, SkillCatalogSnapshot, SkillDiagnostic,
+        SkillDiagnosticSeverity, SkillSource, is_valid_plugin_command_name,
     };
     #[allow(clippy::all, dead_code, unused_imports)]
     pub mod wire {
@@ -2653,6 +2783,18 @@ pub mod events {
                     if event.command_id == id =>
                 {
                     Some(SkillCatalogSnapshot::from(&event.catalog))
+                }
+                _ => None,
+            }
+        }
+
+        /// Project plugin marketplaces and installed plugins for one exact request.
+        pub fn plugins_snapshot(&self, id: &str) -> Option<PluginsSnapshot> {
+            match self.payload() {
+                wire::WispCurrentLiveEventOutput::RpcPluginsReported(event)
+                    if event.command_id == id =>
+                {
+                    Some(PluginsSnapshot::from(&event.snapshot))
                 }
                 _ => None,
             }

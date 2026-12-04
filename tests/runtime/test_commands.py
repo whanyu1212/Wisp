@@ -173,5 +173,7 @@ def test_builtin_command_descriptors_capture_supported_arguments() -> None:
     assert descriptors["disconnect"].aliases == ("logout",)
     assert descriptors["diff"].slash_command == "/diff"
     assert descriptors["diff"].order == 48
+    assert descriptors["plugin"].slash_command == "/plugin"
+    assert descriptors["plugin"].accepts_arguments is True
     assert "instructions" in descriptors["update"].description.lower()
     assert all("tui" not in d.description.lower() for d in descriptors.values())

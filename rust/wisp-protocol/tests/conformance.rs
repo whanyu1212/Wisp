@@ -565,7 +565,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 79);
+    assert_eq!(fixtures.len(), 80);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -605,6 +605,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcMessagesReported(_) => "rpc.messages",
             Wire::RpcModelCatalogReported(_) => "rpc.model_catalog",
             Wire::RpcPermissionsReported(_) => "rpc.permissions",
+            Wire::RpcPluginsReported(_) => "rpc.plugins",
             Wire::RpcProcessOutputReported(_) => "rpc.process_output",
             Wire::RpcProcessesReported(_) => "rpc.processes",
             Wire::RpcProjectFilesReported(_) => "rpc.project_files",
