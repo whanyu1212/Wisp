@@ -201,3 +201,30 @@ def test_store_wraps_os_errors_into_plugin_store_error(
     with pytest.raises(PluginStoreError, match="Could not open plugin lock"):
         with store.transaction_lock():
             pass
+
+
+def test_save_registry_rejects_oversized_payload_without_clobbering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wisp.plugins.store as store_module
+
+    store = PluginStore(root=tmp_path / "plugins")
+    initial = MarketplacesRegistry()
+    store.save_marketplaces(initial)
+    before_text = store.marketplaces_path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(store_module, "MAX_REGISTRY_BYTES", 64)
+    record = MarketplaceRecord(
+        name="oversized-market",
+        source=MarketplaceSourceSpec(kind="local", raw="/tmp/m", local_path="/tmp/m"),
+        commit_sha=None,
+        materialized_path="/tmp/m",
+        manifest_path=".claude-plugin/marketplace.json",
+        added_at="2026-12-04T00:00:00+00:00",
+        updated_at="2026-12-04T00:00:00+00:00",
+    )
+    with pytest.raises(PluginStoreError, match="maximum size"):
+        store.save_marketplaces(MarketplacesRegistry(marketplaces={"oversized-market": record}))
+
+    assert store.marketplaces_path.read_text(encoding="utf-8") == before_text

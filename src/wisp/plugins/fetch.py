@@ -257,6 +257,7 @@ def materialize_into_parent(
     parent_dir: Path,
     *,
     fixed_rev: str | None = None,
+    include_digest_in_rev: bool = False,
     max_files: int = MAX_PLUGIN_FILES,
     max_total_bytes: int = MAX_PLUGIN_TOTAL_BYTES,
     max_file_bytes: int = MAX_PLUGIN_SINGLE_FILE_BYTES,
@@ -265,7 +266,10 @@ def materialize_into_parent(
     """Materialize ``source_dir`` once into ``parent_dir/<rev>`` without symlinks.
 
     When ``fixed_rev`` is ``None``, ``rev`` is derived as ``local-<digest[:16]>``
-    from the single-pass tree copy so content and revision never diverge.
+    from the single-pass tree copy so content and revision never diverge. When
+    ``fixed_rev`` is set and ``include_digest_in_rev`` is true, the directory name
+    combines both ``<fixed_rev>-<digest[:12]>`` so switching subdirectories at
+    the same commit SHA never serves a stale cache directory.
 
     Returns:
         tuple[Path, str, int, int, str, bool]:
@@ -292,7 +296,14 @@ def materialize_into_parent(
             max_depth=max_depth,
         )
         sync_directory(staging_dir)
-        rev = validated_fixed_rev if validated_fixed_rev is not None else f"local-{digest[:16]}"
+        if validated_fixed_rev is not None:
+            rev = (
+                validate_rev_token(f"{validated_fixed_rev[:40]}-{digest[:12]}")
+                if include_digest_in_rev
+                else validated_fixed_rev
+            )
+        else:
+            rev = f"local-{digest[:16]}"
         dest_dir = parent_dir / rev
         already_existed = _promote_staging_dir(staging_dir, dest_dir)
         sync_directory(parent_dir)

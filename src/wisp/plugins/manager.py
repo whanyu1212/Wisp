@@ -426,6 +426,7 @@ class PluginManager:
             source_dir,
             cache_parent,
             fixed_rev=fixed_rev,
+            include_digest_in_rev=True,
         )
         data_path = self.store.plugin_data_dir(plugin_name, marketplace_name)
         data_existed = data_path.exists()
@@ -480,6 +481,7 @@ class PluginManager:
             source_dir,
             cache_parent,
             fixed_rev=fixed_rev,
+            include_digest_in_rev=True,
         )
         try:
             plugin_manifest, inventory = inventory_plugin(cache_dir, marketplace_entry=entry)

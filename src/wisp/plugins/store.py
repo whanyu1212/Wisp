@@ -417,6 +417,10 @@ class PluginStore:
         ensure_private_directory(self.root)
         payload = model.model_dump(mode="json")
         data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if len(data) > MAX_REGISTRY_BYTES:
+            raise PluginStoreError(
+                f"Plugin registry {path} exceeds maximum size ({MAX_REGISTRY_BYTES} bytes)"
+            )
         temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = -1

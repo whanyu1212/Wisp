@@ -533,3 +533,94 @@ def test_registry_save_failure_rolls_back_cache_dir(
         not any(manager.store.cache_dir.rglob("demo")) if manager.store.cache_dir.exists() else True
     )
     assert not manager.store.plugin_data_dir("demo", "save-fail-market").exists()
+
+
+def test_update_plugin_switches_subdir_at_same_pinned_sha(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mono_bare, mono_work = _init_bare_repo(tmp_path, "monorepo")
+    for sub, ver in (("packages/v1", "1.0.0"), ("packages/v2", "2.0.0")):
+        pkg = mono_work / sub
+        _write_json(
+            pkg / ".claude-plugin" / "plugin.json",
+            {"name": "mono-plug", "version": ver},
+        )
+        (pkg / "skills" / f"skill-{ver[0]}").mkdir(parents=True)
+        (pkg / "skills" / f"skill-{ver[0]}" / "SKILL.md").write_text(f"# {ver}\n", encoding="utf-8")
+    pinned_sha = _commit_all(mono_work, "both subdirs in one commit")
+
+    market_dir = tmp_path / "subdir-switch-market"
+    _write_json(
+        market_dir / ".claude-plugin" / "marketplace.json",
+        {
+            "name": "subdir-switch-market",
+            "plugins": [
+                {
+                    "name": "mono-plug",
+                    "source": {
+                        "source": "git-subdir",
+                        "url": "https://example.com/monorepo.git",
+                        "path": "packages/v1",
+                        "sha": pinned_sha,
+                    },
+                }
+            ],
+        },
+    )
+
+    @contextmanager
+    def _fake_fetch(
+        url: str,
+        *,
+        ref: str | None = None,
+        sha: str | None = None,
+        subdir: str | None = None,
+        allow_local: bool = False,
+        timeout: float = 60.0,
+    ) -> Iterator[tuple[Path, str]]:
+        with real_fetch_git_repo(
+            mono_bare.as_uri(),
+            ref=ref,
+            sha=sha,
+            subdir=subdir,
+            allow_local=True,
+            timeout=timeout,
+        ) as result:
+            yield result
+
+    monkeypatch.setattr(manager_module, "fetch_git_repo", _fake_fetch)
+
+    manager = PluginManager(plugins_root=tmp_path / "plugins")
+    manager.add_marketplace(str(market_dir))
+
+    installed = manager.install_plugin("mono-plug@subdir-switch-market")
+    assert installed.commit_sha == pinned_sha
+    assert installed.version == "1.0.0"
+    assert installed.inventory.skills == ("skills/skill-1",)
+
+    # Switch subdir to packages/v2 while keeping the exact same pinned commit SHA.
+    _write_json(
+        market_dir / ".claude-plugin" / "marketplace.json",
+        {
+            "name": "subdir-switch-market",
+            "plugins": [
+                {
+                    "name": "mono-plug",
+                    "source": {
+                        "source": "git-subdir",
+                        "url": "https://example.com/monorepo.git",
+                        "path": "packages/v2",
+                        "sha": pinned_sha,
+                    },
+                }
+            ],
+        },
+    )
+
+    updated = manager.update_plugin("mono-plug@subdir-switch-market")
+    assert updated.commit_sha == pinned_sha
+    assert updated.version == "2.0.0"
+    assert updated.inventory.skills == ("skills/skill-2",)
+    assert updated.cache_path != installed.cache_path
+    assert not Path(installed.cache_path).exists()
