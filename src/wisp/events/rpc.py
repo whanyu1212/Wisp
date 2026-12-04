@@ -11,6 +11,11 @@ from typing_extensions import TypeAliasType
 from wisp.events._base import ManagedProcessState, QueueMode, WispEvent
 from wisp.events.tools import PROCESS_COMMAND_SUMMARY_MAX_CHARS, TOOL_PROGRESS_TAIL_MAX_BYTES
 from wisp.mcp.config import McpToolExposure
+from wisp.plugins.models import (
+    MarketplaceSourceKind,
+    PluginDiagnosticCode,
+    PluginDiagnosticSeverity,
+)
 from wisp.project_files import (
     MAX_PROJECT_FILES,
     MAX_PROJECT_PATH_CHARS,
@@ -821,6 +826,70 @@ class RpcSkillsReported(WispEvent):
     type: Literal["rpc.skills"] = "rpc.skills"
     command_id: str
     catalog: RpcSkillCatalogSnapshot
+
+
+class RpcPluginDiagnostic(BaseModel):
+    """Sanitized plugin discovery or manifest diagnostic returned over RPC."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: PluginDiagnosticCode
+    severity: PluginDiagnosticSeverity
+    message: str
+    path: str | None = None
+
+
+class RpcPluginMarketplaceSummary(BaseModel):
+    """Sanitized summary of one registered plugin marketplace."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    source_kind: MarketplaceSourceKind
+    source: str = Field(min_length=1)
+    ref: str | None = None
+    commit_sha: str | None = None
+    plugin_count: int = Field(default=0, ge=0)
+    updated_at: str = Field(min_length=1)
+    diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
+
+
+class RpcInstalledPluginSummary(BaseModel):
+    """Sanitized summary of one installed plugin and its discovered inventory."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plugin_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    marketplace: str = Field(min_length=1)
+    version: str | None = None
+    description: str = ""
+    enabled: bool = True
+    commit_sha: str = Field(min_length=1)
+    skill_names: tuple[str, ...] = ()
+    command_names: tuple[str, ...] = ()
+    mcp_server_names: tuple[str, ...] = ()
+    unsupported_hooks: tuple[str, ...] = ()
+    unsupported_agents: tuple[str, ...] = ()
+    unsupported_lsp: tuple[str, ...] = ()
+    diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
+
+
+class RpcPluginsSnapshot(BaseModel):
+    """Sanitized snapshot of registered marketplaces and installed plugins."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    marketplaces: tuple[RpcPluginMarketplaceSummary, ...] = ()
+    plugins: tuple[RpcInstalledPluginSummary, ...] = ()
+
+
+class RpcPluginsReported(WispEvent):
+    """Sanitized plugin marketplace and installation state returned over RPC."""
+
+    type: Literal["rpc.plugins"] = "rpc.plugins"
+    command_id: str
+    snapshot: RpcPluginsSnapshot
 
 
 class RpcMcpStatusReported(WispEvent):

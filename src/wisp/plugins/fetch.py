@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from wisp.plugins.manifests import (
     is_link_like,
+    redact_url_credentials,
     resolve_contained_path,
     validate_git_ref,
     validate_git_sha,
@@ -81,7 +82,9 @@ def parse_marketplace_source(raw: object, *, ref: str | None = None) -> Marketpl
         raise PluginValidationError("Marketplace source must be a non-empty string")
     candidate = raw.strip()
     if candidate.startswith("-"):
-        raise PluginSecurityError(f"Marketplace source must not start with '-': {candidate!r}")
+        raise PluginSecurityError(
+            f"Marketplace source must not start with '-': {redact_url_credentials(candidate)!r}"
+        )
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
         raise PluginSecurityError("Marketplace source contains control characters")
 
@@ -90,8 +93,9 @@ def parse_marketplace_source(raw: object, *, ref: str | None = None) -> Marketpl
     if candidate.lower().startswith("file://"):
         parsed = urlparse(candidate)
         if parsed.netloc not in {"", "localhost"}:
+            redacted = redact_url_credentials(candidate)
             raise PluginValidationError(
-                f"file:// marketplace URL must refer to localhost: {candidate!r}"
+                f"file:// marketplace URL must refer to localhost: {redacted!r}"
             )
         decoded_path = unquote(parsed.path)
         if not decoded_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded_path):

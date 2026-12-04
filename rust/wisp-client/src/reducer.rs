@@ -22,6 +22,7 @@ pub mod background_processes;
 mod command_controls;
 mod context;
 mod discovery;
+mod plugins;
 use command_controls::{PendingModeChange, PendingRead};
 mod event_projection;
 pub mod git_diff;
@@ -37,6 +38,7 @@ pub use command_controls::CommandCatalog;
 pub use context::ContextState;
 pub use discovery::{Inspection, McpSignInState};
 pub use event_projection::EventProjectionError;
+pub use plugins::{PluginState, PluginsReport};
 
 pub const DEFAULT_FRONTEND_LABEL: &str = "client";
 const CANCELLED_TRUST_REASON: &str = "Trust prompt cancelled";
@@ -972,6 +974,7 @@ pub struct UiState {
     pub last_command_failed: bool,
     pub context: context::ContextState,
     pub skills: discovery::Inspection<wisp_protocol::events::SkillCatalogSnapshot>,
+    pub plugins: plugins::PluginState,
     pub mcp: discovery::Inspection<wisp_protocol::events::McpStatusSnapshot>,
     pub mcp_preview: discovery::Inspection<Vec<wisp_protocol::events::McpServerPreview>>,
     /// An MCP sign-in waiting for the user's browser.
@@ -1117,6 +1120,7 @@ impl UiState {
             last_command_failed: false,
             context: context::ContextState::default(),
             skills: discovery::Inspection::default(),
+            plugins: plugins::PluginState::default(),
             mcp: discovery::Inspection::default(),
             mcp_preview: discovery::Inspection::default(),
             mcp_sign_in: None,
@@ -1381,6 +1385,14 @@ pub enum CommandKind {
     Trust,
     GetSessionStats,
     GetSkills,
+    GetPlugins,
+    AddPluginMarketplace,
+    RemovePluginMarketplace,
+    UpdatePluginMarketplace,
+    InstallPlugin,
+    UninstallPlugin,
+    SetPluginEnabled,
+    UpdatePlugin,
     GetMcpStatus,
     PreviewMcpSnippet,
     ChangeMcpServers,
@@ -1433,6 +1445,14 @@ impl CommandKind {
             Self::Trust => "trust",
             Self::GetSessionStats => "get_session_stats",
             Self::GetSkills => "get_skills",
+            Self::GetPlugins => "get_plugins",
+            Self::AddPluginMarketplace => "add_plugin_marketplace",
+            Self::RemovePluginMarketplace => "remove_plugin_marketplace",
+            Self::UpdatePluginMarketplace => "update_plugin_marketplace",
+            Self::InstallPlugin => "install_plugin",
+            Self::UninstallPlugin => "uninstall_plugin",
+            Self::SetPluginEnabled => "set_plugin_enabled",
+            Self::UpdatePlugin => "update_plugin",
             Self::GetMcpStatus => "get_mcp_status",
             Self::PreviewMcpSnippet => "preview_mcp_snippet",
             Self::ChangeMcpServers => "mcp_change",
@@ -1526,6 +1546,10 @@ pub enum BackendEvent {
         catalog: discovery::SkillReport,
     },
     SkillCatalogUpdated(discovery::SkillReport),
+    PluginsReported {
+        command_id: String,
+        snapshot: plugins::PluginsReport,
+    },
     PermissionsReported {
         command_id: String,
         permissions: Result<std::sync::Arc<wisp_protocol::events::PermissionState>, String>,
@@ -1815,6 +1839,7 @@ pub enum UiAction {
     },
     Init,
     LoadSkills,
+    Plugin(crate::commands::PluginCommand),
     LoadMcpStatus,
     /// Parse a pasted MCP config snippet without saving it.
     PreviewMcpSnippet(SecretText),
@@ -2061,6 +2086,7 @@ pub fn reduce(
         UiAction::ReloadSettings => Ok(reload::start(state, ids)?),
         UiAction::RunShell(command) => run_shell(state, command, ids),
         UiAction::LoadSkills => Ok(discovery::load_skills(state, ids)?),
+        UiAction::Plugin(command) => Ok(plugins::start(state, command, ids)?),
         UiAction::LoadMcpStatus => Ok(discovery::load_mcp(state, ids)?),
         UiAction::PreviewMcpSnippet(snippet) => {
             Ok(discovery::preview_mcp_snippet(state, snippet, ids)?)
@@ -2289,6 +2315,7 @@ pub fn reduce(
 fn close_transport(state: &mut UiState) -> Vec<UiEffect> {
     state.context.close();
     state.skills.close();
+    state.plugins.close();
     state.mcp.close();
     state.mcp_preview.close();
     state.permissions.close();
@@ -6009,6 +6036,7 @@ fn handle_backend_event(
         }
         BackendEvent::MessageDelta { .. }
         | BackendEvent::SettingsReloaded { .. }
+        | BackendEvent::PluginsReported { .. }
         | BackendEvent::Other { .. } => Ok(Vec::new()),
         BackendEvent::MessageCompleted {
             turn,
@@ -6454,6 +6482,9 @@ fn observe_backend_event(
     }
     // Before discovery, which drops a permissions report it did not ask for.
     if let Some(effects) = reload::observe(state, event, ids)? {
+        return Ok(Some(effects));
+    }
+    if let Some(effects) = plugins::observe(state, event)? {
         return Ok(Some(effects));
     }
     if let Some(effects) = working_directory::observe(state, event) {

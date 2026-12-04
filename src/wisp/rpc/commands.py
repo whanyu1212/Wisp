@@ -87,6 +87,7 @@ _SECRET_FIELDS: dict[str, tuple[str, ...]] = {
     "store_api_key": ("api_key",),
     "add_mcp_server": ("env", "headers"),
     "preview_mcp_snippet": ("snippet",),
+    "add_plugin_marketplace": ("source",),
 }
 
 
@@ -391,6 +392,87 @@ class GetSkillsCommand(RpcCommandModel):
     """Return the active immutable skill catalog snapshot."""
 
     type: Literal["get_skills"] = "get_skills"
+
+
+class GetPluginsCommand(RpcCommandModel):
+    """Return registered plugin marketplaces and installed plugins."""
+
+    type: Literal["get_plugins"] = "get_plugins"
+
+
+class AddPluginMarketplaceCommand(RpcCommandModel):
+    """Fetch and register a plugin marketplace."""
+
+    type: Literal["add_plugin_marketplace"] = "add_plugin_marketplace"
+    # Marketplace URLs can carry userinfo credentials, so keep them redacted in logs/errors.
+    source: str = Field(min_length=1, max_length=2048, repr=False)
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    ref: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _redact_validation_errors(
+        cls,
+        value: object,
+        handler: ModelWrapValidatorHandler[Self],
+    ) -> Self:
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            raise redact_validation_error_inputs(exc) from None
+
+    def __repr__(self) -> str:
+        return (
+            f"AddPluginMarketplaceCommand(id={self.id!r}, source='<redacted>', "
+            f"name={self.name!r}, ref={self.ref!r})"
+        )
+
+    __str__ = __repr__
+
+
+class RemovePluginMarketplaceCommand(RpcCommandModel):
+    """Unregister a plugin marketplace and remove its materialized snapshots."""
+
+    type: Literal["remove_plugin_marketplace"] = "remove_plugin_marketplace"
+    name: str = Field(min_length=1, max_length=64)
+    force: bool = False
+
+
+class UpdatePluginMarketplaceCommand(RpcCommandModel):
+    """Refresh one or all registered plugin marketplaces."""
+
+    type: Literal["update_plugin_marketplace"] = "update_plugin_marketplace"
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class InstallPluginCommand(RpcCommandModel):
+    """Install a plugin from a registered marketplace and refresh live skills."""
+
+    type: Literal["install_plugin"] = "install_plugin"
+    spec: str = Field(min_length=1, max_length=256)
+
+
+class UninstallPluginCommand(RpcCommandModel):
+    """Uninstall a plugin and refresh live skills."""
+
+    type: Literal["uninstall_plugin"] = "uninstall_plugin"
+    spec: str = Field(min_length=1, max_length=256)
+    purge_data: bool = False
+
+
+class SetPluginEnabledCommand(RpcCommandModel):
+    """Enable or disable an installed plugin and refresh live skills."""
+
+    type: Literal["set_plugin_enabled"] = "set_plugin_enabled"
+    spec: str = Field(min_length=1, max_length=256)
+    enabled: bool
+
+
+class UpdatePluginCommand(RpcCommandModel):
+    """Update one or all installed plugins and refresh live skills."""
+
+    type: Literal["update_plugin"] = "update_plugin"
+    spec: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class GetMcpStatusCommand(RpcCommandModel):
@@ -1107,6 +1189,14 @@ RpcCommand = TypeAliasType(
         | DisconnectProviderCommand
         | BeginDeviceCodeCommand
         | GetSkillsCommand
+        | GetPluginsCommand
+        | AddPluginMarketplaceCommand
+        | RemovePluginMarketplaceCommand
+        | UpdatePluginMarketplaceCommand
+        | InstallPluginCommand
+        | UninstallPluginCommand
+        | SetPluginEnabledCommand
+        | UpdatePluginCommand
         | GetGitDiffCommand
         | GetProjectFilesCommand
         | GetMcpStatusCommand

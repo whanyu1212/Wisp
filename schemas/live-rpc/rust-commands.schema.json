@@ -100,6 +100,60 @@
       "title": "AddMcpServerCommand",
       "type": "object"
     },
+    "AddPluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Fetch and register a plugin marketplace.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "AddPluginMarketplaceCommandId"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "AddPluginMarketplaceCommandName"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "AddPluginMarketplaceCommandRef"
+        },
+        "source": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "AddPluginMarketplaceCommandSource",
+          "type": "string"
+        },
+        "type": {
+          "const": "add_plugin_marketplace",
+          "default": "add_plugin_marketplace",
+          "title": "AddPluginMarketplaceCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "source"
+      ],
+      "title": "AddPluginMarketplaceCommand",
+      "type": "object"
+    },
     "AgentMode": {
       "enum": [
         "build",
@@ -1065,6 +1119,33 @@
       "title": "GetPermissionsCommand",
       "type": "object"
     },
+    "GetPluginsCommand": {
+      "additionalProperties": false,
+      "description": "Return registered plugin marketplaces and installed plugins.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "GetPluginsCommandId"
+        },
+        "type": {
+          "const": "get_plugins",
+          "default": "get_plugins",
+          "title": "GetPluginsCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GetPluginsCommand",
+      "type": "object"
+    },
     "GetProcessOutputCommand": {
       "additionalProperties": false,
       "description": "Read the latest output of one of the session's background processes.\n\nIt runs beside any active command and replies with ``rpc.process_output``.\nReading drains nothing: the agent's next poll returns what it would have. The\ncommand fails when the session has no background process with this id.",
@@ -1545,6 +1626,40 @@
       "title": "InitCommand",
       "type": "object"
     },
+    "InstallPluginCommand": {
+      "additionalProperties": false,
+      "description": "Install a plugin from a registered marketplace and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "InstallPluginCommandId"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "InstallPluginCommandSpec",
+          "type": "string"
+        },
+        "type": {
+          "const": "install_plugin",
+          "default": "install_plugin",
+          "title": "InstallPluginCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec"
+      ],
+      "title": "InstallPluginCommand",
+      "type": "object"
+    },
     "InstallUpdateCommand": {
       "additionalProperties": false,
       "description": "Install the latest compatible Wisp release via ``uv tool``.",
@@ -2004,6 +2119,46 @@
       "title": "RemoveMcpServerCommand",
       "type": "object"
     },
+    "RemovePluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Unregister a plugin marketplace and remove its materialized snapshots.",
+      "properties": {
+        "force": {
+          "default": false,
+          "title": "RemovePluginMarketplaceCommandForce",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "RemovePluginMarketplaceCommandId"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "RemovePluginMarketplaceCommandName",
+          "type": "string"
+        },
+        "type": {
+          "const": "remove_plugin_marketplace",
+          "default": "remove_plugin_marketplace",
+          "title": "RemovePluginMarketplaceCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "force"
+      ],
+      "title": "RemovePluginMarketplaceCommand",
+      "type": "object"
+    },
     "RevokeCommandRuleCommand": {
       "additionalProperties": false,
       "description": "Remove one saved per-project command-prefix allow rule.",
@@ -2439,6 +2594,45 @@
       "title": "SetPermissionsCommand",
       "type": "object"
     },
+    "SetPluginEnabledCommand": {
+      "additionalProperties": false,
+      "description": "Enable or disable an installed plugin and refresh live skills.",
+      "properties": {
+        "enabled": {
+          "title": "SetPluginEnabledCommandEnabled",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "SetPluginEnabledCommandId"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "SetPluginEnabledCommandSpec",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_plugin_enabled",
+          "default": "set_plugin_enabled",
+          "title": "SetPluginEnabledCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec",
+        "enabled"
+      ],
+      "title": "SetPluginEnabledCommand",
+      "type": "object"
+    },
     "SetQueueModeCommand": {
       "additionalProperties": false,
       "description": "Set one active queue's drain mode.",
@@ -2834,6 +3028,46 @@
       ],
       "type": "string"
     },
+    "UninstallPluginCommand": {
+      "additionalProperties": false,
+      "description": "Uninstall a plugin and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "UninstallPluginCommandId"
+        },
+        "purge_data": {
+          "default": false,
+          "title": "UninstallPluginCommandPurgeData",
+          "type": "boolean"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "UninstallPluginCommandSpec",
+          "type": "string"
+        },
+        "type": {
+          "const": "uninstall_plugin",
+          "default": "uninstall_plugin",
+          "title": "UninstallPluginCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec",
+        "purge_data"
+      ],
+      "title": "UninstallPluginCommand",
+      "type": "object"
+    },
     "UnrevertSessionTreeCommand": {
       "additionalProperties": false,
       "description": "Reverse the selected session's latest explicit tree navigation.",
@@ -2859,6 +3093,80 @@
         "type"
       ],
       "title": "UnrevertSessionTreeCommand",
+      "type": "object"
+    },
+    "UpdatePluginCommand": {
+      "additionalProperties": false,
+      "description": "Update one or all installed plugins and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "UpdatePluginCommandId"
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "UpdatePluginCommandSpec"
+        },
+        "type": {
+          "const": "update_plugin",
+          "default": "update_plugin",
+          "title": "UpdatePluginCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdatePluginCommand",
+      "type": "object"
+    },
+    "UpdatePluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Refresh one or all registered plugin marketplaces.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "UpdatePluginMarketplaceCommandId"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "UpdatePluginMarketplaceCommandName"
+        },
+        "type": {
+          "const": "update_plugin_marketplace",
+          "default": "update_plugin_marketplace",
+          "title": "UpdatePluginMarketplaceCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdatePluginMarketplaceCommand",
       "type": "object"
     },
     "UpdateSettingsCommand": {
@@ -3100,6 +3408,7 @@
   "discriminator": {
     "mapping": {
       "add_mcp_server": "#/$defs/AddMcpServerCommand",
+      "add_plugin_marketplace": "#/$defs/AddPluginMarketplaceCommand",
       "approval": "#/$defs/ApprovalCommand",
       "background_tool_call": "#/$defs/BackgroundToolCallCommand",
       "begin_device_code": "#/$defs/BeginDeviceCodeCommand",
@@ -3124,6 +3433,7 @@
       "get_messages": "#/$defs/GetMessagesCommand",
       "get_model_catalog": "#/$defs/GetModelCatalogCommand",
       "get_permissions": "#/$defs/GetPermissionsCommand",
+      "get_plugins": "#/$defs/GetPluginsCommand",
       "get_process_output": "#/$defs/GetProcessOutputCommand",
       "get_processes": "#/$defs/GetProcessesCommand",
       "get_project_files": "#/$defs/GetProjectFilesCommand",
@@ -3137,6 +3447,7 @@
       "get_subagents": "#/$defs/GetSubagentsCommand",
       "get_trust": "#/$defs/GetTrustCommand",
       "init": "#/$defs/InitCommand",
+      "install_plugin": "#/$defs/InstallPluginCommand",
       "install_update": "#/$defs/InstallUpdateCommand",
       "login_mcp_server": "#/$defs/LoginMcpServerCommand",
       "logout_mcp_server": "#/$defs/LogoutMcpServerCommand",
@@ -3149,12 +3460,14 @@
       "reconnect_mcp": "#/$defs/ReconnectMcpCommand",
       "reload": "#/$defs/ReloadCommand",
       "remove_mcp_server": "#/$defs/RemoveMcpServerCommand",
+      "remove_plugin_marketplace": "#/$defs/RemovePluginMarketplaceCommand",
       "revoke_command_rule": "#/$defs/RevokeCommandRuleCommand",
       "run_shell": "#/$defs/RunShellCommand",
       "select_session": "#/$defs/SelectSessionCommand",
       "set_codemode": "#/$defs/SetCodemodeCommand",
       "set_mcp_server_enabled": "#/$defs/SetMcpServerEnabledCommand",
       "set_permissions": "#/$defs/SetPermissionsCommand",
+      "set_plugin_enabled": "#/$defs/SetPluginEnabledCommand",
       "set_queue_mode": "#/$defs/SetQueueModeCommand",
       "set_session_name": "#/$defs/SetSessionNameCommand",
       "set_subagent_model": "#/$defs/SetSubagentModelCommand",
@@ -3164,7 +3477,10 @@
       "steer": "#/$defs/SteerCommand",
       "store_api_key": "#/$defs/StoreApiKeyCommand",
       "trust": "#/$defs/TrustCommand",
+      "uninstall_plugin": "#/$defs/UninstallPluginCommand",
       "unrevert_session_tree": "#/$defs/UnrevertSessionTreeCommand",
+      "update_plugin": "#/$defs/UpdatePluginCommand",
+      "update_plugin_marketplace": "#/$defs/UpdatePluginMarketplaceCommand",
       "update_settings": "#/$defs/UpdateSettingsCommand"
     },
     "propertyName": "type"
@@ -3229,6 +3545,30 @@
     },
     {
       "$ref": "#/$defs/GetSkillsCommand"
+    },
+    {
+      "$ref": "#/$defs/GetPluginsCommand"
+    },
+    {
+      "$ref": "#/$defs/AddPluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/RemovePluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/UpdatePluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/InstallPluginCommand"
+    },
+    {
+      "$ref": "#/$defs/UninstallPluginCommand"
+    },
+    {
+      "$ref": "#/$defs/SetPluginEnabledCommand"
+    },
+    {
+      "$ref": "#/$defs/UpdatePluginCommand"
     },
     {
       "$ref": "#/$defs/GetGitDiffCommand"

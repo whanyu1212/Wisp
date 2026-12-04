@@ -322,6 +322,18 @@ _COMMAND_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     "get_session_tree": {"view": "prompts"},
     "get_sessions": {},
     "get_skills": {},
+    "get_plugins": {},
+    "add_plugin_marketplace": {
+        "source": "owner/marketplace",
+        "name": "marketplace",
+        "ref": "main",
+    },
+    "remove_plugin_marketplace": {"name": "marketplace", "force": False},
+    "update_plugin_marketplace": {"name": "marketplace"},
+    "install_plugin": {"spec": "plugin@marketplace"},
+    "uninstall_plugin": {"spec": "plugin@marketplace", "purge_data": False},
+    "set_plugin_enabled": {"spec": "plugin@marketplace", "enabled": True},
+    "update_plugin": {"spec": "plugin@marketplace"},
     "get_project_files": {"directory": "src"},
     "get_git_diff": {},
     "get_state": {},
@@ -594,6 +606,55 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
     },
     "rpc.sessions": {"command_id": "command-1"},
     "rpc.skills": {"command_id": "command-1", "catalog": {}},
+    "rpc.plugins": {
+        "command_id": "command-1",
+        "snapshot": {
+            "marketplaces": (
+                {
+                    "name": "fixture-marketplace",
+                    "source_kind": "github",
+                    "source": "owner/fixture-marketplace",
+                    "ref": "main",
+                    "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+                    "plugin_count": 1,
+                    "updated_at": "2026-12-01T00:00:00Z",
+                    "diagnostics": (
+                        {
+                            "code": "fallback-manifest",
+                            "severity": "warning",
+                            "message": "Using fallback marketplace manifest",
+                            "path": ".agents/plugins/marketplace.json",
+                        },
+                    ),
+                },
+            ),
+            "plugins": (
+                {
+                    "plugin_id": "fixture-plugin@fixture-marketplace",
+                    "name": "fixture-plugin",
+                    "marketplace": "fixture-marketplace",
+                    "version": "1.0.0",
+                    "description": "Fixture plugin description",
+                    "enabled": True,
+                    "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+                    "skill_names": ("fixture-plugin:review",),
+                    "command_names": ("fixture-plugin:lint",),
+                    "mcp_server_names": ("fixture-mcp",),
+                    "unsupported_hooks": ("hooks/hooks.json",),
+                    "unsupported_agents": (),
+                    "unsupported_lsp": (),
+                    "diagnostics": (
+                        {
+                            "code": "unsupported-hooks",
+                            "severity": "warning",
+                            "message": "Hooks are not executed by Wisp",
+                            "path": "hooks/hooks.json",
+                        },
+                    ),
+                },
+            ),
+        },
+    },
     "rpc.trust": {
         "command_id": "command-1",
         "trust": {

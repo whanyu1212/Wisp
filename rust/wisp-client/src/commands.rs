@@ -7,7 +7,10 @@ use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use wisp_protocol::commands::{AgentMode, CodemodePresentation, CodemodeSetting, PermissionMode};
-use wisp_protocol::events::{CommandDescriptor, SkillCatalogEntry, SkillCatalogSnapshot};
+use wisp_protocol::events::{
+    CommandDescriptor, PluginCommandEntry, SkillCatalogEntry, SkillCatalogSnapshot,
+    is_valid_plugin_command_name,
+};
 
 pub const MAX_SHELL_COMMAND_CHARS: usize = 32_768;
 
@@ -30,6 +33,41 @@ pub enum ClassifiedCommand {
     },
 }
 
+/// Subcommands supported by `/plugin`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PluginCommand {
+    List {
+        enabled_only: bool,
+    },
+    MarketplaceList,
+    MarketplaceAdd {
+        source: String,
+        name: Option<String>,
+        git_ref: Option<String>,
+    },
+    MarketplaceRemove {
+        name: String,
+        force: bool,
+    },
+    MarketplaceUpdate {
+        name: Option<String>,
+    },
+    Install {
+        spec: String,
+    },
+    Uninstall {
+        spec: String,
+        purge_data: bool,
+    },
+    SetEnabled {
+        spec: String,
+        enabled: bool,
+    },
+    Update {
+        spec: Option<String>,
+    },
+}
+
 /// Frontend-neutral command recognized from composer input.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SharedCommand {
@@ -43,6 +81,7 @@ pub enum SharedCommand {
     Diff,
     Queue,
     Skills,
+    Plugin(PluginCommand),
     Mcp,
     Permissions(Option<PermissionMode>),
     Codemode(Option<CodemodeSetting>),
@@ -101,6 +140,7 @@ pub fn usage(name: &str) -> Option<&'static str> {
         "search" => "/search [on|off]",
         "queue" => "/queue",
         "skills" => "/skills",
+        "plugin" => "/plugin [list|install|uninstall|enable|disable|update|marketplace ...]",
         "mcp" => "/mcp",
         "permissions" => "/permissions [ask|auto|auto-commands|yolo]",
         "codemode" => {
@@ -207,7 +247,7 @@ pub fn classify_with_locals(
         }));
     }
     let token = trimmed.split_whitespace().next()?;
-    if token.starts_with("/skill:") {
+    if token.starts_with("/skill:") || is_plugin_command_token(token) {
         return None;
     }
     let lower = token.to_ascii_lowercase();
@@ -306,6 +346,7 @@ fn parse_command(canonical: &str, tail: &str, syntax: &str) -> SharedCommand {
         "update" => parse_update(tail),
         "search" => parse_search(tail, syntax),
         "skills" => SharedCommand::Skills,
+        "plugin" => parse_plugin(tail, syntax),
         "mcp" => SharedCommand::Mcp,
         "permissions" => parse_permissions(tail, syntax),
         "codemode" => parse_codemode(tail, syntax),
@@ -392,6 +433,232 @@ fn parse_context(tail: &str, syntax: &str) -> SharedCommand {
         [] => SharedCommand::Context,
         ["auto", "on"] => SharedCommand::AutoCompaction(true),
         ["auto", "off"] => SharedCommand::AutoCompaction(false),
+        _ => SharedCommand::Invalid(format!("Usage: {syntax}")),
+    }
+}
+
+/// Returns whether `token` is a `/<plugin>:<command>` prompt directive forwarded to Python.
+pub fn is_plugin_command_token(token: &str) -> bool {
+    token
+        .strip_prefix('/')
+        .is_some_and(is_valid_plugin_command_name)
+}
+
+fn split_shell_tokens(input: &str) -> Result<Vec<String>, ()> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if q == '"' && ch == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    } else {
+                        return Err(());
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else if ch == '\\' {
+                    in_token = true;
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    } else {
+                        return Err(());
+                    }
+                } else {
+                    in_token = true;
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err(());
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn take_opt_value(tokens: &[String], index: &mut usize, flag: &str) -> Result<Option<String>, ()> {
+    let token = &tokens[*index];
+    if token == flag {
+        *index += 1;
+        let value = tokens.get(*index).ok_or(())?;
+        if value.is_empty() {
+            return Err(());
+        }
+        *index += 1;
+        Ok(Some(value.clone()))
+    } else if let Some(rest) = token.strip_prefix(&format!("{flag}=")) {
+        if rest.is_empty() {
+            return Err(());
+        }
+        *index += 1;
+        Ok(Some(rest.to_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_marketplace_add(args: &[String]) -> Result<PluginCommand, &'static str> {
+    const USAGE: &str = "Usage: /plugin marketplace add <source> [--name <name>] [--ref <ref>]";
+    let mut source: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut git_ref: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        if let Some(val) = take_opt_value(args, &mut idx, "--name").map_err(|()| USAGE)? {
+            if name.is_some() {
+                return Err(USAGE);
+            }
+            name = Some(val);
+            continue;
+        }
+        if let Some(val) = take_opt_value(args, &mut idx, "--ref").map_err(|()| USAGE)? {
+            if git_ref.is_some() {
+                return Err(USAGE);
+            }
+            git_ref = Some(val);
+            continue;
+        }
+        let token = &args[idx];
+        if token.is_empty() || token.starts_with('-') || source.is_some() {
+            return Err(USAGE);
+        }
+        source = Some(token.clone());
+        idx += 1;
+    }
+    let Some(source) = source else {
+        return Err(USAGE);
+    };
+    Ok(PluginCommand::MarketplaceAdd {
+        source,
+        name,
+        git_ref,
+    })
+}
+
+fn parse_marketplace_remove(args: &[String]) -> Result<PluginCommand, &'static str> {
+    const USAGE: &str = "Usage: /plugin marketplace remove <name> [--force]";
+    let mut name: Option<String> = None;
+    let mut force = false;
+    for token in args {
+        if token == "--force" {
+            if force {
+                return Err(USAGE);
+            }
+            force = true;
+        } else if token.is_empty() || token.starts_with('-') || name.is_some() {
+            return Err(USAGE);
+        } else {
+            name = Some(token.clone());
+        }
+    }
+    let Some(name) = name else {
+        return Err(USAGE);
+    };
+    Ok(PluginCommand::MarketplaceRemove { name, force })
+}
+
+fn parse_uninstall(args: &[String]) -> Result<PluginCommand, &'static str> {
+    const USAGE: &str = "Usage: /plugin uninstall <spec> [--purge-data]";
+    let mut spec: Option<String> = None;
+    let mut purge_data = false;
+    for token in args {
+        if token == "--purge-data" {
+            if purge_data {
+                return Err(USAGE);
+            }
+            purge_data = true;
+        } else if token.is_empty() || token.starts_with('-') || spec.is_some() {
+            return Err(USAGE);
+        } else {
+            spec = Some(token.clone());
+        }
+    }
+    let Some(spec) = spec else {
+        return Err(USAGE);
+    };
+    Ok(PluginCommand::Uninstall { spec, purge_data })
+}
+
+fn parse_plugin(tail: &str, syntax: &str) -> SharedCommand {
+    let Ok(tokens) = split_shell_tokens(tail) else {
+        return SharedCommand::Invalid("Unclosed quote in /plugin command.".into());
+    };
+    let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    match refs.as_slice() {
+        [] | ["list"] => SharedCommand::Plugin(PluginCommand::List {
+            enabled_only: false,
+        }),
+        ["list", "--enabled-only"] => {
+            SharedCommand::Plugin(PluginCommand::List { enabled_only: true })
+        }
+        ["marketplace"] | ["marketplace", "list"] => {
+            SharedCommand::Plugin(PluginCommand::MarketplaceList)
+        }
+        ["marketplace", "add", ..] => match parse_marketplace_add(&tokens[2..]) {
+            Ok(cmd) => SharedCommand::Plugin(cmd),
+            Err(usage) => SharedCommand::Invalid(usage.into()),
+        },
+        ["marketplace", "remove", ..] => match parse_marketplace_remove(&tokens[2..]) {
+            Ok(cmd) => SharedCommand::Plugin(cmd),
+            Err(usage) => SharedCommand::Invalid(usage.into()),
+        },
+        ["marketplace", "update"] => {
+            SharedCommand::Plugin(PluginCommand::MarketplaceUpdate { name: None })
+        }
+        ["marketplace", "update", name] if !name.is_empty() && !name.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::MarketplaceUpdate {
+                name: Some((*name).to_owned()),
+            })
+        }
+        ["install", spec] if !spec.is_empty() && !spec.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::Install {
+                spec: (*spec).to_owned(),
+            })
+        }
+        ["uninstall", ..] => match parse_uninstall(&tokens[1..]) {
+            Ok(cmd) => SharedCommand::Plugin(cmd),
+            Err(usage) => SharedCommand::Invalid(usage.into()),
+        },
+        ["enable", spec] if !spec.is_empty() && !spec.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::SetEnabled {
+                spec: (*spec).to_owned(),
+                enabled: true,
+            })
+        }
+        ["disable", spec] if !spec.is_empty() && !spec.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::SetEnabled {
+                spec: (*spec).to_owned(),
+                enabled: false,
+            })
+        }
+        ["update"] => SharedCommand::Plugin(PluginCommand::Update { spec: None }),
+        ["update", spec] if !spec.is_empty() && !spec.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::Update {
+                spec: Some((*spec).to_owned()),
+            })
+        }
         _ => SharedCommand::Invalid(format!("Usage: {syntax}")),
     }
 }
@@ -561,6 +828,7 @@ pub struct CompletionView<'a> {
 pub enum CompletionItem<'a> {
     Command(&'a CommandDescriptor),
     Skill(&'a SkillCatalogEntry),
+    PluginCommand(&'a PluginCommandEntry),
     /// A folder for `/cd`, as the whole path it completes to.
     Directory(&'a str),
 }
@@ -570,6 +838,7 @@ impl<'a> CompletionItem<'a> {
         match self {
             Self::Command(command) => Cow::Borrowed(&command.slash_command),
             Self::Skill(skill) => Cow::Owned(format!("/skill:{}", skill.name)),
+            Self::PluginCommand(command) => Cow::Owned(format!("/{}", command.name)),
             Self::Directory(path) => Cow::Borrowed(path),
         }
     }
@@ -587,6 +856,20 @@ impl<'a> CompletionItem<'a> {
                 skill.source.as_str(),
                 crate::text_sanitize::sanitize_control_text(&skill.description)
             ),
+            Self::PluginCommand(command) => {
+                let desc = crate::text_sanitize::sanitize_control_text(&command.description);
+                let hint = command
+                    .argument_hint
+                    .as_deref()
+                    .map(crate::text_sanitize::sanitize_control_text)
+                    .filter(|value| !value.is_empty());
+                match (desc.is_empty(), hint) {
+                    (false, Some(hint)) => format!("[{}] {desc} ({hint})", command.source.as_str()),
+                    (false, None) => format!("[{}] {desc}", command.source.as_str()),
+                    (true, Some(hint)) => format!("[{}] ({hint})", command.source.as_str()),
+                    (true, None) => format!("[{}]", command.source.as_str()),
+                }
+            }
             Self::Directory(_) => String::new(),
         }
     }
@@ -596,7 +879,7 @@ impl<'a> CompletionItem<'a> {
             Self::Command(command) => {
                 usage_with_locals(&command.name, locals).is_some_and(|u| u.contains(' '))
             }
-            Self::Skill(_) => true,
+            Self::Skill(_) | Self::PluginCommand(_) => true,
             // A folder ends in `/`, ready for the next name.
             Self::Directory(_) => false,
         }
@@ -721,6 +1004,18 @@ impl Completion {
                     })
                     .map(CompletionItem::Skill),
             )
+            .chain(
+                // Python recognizes plugin command directives only at byte zero.
+                skills
+                    .filter(|_| range.start == 0)
+                    .into_iter()
+                    .flat_map(|catalog| &catalog.commands)
+                    .filter(|command| {
+                        command.is_invocable()
+                            && format!("/{}", command.name).starts_with(&lower_prefix)
+                    })
+                    .map(CompletionItem::PluginCommand),
+            )
             .collect();
         if items.is_empty() {
             return None;
@@ -799,9 +1094,10 @@ impl Completion {
             (Some(CompletionContext::Command(_, token)), CompletionItem::Command(_)) => {
                 token.eq_ignore_ascii_case(&item.spelling())
             }
-            (Some(CompletionContext::Command(_, token)), CompletionItem::Skill(_)) => {
-                token == item.spelling().as_ref()
-            }
+            (
+                Some(CompletionContext::Command(_, token)),
+                CompletionItem::Skill(_) | CompletionItem::PluginCommand(_),
+            ) => token == item.spelling().as_ref(),
             (Some(CompletionContext::Directory(..)), CompletionItem::Directory(_)) => {
                 self.directories.names_directory
             }
@@ -1021,5 +1317,35 @@ mod tests {
         // Out-of-bounds or mid-codepoint cursor safely yields no completion.
         completion.sync(text, text.len() + 1, false, None);
         assert!(completion.view(Some(&catalog), None).is_none());
+    }
+
+    #[test]
+    fn plugin_command_rejects_empty_quoted_arguments() {
+        let mut catalog = catalog();
+        catalog.push(CommandDescriptor {
+            name: "plugin".into(),
+            description: "Manage plugins".into(),
+            slash_command: "/plugin".into(),
+            slash_aliases: Vec::new(),
+            order: 28,
+        });
+        for raw in [
+            r#"/plugin install """#,
+            r#"/plugin marketplace add """#,
+            r#"/plugin marketplace remove """#,
+            r#"/plugin uninstall """#,
+            r#"/plugin enable """#,
+            r#"/plugin disable """#,
+            r#"/plugin update """#,
+            r#"/plugin marketplace update """#,
+        ] {
+            assert!(
+                matches!(
+                    classify(raw, Some(&catalog)),
+                    Some(SharedCommand::Invalid(_))
+                ),
+                "expected invalid command for {raw}"
+            );
+        }
     }
 }

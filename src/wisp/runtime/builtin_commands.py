@@ -107,6 +107,22 @@ def builtin_command_descriptors() -> tuple[CommandDescriptor, ...]:
             order=28,
         ),
         CommandDescriptor(
+            name="plugin",
+            title="Plugins",
+            description="Manage plugin marketplaces and installed plugins",
+            category=CommandCategory.configuration,
+            arguments=(
+                CommandArgument(
+                    name="action",
+                    description=(
+                        "Optional list, install, uninstall, enable, disable, update, or marketplace"
+                    ),
+                ),
+            ),
+            accepts_arguments=True,
+            order=28,
+        ),
+        CommandDescriptor(
             name="reload",
             title="Reload settings",
             description="Reload supported settings files while idle; report restart-only changes",

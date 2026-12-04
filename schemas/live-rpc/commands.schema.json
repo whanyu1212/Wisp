@@ -100,6 +100,60 @@
       "title": "AddMcpServerCommand",
       "type": "object"
     },
+    "AddPluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Fetch and register a plugin marketplace.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Name"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Ref"
+        },
+        "source": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "type": {
+          "const": "add_plugin_marketplace",
+          "default": "add_plugin_marketplace",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "source"
+      ],
+      "title": "AddPluginMarketplaceCommand",
+      "type": "object"
+    },
     "AgentMode": {
       "enum": [
         "build",
@@ -1241,6 +1295,33 @@
       "title": "GetPermissionsCommand",
       "type": "object"
     },
+    "GetPluginsCommand": {
+      "additionalProperties": false,
+      "description": "Return registered plugin marketplaces and installed plugins.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "type": {
+          "const": "get_plugins",
+          "default": "get_plugins",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GetPluginsCommand",
+      "type": "object"
+    },
     "GetProcessOutputCommand": {
       "additionalProperties": false,
       "description": "Read the latest output of one of the session's background processes.\n\nIt runs beside any active command and replies with ``rpc.process_output``.\nReading drains nothing: the agent's next poll returns what it would have. The\ncommand fails when the session has no background process with this id.",
@@ -1741,6 +1822,40 @@
       "title": "InitCommand",
       "type": "object"
     },
+    "InstallPluginCommand": {
+      "additionalProperties": false,
+      "description": "Install a plugin from a registered marketplace and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Spec",
+          "type": "string"
+        },
+        "type": {
+          "const": "install_plugin",
+          "default": "install_plugin",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec"
+      ],
+      "title": "InstallPluginCommand",
+      "type": "object"
+    },
     "InstallUpdateCommand": {
       "additionalProperties": false,
       "description": "Install the latest compatible Wisp release via ``uv tool``.",
@@ -2200,6 +2315,46 @@
       "title": "RemoveMcpServerCommand",
       "type": "object"
     },
+    "RemovePluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Unregister a plugin marketplace and remove its materialized snapshots.",
+      "properties": {
+        "force": {
+          "default": false,
+          "title": "Force",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "remove_plugin_marketplace",
+          "default": "remove_plugin_marketplace",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "force"
+      ],
+      "title": "RemovePluginMarketplaceCommand",
+      "type": "object"
+    },
     "RevokeCommandRuleCommand": {
       "additionalProperties": false,
       "description": "Remove one saved per-project command-prefix allow rule.",
@@ -2652,6 +2807,45 @@
       "title": "SetPermissionsCommand",
       "type": "object"
     },
+    "SetPluginEnabledCommand": {
+      "additionalProperties": false,
+      "description": "Enable or disable an installed plugin and refresh live skills.",
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Spec",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_plugin_enabled",
+          "default": "set_plugin_enabled",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec",
+        "enabled"
+      ],
+      "title": "SetPluginEnabledCommand",
+      "type": "object"
+    },
     "SetQueueModeCommand": {
       "additionalProperties": false,
       "description": "Set one active queue's drain mode.",
@@ -3047,6 +3241,46 @@
       ],
       "type": "string"
     },
+    "UninstallPluginCommand": {
+      "additionalProperties": false,
+      "description": "Uninstall a plugin and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "purge_data": {
+          "default": false,
+          "title": "Purge Data",
+          "type": "boolean"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Spec",
+          "type": "string"
+        },
+        "type": {
+          "const": "uninstall_plugin",
+          "default": "uninstall_plugin",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec",
+        "purge_data"
+      ],
+      "title": "UninstallPluginCommand",
+      "type": "object"
+    },
     "UnrevertSessionTreeCommand": {
       "additionalProperties": false,
       "description": "Reverse the selected session's latest explicit tree navigation.",
@@ -3072,6 +3306,80 @@
         "type"
       ],
       "title": "UnrevertSessionTreeCommand",
+      "type": "object"
+    },
+    "UpdatePluginCommand": {
+      "additionalProperties": false,
+      "description": "Update one or all installed plugins and refresh live skills.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Spec"
+        },
+        "type": {
+          "const": "update_plugin",
+          "default": "update_plugin",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdatePluginCommand",
+      "type": "object"
+    },
+    "UpdatePluginMarketplaceCommand": {
+      "additionalProperties": false,
+      "description": "Refresh one or all registered plugin marketplaces.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Name"
+        },
+        "type": {
+          "const": "update_plugin_marketplace",
+          "default": "update_plugin_marketplace",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdatePluginMarketplaceCommand",
       "type": "object"
     },
     "UpdateSettingsCommand": {
@@ -3410,6 +3718,7 @@
   "discriminator": {
     "mapping": {
       "add_mcp_server": "#/$defs/AddMcpServerCommand",
+      "add_plugin_marketplace": "#/$defs/AddPluginMarketplaceCommand",
       "approval": "#/$defs/ApprovalCommand",
       "background_tool_call": "#/$defs/BackgroundToolCallCommand",
       "begin_device_code": "#/$defs/BeginDeviceCodeCommand",
@@ -3434,6 +3743,7 @@
       "get_messages": "#/$defs/GetMessagesCommand",
       "get_model_catalog": "#/$defs/GetModelCatalogCommand",
       "get_permissions": "#/$defs/GetPermissionsCommand",
+      "get_plugins": "#/$defs/GetPluginsCommand",
       "get_process_output": "#/$defs/GetProcessOutputCommand",
       "get_processes": "#/$defs/GetProcessesCommand",
       "get_project_files": "#/$defs/GetProjectFilesCommand",
@@ -3447,6 +3757,7 @@
       "get_subagents": "#/$defs/GetSubagentsCommand",
       "get_trust": "#/$defs/GetTrustCommand",
       "init": "#/$defs/InitCommand",
+      "install_plugin": "#/$defs/InstallPluginCommand",
       "install_update": "#/$defs/InstallUpdateCommand",
       "login_mcp_server": "#/$defs/LoginMcpServerCommand",
       "logout_mcp_server": "#/$defs/LogoutMcpServerCommand",
@@ -3459,12 +3770,14 @@
       "reconnect_mcp": "#/$defs/ReconnectMcpCommand",
       "reload": "#/$defs/ReloadCommand",
       "remove_mcp_server": "#/$defs/RemoveMcpServerCommand",
+      "remove_plugin_marketplace": "#/$defs/RemovePluginMarketplaceCommand",
       "revoke_command_rule": "#/$defs/RevokeCommandRuleCommand",
       "run_shell": "#/$defs/RunShellCommand",
       "select_session": "#/$defs/SelectSessionCommand",
       "set_codemode": "#/$defs/SetCodemodeCommand",
       "set_mcp_server_enabled": "#/$defs/SetMcpServerEnabledCommand",
       "set_permissions": "#/$defs/SetPermissionsCommand",
+      "set_plugin_enabled": "#/$defs/SetPluginEnabledCommand",
       "set_queue_mode": "#/$defs/SetQueueModeCommand",
       "set_session_name": "#/$defs/SetSessionNameCommand",
       "set_subagent_model": "#/$defs/SetSubagentModelCommand",
@@ -3474,7 +3787,10 @@
       "steer": "#/$defs/SteerCommand",
       "store_api_key": "#/$defs/StoreApiKeyCommand",
       "trust": "#/$defs/TrustCommand",
+      "uninstall_plugin": "#/$defs/UninstallPluginCommand",
       "unrevert_session_tree": "#/$defs/UnrevertSessionTreeCommand",
+      "update_plugin": "#/$defs/UpdatePluginCommand",
+      "update_plugin_marketplace": "#/$defs/UpdatePluginMarketplaceCommand",
       "update_settings": "#/$defs/UpdateSettingsCommand"
     },
     "propertyName": "type"
@@ -3539,6 +3855,30 @@
     },
     {
       "$ref": "#/$defs/GetSkillsCommand"
+    },
+    {
+      "$ref": "#/$defs/GetPluginsCommand"
+    },
+    {
+      "$ref": "#/$defs/AddPluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/RemovePluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/UpdatePluginMarketplaceCommand"
+    },
+    {
+      "$ref": "#/$defs/InstallPluginCommand"
+    },
+    {
+      "$ref": "#/$defs/UninstallPluginCommand"
+    },
+    {
+      "$ref": "#/$defs/SetPluginEnabledCommand"
+    },
+    {
+      "$ref": "#/$defs/UpdatePluginCommand"
     },
     {
       "$ref": "#/$defs/GetGitDiffCommand"
@@ -3701,6 +4041,12 @@
       "replace": false,
       "type": "add_mcp_server"
     },
+    "add_plugin_marketplace": {
+      "name": "marketplace",
+      "ref": "main",
+      "source": "owner/marketplace",
+      "type": "add_plugin_marketplace"
+    },
     "approval": {
       "approved": true,
       "call_id": "call-1",
@@ -3789,6 +4135,9 @@
     "get_permissions": {
       "type": "get_permissions"
     },
+    "get_plugins": {
+      "type": "get_plugins"
+    },
     "get_process_output": {
       "process_id": "process-1",
       "type": "get_process_output"
@@ -3832,6 +4181,10 @@
     },
     "init": {
       "type": "init"
+    },
+    "install_plugin": {
+      "spec": "plugin@marketplace",
+      "type": "install_plugin"
     },
     "install_update": {
       "target_version": "0.2.0",
@@ -3881,6 +4234,11 @@
       "name": "fixture",
       "type": "remove_mcp_server"
     },
+    "remove_plugin_marketplace": {
+      "force": false,
+      "name": "marketplace",
+      "type": "remove_plugin_marketplace"
+    },
     "revoke_command_rule": {
       "prefix": "cargo test",
       "type": "revoke_command_rule"
@@ -3920,6 +4278,11 @@
       "mode": "ask",
       "type": "set_permissions"
     },
+    "set_plugin_enabled": {
+      "enabled": true,
+      "spec": "plugin@marketplace",
+      "type": "set_plugin_enabled"
+    },
     "set_queue_mode": {
       "kind": "steering",
       "mode": "one_at_a_time",
@@ -3958,8 +4321,21 @@
       "trusted": true,
       "type": "trust"
     },
+    "uninstall_plugin": {
+      "purge_data": false,
+      "spec": "plugin@marketplace",
+      "type": "uninstall_plugin"
+    },
     "unrevert_session_tree": {
       "type": "unrevert_session_tree"
+    },
+    "update_plugin": {
+      "spec": "plugin@marketplace",
+      "type": "update_plugin"
+    },
+    "update_plugin_marketplace": {
+      "name": "marketplace",
+      "type": "update_plugin_marketplace"
     },
     "update_settings": {
       "type": "update_settings",

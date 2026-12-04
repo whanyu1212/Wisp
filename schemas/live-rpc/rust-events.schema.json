@@ -1380,6 +1380,14 @@
       "title": "ImagePart",
       "type": "object"
     },
+    "MarketplaceSourceKind": {
+      "enum": [
+        "github",
+        "git",
+        "local"
+      ],
+      "type": "string"
+    },
     "McpStatusUpdated": {
       "additionalProperties": false,
       "description": "MCP servers that were still connecting when the host started have settled.\n\nSent once, unprompted, when the startup connect ends, so a frontend can replace\nthe \"connecting\" status it was given earlier.",
@@ -1927,6 +1935,26 @@
       ],
       "title": "PermissionState",
       "type": "object"
+    },
+    "PluginDiagnosticCode": {
+      "enum": [
+        "unsupported-hooks",
+        "unsupported-agents",
+        "unsupported-lsp",
+        "mcp-confirmation-required",
+        "missing-component-path",
+        "invalid-mcp-config",
+        "fallback-manifest"
+      ],
+      "type": "string"
+    },
+    "PluginDiagnosticSeverity": {
+      "enum": [
+        "info",
+        "warning",
+        "error"
+      ],
+      "type": "string"
     },
     "ProcessEnded": {
       "additionalProperties": false,
@@ -3372,6 +3400,128 @@
       "title": "RpcGitDiffReported",
       "type": "object"
     },
+    "RpcInstalledPluginSummary": {
+      "additionalProperties": false,
+      "description": "Sanitized summary of one installed plugin and its discovered inventory.",
+      "properties": {
+        "command_names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummaryCommandNames",
+          "type": "array"
+        },
+        "commit_sha": {
+          "minLength": 1,
+          "title": "RpcInstalledPluginSummaryCommitSha",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "RpcInstalledPluginSummaryDescription",
+          "type": "string"
+        },
+        "diagnostics": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginDiagnostic"
+          },
+          "title": "RpcInstalledPluginSummaryDiagnostics",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "RpcInstalledPluginSummaryEnabled",
+          "type": "boolean"
+        },
+        "marketplace": {
+          "minLength": 1,
+          "title": "RpcInstalledPluginSummaryMarketplace",
+          "type": "string"
+        },
+        "mcp_server_names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummaryMcpServerNames",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "RpcInstalledPluginSummaryName",
+          "type": "string"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "RpcInstalledPluginSummaryPluginId",
+          "type": "string"
+        },
+        "skill_names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummarySkillNames",
+          "type": "array"
+        },
+        "unsupported_agents": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummaryUnsupportedAgents",
+          "type": "array"
+        },
+        "unsupported_hooks": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummaryUnsupportedHooks",
+          "type": "array"
+        },
+        "unsupported_lsp": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "RpcInstalledPluginSummaryUnsupportedLsp",
+          "type": "array"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcInstalledPluginSummaryVersion"
+        }
+      },
+      "required": [
+        "plugin_id",
+        "name",
+        "marketplace",
+        "version",
+        "description",
+        "enabled",
+        "commit_sha",
+        "skill_names",
+        "command_names",
+        "mcp_server_names",
+        "unsupported_hooks",
+        "unsupported_agents",
+        "unsupported_lsp",
+        "diagnostics"
+      ],
+      "title": "RpcInstalledPluginSummary",
+      "type": "object"
+    },
     "RpcMcpHeaderFrom": {
       "additionalProperties": false,
       "description": "One HTTP header whose value Wisp builds from an environment variable.\n\nThe header is sent as ``\"{scheme} {value}\"``, or the bare value when\n``scheme`` is None. Showing it tells the user which variable's value goes to\nthe server.",
@@ -4768,6 +4918,182 @@
         "source"
       ],
       "title": "RpcPluginCommandEntry",
+      "type": "object"
+    },
+    "RpcPluginDiagnostic": {
+      "additionalProperties": false,
+      "description": "Sanitized plugin discovery or manifest diagnostic returned over RPC.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PluginDiagnosticCode",
+          "title": "RpcPluginDiagnosticCode"
+        },
+        "message": {
+          "title": "RpcPluginDiagnosticMessage",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcPluginDiagnosticPath"
+        },
+        "severity": {
+          "$ref": "#/$defs/PluginDiagnosticSeverity",
+          "title": "RpcPluginDiagnosticSeverity"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "path"
+      ],
+      "title": "RpcPluginDiagnostic",
+      "type": "object"
+    },
+    "RpcPluginMarketplaceSummary": {
+      "additionalProperties": false,
+      "description": "Sanitized summary of one registered plugin marketplace.",
+      "properties": {
+        "commit_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcPluginMarketplaceSummaryCommitSha"
+        },
+        "diagnostics": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginDiagnostic"
+          },
+          "title": "RpcPluginMarketplaceSummaryDiagnostics",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "RpcPluginMarketplaceSummaryName",
+          "type": "string"
+        },
+        "plugin_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "RpcPluginMarketplaceSummaryPluginCount",
+          "type": "integer"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcPluginMarketplaceSummaryRef"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "RpcPluginMarketplaceSummarySource",
+          "type": "string"
+        },
+        "source_kind": {
+          "$ref": "#/$defs/MarketplaceSourceKind",
+          "title": "RpcPluginMarketplaceSummarySourceKind"
+        },
+        "updated_at": {
+          "minLength": 1,
+          "title": "RpcPluginMarketplaceSummaryUpdatedAt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source_kind",
+        "source",
+        "ref",
+        "commit_sha",
+        "plugin_count",
+        "updated_at",
+        "diagnostics"
+      ],
+      "title": "RpcPluginMarketplaceSummary",
+      "type": "object"
+    },
+    "RpcPluginsReported": {
+      "additionalProperties": false,
+      "description": "Sanitized plugin marketplace and installation state returned over RPC.",
+      "properties": {
+        "command_id": {
+          "title": "RpcPluginsReportedCommandId",
+          "type": "string"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/RpcPluginsSnapshot",
+          "title": "RpcPluginsReportedSnapshot"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcPluginsReportedTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.plugins",
+          "enum": [
+            "rpc.plugins"
+          ],
+          "title": "RpcPluginsReportedType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "command_id",
+        "snapshot"
+      ],
+      "title": "RpcPluginsReported",
+      "type": "object"
+    },
+    "RpcPluginsSnapshot": {
+      "additionalProperties": false,
+      "description": "Sanitized snapshot of registered marketplaces and installed plugins.",
+      "properties": {
+        "marketplaces": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginMarketplaceSummary"
+          },
+          "title": "RpcPluginsSnapshotMarketplaces",
+          "type": "array"
+        },
+        "plugins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcInstalledPluginSummary"
+          },
+          "title": "RpcPluginsSnapshotPlugins",
+          "type": "array"
+        }
+      },
+      "required": [
+        "marketplaces",
+        "plugins"
+      ],
+      "title": "RpcPluginsSnapshot",
       "type": "object"
     },
     "RpcProcessOutputChunk": {
@@ -10318,6 +10644,7 @@
       "rpc.messages": "#/$defs/RpcMessagesReported",
       "rpc.model_catalog": "#/$defs/RpcModelCatalogReported",
       "rpc.permissions": "#/$defs/RpcPermissionsReported",
+      "rpc.plugins": "#/$defs/RpcPluginsReported",
       "rpc.process_output": "#/$defs/RpcProcessOutputReported",
       "rpc.processes": "#/$defs/RpcProcessesReported",
       "rpc.project_files": "#/$defs/RpcProjectFilesReported",
@@ -10603,6 +10930,9 @@
     },
     {
       "$ref": "#/$defs/RpcSettingsReported"
+    },
+    {
+      "$ref": "#/$defs/RpcPluginsReported"
     }
   ],
   "title": "Wisp current live event output"

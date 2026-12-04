@@ -303,3 +303,163 @@ fn enabling_a_server_with_a_bare_header_template_sends_no_null_scheme() {
         json!([{"header": "X-API-Key", "variable": "TOKEN"}])
     );
 }
+
+#[test]
+fn plugin_commands_and_snapshot_round_trip() {
+    use wisp_protocol::events::{
+        MarketplaceSourceKind, PluginDiagnosticSeverity, is_valid_plugin_command_name,
+    };
+
+    assert!(is_valid_plugin_command_name("beautiful-rust:review"));
+    assert!(!is_valid_plugin_command_name("skill:review"));
+    assert!(!is_valid_plugin_command_name("single"));
+    assert!(!is_valid_plugin_command_name("a:b:c"));
+
+    assert_eq!(
+        WispTypedClientRpcCommands::get_plugins("p-1")
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "get_plugins", "id": "p-1"})
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::add_plugin_marketplace(
+            "p-2",
+            "owner/marketplace",
+            Some("market"),
+            Some("main")
+        )
+        .unwrap()
+        .to_value()
+        .unwrap(),
+        json!({
+            "type": "add_plugin_marketplace",
+            "id": "p-2",
+            "source": "owner/marketplace",
+            "name": "market",
+            "ref": "main"
+        })
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::remove_plugin_marketplace("p-3", "market", true)
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({
+            "type": "remove_plugin_marketplace",
+            "id": "p-3",
+            "name": "market",
+            "force": true
+        })
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::update_plugin_marketplace("p-4", None)
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "update_plugin_marketplace", "id": "p-4"})
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::install_plugin("p-5", "plugin@market")
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "install_plugin", "id": "p-5", "spec": "plugin@market"})
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::uninstall_plugin("p-6", "plugin@market", true)
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "uninstall_plugin", "id": "p-6", "spec": "plugin@market", "purge_data": true})
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::set_plugin_enabled("p-7", "plugin@market", false)
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "set_plugin_enabled", "id": "p-7", "spec": "plugin@market", "enabled": false})
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::update_plugin("p-8", Some("plugin@market"))
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        json!({"type": "update_plugin", "id": "p-8", "spec": "plugin@market"})
+    );
+    assert!(WispTypedClientRpcCommands::install_plugin("p-bad", "").is_err());
+    let secret_marketplace = WispTypedClientRpcCommands::add_plugin_marketplace(
+        "p-sec",
+        "https://oauth2:secret-token@example.com/repo.git",
+        None,
+        None,
+    )
+    .unwrap();
+    let debug_text = format!("{secret_marketplace:?}");
+    assert!(debug_text.contains("<redacted>"));
+    assert!(!debug_text.contains("secret-token"));
+
+    let event = events::deserialize(json!({
+        "type": "rpc.plugins",
+        "command_id": "p-1",
+        "timestamp": "2026-12-01T00:00:00Z",
+        "snapshot": {
+            "marketplaces": [{
+                "name": "market",
+                "source_kind": "github",
+                "source": "owner/market",
+                "ref": "main",
+                "commit_sha": "abc123",
+                "plugin_count": 2,
+                "updated_at": "2026-12-01T00:00:00Z",
+                "diagnostics": [{
+                    "code": "fallback-manifest",
+                    "severity": "warning",
+                    "message": "Using fallback manifest",
+                    "path": ".agents/plugins/marketplace.json"
+                }]
+            }],
+            "plugins": [{
+                "plugin_id": "demo@market",
+                "name": "demo",
+                "marketplace": "market",
+                "version": "1.0.0",
+                "description": "Demo plugin",
+                "enabled": true,
+                "commit_sha": "abc123",
+                "skill_names": ["demo:review"],
+                "command_names": ["demo:lint"],
+                "mcp_server_names": ["demo-mcp"],
+                "unsupported_hooks": ["hooks/hooks.json"],
+                "unsupported_agents": [],
+                "unsupported_lsp": [],
+                "diagnostics": [{
+                    "code": "unsupported-hooks",
+                    "severity": "info",
+                    "message": "Hooks skipped",
+                    "path": "hooks/hooks.json"
+                }]
+            }]
+        }
+    }))
+    .unwrap();
+    assert!(event.plugins_snapshot("other").is_none());
+    let snap = event.plugins_snapshot("p-1").unwrap();
+    assert_eq!(snap.marketplaces.len(), 1);
+    assert_eq!(
+        snap.marketplaces[0].source_kind,
+        MarketplaceSourceKind::Github
+    );
+    assert_eq!(snap.marketplaces[0].git_ref.as_deref(), Some("main"));
+    assert_eq!(
+        snap.marketplaces[0].diagnostics[0].severity,
+        PluginDiagnosticSeverity::Warning
+    );
+    assert_eq!(snap.plugins.len(), 1);
+    assert_eq!(snap.plugins[0].skill_names, ["demo:review"]);
+    assert_eq!(snap.plugins[0].command_names, ["demo:lint"]);
+    assert_eq!(
+        snap.plugins[0].diagnostics[0].severity,
+        PluginDiagnosticSeverity::Info
+    );
+}
