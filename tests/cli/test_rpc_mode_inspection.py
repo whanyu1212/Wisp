@@ -110,6 +110,7 @@ def test_rpc_mode_reports_active_skill_catalog(tmp_path: Path) -> None:
                 "source": "package:wisp",
             },
         ],
+        "commands": [],
         "diagnostics": [],
         "project_trusted": False,
     }
