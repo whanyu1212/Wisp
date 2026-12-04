@@ -756,6 +756,7 @@ mod tests {
     fn catalog(trusted: bool) -> Arc<SkillCatalogSnapshot> {
         Arc::new(SkillCatalogSnapshot {
             entries: vec![],
+            commands: vec![],
             diagnostics: vec![],
             project_trusted: trusted,
         })

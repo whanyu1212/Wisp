@@ -63,6 +63,7 @@ def skills_command(
             entries=catalog.entries,
             diagnostics=(*resolution_diagnostics, *catalog.diagnostics),
             aliases=catalog.aliases,
+            commands=catalog.commands,
         )
     _render_catalog(catalog)
     if project_root is None:
@@ -88,6 +89,15 @@ def _render_catalog(catalog: SkillCatalog) -> None:
             typer.echo(f"  {description}")
     else:
         typer.echo("No skills found.")
+
+    if catalog.commands:
+        typer.echo(f"Plugin commands ({len(catalog.commands)}):")
+        for command in catalog.commands:
+            hint_suffix = (
+                f" {_display_text(command.argument_hint)}" if command.argument_hint else ""
+            )
+            typer.echo(f"/{command.name}{hint_suffix} [{command.source}]")
+            typer.echo(f"  {_display_text(command.description)}")
 
     if catalog.diagnostics:
         typer.echo("Diagnostics:")

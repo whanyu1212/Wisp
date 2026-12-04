@@ -7,6 +7,7 @@ import pytest
 
 from tests.coding.compaction_support import build_model_registry
 from wisp.coding.session import CodingSession
+from wisp.coding.stats import build_session_stats
 from wisp.events import (
     AgentStarted,
     QueueMessageInjected,
@@ -22,10 +23,11 @@ from wisp.providers.events import (
     ToolCall,
 )
 from wisp.providers.fake import ScriptedProvider
+from wisp.rpc.handlers.inspection import rpc_skill_catalog_snapshot
 from wisp.runtime.event_bus import EventBus
 from wisp.runtime.registry import ToolRegistry
-from wisp.sessions.jsonl import JsonlSessionStore
-from wisp.skills.models import SkillCatalog, SkillEntry
+from wisp.sessions.jsonl import JsonlSessionStore, replay_session_entries
+from wisp.skills.models import PluginCommandEntry, SkillCatalog, SkillEntry
 from wisp.skills.tool import SkillTool
 from wisp.tools.base import ToolArguments, ToolInputSchema, ToolSafety
 from wisp.tools.context import ToolContext
@@ -335,3 +337,94 @@ def test_preflight_steering_announces_its_skill(tmp_path: Path) -> None:
     assert skill_event.message_entry_id == injected.message_entry_id
     assert skill_event.provider_content == injected.content
     assert provider.calls[0].messages[-1].content == injected.content
+
+
+def test_plugin_command_is_expanded_queued_persisted_and_snapshot_exposed(
+    tmp_path: Path,
+) -> None:
+    plugin_root = tmp_path / "cache" / "pack"
+    (plugin_root / "commands").mkdir(parents=True)
+    cmd_file = plugin_root / "commands" / "review.md"
+    cmd_file.write_text(
+        "---\ndescription: Review one target\nargument-hint: <target>\n---\n"
+        "Inspect $1 from ${CLAUDE_PLUGIN_ROOT}: $ARGUMENTS\n",
+        encoding="utf-8",
+    )
+    command_entry = PluginCommandEntry(
+        name="pack:review",
+        description="Review one target",
+        argument_hint="<target>",
+        root=plugin_root,
+        relative_path="commands/review.md",
+        plugin_root=plugin_root,
+    )
+    provider = ScriptedProvider(
+        [
+            [ProviderResponseStarted(model="scripted"), ProviderResponseCompleted(content="done")],
+            [
+                ProviderResponseStarted(model="scripted"),
+                ProviderResponseCompleted(content="queued done"),
+            ],
+        ]
+    )
+    store = JsonlSessionStore(tmp_path / "sessions")
+    session = store.create()
+    agent = CodingSession(
+        provider=provider,
+        sessions=store,
+        tool_registry=_registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        skill_catalog=SkillCatalog(commands=(command_entry,)),
+    )
+
+    snapshot = rpc_skill_catalog_snapshot(agent)
+    assert snapshot.entries == ()
+    assert len(snapshot.commands) == 1
+    assert snapshot.commands[0].name == "pack:review"
+    assert snapshot.commands[0].argument_hint == "<target>"
+    assert snapshot.commands[0].source == "user:plugin"
+
+    async def scenario() -> list[WispEvent]:
+        events: list[WispEvent] = []
+        async for event in agent.run("/pack:review 'my file.rs' focus-safety", session=session):
+            if isinstance(event, AgentStarted):
+                await agent.follow_up("/pack:review second.rs")
+            events.append(event)
+        return events
+
+    events = anyio.run(scenario)
+
+    # Plugin commands must NOT appear in [WISP AGENT SKILLS] or be exposed to SkillTool.
+    assert all(
+        "[WISP AGENT SKILLS]" not in message.content for message in provider.calls[0].messages
+    )
+    first_user = provider.calls[0].messages[-1]
+    assert first_user.content.startswith("[WISP PLUGIN COMMAND]\nCommand: pack:review")
+    assert f"Inspect my file.rs from {plugin_root}: 'my file.rs' focus-safety" in first_user.content
+    assert first_user.skill_invocation is not None
+    assert first_user.skill_invocation.original_content == "/pack:review 'my file.rs' focus-safety"
+
+    invoked_events = [event for event in events if isinstance(event, SkillInvoked)]
+    assert len(invoked_events) == 2
+    assert invoked_events[0].queue_kind is None
+    assert invoked_events[1].queue_kind == "follow_up"
+    assert wisp_event_from_json(invoked_events[0].model_dump_json()) == invoked_events[0]
+
+    # Deleting the underlying command file does not affect persisted transcript replay.
+    cmd_file.unlink()
+    replayed = session.read_context_messages()
+    assert replayed[0] == first_user
+
+    # Plugin commands must NOT pollute SessionStats.used_skill_names.
+    entries = session.read_entries()
+    replay = replay_session_entries(entries)
+    stats = build_session_stats(
+        session_id=session.session_id,
+        entries=entries,
+        replay=replay,
+        provider_messages=replay.messages,
+        tools=(),
+        context_window=10_000,
+        reserve_tokens=100,
+    )
+    assert stats.used_skill_names == ()

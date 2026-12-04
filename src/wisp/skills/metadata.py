@@ -12,7 +12,7 @@ import yaml
 from typing_extensions import TypeAliasType
 from yaml.tokens import AliasToken, AnchorToken, TagToken
 
-from wisp.skills.models import SkillDiagnostic, SkillEntry, SkillSource
+from wisp.skills.models import PluginCommandEntry, SkillDiagnostic, SkillEntry, SkillSource
 
 SkillMetadataErrorCode = TypeAliasType(
     "SkillMetadataErrorCode", Literal["invalid-frontmatter", "invalid-metadata", "invalid-yaml"]
@@ -22,6 +22,8 @@ _SKILL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SUPPORTED_FIELDS = frozenset(
     {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 )
+_COMMAND_SUPPORTED_FIELDS = frozenset({"description", "argument-hint"})
+MAX_ARGUMENT_HINT_CHARS = 256
 _MISSING = object()
 _YAML_BOOL_TAG = "tag:yaml.org,2002:bool"
 _YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
@@ -188,59 +190,194 @@ def read_skill_metadata(
     return entry, consumed, diagnostics
 
 
+def read_plugin_command_metadata(
+    metadata_fd: int,
+    *,
+    canonical_name: str,
+    plugin_root: Path,
+    relative_path: str,
+    command_file: Path,
+    max_frontmatter_bytes: int,
+    plugin_data: Path | None = None,
+) -> tuple[PluginCommandEntry, int, tuple[SkillDiagnostic, ...]]:
+    """Read bounded metadata (with optional YAML frontmatter) from a plugin command file."""
+
+    frontmatter: str | None
+    with os.fdopen(os.dup(metadata_fd), "rb", buffering=0) as stream:
+        opening = stream.readline(5)
+        if opening == b"":
+            raise SkillMetadataError(
+                "invalid-metadata",
+                "plugin command file is empty",
+                bytes_read=0,
+            )
+        if opening in {b"---\n", b"---\r\n"}:
+            frontmatter, consumed = _read_frontmatter_from_stream(
+                stream,
+                opening=opening,
+                max_frontmatter_bytes=max_frontmatter_bytes,
+                subject="plugin command",
+            )
+        else:
+            consumed = _validate_command_probe_utf8(stream, opening)
+            frontmatter = None
+
+    if frontmatter is None:
+        return (
+            PluginCommandEntry(
+                name=canonical_name,
+                description=f"Run plugin command /{canonical_name}",
+                root=plugin_root,
+                relative_path=relative_path,
+                source="user:plugin",
+                argument_hint=None,
+                plugin_root=plugin_root,
+                plugin_data=plugin_data,
+            ),
+            consumed,
+            (),
+        )
+
+    try:
+        raw = _load_yaml_mapping(frontmatter, allow_empty=True)
+        raw_description = _optional_string(raw, "description")
+        description = (
+            raw_description
+            if raw_description is not None
+            else f"Run plugin command /{canonical_name}"
+        )
+        if len(description) > 1024:
+            raise SkillMetadataError("invalid-metadata", "description exceeds 1024 characters")
+        argument_hint = _optional_string(raw, "argument-hint")
+        if argument_hint is not None and len(argument_hint) > MAX_ARGUMENT_HINT_CHARS:
+            raise SkillMetadataError(
+                "invalid-metadata",
+                f"argument-hint exceeds {MAX_ARGUMENT_HINT_CHARS} characters",
+            )
+    except SkillMetadataError as exc:
+        exc.bytes_read = consumed
+        raise
+
+    diagnostics = tuple(
+        SkillDiagnostic(
+            code="unsupported-field",
+            severity="warning",
+            message=f"unsupported frontmatter field {field!r} was ignored",
+            source="user:plugin",
+            path=command_file,
+        )
+        for field in sorted(set(raw) - _COMMAND_SUPPORTED_FIELDS)
+    )
+    return (
+        PluginCommandEntry(
+            name=canonical_name,
+            description=description,
+            root=plugin_root,
+            relative_path=relative_path,
+            source="user:plugin",
+            argument_hint=argument_hint,
+            plugin_root=plugin_root,
+            plugin_data=plugin_data,
+        ),
+        consumed,
+        diagnostics,
+    )
+
+
+def _validate_command_probe_utf8(stream: Any, opening: bytes) -> int:
+    consumed = len(opening)
+    try:
+        opening.decode("utf-8")
+        return consumed
+    except UnicodeDecodeError as first_exc:
+        if (
+            len(opening) == 5
+            and first_exc.reason == "unexpected end of data"
+            and first_exc.end == len(opening)
+        ):
+            tail = stream.read(3)
+            consumed += len(tail)
+            probe = opening + tail
+            try:
+                probe.decode("utf-8")
+                return consumed
+            except UnicodeDecodeError as second_exc:
+                if (
+                    len(tail) == 3
+                    and second_exc.reason == "unexpected end of data"
+                    and second_exc.end == len(probe)
+                    and second_exc.start > first_exc.start
+                ):
+                    return consumed
+        raise SkillMetadataError(
+            "invalid-frontmatter",
+            "plugin command file is not valid UTF-8",
+            bytes_read=consumed,
+        ) from first_exc
+
+
 def _read_frontmatter(metadata_fd: int, *, max_frontmatter_bytes: int) -> tuple[str, int]:
-    consumed = 0
-    lines: list[bytes] = []
     with os.fdopen(os.dup(metadata_fd), "rb", buffering=0) as stream:
         opening = stream.readline(max_frontmatter_bytes + 1)
-        consumed += len(opening)
         if opening not in {b"---\n", b"---\r\n"}:
             raise SkillMetadataError(
                 "invalid-frontmatter",
                 "SKILL.md must start with a YAML frontmatter delimiter",
+                bytes_read=len(opening),
+            )
+        return _read_frontmatter_from_stream(
+            stream,
+            opening=opening,
+            max_frontmatter_bytes=max_frontmatter_bytes,
+            subject="SKILL.md",
+        )
+
+
+def _read_frontmatter_from_stream(
+    stream: Any,
+    *,
+    opening: bytes,
+    max_frontmatter_bytes: int,
+    subject: str,
+) -> tuple[str, int]:
+    consumed = len(opening)
+    if consumed > max_frontmatter_bytes:
+        raise SkillMetadataError(
+            "invalid-frontmatter",
+            f"{subject} frontmatter exceeds {max_frontmatter_bytes} bytes",
+            bytes_read=consumed,
+        )
+    lines: list[bytes] = []
+    while True:
+        remaining = max_frontmatter_bytes - consumed
+        line = stream.readline(max(0, remaining) + 1)
+        consumed += len(line)
+        if consumed > max_frontmatter_bytes:
+            raise SkillMetadataError(
+                "invalid-frontmatter",
+                f"{subject} frontmatter exceeds {max_frontmatter_bytes} bytes",
                 bytes_read=consumed,
             )
-        while True:
-            remaining = max_frontmatter_bytes - consumed
-            line = stream.readline(max(0, remaining) + 1)
-            consumed += len(line)
-            if consumed > max_frontmatter_bytes:
-                raise SkillMetadataError(
-                    "invalid-frontmatter",
-                    f"SKILL.md frontmatter exceeds {max_frontmatter_bytes} bytes",
-                    bytes_read=consumed,
-                )
-            if not line:
-                raise SkillMetadataError(
-                    "invalid-frontmatter",
-                    "SKILL.md has no closing YAML frontmatter delimiter",
-                    bytes_read=consumed,
-                )
-            if line in {b"---\n", b"---\r\n", b"---"}:
-                break
-            lines.append(line)
+        if not line:
+            raise SkillMetadataError(
+                "invalid-frontmatter",
+                f"{subject} has no closing YAML frontmatter delimiter",
+                bytes_read=consumed,
+            )
+        if line in {b"---\n", b"---\r\n", b"---"}:
+            break
+        lines.append(line)
     try:
         return b"".join(lines).decode("utf-8"), consumed
     except UnicodeDecodeError as exc:
         raise SkillMetadataError(
             "invalid-frontmatter",
-            "SKILL.md frontmatter is not valid UTF-8",
+            f"{subject} frontmatter is not valid UTF-8",
             bytes_read=consumed,
         ) from exc
 
 
-def _parse_entry(
-    frontmatter: str,
-    *,
-    source: SkillSource,
-    skill_root: Path,
-    directory_name: str,
-    skill_file: Path,
-    allow_default_name: bool = False,
-    name_prefix: str | None = None,
-    plugin_root: Path | None = None,
-    plugin_data: Path | None = None,
-) -> tuple[SkillEntry, tuple[SkillDiagnostic, ...]]:
+def _load_yaml_mapping(frontmatter: str, *, allow_empty: bool = False) -> dict[str, object]:
     try:
         for token in yaml.scan(frontmatter):
             if isinstance(token, (AliasToken, AnchorToken, TagToken)):
@@ -264,10 +401,28 @@ def _parse_entry(
     except yaml.YAMLError as exc:
         raise SkillMetadataError("invalid-yaml", f"invalid YAML frontmatter: {exc}") from exc
 
+    if raw is None and allow_empty:
+        return {}
     if not isinstance(raw, dict):
         raise SkillMetadataError("invalid-metadata", "frontmatter must be a YAML mapping")
     if not all(type(key) is str for key in raw):
         raise SkillMetadataError("invalid-metadata", "frontmatter keys must be strings")
+    return cast(dict[str, object], raw)
+
+
+def _parse_entry(
+    frontmatter: str,
+    *,
+    source: SkillSource,
+    skill_root: Path,
+    directory_name: str,
+    skill_file: Path,
+    allow_default_name: bool = False,
+    name_prefix: str | None = None,
+    plugin_root: Path | None = None,
+    plugin_data: Path | None = None,
+) -> tuple[SkillEntry, tuple[SkillDiagnostic, ...]]:
+    raw = _load_yaml_mapping(frontmatter, allow_empty=False)
 
     if allow_default_name:
         raw_name = raw.get("name", _MISSING)
@@ -334,7 +489,7 @@ def _parse_entry(
     )
 
 
-def _required_string(raw: dict[object, object], field: str, *, strip: bool = True) -> str:
+def _required_string(raw: dict[str, object], field: str, *, strip: bool = True) -> str:
     value = raw.get(field)
     if type(value) is not str or not value.strip():
         raise SkillMetadataError(
@@ -344,7 +499,7 @@ def _required_string(raw: dict[object, object], field: str, *, strip: bool = Tru
     return value.strip() if strip else value
 
 
-def _optional_string(raw: dict[object, object], field: str) -> str | None:
+def _optional_string(raw: dict[str, object], field: str) -> str | None:
     value = raw.get(field, _MISSING)
     if value is _MISSING:
         return None

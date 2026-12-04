@@ -185,6 +185,17 @@ class RpcSkillCatalogEntry(BaseModel):
     source: SkillSource
 
 
+class RpcPluginCommandEntry(BaseModel):
+    """One plugin prompt command descriptor returned to RPC frontends."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    description: str
+    argument_hint: str | None = None
+    source: SkillSource = "user:plugin"
+
+
 class RpcSkillDiagnostic(BaseModel):
     """One isolated skill discovery diagnostic returned to RPC frontends."""
 
@@ -203,6 +214,7 @@ class RpcSkillCatalogSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     entries: tuple[RpcSkillCatalogEntry, ...] = ()
+    commands: tuple[RpcPluginCommandEntry, ...] = ()
     diagnostics: tuple[RpcSkillDiagnostic, ...] = ()
     project_trusted: bool = False
 

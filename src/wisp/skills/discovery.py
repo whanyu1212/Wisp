@@ -6,9 +6,10 @@ import errno
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypeVar
 
 from wisp.plugins.manifests import validate_relative_subpath
 from wisp.plugins.models import (
@@ -19,9 +20,15 @@ from wisp.plugins.models import (
 )
 from wisp.plugins.store import PluginStore
 from wisp.skills import filesystem as skill_filesystem
-from wisp.skills.metadata import SkillMetadataError, read_skill_metadata
+from wisp.skills.metadata import (
+    SkillMetadataError,
+    read_plugin_command_metadata,
+    read_skill_metadata,
+)
 from wisp.skills.models import (
     MAX_SKILL_SEGMENT_LENGTH,
+    SKILL_SEGMENT_PATTERN,
+    PluginCommandEntry,
     SkillCatalog,
     SkillDiagnostic,
     SkillDiagnosticCode,
@@ -36,6 +43,9 @@ MAX_FRONTMATTER_BYTES = 16 * 1024
 MAX_ROOT_ENTRIES = 256
 MAX_ROOT_FRONTMATTER_BYTES = 256 * 1024
 MAX_CATALOG_SKILLS = 256
+MAX_CATALOG_COMMANDS = 256
+_SKILL_SEGMENT_RE = re.compile(rf"^{SKILL_SEGMENT_PATTERN}$")
+_EntryT = TypeVar("_EntryT")
 
 # Keep local aliases so discovery's platform-fallback tests can replace one primitive
 # without affecting progressive resource loading, which shares the implementations.
@@ -195,9 +205,11 @@ def discover_skills(
             )
 
     if plugin_store_spec is not None:
-        plugin_entries, plugin_diagnostics = _scan_plugin_skills(plugin_store_spec, context=context)
+        plugin_entries, plugin_commands, plugin_diagnostics = _scan_plugin_components(
+            plugin_store_spec, context=context
+        )
     else:
-        plugin_entries, plugin_diagnostics = (), ()
+        plugin_entries, plugin_commands, plugin_diagnostics = (), (), ()
     diagnostics.extend(plugin_diagnostics)
     plugin_short_owners: dict[str, list[str]] = {}
     for entry in plugin_entries:
@@ -213,6 +225,38 @@ def discover_skills(
         if entry.name in selected and selected[entry.name] is entry and ":" in entry.name:
             _, short_name = entry.name.split(":", 1)
             plugin_short_owners.setdefault(short_name, []).append(entry.name)
+
+    selected_commands: dict[str, PluginCommandEntry] = {}
+    command_limit_reported = False
+    for command in plugin_commands:
+        if command.name in selected_commands:
+            diagnostics.append(
+                _diagnostic(
+                    "shadowed",
+                    "warning",
+                    (
+                        f"plugin command {command.name!r} from {command.source} is shadowed by "
+                        "another plugin command"
+                    ),
+                    "user:plugin",
+                    command.path,
+                )
+            )
+            continue
+        if len(selected_commands) >= MAX_CATALOG_COMMANDS:
+            if not command_limit_reported:
+                diagnostics.append(
+                    _diagnostic(
+                        "catalog-limit",
+                        "error",
+                        f"plugin command catalog exceeds the {MAX_CATALOG_COMMANDS}-command limit",
+                        "user:plugin",
+                        command.root,
+                    )
+                )
+                command_limit_reported = True
+            continue
+        selected_commands[command.name] = command
 
     aliases: dict[str, str] = {}
     for short_name, owners in sorted(plugin_short_owners.items()):
@@ -259,6 +303,7 @@ def discover_skills(
             d for d in diagnostics if d.code != "entry-symlink" or d.path not in redundant
         ),
         aliases=tuple(sorted(aliases.items())),
+        commands=tuple(selected_commands[name] for name in sorted(selected_commands)),
     )
 
 
@@ -332,11 +377,11 @@ def _normalize_plugin_prefix(plugin_name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plugin_name.strip().lower()).strip("-")
 
 
-def _scan_plugin_skills(
+def _scan_plugin_components(
     store_spec: _SkillRoot,
     *,
     context: ToolContext,
-) -> tuple[tuple[SkillEntry, ...], tuple[SkillDiagnostic, ...]]:
+) -> tuple[tuple[SkillEntry, ...], tuple[PluginCommandEntry, ...], tuple[SkillDiagnostic, ...]]:
     installed_candidate = store_spec.path / INSTALLED_FILENAME
     cache_candidate = store_spec.path / CACHE_DIR_NAME
     try:
@@ -349,11 +394,11 @@ def _scan_plugin_skills(
     except OSError:
         store_present = True
     if not store_present:
-        return (), ()
+        return (), (), ()
 
     opened_store, open_diag = _open_skill_root(store_spec)
     if opened_store is None:
-        return ((), (open_diag,)) if open_diag is not None else ((), ())
+        return ((), (), (open_diag,)) if open_diag is not None else ((), (), ())
     _close_opened_root(opened_store)
 
     store = PluginStore(root=store_spec.path)
@@ -361,6 +406,7 @@ def _scan_plugin_skills(
         registry = store.load_installed_plugins()
     except PluginError as exc:
         return (
+            (),
             (),
             (
                 _diagnostic(
@@ -378,6 +424,7 @@ def _scan_plugin_skills(
     if _is_link_like(cache_dir):
         return (
             (),
+            (),
             (
                 _diagnostic(
                     "root-symlink",
@@ -390,6 +437,7 @@ def _scan_plugin_skills(
         )
 
     entries: list[SkillEntry] = []
+    commands: list[PluginCommandEntry] = []
     diagnostics: list[SkillDiagnostic] = []
     frontmatter_bytes = 0
     inspected_entries = 0
@@ -398,22 +446,23 @@ def _scan_plugin_skills(
 
     for plugin_id in sorted(registry.plugins):
         record = registry.plugins[plugin_id]
-        if not record.enabled or not record.inventory.skills:
+        if not record.enabled or (not record.inventory.skills and not record.inventory.commands):
             continue
         if inspected_entries >= MAX_ROOT_ENTRIES:
             diagnostics.append(
                 _diagnostic(
                     "root-entry-limit",
                     "error",
-                    f"plugin skills exceed the {MAX_ROOT_ENTRIES}-entry limit",
+                    f"plugin entries exceed the {MAX_ROOT_ENTRIES}-entry limit",
                     "user:plugin",
                     cache_dir,
                 )
             )
-            return (), tuple(diagnostics)
+            return (), (), tuple(diagnostics)
 
         (
             plugin_entries,
+            plugin_commands,
             consumed,
             inspected_delta,
             plugin_diags,
@@ -434,10 +483,27 @@ def _scan_plugin_skills(
         inspected_entries += inspected_delta
         diagnostics.extend(plugin_diags)
         if aborted_for_limit or frontmatter_bytes > MAX_ROOT_FRONTMATTER_BYTES:
-            return (), tuple(diagnostics)
+            return (), (), tuple(diagnostics)
         entries.extend(plugin_entries)
+        commands.extend(plugin_commands)
 
-    return tuple(entries), tuple(diagnostics)
+    return tuple(entries), tuple(commands), tuple(diagnostics)
+
+
+def _derive_plugin_command_name(prefix: str, normalized_rel_path: str) -> str | None:
+    if not normalized_rel_path.endswith(".md"):
+        return None
+    stem = normalized_rel_path[:-3]
+    if stem.startswith("commands/"):
+        stem = stem[len("commands/") :]
+    cmd_segment = _normalize_plugin_prefix(stem)
+    if (
+        not cmd_segment
+        or len(cmd_segment) > MAX_SKILL_SEGMENT_LENGTH
+        or _SKILL_SEGMENT_RE.fullmatch(cmd_segment) is None
+    ):
+        return None
+    return f"{prefix}:{cmd_segment}"
 
 
 def _scan_one_plugin(
@@ -451,11 +517,20 @@ def _scan_one_plugin(
     context: ToolContext,
     frontmatter_budget: int,
     entry_budget: int,
-) -> tuple[tuple[SkillEntry, ...], int, int, tuple[SkillDiagnostic, ...], bool, bool]:
+) -> tuple[
+    tuple[SkillEntry, ...],
+    tuple[PluginCommandEntry, ...],
+    int,
+    int,
+    tuple[SkillDiagnostic, ...],
+    bool,
+    bool,
+]:
     prefix = _normalize_plugin_prefix(record.name)
     cache_root = Path(record.cache_path)
     if not prefix or len(prefix) > MAX_SKILL_SEGMENT_LENGTH:
         return (
+            (),
             (),
             0,
             1,
@@ -479,6 +554,7 @@ def _scan_one_plugin(
         or not cache_root.is_relative_to(cache_dir)
     ):
         return (
+            (),
             (),
             0,
             1,
@@ -504,8 +580,9 @@ def _scan_one_plugin(
     opened_cache, cache_diag = _open_skill_root(plugin_cache_spec)
     if opened_cache is None:
         if cache_diag is not None:
-            return (), 0, 1, (cache_diag,), data_dir_symlink_reported, False
+            return (), (), 0, 1, (cache_diag,), data_dir_symlink_reported, False
         return (
+            (),
             (),
             0,
             1,
@@ -558,6 +635,7 @@ def _scan_one_plugin(
             diagnostics.append(data_diag)
 
     entries: list[SkillEntry] = []
+    commands: list[PluginCommandEntry] = []
     consumed_total = 0
     inspected_count = 0
 
@@ -568,12 +646,13 @@ def _scan_one_plugin(
                 _diagnostic(
                     "root-entry-limit",
                     "error",
-                    f"plugin skills exceed the {MAX_ROOT_ENTRIES}-entry limit",
+                    f"plugin entries exceed the {MAX_ROOT_ENTRIES}-entry limit",
                     "user:plugin",
                     cache_dir,
                 )
             )
             return (
+                (),
                 (),
                 consumed_total,
                 inspected_count,
@@ -639,6 +718,7 @@ def _scan_one_plugin(
             )
             return (
                 (),
+                (),
                 consumed_total,
                 inspected_count,
                 tuple(diagnostics),
@@ -649,8 +729,136 @@ def _scan_one_plugin(
         if entry is not None:
             entries.append(entry)
 
+    if prefix == "skill" and record.inventory.commands:
+        diagnostics.append(
+            _diagnostic(
+                "invalid-metadata",
+                "error",
+                "plugin name 'skill' is reserved and cannot define plugin commands",
+                "user:plugin",
+                cache_root,
+            )
+        )
+    else:
+        for rel_command in sorted(record.inventory.commands):
+            inspected_count += 1
+            if inspected_count > entry_budget:
+                diagnostics.append(
+                    _diagnostic(
+                        "root-entry-limit",
+                        "error",
+                        f"plugin entries exceed the {MAX_ROOT_ENTRIES}-entry limit",
+                        "user:plugin",
+                        cache_dir,
+                    )
+                )
+                return (
+                    (),
+                    (),
+                    consumed_total,
+                    inspected_count,
+                    tuple(diagnostics),
+                    data_dir_symlink_reported,
+                    True,
+                )
+            try:
+                normalized = validate_relative_subpath(
+                    rel_command, field_name="command", allow_dot=False
+                )
+            except PluginError as exc:
+                diagnostics.append(
+                    _diagnostic(
+                        "path-escape",
+                        "error",
+                        f"invalid plugin command path {rel_command!r}: {exc}",
+                        "user:plugin",
+                        cache_root,
+                    )
+                )
+                continue
+            if ":" in normalized:
+                diagnostics.append(
+                    _diagnostic(
+                        "path-escape",
+                        "error",
+                        f"invalid plugin command path {rel_command!r}: path must not contain ':'",
+                        "user:plugin",
+                        cache_root,
+                    )
+                )
+                continue
+
+            canonical_name = _derive_plugin_command_name(prefix, normalized)
+            if canonical_name is None:
+                diagnostics.append(
+                    _diagnostic(
+                        "invalid-metadata",
+                        "error",
+                        f"plugin command path {normalized!r} cannot form a valid command name",
+                        "user:plugin",
+                        cache_root / normalized,
+                    )
+                )
+                continue
+
+            rel_parts = PurePosixPath(normalized).parts
+            parent_spec = _SkillRoot(
+                "user:plugin",
+                store_spec.base,
+                (*store_spec.components, "cache", *cache_rel_parts, *rel_parts[:-1]),
+            )
+            try:
+                command, consumed, cmd_diags = _read_plugin_command(
+                    parent_spec,
+                    filename=rel_parts[-1],
+                    canonical_name=canonical_name,
+                    relative_path=normalized,
+                    plugin_root=cache_root,
+                    plugin_data=safe_data_root,
+                    context=context,
+                )
+            except (OSError, RuntimeError) as exc:
+                diagnostics.append(
+                    _diagnostic(
+                        "file-unreadable",
+                        "error",
+                        f"cannot inspect plugin command metadata: {exc}",
+                        "user:plugin",
+                        parent_spec.path / rel_parts[-1],
+                    )
+                )
+                continue
+
+            consumed_total += consumed
+            if consumed_total > frontmatter_budget:
+                diagnostics.append(
+                    _diagnostic(
+                        "root-metadata-limit",
+                        "error",
+                        (
+                            "plugin commands exceed the "
+                            f"{MAX_ROOT_FRONTMATTER_BYTES}-byte aggregate frontmatter limit"
+                        ),
+                        "user:plugin",
+                        cache_root,
+                    )
+                )
+                return (
+                    (),
+                    (),
+                    consumed_total,
+                    inspected_count,
+                    tuple(diagnostics),
+                    data_dir_symlink_reported,
+                    True,
+                )
+            diagnostics.extend(cmd_diags)
+            if command is not None:
+                commands.append(command)
+
     return (
         tuple(entries),
+        tuple(commands),
         consumed_total,
         inspected_count,
         tuple(diagnostics),
@@ -659,18 +867,19 @@ def _scan_one_plugin(
     )
 
 
-def _read_plugin_skill(
-    skill_root_spec: _SkillRoot,
+def _open_and_read_plugin_file(
+    dir_spec: _SkillRoot,
     *,
-    directory_name: str,
-    name_prefix: str,
+    filename: str,
     plugin_root: Path,
-    plugin_data: Path | None,
     context: ToolContext,
-) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
-    skill_root = skill_root_spec.path
-    skill_file = skill_root / "SKILL.md"
-    if _is_link_like(skill_root) or _is_link_like(skill_file):
+    missing_dir_message: str,
+    missing_file_message: str | None,
+    reader: Callable[[int, Path], tuple[_EntryT | None, int, tuple[SkillDiagnostic, ...]]],
+) -> tuple[_EntryT | None, int, tuple[SkillDiagnostic, ...]]:
+    dir_path = dir_spec.path
+    target_file = dir_path / filename
+    if _is_link_like(dir_path) or _is_link_like(target_file):
         return (
             None,
             0,
@@ -678,13 +887,13 @@ def _read_plugin_skill(
                 _diagnostic(
                     "entry-symlink",
                     "error",
-                    "skill directories and metadata files must not be symlinks or junctions",
+                    "plugin directories and metadata files must not be symlinks or junctions",
                     "user:plugin",
-                    skill_file,
+                    target_file,
                 ),
             ),
         )
-    if is_protected_path(skill_file, context):
+    if is_protected_path(target_file, context):
         return (
             None,
             0,
@@ -692,14 +901,14 @@ def _read_plugin_skill(
                 _diagnostic(
                     "protected-path",
                     "error",
-                    "skill metadata path is protected",
+                    "plugin metadata path is protected",
                     "user:plugin",
-                    skill_file,
+                    target_file,
                 ),
             ),
         )
 
-    opened_root, open_diagnostic = _open_skill_root(skill_root_spec)
+    opened_root, open_diagnostic = _open_skill_root(dir_spec)
     if opened_root is None:
         if open_diagnostic is not None:
             return None, 0, (open_diagnostic,)
@@ -710,29 +919,43 @@ def _read_plugin_skill(
                 _diagnostic(
                     "file-unreadable",
                     "error",
-                    "plugin skill directory does not exist",
+                    missing_dir_message,
                     "user:plugin",
-                    skill_root,
+                    dir_path,
                 ),
             ),
         )
 
-    skill_fd = opened_root.fd
+    dir_fd = opened_root.fd
     try:
-        if skill_fd is None:
+        if dir_fd is None:
             try:
-                metadata_fd = _open_path_metadata(skill_file)
+                metadata_fd = _open_path_metadata(target_file)
             except FileNotFoundError:
-                return None, 0, ()
+                if missing_file_message is None:
+                    return None, 0, ()
+                return (
+                    None,
+                    0,
+                    (
+                        _diagnostic(
+                            "file-unreadable",
+                            "error",
+                            missing_file_message,
+                            "user:plugin",
+                            target_file,
+                        ),
+                    ),
+                )
             except OSError as exc:
-                return _metadata_open_error("user:plugin", skill_file, exc)
+                return _metadata_open_error("user:plugin", target_file, exc, filename=filename)
             try:
-                resolved_file = _resolved_open_file(metadata_fd, path=skill_file)
+                resolved_file = _resolved_open_file(metadata_fd, path=target_file)
                 escape = _path_escape_diagnostic(
                     resolved_file,
                     resolved_root=plugin_root,
                     source="user:plugin",
-                    skill_file=skill_file,
+                    skill_file=target_file,
                 )
                 if escape is not None:
                     return None, 0, (escape,)
@@ -744,63 +967,81 @@ def _read_plugin_skill(
                             _diagnostic(
                                 "protected-path",
                                 "error",
-                                "opened skill metadata target is protected",
+                                "opened plugin metadata target is protected",
                                 "user:plugin",
-                                skill_file,
+                                target_file,
                             ),
                         ),
                     )
-                return _read_open_metadata(
-                    metadata_fd,
-                    source="user:plugin",
-                    resolved_skill_root=resolved_file.parent,
-                    directory_name=directory_name,
-                    skill_file=skill_file,
-                    allow_default_name=True,
-                    name_prefix=name_prefix,
-                    plugin_root=plugin_root,
-                    plugin_data=plugin_data,
-                )
+                if not stat.S_ISREG(os.fstat(metadata_fd).st_mode):
+                    return (
+                        None,
+                        0,
+                        (
+                            _diagnostic(
+                                "file-unreadable",
+                                "error",
+                                f"{filename} is not a regular file",
+                                "user:plugin",
+                                target_file,
+                            ),
+                        ),
+                    )
+                return reader(metadata_fd, resolved_file.parent)
             finally:
                 os.close(metadata_fd)
 
         identity_error = _skill_directory_identity_error(
-            skill_fd,
-            skill_root=skill_root,
+            dir_fd,
+            skill_root=dir_path,
             source="user:plugin",
-            skill_file=skill_file,
+            skill_file=target_file,
         )
         if identity_error is not None:
             return None, 0, (identity_error,)
         try:
             metadata_fd = _open_relative(
-                "SKILL.md",
+                filename,
                 _FILE_FLAGS,
-                directory_fd=skill_fd,
-                directory_path=skill_root,
+                directory_fd=dir_fd,
+                directory_path=dir_path,
             )
         except FileNotFoundError:
-            return None, 0, ()
+            if missing_file_message is None:
+                return None, 0, ()
+            return (
+                None,
+                0,
+                (
+                    _diagnostic(
+                        "file-unreadable", "error", missing_file_message, "user:plugin", target_file
+                    ),
+                ),
+            )
         except OSError as exc:
-            return _metadata_open_error("user:plugin", skill_file, exc)
+            return _metadata_open_error("user:plugin", target_file, exc)
 
         try:
-            entry, consumed, diags = _read_open_metadata(
-                metadata_fd,
-                source="user:plugin",
-                resolved_skill_root=skill_root,
-                directory_name=directory_name,
-                skill_file=skill_file,
-                allow_default_name=True,
-                name_prefix=name_prefix,
-                plugin_root=plugin_root,
-                plugin_data=plugin_data,
-            )
+            if not stat.S_ISREG(os.fstat(metadata_fd).st_mode):
+                return (
+                    None,
+                    0,
+                    (
+                        _diagnostic(
+                            "file-unreadable",
+                            "error",
+                            f"{filename} is not a regular file",
+                            "user:plugin",
+                            target_file,
+                        ),
+                    ),
+                )
+            entry, consumed, diags = reader(metadata_fd, dir_path)
             identity_error = _skill_directory_identity_error(
-                skill_fd,
-                skill_root=skill_root,
+                dir_fd,
+                skill_root=dir_path,
                 source="user:plugin",
-                skill_file=skill_file,
+                skill_file=target_file,
             )
             if identity_error is not None:
                 return None, consumed, (*diags, identity_error)
@@ -808,10 +1049,86 @@ def _read_plugin_skill(
         finally:
             os.close(metadata_fd)
     finally:
-        if skill_fd is not None:
-            os.close(skill_fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
         for guard in opened_root.guards:
             _close_windows_handle(guard)
+
+
+def _read_plugin_skill(
+    skill_root_spec: _SkillRoot,
+    *,
+    directory_name: str,
+    name_prefix: str,
+    plugin_root: Path,
+    plugin_data: Path | None,
+    context: ToolContext,
+) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
+    skill_file = skill_root_spec.path / "SKILL.md"
+    return _open_and_read_plugin_file(
+        skill_root_spec,
+        filename="SKILL.md",
+        plugin_root=plugin_root,
+        context=context,
+        missing_dir_message="plugin skill directory does not exist",
+        missing_file_message=None,
+        reader=lambda metadata_fd, resolved_dir: _read_open_metadata(
+            metadata_fd,
+            source="user:plugin",
+            resolved_skill_root=resolved_dir,
+            directory_name=directory_name,
+            skill_file=skill_file,
+            allow_default_name=True,
+            name_prefix=name_prefix,
+            plugin_root=plugin_root,
+            plugin_data=plugin_data,
+        ),
+    )
+
+
+def _read_plugin_command(
+    parent_spec: _SkillRoot,
+    *,
+    filename: str,
+    canonical_name: str,
+    relative_path: str,
+    plugin_root: Path,
+    plugin_data: Path | None,
+    context: ToolContext,
+) -> tuple[PluginCommandEntry | None, int, tuple[SkillDiagnostic, ...]]:
+    command_file = parent_spec.path / filename
+
+    def _parse(
+        metadata_fd: int,
+        _resolved_dir: Path,
+    ) -> tuple[PluginCommandEntry | None, int, tuple[SkillDiagnostic, ...]]:
+        try:
+            entry, consumed, diags = read_plugin_command_metadata(
+                metadata_fd,
+                canonical_name=canonical_name,
+                plugin_root=plugin_root,
+                relative_path=relative_path,
+                command_file=command_file,
+                max_frontmatter_bytes=MAX_FRONTMATTER_BYTES,
+                plugin_data=plugin_data,
+            )
+        except SkillMetadataError as exc:
+            return (
+                None,
+                exc.bytes_read,
+                (_diagnostic(exc.code, "error", str(exc), "user:plugin", command_file),),
+            )
+        return entry, consumed, diags
+
+    return _open_and_read_plugin_file(
+        parent_spec,
+        filename=filename,
+        plugin_root=plugin_root,
+        context=context,
+        missing_dir_message="plugin command directory does not exist",
+        missing_file_message="plugin command file does not exist",
+        reader=_parse,
+    )
 
 
 def _resolve_source_base(
@@ -1514,6 +1831,8 @@ def _metadata_open_error(
     source: SkillSource,
     skill_file: Path,
     exc: OSError,
+    *,
+    filename: str = "SKILL.md",
 ) -> tuple[None, int, tuple[SkillDiagnostic, ...]]:
     metadata_code: SkillDiagnosticCode = (
         "entry-symlink" if exc.errno == errno.ELOOP else "file-unreadable"
@@ -1525,7 +1844,7 @@ def _metadata_open_error(
             _diagnostic(
                 metadata_code,
                 "error",
-                f"cannot open SKILL.md: {_os_error_message(exc)}",
+                f"cannot open {filename}: {_os_error_message(exc)}",
                 source,
                 skill_file,
             ),

@@ -2372,8 +2372,8 @@ pub mod events {
     };
     pub use crate::discovery::{
         McpHeaderFrom, McpServerLaunch, McpServerPreview, McpServerSnapshot, McpServerStatus,
-        McpSignIn, McpStatusSnapshot, SkillCatalogEntry, SkillCatalogSnapshot, SkillDiagnostic,
-        SkillDiagnosticSeverity, SkillSource,
+        McpSignIn, McpStatusSnapshot, PluginCommandEntry, SkillCatalogEntry, SkillCatalogSnapshot,
+        SkillDiagnostic, SkillDiagnosticSeverity, SkillSource,
     };
     #[allow(clippy::all, dead_code, unused_imports)]
     pub mod wire {

@@ -169,7 +169,7 @@ def test_skills_strips_terminal_control_characters(
     assert "safe [31m text" in result.stdout
 
 
-def test_skills_preserves_plugin_aliases_when_project_cannot_be_resolved(
+def test_skills_preserves_plugin_aliases_and_commands_when_project_cannot_be_resolved(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -181,6 +181,11 @@ def test_skills_preserves_plugin_aliases_when_project_cannot_be_resolved(
     skill_dir = cache_path / "skills" / "audit"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("---\ndescription: Audit crate.\n---\n", encoding="utf-8")
+    (cache_path / "commands").mkdir(parents=True)
+    (cache_path / "commands" / "review.md").write_text(
+        "---\ndescription: Review crate.\nargument-hint: <target>\n---\nBody\n",
+        encoding="utf-8",
+    )
     (plugins_dir / "installed.json").write_text(
         json.dumps(
             {
@@ -195,7 +200,10 @@ def test_skills_preserves_plugin_aliases_when_project_cannot_be_resolved(
                         "commit_sha": "a" * 40,
                         "cache_path": str(cache_path),
                         "data_path": str(plugins_dir / "data" / "pack@market"),
-                        "inventory": {"skills": ["skills/audit"]},
+                        "inventory": {
+                            "skills": ["skills/audit"],
+                            "commands": ["commands/review.md"],
+                        },
                         "installed_at": "2026-12-04T00:00:00+00:00",
                         "updated_at": "2026-12-04T00:00:00+00:00",
                     }
@@ -214,4 +222,7 @@ def test_skills_preserves_plugin_aliases_when_project_cannot_be_resolved(
 
     assert result.exit_code == 0, result.output
     assert "pack:audit [user:plugin] (alias: audit)" in result.stdout
+    assert "Plugin commands (1):" in result.stdout
+    assert "/pack:review <target> [user:plugin]" in result.stdout
+    assert "Review crate." in result.stdout
     assert "could not be resolved" in result.stdout

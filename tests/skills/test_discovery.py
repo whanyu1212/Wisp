@@ -1145,6 +1145,7 @@ def _plugin_record_payload(
     cache_path: Path,
     data_path: Path,
     skills: list[str],
+    commands: list[str] | None = None,
     enabled: bool = True,
 ) -> dict[str, object]:
     return {
@@ -1156,7 +1157,7 @@ def _plugin_record_payload(
         "commit_sha": "a" * 40,
         "cache_path": str(cache_path),
         "data_path": str(data_path),
-        "inventory": {"skills": skills},
+        "inventory": {"skills": skills, "commands": commands or []},
         "installed_at": "2026-12-04T00:00:00+00:00",
         "updated_at": "2026-12-04T00:00:00+00:00",
     }
@@ -1539,3 +1540,345 @@ def test_plugin_discovery_handles_prefix_collision_entry_limit_and_frontmatter_l
     over_entries = _discover(home_collision)
     assert over_entries.entries == ()
     assert [d.code for d in over_entries.diagnostics] == ["root-entry-limit"]
+
+
+def test_discovers_command_only_plugin_with_frontmatter_nesting_and_defaults(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    cache_root = plugins_dir / "cache" / "market" / "commit-commands" / ("a" * 40)
+    data_dir = plugins_dir / "data" / "commit-commands@market"
+    data_dir.mkdir(parents=True)
+    (cache_root / "commands" / "git").mkdir(parents=True)
+
+    (cache_root / "commands" / "commit.md").write_text(
+        "---\n"
+        "description: Create a conventional commit\n"
+        'argument-hint: "[message]"\n'
+        "allowed-tools: Bash(git commit:*)\n"
+        "---\n"
+        "Commit with $ARGUMENTS.\n",
+        encoding="utf-8",
+    )
+    (cache_root / "commands" / "my_plain.md").write_text(
+        "Plain command body for $1\n",
+        encoding="utf-8",
+    )
+    (cache_root / "commands" / "git" / "push_pr.md").write_text(
+        "---\n---\nCreate PR for $ARGUMENTS.\n",
+        encoding="utf-8",
+    )
+    _write_installed_plugins(
+        plugins_dir,
+        {
+            "commit-commands@market": _plugin_record_payload(
+                plugin_id="commit-commands@market",
+                name="commit-commands",
+                marketplace="market",
+                cache_path=cache_root,
+                data_path=data_dir,
+                skills=[],
+                commands=[
+                    "commands/commit.md",
+                    "commands/my_plain.md",
+                    "commands/git/push_pr.md",
+                ],
+            )
+        },
+    )
+
+    catalog = _discover(home)
+
+    assert catalog.entries == ()
+    assert catalog.command_names() == (
+        "commit-commands:commit",
+        "commit-commands:git-push-pr",
+        "commit-commands:my-plain",
+    )
+    commit_cmd = catalog.get_command("commit-commands:commit")
+    assert commit_cmd is not None
+    assert commit_cmd.description == "Create a conventional commit"
+    assert commit_cmd.argument_hint == "[message]"
+    assert commit_cmd.relative_path == "commands/commit.md"
+    assert commit_cmd.plugin_root == cache_root
+    assert commit_cmd.plugin_data == data_dir
+    plain_cmd = catalog.get_command("commit-commands:my-plain")
+    assert plain_cmd is not None
+    assert plain_cmd.description == "Run plugin command /commit-commands:my-plain"
+    assert plain_cmd.argument_hint is None
+    nested_cmd = catalog.get_command("commit-commands:git-push-pr")
+    assert nested_cmd is not None
+    assert nested_cmd.description == "Run plugin command /commit-commands:git-push-pr"
+    assert [d.code for d in catalog.diagnostics] == ["unsupported-field"]
+
+
+def test_plugin_command_discovery_security_validation_collision_and_bounds(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("Evil command", encoding="utf-8")
+
+    # Plugin named "skill" -> reserved prefix rejected for commands.
+    skill_cache = plugins_dir / "cache" / "m0" / "skill" / ("b" * 40)
+    (skill_cache / "commands").mkdir(parents=True)
+    (skill_cache / "commands" / "demo.md").write_text("Should not load", encoding="utf-8")
+
+    # Pack 1: healthy + invalid + symlink + protected + non-md + empty + bad frontmatter.
+    pack1 = plugins_dir / "cache" / "m1" / "pack" / ("a" * 40)
+    (pack1 / "commands").mkdir(parents=True)
+    (pack1 / "commands" / "linked_dir").symlink_to(outside, target_is_directory=True)
+    (pack1 / "commands" / "link_file.md").symlink_to(outside / "secret.md")
+    (pack1 / "commands" / "protected.md").write_text("Secret", encoding="utf-8")
+    (pack1 / "commands" / "not_md.txt").write_text("Not markdown", encoding="utf-8")
+    (pack1 / "commands" / "empty.md").write_text("", encoding="utf-8")
+    (pack1 / "commands" / "unclosed.md").write_text("---\ndescription: x\n", encoding="utf-8")
+    (pack1 / "commands" / "good.md").write_text(
+        "---\ndescription: First pack.\n---\nBody\n", encoding="utf-8"
+    )
+
+    # Pack 2: same normalized prefix & command name -> shadowed.
+    pack2 = plugins_dir / "cache" / "m2" / "pack" / ("a" * 40)
+    (pack2 / "commands").mkdir(parents=True)
+    (pack2 / "commands" / "good.md").write_text(
+        "---\ndescription: Duplicate pack.\n---\nBody2\n", encoding="utf-8"
+    )
+
+    _write_installed_plugins(
+        plugins_dir,
+        {
+            "skill@m0": _plugin_record_payload(
+                plugin_id="skill@m0",
+                name="skill",
+                marketplace="m0",
+                cache_path=skill_cache,
+                data_path=plugins_dir / "data" / "skill@m0",
+                skills=[],
+                commands=["commands/demo.md"],
+            ),
+            "pack@m1": _plugin_record_payload(
+                plugin_id="pack@m1",
+                name="pack",
+                marketplace="m1",
+                cache_path=pack1,
+                data_path=plugins_dir / "data" / "pack@m1",
+                skills=[],
+                commands=[
+                    "commands/linked_dir/secret.md",
+                    "commands/link_file.md",
+                    "commands/protected.md",
+                    "commands/not_md.txt",
+                    "commands/empty.md",
+                    "commands/unclosed.md",
+                    "commands/good.md",
+                ],
+            ),
+            "pack@m2": _plugin_record_payload(
+                plugin_id="pack@m2",
+                name="pack",
+                marketplace="m2",
+                cache_path=pack2,
+                data_path=plugins_dir / "data" / "pack@m2",
+                skills=[],
+                commands=["commands/good.md"],
+            ),
+        },
+    )
+
+    catalog = _discover(home, None, "*/commands/protected.md")
+
+    assert catalog.command_names() == ("pack:good",)
+    assert catalog.get_command("pack:good") is not None
+    assert catalog.get_command("pack:good").description == "First pack."  # type: ignore[union-attr]
+    diag_codes = sorted(d.code for d in catalog.diagnostics)
+    assert diag_codes == [
+        "entry-symlink",
+        "entry-symlink",
+        "invalid-frontmatter",
+        "invalid-metadata",
+        "invalid-metadata",
+        "invalid-metadata",
+        "protected-path",
+        "shadowed",
+    ]
+
+    # Shared MAX_ROOT_FRONTMATTER_BYTES & MAX_ROOT_ENTRIES across skills + commands.
+    bounds_home = tmp_path / "bounds-home"
+    bounds_plugins = bounds_home.resolve() / ".wisp" / "plugins"
+    bounds_cache = bounds_plugins / "cache" / "m1" / "mix" / ("a" * 40)
+    (bounds_cache / "skills" / "one").mkdir(parents=True)
+    (bounds_cache / "skills" / "one" / "SKILL.md").write_text(
+        "---\ndescription: One skill.\n---\nBody\n", encoding="utf-8"
+    )
+    (bounds_cache / "commands").mkdir(parents=True)
+    (bounds_cache / "commands" / "two.md").write_text(
+        "---\ndescription: Two command.\n---\nBody\n", encoding="utf-8"
+    )
+    _write_installed_plugins(
+        bounds_plugins,
+        {
+            "mix@m1": _plugin_record_payload(
+                plugin_id="mix@m1",
+                name="mix",
+                marketplace="m1",
+                cache_path=bounds_cache,
+                data_path=bounds_plugins / "data" / "mix@m1",
+                skills=["skills/one"],
+                commands=["commands/two.md"],
+            )
+        },
+    )
+    monkeypatch.setattr(discovery_module, "MAX_ROOT_FRONTMATTER_BYTES", 40)
+    over_meta = _discover(bounds_home)
+    assert over_meta.entries == ()
+    assert over_meta.commands == ()
+    assert any(d.code == "root-metadata-limit" for d in over_meta.diagnostics)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(discovery_module, "MAX_ROOT_ENTRIES", 1)
+    over_entries = _discover(bounds_home)
+    assert over_entries.entries == ()
+    assert over_entries.commands == ()
+    assert [d.code for d in over_entries.diagnostics] == ["root-entry-limit"]
+
+
+def test_plugin_command_discovery_edge_validation_probe_limits_and_windows_fallback(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # 1. Colon in path, non-UTF-8 short & >16 KiB, invalid YAML/hint, and disabled plugin.
+    home = tmp_path / "edge-home"
+    plugins_dir = home.resolve() / ".wisp" / "plugins"
+    pack = plugins_dir / "cache" / "m1" / "pack" / ("a" * 40)
+    (pack / "commands").mkdir(parents=True)
+    (pack / "commands" / "v1_colon").mkdir()
+    (pack / "commands" / "short_bin.md").write_bytes(b"\xff\xfe")
+    (pack / "commands" / "long_bin.md").write_bytes(b"\xff" * 20_000)
+    (pack / "commands" / "yaml_anchor.md").write_text(
+        "---\ndescription: &a Anchor\n---\nBody\n", encoding="utf-8"
+    )
+    (pack / "commands" / "long_hint.md").write_text(
+        f"---\ndescription: Ok\nargument-hint: {'x' * 257}\n---\nBody\n", encoding="utf-8"
+    )
+    (pack / "commands" / "list_hint.md").write_text(
+        "---\ndescription: Ok\nargument-hint: [msg]\n---\nBody\n", encoding="utf-8"
+    )
+    (pack / "commands" / "multibyte.md").write_text("日本語テスト\nBody\n", encoding="utf-8")
+
+    disabled_cache = plugins_dir / "cache" / "m2" / "disabled" / ("b" * 40)
+    (disabled_cache / "commands").mkdir(parents=True)
+    (disabled_cache / "commands" / "hidden.md").write_text("Hidden command\n", encoding="utf-8")
+
+    _write_installed_plugins(
+        plugins_dir,
+        {
+            "pack@m1": _plugin_record_payload(
+                plugin_id="pack@m1",
+                name="pack",
+                marketplace="m1",
+                cache_path=pack,
+                data_path=plugins_dir / "data" / "pack@m1",
+                skills=[],
+                commands=[
+                    "commands/v1:release.md",
+                    "commands/short_bin.md",
+                    "commands/long_bin.md",
+                    "commands/yaml_anchor.md",
+                    "commands/long_hint.md",
+                    "commands/list_hint.md",
+                    "commands/multibyte.md",
+                ],
+            ),
+            "disabled@m2": _plugin_record_payload(
+                plugin_id="disabled@m2",
+                name="disabled",
+                marketplace="m2",
+                cache_path=disabled_cache,
+                data_path=plugins_dir / "data" / "disabled@m2",
+                skills=[],
+                commands=["commands/hidden.md"],
+                enabled=False,
+            ),
+        },
+    )
+
+    edge_catalog = _discover(home)
+    assert edge_catalog.command_names() == ("pack:multibyte",)
+    assert sorted(d.code for d in edge_catalog.diagnostics) == [
+        "invalid-frontmatter",
+        "invalid-frontmatter",
+        "invalid-metadata",
+        "invalid-metadata",
+        "invalid-yaml",
+        "path-escape",
+    ]
+
+    # 2. 20 frontmatter-less commands with >16 KiB single-line bodies do NOT hit frontmatter limit,
+    # while MAX_CATALOG_COMMANDS caps the resulting command catalog.
+    many_home = tmp_path / "many-home"
+    many_plugins = many_home.resolve() / ".wisp" / "plugins"
+    many_cache = many_plugins / "cache" / "m1" / "many" / ("a" * 40)
+    (many_cache / "commands").mkdir(parents=True)
+    cmd_paths: list[str] = []
+    long_line = "x" * 20_000 + "\nBody line 2\n"
+    for idx in range(20):
+        rel = f"commands/cmd{idx:02d}.md"
+        (many_cache / rel).write_text(long_line, encoding="utf-8")
+        cmd_paths.append(rel)
+    _write_installed_plugins(
+        many_plugins,
+        {
+            "many@m1": _plugin_record_payload(
+                plugin_id="many@m1",
+                name="many",
+                marketplace="m1",
+                cache_path=many_cache,
+                data_path=many_plugins / "data" / "many@m1",
+                skills=[],
+                commands=cmd_paths,
+            )
+        },
+    )
+
+    all_long = _discover(many_home)
+    assert len(all_long.commands) == 20
+    assert all_long.diagnostics == ()
+
+    monkeypatch.setattr(discovery_module, "MAX_CATALOG_COMMANDS", 3)
+    capped = _discover(many_home)
+    assert capped.command_names() == ("many:cmd00", "many:cmd01", "many:cmd02")
+    assert [d.code for d in capped.diagnostics] == ["catalog-limit"]
+    monkeypatch.undo()
+
+    # 3. Windows path-fallback mode discovers valid plugin commands cleanly.
+    win_home = tmp_path / "win-home"
+    win_plugins = win_home.resolve() / ".wisp" / "plugins"
+    win_cache = win_plugins / "cache" / "m1" / "winpack" / ("a" * 40)
+    (win_cache / "commands").mkdir(parents=True)
+    cmd_file = win_cache / "commands" / "hello.md"
+    cmd_file.write_text("---\ndescription: Hello cmd\n---\nBody\n", encoding="utf-8")
+    _write_installed_plugins(
+        win_plugins,
+        {
+            "winpack@m1": _plugin_record_payload(
+                plugin_id="winpack@m1",
+                name="winpack",
+                marketplace="m1",
+                cache_path=win_cache,
+                data_path=win_plugins / "data" / "winpack@m1",
+                skills=[],
+                commands=["commands/hello.md"],
+            )
+        },
+    )
+    monkeypatch.setattr(discovery_module, "_USE_DESCRIPTOR_TRAVERSAL", False)
+    monkeypatch.setattr(discovery_module, "_PATH_FALLBACK_SUPPORTED", True)
+    monkeypatch.setattr(discovery_module, "_resolved_open_file", lambda fd, *, path: path)
+
+    win_catalog = _discover(win_home)
+    assert win_catalog.command_names() == ("winpack:hello",)
+    assert win_catalog.diagnostics == ()
