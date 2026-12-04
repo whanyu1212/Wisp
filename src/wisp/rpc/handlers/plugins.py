@@ -26,7 +26,12 @@ from wisp.events import (
 )
 from wisp.plugins.manager import PluginManager
 from wisp.plugins.manifests import redact_url_credentials
-from wisp.plugins.models import PluginDiagnostic, PluginError
+from wisp.plugins.models import (
+    InstalledPluginsRegistry,
+    MarketplacesRegistry,
+    PluginDiagnostic,
+    PluginError,
+)
 from wisp.rpc.commands import (
     AddPluginMarketplaceCommand,
     GetPluginsCommand,
@@ -58,6 +63,12 @@ PluginMutationCommand = TypeAliasType(
     | UninstallPluginCommand
     | SetPluginEnabledCommand
     | UpdatePluginCommand,
+)
+_PLUGIN_SKILL_MUTATION_TYPES = (
+    InstallPluginCommand,
+    UninstallPluginCommand,
+    SetPluginEnabledCommand,
+    UpdatePluginCommand,
 )
 RunningCommandFactory = TypeAliasType("RunningCommandFactory", Callable[..., _RpcRunningCommand])
 CommandCompletedFactory = TypeAliasType(
@@ -259,10 +270,22 @@ async def _run_plugin_mutation_command(
     state_changed = False
     refresh_skills = False
     outer_cancelled = False
+    before_state: tuple[MarketplacesRegistry, InstalledPluginsRegistry] | None = None
+    mutation_attempted = False
+    session_cwd = agent.tool_context.cwd
     manager = PluginManager(home_dir=home_dir, plugins_root=plugins_root)
 
+    def _persisted_state() -> tuple[MarketplacesRegistry, InstalledPluginsRegistry]:
+        return manager.store.load_marketplaces(), manager.store.load_installed_plugins()
+
     def _run_mutation(fn: Callable[[], object], *, affects_skills: bool = False) -> None:
-        nonlocal state_changed, refresh_skills
+        nonlocal before_state, mutation_attempted, state_changed, refresh_skills
+        if not mutation_attempted:
+            try:
+                before_state = _persisted_state()
+            except Exception:  # noqa: BLE001 - best-effort baseline before mutation
+                before_state = None
+            mutation_attempted = True
         fn()
         state_changed = True
         if affects_skills:
@@ -283,6 +306,7 @@ async def _run_plugin_mutation_command(
                                 command.source,
                                 name=command.name,
                                 ref=command.ref,
+                                base_dir=session_cwd,
                             ),
                         )
                     )
@@ -366,6 +390,31 @@ async def _run_plugin_mutation_command(
         await anyio.lowlevel.checkpoint_if_cancelled()
         if cancel_scope.cancelled_caught:
             error = f"RPC command cancelled: {command_id}"
+
+        command_affects_skills = isinstance(command, _PLUGIN_SKILL_MUTATION_TYPES)
+        if mutation_attempted and (
+            not state_changed or (command_affects_skills and not refresh_skills)
+        ):
+            try:
+                after_marketplaces, after_installed = await anyio.to_thread.run_sync(
+                    _persisted_state
+                )
+            except Exception:  # noqa: BLE001 - reconcile conservatively if store read fails
+                state_changed = True
+                if command_affects_skills:
+                    refresh_skills = True
+            else:
+                if before_state is None:
+                    state_changed = True
+                    if command_affects_skills:
+                        refresh_skills = True
+                else:
+                    before_marketplaces, before_installed = before_state
+                    if after_marketplaces != before_marketplaces:
+                        state_changed = True
+                    if after_installed != before_installed:
+                        state_changed = True
+                        refresh_skills = True
 
         if refresh_skills and not agent.busy:
             try:

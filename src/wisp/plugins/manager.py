@@ -57,10 +57,11 @@ class PluginManager:
         *,
         name: str | None = None,
         ref: str | None = None,
+        base_dir: Path | None = None,
     ) -> MarketplaceRecord:
         """Fetch, validate, materialize, and register a plugin marketplace."""
 
-        source_spec = parse_marketplace_source(source, ref=ref)
+        source_spec = parse_marketplace_source(source, ref=ref, base_dir=base_dir)
         name_override = (
             validate_plugin_identifier(name, kind="marketplace") if name is not None else None
         )

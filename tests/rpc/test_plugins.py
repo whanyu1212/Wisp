@@ -615,3 +615,106 @@ async def test_plugin_mutation_honors_precancel_and_midbatch_cancel(
     ]
 
     await fixture.runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_add_marketplace_resolves_relative_source_against_session_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proc_dir = tmp_path / "proc"
+    session_dir = tmp_path / "session"
+    proc_market = proc_dir / "local-market"
+    session_market = session_dir / "local-market"
+    _write_json(
+        proc_market / ".claude-plugin" / "marketplace.json",
+        {"name": "proc-market", "plugins": []},
+    )
+    _write_json(
+        session_market / ".claude-plugin" / "marketplace.json",
+        {"name": "session-market", "plugins": []},
+    )
+    monkeypatch.chdir(proc_dir)
+
+    fixture = await build_rpc_executor_fixture(tmp_path)
+    fixture.agent.move_into(session_dir)
+    fixture.events.clear()
+    send, receive = anyio.create_memory_object_stream[_RpcControlEvent](8)
+    async with anyio.create_task_group() as task_group:
+        executor = fixture.executor(task_group=task_group, send=send)
+        executor.plugins_root = tmp_path / "custom-plugins"
+
+        await dispatch_parsed(
+            executor,
+            {"type": "add_plugin_marketplace", "id": "add-rel", "source": "./local-market"},
+        )
+        completed = await receive.receive()
+        assert completed.ok is True
+
+    reported = [e for e in fixture.events if isinstance(e, RpcPluginsReported)][-1]
+    assert [m.name for m in reported.snapshot.marketplaces] == ["session-market"]
+    await fixture.runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_partial_uninstall_failure_reconciles_live_catalog_and_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bare, _work, _sha = _create_marketplace_repo(tmp_path)
+
+    fixture = await build_rpc_executor_fixture(tmp_path)
+    fixture.events.clear()
+    send, receive = anyio.create_memory_object_stream[_RpcControlEvent](8)
+    async with anyio.create_task_group() as task_group:
+        executor = fixture.executor(task_group=task_group, send=send)
+        executor.plugins_root = tmp_path / "custom-plugins"
+
+        await dispatch_parsed(
+            executor,
+            {"type": "add_plugin_marketplace", "id": "add-1", "source": bare.as_uri()},
+        )
+        assert (await receive.receive()).ok is True
+
+        await dispatch_parsed(
+            executor,
+            {"type": "install_plugin", "id": "inst-1", "spec": "demo@demo-market"},
+        )
+        assert (await receive.receive()).ok is True
+        assert any(
+            c.name == "demo:audit" for c in fixture.agent.configuration.skill_catalog.commands
+        )
+
+        fixture.events.clear()
+
+        def _fail_cleanup(_self: object, _target: Path, *, root: Path) -> None:
+            del root
+            raise OSError("permission denied")
+
+        monkeypatch.setattr(manager_module.PluginManager, "_remove_dir_within", _fail_cleanup)
+        await dispatch_parsed(
+            executor,
+            {"type": "uninstall_plugin", "id": "uninst-1", "spec": "demo@demo-market"},
+        )
+        completed = await receive.receive()
+        assert completed.command_id == "uninst-1"
+        assert completed.ok is False
+
+    finished = [
+        e
+        for e in fixture.events
+        if isinstance(e, RpcCommandFinished) and e.command_id == "uninst-1"
+    ][-1]
+    assert finished.ok is False
+    assert any(isinstance(e, SkillCatalogUpdated) for e in fixture.events)
+    assert not any(
+        c.name == "demo:audit" for c in fixture.agent.configuration.skill_catalog.commands
+    )
+    reported = [
+        e
+        for e in fixture.events
+        if isinstance(e, RpcPluginsReported) and e.command_id == "uninst-1"
+    ]
+    assert len(reported) == 1
+    assert reported[0].snapshot.plugins == ()
+    await fixture.runtime.aclose()
