@@ -10,7 +10,43 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.18.1 — Unreleased
+## 0.19.0 — Unreleased
+
+- **Claude Code marketplace plugins across CLI, live RPC, and the Rust TUI.** Adds user-level and
+  trust-gated project-scoped support for `.claude-plugin/marketplace.json` (with
+  `.agents/plugins/marketplace.json` fallback) and `.claude-plugin/plugin.json`:
+  - Core marketplace/plugin manifest parsing, GitHub/Git/local fetching pinned by commit SHA, and
+    symlink-free materialized caching under `~/.wisp/plugins/` with persistent `${CLAUDE_PLUGIN_DATA}`
+    directories ([#1206](https://github.com/whanyu1212/Wisp/pull/1206)).
+  - Plugin skills (`skills/*/SKILL.md`) wired into live `SkillCatalogUpdated` discovery with
+    canonical `<plugin>:<name>` naming and unique unprefixed aliases, plus `wisp plugin` CLI
+    commands ([#1207](https://github.com/whanyu1212/Wisp/pull/1207)).
+  - Plugin prompt slash commands (`commands/*.md`) supporting `$ARGUMENTS` and positional
+    `$1..$N` expansion ([#1208](https://github.com/whanyu1212/Wisp/pull/1208)).
+  - Live JSONL-RPC plugin commands (`get_plugins`, `add_plugin_marketplace`,
+    `remove_plugin_marketplace`, `update_plugin_marketplace`, `install_plugin`, `uninstall_plugin`,
+    `set_plugin_enabled`, `update_plugin`, `set_plugin_mcp_server_approved`), snapshot/catalog events
+    (`rpc.plugins`, `plugins.catalog.updated`), `/plugin` subcommands, and the interactive
+    three-tab `/plugin` TUI manager overlay (`Installed`, `Discover`, `Marketplaces`)
+    ([#1209](https://github.com/whanyu1212/Wisp/pull/1209),
+    [#1211](https://github.com/whanyu1212/Wisp/pull/1211)).
+  - Confirmation-gated plugin MCP servers (`.mcp.json` and inline `mcpServers`) supporting
+    `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`, and `${CLAUDE_PROJECT_DIR}`, never auto-started
+    without explicit launch confirmation ([#1210](https://github.com/whanyu1212/Wisp/pull/1210)).
+  - Trust-gated project-scoped `extraKnownMarketplaces` and `enabledPlugins` overrides in
+    `.claude/settings.json` / `.wisp/settings.json`, plus explicit install/status diagnostics for
+    unsupported `hooks/hooks.json` and `agents/*.md` components
+    ([#1212](https://github.com/whanyu1212/Wisp/pull/1212)).
+  - Added user-facing [Plugins guide](site/src/content/pages/guide/plugins.md) and CLI/TUI plugin
+    documentation.
+- **Compatibility:** Persisted session `schema_version` (`v6`) and event-envelope format (`v1`) are
+  unchanged. The live JSONL-RPC contract expands with the plugin commands and events above; backend
+  and frontends must upgrade together to `0.19.0`.
+
+<!-- Keeps links to the pre-release "0.18.1 — Unreleased" heading working. -->
+<a id="0181--unreleased"></a>
+
+## 0.18.1 — 2026-12-02
 
 - **Keep the docked side panel steady when switching tabs.** Switching between `Session`, `Files`,
   and `Shortcuts` no longer makes the transcript or composer jump in width. The slide still runs
