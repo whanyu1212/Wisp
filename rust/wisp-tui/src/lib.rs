@@ -1318,6 +1318,7 @@ impl LiveUi {
         self.attention.forget_title();
         // Mouse capture was disabled while the editor owned the terminal.
         self.side_panel.cancel_resize();
+        self.persist_side_panel_width();
         self.invalidate_rendered_frame();
         self.render_pending = true;
         match outcome {
@@ -6073,6 +6074,7 @@ impl LiveUi {
                 self.finish_logo_entrance();
                 self.pointer = None;
                 let ended_resize = self.side_panel.cancel_resize();
+                self.persist_side_panel_width();
                 let ended_slide = self.side_panel.slide_active();
                 self.side_panel.cancel_slide();
                 if self.stop_hovered || self.border_hovered || ended_resize || ended_slide {
@@ -6106,6 +6108,7 @@ impl LiveUi {
                     event.column,
                     std::time::Instant::now(),
                 ) {
+                    self.persist_side_panel_width();
                     self.render_pending = true;
                 } else if let Some(turn) = self.continue_transcript_selection(*event) {
                     self.request_pointer_shape();
@@ -6119,6 +6122,7 @@ impl LiveUi {
             // copy stale cells or move the panel's border.
             let ended_selection = self.transcript_selection.take().is_some();
             let ended_resize = self.side_panel.cancel_resize();
+            self.persist_side_panel_width();
             if ended_selection || ended_resize {
                 self.render_pending = true;
             }
@@ -6390,6 +6394,14 @@ impl LiveUi {
             view.invalidate_selection();
         }
         self.render_pending = true;
+    }
+
+    pub(crate) fn persist_side_panel_width(&mut self) {
+        if let Some(width) = self.side_panel.take_width_to_persist()
+            && let Some(store) = &self.theme_preferences
+        {
+            let _ = store.save_side_panel_width(width);
+        }
     }
 
     fn finish_theme_change(&mut self) {
@@ -7814,6 +7826,9 @@ where
                 .as_ref()
                 .map(ThemePreferences::load_verbosity)
                 .unwrap_or_default();
+            let side_panel_width = theme_preferences
+                .as_ref()
+                .and_then(ThemePreferences::load_side_panel_width);
             let startup_logo = match logo_choice {
                 LogoChoice::Random => LogoChoice::choose_random(),
                 selected => selected,
@@ -7864,6 +7879,7 @@ where
                 } else {
                     LogoEntrance::Done
                 },
+                side_panel: side_panel::SidePanel::with_saved_width(side_panel_width),
                 welcome_tip: Some(launch_tip()),
                 ..LiveUi::default()
             };

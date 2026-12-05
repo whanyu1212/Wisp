@@ -793,6 +793,7 @@ impl LiveUi {
         let grab = (i32::from(event.column) - i32::from(seam_x))
             .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         self.side_panel.press_border(Instant::now(), grab);
+        self.persist_side_panel_width();
         self.render_pending = true;
         true
     }

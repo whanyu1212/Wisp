@@ -1648,3 +1648,174 @@ fn verbosity_fold_toggling_and_low_rail_spacer() {
     ui.toggle_clicked_fold(BrowseTarget::Entry(edit_id));
     assert!(text(&draw(&mut ui, 100, 30)).contains("new_val"));
 }
+
+#[test]
+fn side_panel_width_round_trips_and_validates_bounds() {
+    let home = TestHome::new();
+    let store = home.store();
+    assert_eq!(store.load_side_panel_width(), None);
+
+    home.write(
+        br#"{"theme":"wisp-wave","startup_logo":"classic","verbosity":"high","unrelated":{"large":18446744073709551617}}"#,
+    );
+    store.save_side_panel_width(Some(58)).unwrap();
+    assert_eq!(store.load_side_panel_width(), Some(58));
+    assert_eq!(store.load().active.slug, "wave");
+    assert_eq!(store.load_logo(), LogoChoice::Classic);
+    assert_eq!(store.load_verbosity(), Verbosity::High);
+    assert!(
+        fs::read_to_string(home.path())
+            .unwrap()
+            .contains("18446744073709551617")
+    );
+
+    store.save_side_panel_width(None).unwrap();
+    assert_eq!(store.load_side_panel_width(), None);
+    assert!(
+        !home
+            .document()
+            .as_object()
+            .unwrap()
+            .contains_key("side_panel_width")
+    );
+    assert_eq!(store.load().active.slug, "wave");
+
+    assert!(store.save_side_panel_width(Some(10)).is_err());
+    assert!(store.save_side_panel_width(Some(500)).is_err());
+
+    for invalid in [
+        br#"{"side_panel_width":10}"#.as_slice(),
+        br#"{"side_panel_width":500}"#,
+        br#"{"side_panel_width":"wide"}"#,
+        br#"{bad json"#,
+    ] {
+        home.write(invalid);
+        assert_eq!(store.load_side_panel_width(), None);
+    }
+}
+
+#[tokio::test]
+async fn side_panel_border_drag_focus_loss_and_double_click_persist_width() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let home = TestHome::new();
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = ui(&home);
+    ui.mouse_enabled = true;
+
+    let mouse = |kind: MouseEventKind, column: u16, row: u16| {
+        Input::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+
+    // Paint once so `panel_border` and `painted_left_edge` are recorded.
+    let _ = draw(&mut ui, 200, 30);
+    let seam_x = ui.side_panel.painted_left_edge().expect("docked left edge");
+    let border_y = ui
+        .mouse_frame
+        .as_ref()
+        .and_then(|frame| frame.panel_border)
+        .expect("panel border hit area")
+        .y
+        + 1;
+
+    // Press and drag without releasing: width updates live, file is not written yet.
+    ui.handle_input(
+        mouse(MouseEventKind::Down(MouseButton::Left), seam_x, border_y),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    ui.handle_input(
+        mouse(MouseEventKind::Drag(MouseButton::Left), 140, border_y),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ui.side_panel.docked_width(200), 60);
+    assert!(!home.path().exists());
+
+    // Release persists the dragged width (`60`).
+    ui.handle_input(
+        mouse(MouseEventKind::Up(MouseButton::Left), 140, border_y),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    assert_eq!(home.store().load_side_panel_width(), Some(60));
+
+    // Repaint, drag to `54`, then lose focus before releasing: width still persists (`54`).
+    let _ = draw(&mut ui, 200, 30);
+    let new_seam_x = ui
+        .side_panel
+        .painted_left_edge()
+        .expect("resized left edge");
+    ui.handle_input(
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            new_seam_x,
+            border_y,
+        ),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    ui.handle_input(
+        mouse(MouseEventKind::Drag(MouseButton::Left), 146, border_y),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    assert_eq!(home.store().load_side_panel_width(), Some(60));
+    ui.handle_input(Input::Focus(false), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(home.store().load_side_panel_width(), Some(54));
+
+    // Repaint, then double-click the border to reset to `auto_width` and remove the saved key.
+    let _ = draw(&mut ui, 200, 30);
+    let reset_seam_x = ui.side_panel.painted_left_edge().expect("resettable seam");
+    ui.handle_input(
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            reset_seam_x,
+            border_y,
+        ),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    ui.handle_input(
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            reset_seam_x,
+            border_y,
+        ),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    ui.handle_input(
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            reset_seam_x,
+            border_y,
+        ),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    assert_eq!(home.store().load_side_panel_width(), None);
+}

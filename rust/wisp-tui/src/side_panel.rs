@@ -146,10 +146,11 @@ pub(crate) struct SidePanel {
     timeline_open: bool,
     /// State for the parallel turn & subagent swimlane waterfall.
     timeline_view: RefCell<timeline::TimelineState>,
-    /// The width the user dragged the docked panel to, for this process only; `None`
-    /// follows [`auto_width`]. Clamped to the terminal at layout, so it returns when a
-    /// terminal that shrank grows back.
+    /// The width the user dragged the docked panel to, persisted in `~/.wisp/tui.json`.
+    /// `None` follows [`auto_width`]. Clamped to the terminal at layout, so it returns
+    /// when a terminal that shrank grows back.
     dragged_width: Option<u16>,
+    width_to_persist: Option<Option<u16>>,
     resize: Option<Resize>,
     /// When the last click on the border that resized nothing was released.
     last_border_click: Option<Instant>,
@@ -283,6 +284,17 @@ pub(crate) enum OverlayKey {
 }
 
 impl SidePanel {
+    pub(crate) fn with_saved_width(width: Option<u16>) -> Self {
+        Self {
+            dragged_width: width.filter(|&w| w >= PANEL_WIDTH),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn take_width_to_persist(&mut self) -> Option<Option<u16>> {
+        self.width_to_persist.take()
+    }
+
     pub(crate) fn docked(&self) -> bool {
         !self.hidden && docks(self.width)
     }
@@ -1084,7 +1096,9 @@ impl SidePanel {
             .take()
             .is_some_and(|click| now.saturating_duration_since(click) <= DOUBLE_CLICK);
         if double_click {
-            self.dragged_width = None;
+            if self.dragged_width.take().is_some() {
+                self.width_to_persist = Some(None);
+            }
             self.resize = None;
         } else {
             self.resize = Some(Resize { grab, moved: false });
@@ -1095,7 +1109,13 @@ impl SidePanel {
     /// text instead of moving the border. Says whether one ended, which repaints the
     /// border.
     pub(crate) fn cancel_resize(&mut self) -> bool {
-        self.resize.take().is_some()
+        let Some(resize) = self.resize.take() else {
+            return false;
+        };
+        if resize.moved {
+            self.width_to_persist = Some(self.dragged_width);
+        }
+        true
     }
 
     /// A press off the border: the next border click starts a new double-click.
@@ -1131,6 +1151,9 @@ impl SidePanel {
             self.dragged_width = Some(width.min(max_dragged_width(total)).max(PANEL_WIDTH));
         }
         if matches!(kind, MouseEventKind::Up(_)) {
+            if moved {
+                self.width_to_persist = Some(self.dragged_width);
+            }
             self.last_border_click = (!moved).then_some(now);
             self.resize = None;
         } else {
@@ -2228,6 +2251,7 @@ fn push_controls(rows: &mut PanelRows, panel: &SidePanel, width: usize, palette:
 
 mod files;
 mod peek;
+mod perf;
 mod plan;
 mod reading;
 mod running;
@@ -2821,15 +2845,20 @@ mod tests {
 
         let rich = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(rich.contains("turns "), "{rich}");
-        assert!(rich.contains("58 tok/s · 1.4s"), "{rich}");
+        assert!(rich.contains("1.4s"), "{rich}");
+        assert!(rich.contains("Speed"), "{rich}");
+        assert!(rich.contains("58.0 tok/s"), "{rich}");
+        assert!(rich.contains("avg 58.0"), "{rich}");
+        assert!(rich.contains("pk 58.0"), "{rich}");
 
-        // Duration-only RunTotals omits `tok/s` while keeping duration.
+        // Duration-only RunTotals omits `tok/s` and `Speed` card while keeping duration.
         state
             .transcript
             .attach_run_summary(crate::transcript::RunTotals::finished(1_400, 1));
         let duration_only = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(duration_only.contains("turns "), "{duration_only}");
         assert!(!duration_only.contains("tok/s"), "{duration_only}");
+        assert!(!duration_only.contains("Speed"), "{duration_only}");
         assert!(duration_only.contains("1.4s"), "{duration_only}");
 
         // Row 0 still holds focus and opens `/context` on Enter.
@@ -4513,5 +4542,119 @@ mod tests {
         panel.start_slide(SlideDirection::Closing, full_width, start);
         assert!(panel.advance_slide(start + SLIDE_DURATION));
         assert!(!panel.slide_active());
+    }
+
+    #[test]
+    fn speed_and_cache_cards_render_side_by_side_stack_narrow_and_condense_running() {
+        let mut state = session();
+        {
+            let stats = state.context.stats.as_mut().unwrap();
+            stats.usage = SessionTokenUsage {
+                input_tokens: 168_000,
+                output_tokens: 4_000,
+                total_tokens: 172_000,
+                cache_read_input_tokens: Some(142_000),
+                cache_write_input_tokens: Some(0),
+            };
+        }
+        let mut totals = crate::transcript::RunTotals::finished(2_000, 1);
+        totals.output_tokens = Some(100);
+        totals.model_ms = Some(2_000);
+        state.transcript.attach_run_summary(totals);
+
+        // Wide docked panel renders `Speed` and `Cache` on the same row band.
+        let wide_rows = screen(&state, &mut SidePanel::default(), 200);
+        let wide = panel_text(&wide_rows, 200);
+        assert!(
+            wide.lines()
+                .any(|line| line.contains("Speed") && line.contains("Cache")),
+            "{wide}"
+        );
+        assert!(wide.contains("50.0 tok/s"), "{wide}");
+        assert!(wide.contains("84.5% hit"), "{wide}");
+        assert!(wide.contains("read 142K"), "{wide}");
+        assert!(wide.contains("new 26K"), "{wide}");
+
+        // Narrow overlay (< 40 inner cols) stacks `Speed` above `Cache` on separate lines.
+        let mut narrow_panel = SidePanel::default();
+        narrow_panel.observe_width(90);
+        narrow_panel.toggle();
+        narrow_panel.sync_files(&state.git_diff);
+        let mut narrow_term = Terminal::new(TestBackend::new(90, 40)).unwrap();
+        narrow_term
+            .draw(|frame| {
+                render(
+                    frame,
+                    overlay_area(frame.area()),
+                    &state,
+                    &narrow_panel,
+                    &Bindings::default(),
+                    Palette::default(),
+                )
+            })
+            .unwrap();
+        let narrow_buf = narrow_term.backend().buffer();
+        let start = usize::from(90 - PANEL_WIDTH);
+        let narrow = (0..40)
+            .map(|y| {
+                (start..90)
+                    .map(|x| narrow_buf[(x as u16, y as u16)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let speed_idx = narrow
+            .lines()
+            .position(|line| line.contains("Speed") && line.contains("50.0 tok/s"))
+            .expect("stacked Speed row");
+        let cache_idx = narrow
+            .lines()
+            .position(|line| line.contains("Cache") && line.contains("84.5% hit"))
+            .expect("stacked Cache row");
+        assert!(speed_idx < cache_idx, "{narrow}");
+        assert!(!narrow.lines().nth(speed_idx).unwrap().contains("Cache"));
+
+        // While running, cards collapse into a single compact telemetry row.
+        state
+            .transcript
+            .observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: "sub-1".into(),
+                name: "spawn_agent".into(),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+                arguments: serde_json::json!({"task": "check compact telemetry"}),
+            });
+        let running = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(running.contains("84.5% cache · 50.0 tok/s"), "{running}");
+        assert!(!running.contains("read 142K"), "{running}");
+    }
+
+    #[test]
+    fn dragged_width_queues_persistence_only_on_release_and_reset() {
+        const DRAG: MouseEventKind = MouseEventKind::Drag(crossterm::event::MouseButton::Left);
+        const RELEASE: MouseEventKind = MouseEventKind::Up(crossterm::event::MouseButton::Left);
+
+        let now = Instant::now();
+        let mut panel = SidePanel::with_saved_width(Some(60));
+        panel.observe_width(200);
+        assert_eq!(panel.docked_width(200), 60);
+        assert_eq!(panel.take_width_to_persist(), None);
+
+        // Drag move updates layout immediately but waits until mouse release to persist.
+        panel.press_border(now, 0);
+        assert!(panel.continue_resize(DRAG, 130, now));
+        assert_eq!(panel.docked_width(200), 70);
+        assert_eq!(panel.take_width_to_persist(), None);
+        assert!(panel.continue_resize(RELEASE, 130, now));
+        assert_eq!(panel.take_width_to_persist(), Some(Some(70)));
+
+        // Double-click reset clears dragged width and queues `Some(None)`.
+        panel.press_border(now + Duration::from_secs(1), 0);
+        panel.continue_resize(RELEASE, 130, now + Duration::from_secs(1));
+        assert_eq!(panel.take_width_to_persist(), None);
+        panel.press_border(now + Duration::from_secs(1) + Duration::from_millis(100), 0);
+        assert_eq!(panel.docked_width(200), auto_width(200));
+        assert_eq!(panel.take_width_to_persist(), Some(None));
     }
 }

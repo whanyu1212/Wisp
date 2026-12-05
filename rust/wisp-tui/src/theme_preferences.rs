@@ -16,6 +16,8 @@ use std::{
 };
 
 const MAX_PREFERENCE_BYTES: usize = 64 * 1024;
+const SIDE_PANEL_WIDTH_KEY: &str = "side_panel_width";
+const MAX_SAVED_SIDE_PANEL_WIDTH: u16 = 400;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeSelection {
@@ -114,6 +116,19 @@ impl ThemePreferences {
             .unwrap_or(Verbosity::Medium)
     }
 
+    pub fn load_side_panel_width(&self) -> Option<u16> {
+        self.read_document()
+            .ok()
+            .and_then(|document| {
+                document
+                    .get(SIDE_PANEL_WIDTH_KEY)
+                    .and_then(|value| serde_json::from_str::<u16>(value.get()).ok())
+            })
+            .filter(|width| {
+                (crate::side_panel::PANEL_WIDTH..=MAX_SAVED_SIDE_PANEL_WIDTH).contains(width)
+            })
+    }
+
     /// Missing or malformed JSON is repairable, but unreadable/non-UTF-8/oversized
     /// documents are never replaced: their unrelated preferences are unknown.
     /// Unowned values stay raw so Python-sized integers and decimal precision
@@ -161,6 +176,27 @@ impl ThemePreferences {
     pub fn save_verbosity(&self, verbosity: Verbosity) -> io::Result<()> {
         let mut document = self.read_document()?;
         document.insert("verbosity".into(), to_raw_value(verbosity.name())?);
+        self.write_document(&document)
+    }
+
+    pub fn save_side_panel_width(&self, width: Option<u16>) -> io::Result<()> {
+        if let Some(w) = width
+            && !(crate::side_panel::PANEL_WIDTH..=MAX_SAVED_SIDE_PANEL_WIDTH).contains(&w)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("side_panel_width {w} out of range"),
+            ));
+        }
+        let mut document = self.read_document()?;
+        match width {
+            Some(w) => {
+                document.insert(SIDE_PANEL_WIDTH_KEY.into(), to_raw_value(&w)?);
+            }
+            None => {
+                document.remove(SIDE_PANEL_WIDTH_KEY);
+            }
+        }
         self.write_document(&document)
     }
 
