@@ -66,6 +66,14 @@ pub enum PluginCommand {
     Update {
         spec: Option<String>,
     },
+    McpApprove {
+        spec: String,
+        server_name: Option<String>,
+    },
+    McpRevoke {
+        spec: String,
+        server_name: String,
+    },
 }
 
 /// Frontend-neutral command recognized from composer input.
@@ -140,7 +148,7 @@ pub fn usage(name: &str) -> Option<&'static str> {
         "search" => "/search [on|off]",
         "queue" => "/queue",
         "skills" => "/skills",
-        "plugin" => "/plugin [list|install|uninstall|enable|disable|update|marketplace ...]",
+        "plugin" => "/plugin [list|install|uninstall|enable|disable|update|mcp|marketplace ...]",
         "mcp" => "/mcp",
         "permissions" => "/permissions [ask|auto|auto-commands|yolo]",
         "codemode" => {
@@ -658,6 +666,40 @@ fn parse_plugin(tail: &str, syntax: &str) -> SharedCommand {
             SharedCommand::Plugin(PluginCommand::Update {
                 spec: Some((*spec).to_owned()),
             })
+        }
+        ["mcp", "approve", spec] if !spec.is_empty() && !spec.starts_with('-') => {
+            SharedCommand::Plugin(PluginCommand::McpApprove {
+                spec: (*spec).to_owned(),
+                server_name: None,
+            })
+        }
+        ["mcp", "approve", spec, server_name]
+            if !spec.is_empty()
+                && !spec.starts_with('-')
+                && !server_name.is_empty()
+                && !server_name.starts_with('-') =>
+        {
+            SharedCommand::Plugin(PluginCommand::McpApprove {
+                spec: (*spec).to_owned(),
+                server_name: Some((*server_name).to_owned()),
+            })
+        }
+        ["mcp", "approve", ..] => {
+            SharedCommand::Invalid("Usage: /plugin mcp approve <spec> [server]".into())
+        }
+        ["mcp", "revoke", spec, server_name]
+            if !spec.is_empty()
+                && !spec.starts_with('-')
+                && !server_name.is_empty()
+                && !server_name.starts_with('-') =>
+        {
+            SharedCommand::Plugin(PluginCommand::McpRevoke {
+                spec: (*spec).to_owned(),
+                server_name: (*server_name).to_owned(),
+            })
+        }
+        ["mcp", "revoke", ..] => {
+            SharedCommand::Invalid("Usage: /plugin mcp revoke <spec> <server>".into())
         }
         _ => SharedCommand::Invalid(format!("Usage: {syntax}")),
     }
@@ -1338,6 +1380,10 @@ mod tests {
             r#"/plugin disable """#,
             r#"/plugin update """#,
             r#"/plugin marketplace update """#,
+            r#"/plugin mcp approve """#,
+            r#"/plugin mcp approve demo """#,
+            r#"/plugin mcp revoke demo """#,
+            r#"/plugin mcp revoke demo"#,
         ] {
             assert!(
                 matches!(
@@ -1347,5 +1393,26 @@ mod tests {
                 "expected invalid command for {raw}"
             );
         }
+        assert_eq!(
+            classify("/plugin mcp approve demo@m srv", Some(&catalog)),
+            Some(SharedCommand::Plugin(PluginCommand::McpApprove {
+                spec: "demo@m".into(),
+                server_name: Some("srv".into()),
+            }))
+        );
+        assert_eq!(
+            classify("/plugin mcp approve demo@m", Some(&catalog)),
+            Some(SharedCommand::Plugin(PluginCommand::McpApprove {
+                spec: "demo@m".into(),
+                server_name: None,
+            }))
+        );
+        assert_eq!(
+            classify("/plugin mcp revoke demo@m srv", Some(&catalog)),
+            Some(SharedCommand::Plugin(PluginCommand::McpRevoke {
+                spec: "demo@m".into(),
+                server_name: "srv".into(),
+            }))
+        );
     }
 }

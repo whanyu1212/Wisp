@@ -216,6 +216,40 @@ class MarketplacesRegistry(BaseModel):
     marketplaces: dict[str, MarketplaceRecord] = Field(default_factory=dict)
 
 
+class PluginMcpHeaderFrom(BaseModel):
+    """One HTTP header constructed from a host environment variable at connect time."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    header: str
+    variable: str
+    scheme: str | None = None
+
+
+class PluginMcpLaunchFingerprint(BaseModel):
+    """Sanitized launch settings a user confirms before a plugin MCP server starts."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    url: str | None = None
+    env_names: tuple[str, ...] = ()
+    env_from: tuple[str, ...] = ()
+    header_names: tuple[str, ...] = ()
+    headers_from: tuple[PluginMcpHeaderFrom, ...] = ()
+
+
+class PluginMcpServerApproval(BaseModel):
+    """Persisted user confirmation record for one plugin-bundled MCP server."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    launch: PluginMcpLaunchFingerprint
+    config_sha256: str
+    approved_at: str
+
+
 class InstalledPluginRecord(BaseModel):
     """Persisted registry record for one installed plugin."""
 
@@ -233,6 +267,7 @@ class InstalledPluginRecord(BaseModel):
     cache_path: str
     data_path: str
     inventory: PluginComponentInventory
+    approved_mcp_servers: dict[str, PluginMcpServerApproval] = Field(default_factory=dict)
     installed_at: str
     updated_at: str
 

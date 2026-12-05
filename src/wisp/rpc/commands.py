@@ -475,6 +475,22 @@ class UpdatePluginCommand(RpcCommandModel):
     spec: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class SetPluginMcpServerApprovedCommand(RpcCommandModel):
+    """Approve or revoke launch confirmation for one MCP server bundled by a plugin."""
+
+    type: Literal["set_plugin_mcp_server_approved"] = "set_plugin_mcp_server_approved"
+    spec: str = Field(min_length=1, max_length=256)
+    server_name: str = Field(min_length=1, max_length=MAX_RPC_MCP_SERVER_NAME_CHARS)
+    approved: bool
+    expected: RpcMcpServerLaunch | None = None
+
+    @model_validator(mode="after")
+    def _require_expected_when_approving(self) -> Self:
+        if self.approved and self.expected is None:
+            raise ValueError("approving a plugin MCP server requires the confirmed launch settings")
+        return self
+
+
 class GetMcpStatusCommand(RpcCommandModel):
     """Return sanitized MCP server and registered-tool status."""
 
@@ -1197,6 +1213,7 @@ RpcCommand = TypeAliasType(
         | UninstallPluginCommand
         | SetPluginEnabledCommand
         | UpdatePluginCommand
+        | SetPluginMcpServerApprovedCommand
         | GetGitDiffCommand
         | GetProjectFilesCommand
         | GetMcpStatusCommand

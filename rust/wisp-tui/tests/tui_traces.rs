@@ -407,6 +407,7 @@ fn replay(trace: &TraceFile) -> Result<ReplayOutput, String> {
                 UiEffect::SendSecretCommand(_)
                 | UiEffect::RecordPromptHistory(_)
                 | UiEffect::ShowConnectionPanel(_)
+                | UiEffect::ConfirmPluginMcp { .. }
                 | UiEffect::ConnectionCatalogUpdated(_)
                 | UiEffect::ShowDeviceCode(_)
                 | UiEffect::DeviceCodeProgress(_)

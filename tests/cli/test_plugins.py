@@ -266,3 +266,120 @@ def test_wisp_plugin_marketplace_list_redacts_credentials_and_sanitizes_control_
         message="bad\x1b[0mline",
     )
     assert "\x1b" not in plugins_cli_module._display(diag.message)
+
+
+def test_wisp_plugin_cli_mcp_confirmation_and_secret_redaction(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from wisp.plugins.mcp import load_approved_plugin_mcp_servers
+
+    home = tmp_path / "home"
+    home.mkdir()
+    bare, _work = _create_beautiful_rust_fixture(tmp_path)
+    # Reconfigure `.mcp.json` with a literal secret and args in a second repo commit.
+    work2 = tmp_path / "BeautifulRust-work"
+    _write_json(
+        work2 / "plugins" / "beautiful-rust" / ".mcp.json",
+        {
+            "mcpServers": {
+                "rust-docs": {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/bin/server",
+                    "args": ["--data", "${CLAUDE_PLUGIN_DATA}"],
+                    "env": {"RUST_DOCS_TOKEN": "super-secret-cli-token"},
+                    "env_from": ["HOME_VAR"],
+                }
+            }
+        },
+    )
+    _git(work2, "add", ".")
+    _git(work2, "commit", "-m", "add mcp with env")
+    _git(work2, "push", "origin", "main")
+
+    monkeypatch.setattr(plugins_cli_module, "_home_dir", lambda: home)
+    runner = CliRunner()
+    env = _env(home)
+
+    assert runner.invoke(app, ["plugin", "marketplace", "add", str(bare)], env=env).exit_code == 0
+
+    # Default install keeps MCP server pending and unapproved.
+    install_res = runner.invoke(
+        app, ["plugin", "install", "beautiful-rust@beautiful-rust"], env=env
+    )
+    assert install_res.exit_code == 0, install_res.output
+    assert "pending MCP confirmation (not auto-started): rust-docs" in install_res.stdout
+    assert "super-secret-cli-token" not in install_res.output
+    assert load_approved_plugin_mcp_servers(home_dir=home) == ()
+
+    # `wisp plugin mcp list` renders sanitized launch details without exposing secret values.
+    list_res = runner.invoke(app, ["plugin", "mcp", "list"], env=env)
+    assert list_res.exit_code == 0, list_res.output
+    assert "rust-docs  (pending confirmation)" in list_res.stdout
+    assert "RUST_DOCS_TOKEN (values hidden)" in list_res.stdout
+    assert "forwards: HOME_VAR" in list_res.stdout
+    assert "super-secret-cli-token" not in list_res.stdout
+
+    # Non-TTY approve without --yes fails closed.
+    monkeypatch.setattr(plugins_cli_module, "_interactive", lambda: False)
+    non_tty = runner.invoke(
+        app, ["plugin", "mcp", "approve", "beautiful-rust@beautiful-rust"], env=env
+    )
+    assert non_tty.exit_code == 1
+    assert "confirmation needs a terminal" in non_tty.stderr
+    assert load_approved_plugin_mcp_servers(home_dir=home) == ()
+
+    # Interactive confirmation with answer "n" declines cleanly.
+    monkeypatch.setattr(plugins_cli_module, "_interactive", lambda: True)
+    declined = runner.invoke(
+        app,
+        ["plugin", "mcp", "approve", "beautiful-rust@beautiful-rust"],
+        input="n\n",
+        env=env,
+    )
+    assert declined.exit_code == 1
+    assert load_approved_plugin_mcp_servers(home_dir=home) == ()
+
+    # Interactive confirmation with answer "y" approves.
+    confirmed = runner.invoke(
+        app,
+        ["plugin", "mcp", "approve", "beautiful-rust@beautiful-rust"],
+        input="y\n",
+        env=env,
+    )
+    assert confirmed.exit_code == 0, confirmed.output
+    assert "Approved MCP server rust-docs" in confirmed.stdout
+    assert "super-secret-cli-token" not in confirmed.stdout
+    assert [s.name for s in load_approved_plugin_mcp_servers(home_dir=home)] == ["rust-docs"]
+
+    # Revoke removes approval, then `--yes` approves cleanly without TTY.
+    revoked = runner.invoke(
+        app,
+        ["plugin", "mcp", "revoke", "beautiful-rust@beautiful-rust", "rust-docs"],
+        env=env,
+    )
+    assert revoked.exit_code == 0, revoked.output
+    assert load_approved_plugin_mcp_servers(home_dir=home) == ()
+
+    approved_yes = runner.invoke(
+        app,
+        ["plugin", "mcp", "approve", "beautiful-rust@beautiful-rust", "--yes"],
+        env=env,
+    )
+    assert approved_yes.exit_code == 0, approved_yes.output
+    assert [s.name for s in load_approved_plugin_mcp_servers(home_dir=home)] == ["rust-docs"]
+
+    # `wisp plugin install --yes` auto-approves cleanly on a fresh install.
+    assert (
+        runner.invoke(
+            app, ["plugin", "uninstall", "beautiful-rust@beautiful-rust"], env=env
+        ).exit_code
+        == 0
+    )
+    install_yes = runner.invoke(
+        app,
+        ["plugin", "install", "beautiful-rust@beautiful-rust", "--yes"],
+        env=env,
+    )
+    assert install_yes.exit_code == 0, install_yes.output
+    assert "approved MCP servers: rust-docs" in install_yes.stdout
+    assert [s.name for s in load_approved_plugin_mcp_servers(home_dir=home)] == ["rust-docs"]

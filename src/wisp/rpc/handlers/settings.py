@@ -175,6 +175,7 @@ async def handle_rpc_update_settings_command(
             configure_overrides=configure_overrides,
             settings_reloader=settings_reloader,
             command_id=lifecycle.command_id,
+            home_dir=home_dir,
         )
     except (SettingsDocumentError, ValueError, UnknownProviderError) as exc:
         lifecycle.fail(str(exc))
@@ -343,6 +344,7 @@ def _validate_live_candidate(
     configure_overrides: _RpcConfigureOverrides,
     settings_reloader: RpcSettingsReloader | None,
     command_id: str,
+    home_dir: Path | None = None,
 ) -> tuple[bool, tuple[_RpcConfigureOverrides, _RpcConfigureOverrides | None]]:
     saved_overrides = _snapshot_all_session_overrides(configure_overrides, settings_reloader)
     if settings_reloader is None or settings_reloader.project.config_overrides is None:
@@ -374,6 +376,8 @@ def _validate_live_candidate(
             config=candidate_config,
             settings=preview_resolved,
             command_id=command_id,
+            home_dir=home_dir,
+            effective_mcp_servers=runtime.mcp_server_configs,
         )
         if isinstance(raw_effort := updates.get("effort"), str):
             target_provider = plan.configuration.provider

@@ -32,6 +32,7 @@ pub(crate) enum DiscoveryAction {
     None,
     Close,
     Refresh(UiAction),
+    CloseAndDispatch(UiAction),
     InsertSkill(String),
 }
 
@@ -160,6 +161,18 @@ impl DiscoveryView {
 
     pub fn mcp() -> Self {
         Self::Mcp(Box::default())
+    }
+
+    pub fn confirm_plugin_mcp(
+        plugin_id: String,
+        server_name: String,
+        launch: wisp_protocol::events::McpServerLaunch,
+    ) -> Self {
+        Self::Mcp(Box::new(McpView::confirm_plugin_mcp(
+            plugin_id,
+            server_name,
+            launch,
+        )))
     }
 
     pub fn permissions() -> Self {

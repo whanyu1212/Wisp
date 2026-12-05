@@ -4,7 +4,9 @@ use super::*;
 use crate::commands::PluginCommand;
 use crate::text_sanitize::sanitize_control_text;
 use std::sync::Arc;
-use wisp_protocol::events::{InstalledPluginSummary, PluginMarketplaceSummary, PluginsSnapshot};
+use wisp_protocol::events::{
+    InstalledPluginSummary, McpServerLaunch, PluginMarketplaceSummary, PluginsSnapshot,
+};
 
 pub type PluginsReport = Result<Arc<PluginsSnapshot>, String>;
 
@@ -54,6 +56,9 @@ pub(super) fn start(
             UiEffect::RequestRender,
         ]);
     }
+    if let PluginCommand::McpRevoke { spec, server_name } = action {
+        return set_mcp_approved(state, spec, server_name, false, None, ids);
+    }
     let mutation = !matches!(
         action,
         PluginCommand::List { .. } | PluginCommand::MarketplaceList
@@ -74,11 +79,14 @@ pub(super) fn start(
         ])
     };
     let (id, command_type, command, progress_notice) = match &action {
-        PluginCommand::List { .. } | PluginCommand::MarketplaceList => {
+        PluginCommand::List { .. }
+        | PluginCommand::MarketplaceList
+        | PluginCommand::McpApprove { .. } => {
             let id = ids.next_id(CommandKind::GetPlugins);
             let cmd = WispTypedClientRpcCommands::get_plugins(&id)?;
             (id, "get_plugins", cmd, None)
         }
+        PluginCommand::McpRevoke { .. } => unreachable!("handled above"),
         PluginCommand::MarketplaceAdd {
             source,
             name,
@@ -180,6 +188,73 @@ pub(super) fn start(
     Ok(effects)
 }
 
+pub(super) fn set_mcp_approved(
+    state: &mut UiState,
+    spec: String,
+    server_name: String,
+    approved: bool,
+    expected: Option<McpServerLaunch>,
+    ids: &mut impl CommandIdSource,
+) -> Result<Vec<UiEffect>, ProtocolDecodeError> {
+    if state.exit_requested {
+        return Ok(Vec::new());
+    }
+    if state.plugins.pending() {
+        return Ok(vec![
+            UiEffect::Notice("Wait for the current plugin operation to finish.".into()),
+            UiEffect::RequestRender,
+        ]);
+    }
+    if !state.can_select_model() || super::session_sync_pending(state) {
+        return Ok(vec![
+            UiEffect::Notice("Wait for the current operation before managing plugins.".into()),
+            UiEffect::RequestRender,
+        ]);
+    }
+    let id = ids.next_id(CommandKind::SetPluginMcpServerApproved);
+    let Ok(command) = WispTypedClientRpcCommands::set_plugin_mcp_server_approved(
+        &id,
+        &spec,
+        &server_name,
+        approved,
+        expected.as_ref(),
+    ) else {
+        return Ok(vec![
+            UiEffect::Notice(
+                "Invalid /plugin mcp request: value is empty, exceeds the maximum length, or lacks confirmation."
+                    .into(),
+            ),
+            UiEffect::RequestRender,
+        ]);
+    };
+    let action = if approved {
+        PluginCommand::McpApprove {
+            spec,
+            server_name: Some(server_name),
+        }
+    } else {
+        PluginCommand::McpRevoke { spec, server_name }
+    };
+    let notice = if approved {
+        "Approving plugin MCP server…"
+    } else {
+        "Revoking plugin MCP approval…"
+    };
+    state.plugins.error = None;
+    state.plugins.pending = Some(PendingPluginOp {
+        id,
+        command_type: "set_plugin_mcp_server_approved",
+        action,
+        report: None,
+        mutation: true,
+    });
+    Ok(vec![
+        UiEffect::SendCommand(command),
+        UiEffect::Notice(notice.into()),
+        UiEffect::RequestRender,
+    ])
+}
+
 pub(super) fn observe(
     state: &mut UiState,
     event: &BackendEvent,
@@ -233,16 +308,37 @@ pub(super) fn observe(
                 .unwrap_or_else(|| Err("Plugin command returned no report.".into()));
             match report {
                 Ok(snapshot) => {
+                    state.plugins.snapshot = Some(Arc::clone(&snapshot));
+                    state.plugins.error = None;
+                    if pending.command_type == "get_plugins" {
+                        if let PluginCommand::McpApprove { spec, server_name } = &pending.action {
+                            return Ok(Some(plugin_mcp_approve_effects(
+                                &snapshot,
+                                spec,
+                                server_name.as_deref(),
+                            )));
+                        }
+                    }
                     let notice = bounded_session_text(
                         &format_plugin_notice(&pending.action, &snapshot),
                         SESSION_NOTICE_MAX_BYTES,
                     );
-                    state.plugins.snapshot = Some(snapshot);
-                    state.plugins.error = None;
-                    Ok(Some(vec![
-                        UiEffect::Notice(notice),
-                        UiEffect::RequestRender,
-                    ]))
+                    let mut effects = vec![UiEffect::Notice(notice)];
+                    if let PluginCommand::Install { spec }
+                    | PluginCommand::Update { spec: Some(spec) } = &pending.action
+                    {
+                        if let Some((plugin_id, server_name, launch)) =
+                            first_unapproved_plugin_mcp(&snapshot, spec)
+                        {
+                            effects.push(UiEffect::ConfirmPluginMcp {
+                                plugin_id,
+                                server_name,
+                                launch,
+                            });
+                        }
+                    }
+                    effects.push(UiEffect::RequestRender);
+                    Ok(Some(effects))
                 }
                 Err(message) => {
                     let message = bounded_session_text(&message, SESSION_NOTICE_MAX_BYTES);
@@ -268,15 +364,50 @@ fn short_rev(commit_sha: Option<&str>) -> String {
     }
 }
 
+enum PluginLookup<'a> {
+    Found(&'a InstalledPluginSummary),
+    Ambiguous(Vec<&'a str>),
+    NotFound,
+}
+
+fn lookup_plugin<'a>(snapshot: &'a PluginsSnapshot, spec: &str) -> PluginLookup<'a> {
+    let clean = spec.trim();
+    if let Some(exact) = snapshot
+        .plugins
+        .iter()
+        .find(|p| p.plugin_id.eq_ignore_ascii_case(clean))
+    {
+        return PluginLookup::Found(exact);
+    }
+    let matches: Vec<&InstalledPluginSummary> = snapshot
+        .plugins
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case(clean))
+        .collect();
+    match matches.as_slice() {
+        [] => PluginLookup::NotFound,
+        [only] => PluginLookup::Found(only),
+        many => PluginLookup::Ambiguous(many.iter().map(|p| p.plugin_id.as_str()).collect()),
+    }
+}
+
 fn find_plugin<'a>(
     snapshot: &'a PluginsSnapshot,
     spec: &str,
 ) -> Option<&'a InstalledPluginSummary> {
-    let clean = spec.trim();
-    snapshot
-        .plugins
+    match lookup_plugin(snapshot, spec) {
+        PluginLookup::Found(plugin) => Some(plugin),
+        PluginLookup::Ambiguous(_) | PluginLookup::NotFound => None,
+    }
+}
+
+fn pending_valid_mcp_names(plugin: &InstalledPluginSummary) -> Vec<String> {
+    plugin
+        .mcp_servers
         .iter()
-        .find(|p| p.plugin_id.eq_ignore_ascii_case(clean) || p.name.eq_ignore_ascii_case(clean))
+        .filter(|s| !s.approved && s.error.is_none() && s.launch.is_some())
+        .map(|s| sanitize_control_text(&s.name))
+        .collect()
 }
 
 fn find_marketplace<'a>(
@@ -322,7 +453,26 @@ fn format_plugin_brief(plugin: &InstalledPluginSummary) -> String {
             "s"
         },
     )];
-    if !plugin.mcp_server_names.is_empty() {
+    if !plugin.mcp_servers.is_empty() {
+        let approved: Vec<String> = plugin
+            .mcp_servers
+            .iter()
+            .filter(|s| s.approved)
+            .map(|s| sanitize_control_text(&s.name))
+            .collect();
+        let pending: Vec<String> = plugin
+            .mcp_servers
+            .iter()
+            .filter(|s| !s.approved)
+            .map(|s| sanitize_control_text(&s.name))
+            .collect();
+        if !approved.is_empty() {
+            parts.push(format!("MCP approved: {}", approved.join(", ")));
+        }
+        if !pending.is_empty() {
+            parts.push(format!("MCP pending confirmation: {}", pending.join(", ")));
+        }
+    } else if !plugin.mcp_server_names.is_empty() {
         let names = plugin
             .mcp_server_names
             .iter()
@@ -345,6 +495,113 @@ fn format_plugin_brief(plugin: &InstalledPluginSummary) -> String {
         parts.push(format!("unsupported skipped: {}", skipped.join(", ")));
     }
     parts.join("; ")
+}
+
+fn first_unapproved_plugin_mcp(
+    snapshot: &PluginsSnapshot,
+    spec: &str,
+) -> Option<(String, String, McpServerLaunch)> {
+    let plugin = find_plugin(snapshot, spec)?;
+    let server = plugin
+        .mcp_servers
+        .iter()
+        .find(|s| !s.approved && s.error.is_none() && s.launch.is_some())?;
+    Some((
+        plugin.plugin_id.clone(),
+        server.name.clone(),
+        server.launch.clone()?,
+    ))
+}
+
+fn plugin_mcp_approve_effects(
+    snapshot: &PluginsSnapshot,
+    spec: &str,
+    target_server: Option<&str>,
+) -> Vec<UiEffect> {
+    let notice = |msg: String| {
+        vec![
+            UiEffect::Notice(bounded_session_text(&msg, SESSION_NOTICE_MAX_BYTES)),
+            UiEffect::RequestRender,
+        ]
+    };
+    let plugin = match lookup_plugin(snapshot, spec) {
+        PluginLookup::Found(plugin) => plugin,
+        PluginLookup::Ambiguous(matches) => {
+            let candidates = matches
+                .into_iter()
+                .map(sanitize_control_text)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return notice(format!(
+                "Plugin '{}' is ambiguous; specify one of: {candidates}.",
+                sanitize_control_text(spec)
+            ));
+        }
+        PluginLookup::NotFound => {
+            return notice(format!(
+                "Plugin '{}' is not installed.",
+                sanitize_control_text(spec)
+            ));
+        }
+    };
+    let clean_plugin = sanitize_control_text(&plugin.plugin_id);
+    if let Some(target) = target_server {
+        let clean_target = sanitize_control_text(target);
+        let Some(server) = plugin.mcp_servers.iter().find(|s| s.name == target) else {
+            return notice(format!(
+                "Plugin {clean_plugin} has no MCP server named {clean_target}."
+            ));
+        };
+        if let Some(error) = &server.error {
+            return notice(sanitize_control_text(error));
+        }
+        if server.approved {
+            return notice(format!(
+                "MCP server {clean_target} for {clean_plugin} is already approved."
+            ));
+        }
+        let Some(launch) = server.launch.clone() else {
+            return notice(format!(
+                "MCP server {clean_target} for {clean_plugin} has no launch settings."
+            ));
+        };
+        return vec![
+            UiEffect::ConfirmPluginMcp {
+                plugin_id: plugin.plugin_id.clone(),
+                server_name: server.name.clone(),
+                launch,
+            },
+            UiEffect::RequestRender,
+        ];
+    }
+    if let Some(server) = plugin
+        .mcp_servers
+        .iter()
+        .find(|s| !s.approved && s.error.is_none() && s.launch.is_some())
+    {
+        return vec![
+            UiEffect::ConfirmPluginMcp {
+                plugin_id: plugin.plugin_id.clone(),
+                server_name: server.name.clone(),
+                launch: server.launch.clone().expect("checked above"),
+            },
+            UiEffect::RequestRender,
+        ];
+    }
+    if let Some(err_server) = plugin.mcp_servers.iter().find(|s| s.error.is_some()) {
+        return notice(sanitize_control_text(
+            err_server
+                .error
+                .as_deref()
+                .unwrap_or("Invalid plugin MCP configuration."),
+        ));
+    }
+    if plugin.mcp_servers.is_empty() && plugin.mcp_server_names.is_empty() {
+        return notice(format!("Plugin {clean_plugin} bundles no MCP servers."));
+    }
+    notice(format!(
+        "All bundled MCP servers for {clean_plugin} are already approved."
+    ))
 }
 
 fn format_plugin_notice(action: &PluginCommand, snapshot: &PluginsSnapshot) -> String {
@@ -459,8 +716,60 @@ fn format_plugin_notice(action: &PluginCommand, snapshot: &PluginsSnapshot) -> S
                 }
             }
             None if snapshot.plugins.is_empty() => "No plugins installed.".into(),
-            None => format!("Updated {} plugin(s).", snapshot.plugins.len()),
+            None => {
+                let pending: Vec<String> = snapshot
+                    .plugins
+                    .iter()
+                    .filter_map(|plugin| {
+                        let names = pending_valid_mcp_names(plugin);
+                        (!names.is_empty()).then(|| {
+                            format!(
+                                "{} ({})",
+                                sanitize_control_text(&plugin.plugin_id),
+                                names.join(", ")
+                            )
+                        })
+                    })
+                    .collect();
+                if pending.is_empty() {
+                    format!("Updated {} plugin(s).", snapshot.plugins.len())
+                } else {
+                    format!(
+                        "Updated {} plugin(s). Pending MCP confirmation: {}.",
+                        snapshot.plugins.len(),
+                        pending.join(", ")
+                    )
+                }
+            }
         },
+        PluginCommand::McpApprove { spec, server_name } => {
+            let plugin = find_plugin(snapshot, spec);
+            let plugin_label = plugin
+                .map(|p| sanitize_control_text(&p.plugin_id))
+                .unwrap_or_else(|| sanitize_control_text(spec));
+            let base = match server_name {
+                Some(server) => format!(
+                    "Approved MCP server {} for {plugin_label}.",
+                    sanitize_control_text(server)
+                ),
+                None => format!("Approved MCP server for {plugin_label}."),
+            };
+            let remaining = plugin.map(pending_valid_mcp_names).unwrap_or_default();
+            if remaining.is_empty() {
+                base
+            } else {
+                format!("{base} Pending MCP confirmation: {}.", remaining.join(", "))
+            }
+        }
+        PluginCommand::McpRevoke { spec, server_name } => {
+            let plugin_label = find_plugin(snapshot, spec)
+                .map(|p| sanitize_control_text(&p.plugin_id))
+                .unwrap_or_else(|| sanitize_control_text(spec));
+            format!(
+                "Revoked MCP approval for {} on {plugin_label}.",
+                sanitize_control_text(server_name)
+            )
+        }
     }
 }
 
@@ -511,6 +820,7 @@ mod tests {
                 skill_names: vec!["demo:review".into()],
                 command_names: vec!["demo:lint".into()],
                 mcp_server_names: vec!["demo-mcp".into()],
+                mcp_servers: Vec::new(),
                 unsupported_hooks: vec!["hooks/hooks.json".into()],
                 unsupported_agents: vec![],
                 unsupported_lsp: vec![],
@@ -727,6 +1037,10 @@ mod tests {
             PluginCommand::Update {
                 spec: Some(String::new()),
             },
+            PluginCommand::McpRevoke {
+                spec: String::new(),
+                server_name: "demo-mcp".into(),
+            },
         ];
         for action in cases {
             let mut state = UiState::unconfigured();
@@ -734,7 +1048,9 @@ mod tests {
             let effects = reduce(&mut state, UiAction::Plugin(action), &mut ids).unwrap();
             assert!(!state.plugins.pending());
             assert!(
-                effects.iter().any(|e| matches!(e, UiEffect::Notice(msg) if msg.contains("Invalid /plugin argument"))),
+                effects
+                    .iter()
+                    .any(|e| matches!(e, UiEffect::Notice(msg) if msg.contains("Invalid /plugin"))),
                 "expected invalid argument notice"
             );
             assert!(
@@ -743,5 +1059,219 @@ mod tests {
                     .any(|e| matches!(e, UiEffect::SendCommand(_)))
             );
         }
+
+        // Direct SetPluginMcpApproved without expected when approved=true also degrades cleanly.
+        let mut state = UiState::unconfigured();
+        let mut ids = Ids::default();
+        let effects = reduce(
+            &mut state,
+            UiAction::SetPluginMcpApproved {
+                spec: "demo@market".into(),
+                server_name: "demo-mcp".into(),
+                approved: true,
+                expected: None,
+            },
+            &mut ids,
+        )
+        .unwrap();
+        assert!(!state.plugins.pending());
+        assert!(effects.iter().any(
+            |e| matches!(e, UiEffect::Notice(msg) if msg.contains("Invalid /plugin mcp request"))
+        ));
+    }
+
+    #[test]
+    fn install_and_mcp_approve_emit_confirmation_effect_for_unapproved_server() {
+        use wisp_protocol::events::PluginMcpServerSummary;
+
+        let launch = McpServerLaunch {
+            command: Some("/cache/bin/server".into()),
+            args: vec!["--stdio".into()],
+            env_names: vec!["SECRET_ENV".into()],
+            ..Default::default()
+        };
+        let mut snap = sample_snapshot();
+        snap.plugins[0].mcp_servers = vec![PluginMcpServerSummary {
+            name: "demo-mcp".into(),
+            approved: false,
+            launch: Some(launch.clone()),
+            error: None,
+        }];
+
+        let mut state = UiState::unconfigured();
+        let mut ids = Ids::default();
+        reduce(
+            &mut state,
+            UiAction::Plugin(PluginCommand::McpApprove {
+                spec: "demo@market".into(),
+                server_name: None,
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        reduce(
+            &mut state,
+            UiAction::BackendEvent(BackendEvent::PluginsReported {
+                command_id: "get_plugins-1".into(),
+                snapshot: Ok(Arc::new(snap)),
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        let effects = reduce(
+            &mut state,
+            UiAction::BackendEvent(BackendEvent::CommandFinished {
+                command_id: "get_plugins-1".into(),
+                command_type: "get_plugins".into(),
+                ok: true,
+                error: None,
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            UiEffect::ConfirmPluginMcp {
+                plugin_id,
+                server_name,
+                launch: emitted_launch,
+            } if plugin_id == "demo@market" && server_name == "demo-mcp" && emitted_launch == &launch
+        )));
+    }
+
+    #[test]
+    fn mcp_approve_rejects_ambiguous_bare_name_and_busy_runs() {
+        use crate::reducer::{ActiveCommand, ActiveCommandType};
+        use wisp_protocol::events::PluginMcpServerSummary;
+
+        // 1. Busy runs reject `/plugin mcp approve` immediately without calling `get_plugins`.
+        let mut busy_state = UiState::unconfigured();
+        busy_state.current_command = Some(ActiveCommand {
+            id: "prompt-1".into(),
+            command_type: ActiveCommandType::Prompt,
+        });
+        let mut ids = Ids::default();
+        let busy_effects = reduce(
+            &mut busy_state,
+            UiAction::Plugin(PluginCommand::McpApprove {
+                spec: "demo@market".into(),
+                server_name: None,
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        assert!(!busy_state.plugins.pending());
+        assert!(
+            notices(&busy_effects)
+                .iter()
+                .any(|m| m.contains("Wait for the current operation"))
+        );
+        assert!(
+            !busy_effects
+                .iter()
+                .any(|e| matches!(e, UiEffect::SendCommand(_)))
+        );
+
+        // 2. Ambiguous bare plugin name returns an ambiguity notice rather than picking first match.
+        let mut snap = sample_snapshot();
+        let mut second = snap.plugins[0].clone();
+        second.plugin_id = "demo@other".into();
+        second.marketplace = "other".into();
+        let launch = McpServerLaunch {
+            command: Some("/cache/bin/server".into()),
+            ..Default::default()
+        };
+        snap.plugins[0].mcp_servers = vec![PluginMcpServerSummary {
+            name: "s1".into(),
+            approved: false,
+            launch: Some(launch.clone()),
+            error: None,
+        }];
+        second.mcp_servers = vec![PluginMcpServerSummary {
+            name: "s2".into(),
+            approved: false,
+            launch: Some(launch),
+            error: None,
+        }];
+        snap.plugins.push(second);
+
+        let mut state = UiState::unconfigured();
+        let mut ids = Ids::default();
+        reduce(
+            &mut state,
+            UiAction::Plugin(PluginCommand::McpApprove {
+                spec: "demo".into(),
+                server_name: None,
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        reduce(
+            &mut state,
+            UiAction::BackendEvent(BackendEvent::PluginsReported {
+                command_id: "get_plugins-1".into(),
+                snapshot: Ok(Arc::new(snap)),
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        let effects = reduce(
+            &mut state,
+            UiAction::BackendEvent(BackendEvent::CommandFinished {
+                command_id: "get_plugins-1".into(),
+                command_type: "get_plugins".into(),
+                ok: true,
+                error: None,
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        assert!(notices(&effects).iter().any(|m| {
+            m.contains("ambiguous") && m.contains("demo@market") && m.contains("demo@other")
+        }));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, UiEffect::ConfirmPluginMcp { .. }))
+        );
+    }
+
+    #[test]
+    fn mcp_approve_and_bulk_update_notices_report_remaining_pending_servers() {
+        use wisp_protocol::events::PluginMcpServerSummary;
+
+        let launch = McpServerLaunch {
+            url: Some("https://mcp.example/sse".into()),
+            ..Default::default()
+        };
+        let mut snap = sample_snapshot();
+        snap.plugins[0].mcp_servers = vec![
+            PluginMcpServerSummary {
+                name: "srv-a".into(),
+                approved: true,
+                launch: Some(launch.clone()),
+                error: None,
+            },
+            PluginMcpServerSummary {
+                name: "srv-b".into(),
+                approved: false,
+                launch: Some(launch),
+                error: None,
+            },
+        ];
+
+        let approve_notice = format_plugin_notice(
+            &PluginCommand::McpApprove {
+                spec: "demo@market".into(),
+                server_name: Some("srv-a".into()),
+            },
+            &snap,
+        );
+        assert!(approve_notice.contains("Approved MCP server srv-a for demo@market."));
+        assert!(approve_notice.contains("Pending MCP confirmation: srv-b."));
+
+        let bulk_update_notice = format_plugin_notice(&PluginCommand::Update { spec: None }, &snap);
+        assert!(bulk_update_notice.contains("Updated 1 plugin(s)."));
+        assert!(bulk_update_notice.contains("Pending MCP confirmation: demo@market (srv-b)."));
     }
 }

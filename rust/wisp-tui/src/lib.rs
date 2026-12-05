@@ -950,6 +950,18 @@ impl LiveUi {
                         view.sync_skills(self.state.skills.snapshot.as_deref());
                     }
                 }
+                UiEffect::ConfirmPluginMcp {
+                    plugin_id,
+                    server_name,
+                    launch,
+                } => {
+                    self.set_discovery_view(Some(DiscoveryView::confirm_plugin_mcp(
+                        plugin_id,
+                        server_name,
+                        launch,
+                    )));
+                    self.render_pending = true;
+                }
                 UiEffect::ModeConfigurationApplied | UiEffect::AutoCompactionConfigured => {
                     self.prompt_history_view = None;
                     self.editor.clear();
@@ -1143,6 +1155,7 @@ impl LiveUi {
                     | "uninstall_plugin"
                     | "set_plugin_enabled"
                     | "update_plugin"
+                    | "set_plugin_mcp_server_approved"
             )
         ) || (command_type == Some("configure")
             && (value.get("mode").is_some()
@@ -6801,6 +6814,10 @@ impl LiveUi {
             DiscoveryAction::Close => self.set_discovery_view(None),
             DiscoveryAction::Refresh(action) => {
                 return self.dispatch_discovery_action(action, writer, limit).await;
+            }
+            DiscoveryAction::CloseAndDispatch(action) => {
+                self.set_discovery_view(None);
+                return self.dispatch(action, writer, limit).await;
             }
             DiscoveryAction::InsertSkill(prefix) => {
                 let outcome = self.editor.replace_range(0..0, &prefix);
@@ -14811,6 +14828,7 @@ mod tests {
             "uninstall_plugin",
             "set_plugin_enabled",
             "update_plugin",
+            "set_plugin_mcp_server_approved",
         ] {
             let value = json!({"type": command_type, "id": "plugin-1"});
             let rejection = ui.oversized_command_rejection(&value, 8);

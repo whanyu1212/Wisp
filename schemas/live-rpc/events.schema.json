@@ -3549,6 +3549,14 @@
           "title": "Mcp Server Names",
           "type": "array"
         },
+        "mcp_servers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginMcpServerSummary"
+          },
+          "title": "Mcp Servers",
+          "type": "array"
+        },
         "name": {
           "minLength": 1,
           "title": "Name",
@@ -3615,6 +3623,7 @@
         "skill_names",
         "command_names",
         "mcp_server_names",
+        "mcp_servers",
         "unsupported_hooks",
         "unsupported_agents",
         "unsupported_lsp",
@@ -5189,6 +5198,53 @@
         "diagnostics"
       ],
       "title": "RpcPluginMarketplaceSummary",
+      "type": "object"
+    },
+    "RpcPluginMcpServerSummary": {
+      "additionalProperties": false,
+      "description": "Sanitized confirmation status and launch settings for a plugin-bundled MCP server.",
+      "properties": {
+        "approved": {
+          "default": false,
+          "title": "Approved",
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcMcpServerLaunch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "approved",
+        "launch",
+        "error"
+      ],
+      "title": "RpcPluginMcpServerSummary",
       "type": "object"
     },
     "RpcPluginsReported": {
@@ -11756,6 +11812,26 @@
             "marketplace": "fixture-marketplace",
             "mcp_server_names": [
               "fixture-mcp"
+            ],
+            "mcp_servers": [
+              {
+                "approved": false,
+                "error": null,
+                "launch": {
+                  "args": [
+                    "--stdio"
+                  ],
+                  "command": "fixture-server",
+                  "env_from": [],
+                  "env_names": [
+                    "FIXTURE_TOKEN"
+                  ],
+                  "header_names": [],
+                  "headers_from": [],
+                  "url": null
+                },
+                "name": "fixture-mcp"
+              }
             ],
             "name": "fixture-plugin",
             "plugin_id": "fixture-plugin@fixture-marketplace",

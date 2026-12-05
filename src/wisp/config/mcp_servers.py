@@ -39,6 +39,7 @@ from wisp.mcp.credentials import McpTokenStore, mcp_auth_path
 # against the transport and dropped; anything else (cwd, ...) is rejected by name
 # because Wisp would not honour it.
 _SNIPPET_KEYS = frozenset({"command", "args", "env", "url", "type", "headers"})
+_PLUGIN_MCP_EXTRA_KEYS = frozenset({"env_from", "headers_from"})
 # Stands in for a snippet header value that could never be sent (empty, or
 # padded with spaces), so the preview still works; frontends ask for every
 # literal value again, and `wisp mcp import --yes` refuses to save this one.
@@ -263,34 +264,117 @@ def parse_mcp_snippet(text: str) -> tuple[McpServerConfig, ...]:
     for position, (name, raw) in enumerate(servers.items(), start=1):
         # Names are checked first so that later messages only ever repeat a valid
         # name; anything else in a snippet may be a secret.
-        if not isinstance(name, str) or re.fullmatch(SERVER_NAME_PATTERN, name) is None:
-            raise McpSettingsError(
-                f"server {position} has an invalid name: use lowercase letters, digits, "
-                "and '-', starting with a letter (at most 32 characters)"
-            )
-        if not isinstance(raw, Mapping):
-            raise McpSettingsError(f"server {name!r} must be a JSON object")
-        unsupported = sorted(str(key) for key in raw if key not in _SNIPPET_KEYS)
-        if unsupported:
-            raise McpSettingsError(
-                f"server {name!r} uses unsupported settings: {', '.join(unsupported)}"
-            )
-        entry = {key: value for key, value in raw.items() if key not in {"type", "headers"}}
-        if "headers" in raw:
-            entry.update(_snippet_headers(name, raw["headers"]))
-        kind = raw.get("type")
-        if kind is not None:
-            expected = _STDIO_TYPES if "command" in raw else _HTTP_TYPES
-            # The value is not echoed: a snippet can hold secrets in any field.
-            if not isinstance(kind, str) or kind not in expected:
-                raise McpSettingsError(
-                    f"server {name!r} has a type that does not match its transport"
-                )
-        configs.append(validated_mcp_server(name, entry))
+        configs.append(validate_mcp_server_entry(name, raw, position=position))
     return tuple(configs)
 
 
-def _snippet_headers(name: str, headers: object) -> dict[str, dict[str, str]]:
+def validate_mcp_server_entry(
+    name: object,
+    raw: object,
+    *,
+    position: int | None = None,
+    allow_forwarding_keys: bool = False,
+    reject_placeholder_headers: bool = False,
+) -> McpServerConfig:
+    """Validate one raw MCP server config mapping without echoing secret values.
+
+    Args:
+        name (object): Candidate server name key.
+        raw (object): Candidate server configuration object.
+        position (int | None): Optional 1-based position for snippet error context.
+        allow_forwarding_keys (bool): Whether ``env_from`` and ``headers_from`` are
+            accepted alongside snippet keys.
+        reject_placeholder_headers (bool): When True, reject empty/multiline header
+            values instead of replacing them with ``SNIPPET_HEADER_PLACEHOLDER``.
+
+    Returns:
+        McpServerConfig: Validated server configuration.
+
+    Raises:
+        McpSettingsError: If the server name, keys, or values are invalid.
+    """
+
+    if not isinstance(name, str) or re.fullmatch(SERVER_NAME_PATTERN, name) is None:
+        label = f"server {position}" if position is not None else f"server {name!r}"
+        raise McpSettingsError(
+            f"{label} has an invalid name: use lowercase letters, digits, "
+            "and '-', starting with a letter (at most 32 characters)"
+        )
+    if not isinstance(raw, Mapping):
+        raise McpSettingsError(f"server {name!r} must be a JSON object")
+    allowed = _SNIPPET_KEYS | _PLUGIN_MCP_EXTRA_KEYS if allow_forwarding_keys else _SNIPPET_KEYS
+    unsupported = sorted(str(key) for key in raw if key not in allowed)
+    if unsupported:
+        raise McpSettingsError(
+            f"server {name!r} uses unsupported settings: {', '.join(unsupported)}"
+        )
+
+    excluded = {"type", "headers", "headers_from", "env_from"}
+    entry: dict[str, object] = {key: value for key, value in raw.items() if key not in excluded}
+    merged_literal_headers: dict[str, str] = {}
+    merged_forwarded_headers: dict[str, str] = {}
+    seen_header_keys: dict[str, str] = {}
+
+    def _record_header(header: str, *, forwarded: bool, val: str) -> None:
+        lower = header.lower()
+        if lower in seen_header_keys:
+            raise McpSettingsError(f"server {name!r} defines duplicate header {header!r}")
+        seen_header_keys[lower] = header
+        if forwarded:
+            merged_forwarded_headers[header] = val
+        else:
+            merged_literal_headers[header] = val
+
+    if "headers" in raw:
+        split = _snippet_headers(
+            name,
+            raw["headers"],
+            reject_placeholder_headers=reject_placeholder_headers,
+        )
+        for header, val in split["headers"].items():
+            _record_header(header, forwarded=False, val=val)
+        for header, val in split["headers_from"].items():
+            _record_header(header, forwarded=True, val=val)
+
+    if "headers_from" in raw:
+        raw_headers_from = raw["headers_from"]
+        if not isinstance(raw_headers_from, Mapping):
+            raise McpSettingsError(f"server {name!r} headers_from must be a JSON object")
+        for header, value in raw_headers_from.items():
+            if not isinstance(header, str) or not isinstance(value, str):
+                raise McpSettingsError(f"server {name!r} headers_from must map names to strings")
+            _record_header(header, forwarded=True, val=value)
+
+    if merged_literal_headers:
+        entry["headers"] = merged_literal_headers
+    if merged_forwarded_headers:
+        entry["headers_from"] = merged_forwarded_headers
+
+    if "env_from" in raw:
+        raw_env_from = raw["env_from"]
+        if (
+            isinstance(raw_env_from, str | bytes)
+            or not isinstance(raw_env_from, Sequence)
+            or not all(isinstance(item, str) for item in raw_env_from)
+        ):
+            raise McpSettingsError(f"server {name!r} env_from must be a list of strings")
+        entry["env_from"] = list(raw_env_from)
+
+    kind = raw.get("type")
+    if kind is not None:
+        expected = _STDIO_TYPES if "command" in raw else _HTTP_TYPES
+        # The value is not echoed: a snippet can hold secrets in any field.
+        if not isinstance(kind, str) or kind not in expected:
+            raise McpSettingsError(f"server {name!r} has a type that does not match its transport")
+    return validated_mcp_server(name, entry)
+
+
+def _snippet_headers(
+    name: str,
+    headers: object,
+    *,
+    reject_placeholder_headers: bool = False,
+) -> dict[str, dict[str, str]]:
     """Split a snippet's headers into forwarded variables and literal values.
 
     A value written as ``"${VAR}"`` or ``"Bearer ${VAR}"`` forwards that variable;
@@ -308,6 +392,8 @@ def _snippet_headers(name: str, headers: object) -> dict[str, dict[str, str]]:
             forwarded[header] = value
         elif is_valid_header_value(value):
             literal[header] = value
+        elif reject_placeholder_headers:
+            raise McpSettingsError(f"server {name!r} header {header!r} is not a valid header value")
         else:
             literal[header] = SNIPPET_HEADER_PLACEHOLDER
     return {"headers": literal, "headers_from": forwarded}
@@ -443,5 +529,6 @@ __all__ = [
     "remove_user_mcp_server",
     "same_launch",
     "set_user_mcp_server_enabled",
+    "validate_mcp_server_entry",
     "validated_mcp_server",
 ]

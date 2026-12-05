@@ -387,6 +387,69 @@ fn plugin_commands_and_snapshot_round_trip() {
             .unwrap(),
         json!({"type": "update_plugin", "id": "p-8", "spec": "plugin@market"})
     );
+    let launch = McpServerLaunch {
+        command: Some("npx".into()),
+        args: vec!["-y".into(), "server".into()],
+        env_names: vec!["TOKEN".into()],
+        env_from: vec!["HOME_DIR".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        WispTypedClientRpcCommands::set_plugin_mcp_server_approved(
+            "p-9",
+            "plugin@market",
+            "demo-mcp",
+            true,
+            Some(&launch),
+        )
+        .unwrap()
+        .to_value()
+        .unwrap(),
+        json!({
+            "type": "set_plugin_mcp_server_approved",
+            "id": "p-9",
+            "spec": "plugin@market",
+            "server_name": "demo-mcp",
+            "approved": true,
+            "expected": {
+                "command": "npx",
+                "args": ["-y", "server"],
+                "env_names": ["TOKEN"],
+                "env_from": ["HOME_DIR"],
+                "header_names": [],
+                "headers_from": [],
+            },
+        })
+    );
+    assert!(
+        WispTypedClientRpcCommands::set_plugin_mcp_server_approved(
+            "p-9b",
+            "plugin@market",
+            "demo-mcp",
+            true,
+            None,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        WispTypedClientRpcCommands::set_plugin_mcp_server_approved(
+            "p-10",
+            "plugin@market",
+            "demo-mcp",
+            false,
+            None,
+        )
+        .unwrap()
+        .to_value()
+        .unwrap(),
+        json!({
+            "type": "set_plugin_mcp_server_approved",
+            "id": "p-10",
+            "spec": "plugin@market",
+            "server_name": "demo-mcp",
+            "approved": false,
+        })
+    );
     assert!(WispTypedClientRpcCommands::install_plugin("p-bad", "").is_err());
     let secret_marketplace = WispTypedClientRpcCommands::add_plugin_marketplace(
         "p-sec",
@@ -430,6 +493,19 @@ fn plugin_commands_and_snapshot_round_trip() {
                 "skill_names": ["demo:review"],
                 "command_names": ["demo:lint"],
                 "mcp_server_names": ["demo-mcp"],
+                "mcp_servers": [{
+                    "name": "demo-mcp",
+                    "approved": false,
+                    "launch": {
+                        "command": "npx",
+                        "args": ["-y", "demo-server"],
+                        "env_names": ["TOKEN"],
+                        "env_from": [],
+                        "header_names": [],
+                        "headers_from": []
+                    },
+                    "error": null
+                }],
                 "unsupported_hooks": ["hooks/hooks.json"],
                 "unsupported_agents": [],
                 "unsupported_lsp": [],

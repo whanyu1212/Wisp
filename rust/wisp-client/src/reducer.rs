@@ -1393,6 +1393,7 @@ pub enum CommandKind {
     UninstallPlugin,
     SetPluginEnabled,
     UpdatePlugin,
+    SetPluginMcpServerApproved,
     GetMcpStatus,
     PreviewMcpSnippet,
     ChangeMcpServers,
@@ -1453,6 +1454,7 @@ impl CommandKind {
             Self::UninstallPlugin => "uninstall_plugin",
             Self::SetPluginEnabled => "set_plugin_enabled",
             Self::UpdatePlugin => "update_plugin",
+            Self::SetPluginMcpServerApproved => "set_plugin_mcp_server_approved",
             Self::GetMcpStatus => "get_mcp_status",
             Self::PreviewMcpSnippet => "preview_mcp_snippet",
             Self::ChangeMcpServers => "mcp_change",
@@ -1840,6 +1842,12 @@ pub enum UiAction {
     Init,
     LoadSkills,
     Plugin(crate::commands::PluginCommand),
+    SetPluginMcpApproved {
+        spec: String,
+        server_name: String,
+        approved: bool,
+        expected: Option<wisp_protocol::events::McpServerLaunch>,
+    },
     LoadMcpStatus,
     /// Parse a pasted MCP config snippet without saving it.
     PreviewMcpSnippet(SecretText),
@@ -2010,6 +2018,11 @@ pub enum UiEffect {
     ModelConfigurationApplied,
     CommandCatalogChanged,
     SkillCatalogChanged,
+    ConfirmPluginMcp {
+        plugin_id: String,
+        server_name: String,
+        launch: wisp_protocol::events::McpServerLaunch,
+    },
     ProjectFilesChanged,
     ModeConfigurationApplied,
     AutoCompactionConfigured,
@@ -2087,6 +2100,19 @@ pub fn reduce(
         UiAction::RunShell(command) => run_shell(state, command, ids),
         UiAction::LoadSkills => Ok(discovery::load_skills(state, ids)?),
         UiAction::Plugin(command) => Ok(plugins::start(state, command, ids)?),
+        UiAction::SetPluginMcpApproved {
+            spec,
+            server_name,
+            approved,
+            expected,
+        } => Ok(plugins::set_mcp_approved(
+            state,
+            spec,
+            server_name,
+            approved,
+            expected,
+            ids,
+        )?),
         UiAction::LoadMcpStatus => Ok(discovery::load_mcp(state, ids)?),
         UiAction::PreviewMcpSnippet(snippet) => {
             Ok(discovery::preview_mcp_snippet(state, snippet, ids)?)
@@ -6954,6 +6980,7 @@ mod tests {
             UiEffect::RecordPromptHistory(_)
             | UiEffect::SendSecretCommand(_)
             | UiEffect::ShowConnectionPanel(_)
+            | UiEffect::ConfirmPluginMcp { .. }
             | UiEffect::ConnectionCatalogUpdated(_)
             | UiEffect::ShowDeviceCode(_)
             | UiEffect::DeviceCodeProgress(_)

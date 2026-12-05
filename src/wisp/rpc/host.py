@@ -38,6 +38,8 @@ from wisp.events import (
     TrustState,
     WispEvent,
 )
+from wisp.plugins.mcp import load_effective_mcp_servers
+from wisp.plugins.models import PluginError
 from wisp.rpc.commands import ApprovalScope, ParsedRpcCommand, ProcessWakeCommand
 from wisp.rpc.configuration import RpcProjectConfiguration, _ConfigOverrides, _RpcConfigureOverrides
 from wisp.rpc.coordinator import (
@@ -1421,6 +1423,7 @@ async def build_runtime_for_config(
     *,
     anthropic_cache_ttl: AnthropicCacheTtl = "5m",
     connect_mcp: bool = True,
+    include_plugin_mcp: bool = True,
 ) -> WispRuntime:
     """Build a runtime from the configuration's auth, retry, timeout, MCP, and endpoint settings.
 
@@ -1431,23 +1434,40 @@ async def build_runtime_for_config(
             which passes "1h". Defaults to "5m" for one-off runs.
         connect_mcp (bool, optional): Whether to connect the configured MCP servers
             before returning. Defaults to True.
+        include_plugin_mcp (bool, optional): Whether to merge approved plugin MCP
+            servers into the runtime's MCP list. Defaults to True.
 
     Returns:
         WispRuntime: Runtime with built-in extensions and configured MCP servers.
     """
 
+    effective_mcp_servers = config.mcp_servers
+    if include_plugin_mcp:
+        try:
+            effective_mcp_servers = await anyio.to_thread.run_sync(
+                partial(load_effective_mcp_servers, user_servers=config.mcp_servers)
+            )
+        except (PluginError, OSError) as exc:
+            _logger.warning("Could not load approved plugin MCP servers: %s", exc)
+            effective_mcp_servers = config.mcp_servers
+
     return await build_runtime(
         auth_path=config.auth_path,
         retry_policy=config.retry_policy,
         codex_read_timeout_seconds=config.codex_read_timeout_seconds,
-        mcp_servers=config.mcp_servers,
+        mcp_servers=effective_mcp_servers,
         openai_compatible=config.openai_compatible,
         anthropic_cache_ttl=anthropic_cache_ttl,
         connect_mcp=connect_mcp,
     )
 
 
-async def build_session_runtime(config: WispConfig, *, connect_mcp: bool = True) -> WispRuntime:
+async def build_session_runtime(
+    config: WispConfig,
+    *,
+    connect_mcp: bool = True,
+    include_plugin_mcp: bool = True,
+) -> WispRuntime:
     """Build the runtime for a session hosted by `RpcHost`, with a 1-hour Anthropic cache.
 
     Hosted sessions (such as the JSONL-RPC backend driven by the TUI) stay open
@@ -1462,12 +1482,25 @@ async def build_session_runtime(config: WispConfig, *, connect_mcp: bool = True)
             before returning. With False, the `RpcHost` given this runtime connects
             them in the background once it starts serving, and holds the first
             agent run until they have. Defaults to True.
+        include_plugin_mcp (bool, optional): Whether to merge approved plugin MCP
+            servers into the runtime's MCP list. Defaults to True.
 
     Returns:
         WispRuntime: Runtime with built-in extensions and configured MCP servers.
     """
 
-    return await build_runtime_for_config(config, anthropic_cache_ttl="1h", connect_mcp=connect_mcp)
+    if include_plugin_mcp:
+        return await build_runtime_for_config(
+            config,
+            anthropic_cache_ttl="1h",
+            connect_mcp=connect_mcp,
+        )
+    return await build_runtime_for_config(
+        config,
+        anthropic_cache_ttl="1h",
+        connect_mcp=connect_mcp,
+        include_plugin_mcp=False,
+    )
 
 
 __all__ = ["InProcessOptions", "RpcHost", "build_runtime_for_config", "build_session_runtime"]

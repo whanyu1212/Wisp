@@ -302,6 +302,17 @@ pub struct PluginMarketplaceSummary {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PluginMcpServerSummary {
+    pub name: String,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub launch: Option<McpServerLaunch>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct InstalledPluginSummary {
     pub plugin_id: String,
     pub name: String,
@@ -318,6 +329,8 @@ pub struct InstalledPluginSummary {
     pub command_names: Vec<String>,
     #[serde(default)]
     pub mcp_server_names: Vec<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<PluginMcpServerSummary>,
     #[serde(default)]
     pub unsupported_hooks: Vec<String>,
     #[serde(default)]
@@ -543,6 +556,17 @@ impl From<&crate::events::wire::RpcPluginMarketplaceSummary> for PluginMarketpla
     }
 }
 
+impl From<&crate::events::wire::RpcPluginMcpServerSummary> for PluginMcpServerSummary {
+    fn from(wire: &crate::events::wire::RpcPluginMcpServerSummary) -> Self {
+        Self {
+            name: wire.name.to_string(),
+            approved: wire.approved,
+            launch: wire.launch.as_ref().map(McpServerLaunch::from),
+            error: wire.error.clone(),
+        }
+    }
+}
+
 impl From<&crate::events::wire::RpcInstalledPluginSummary> for InstalledPluginSummary {
     fn from(wire: &crate::events::wire::RpcInstalledPluginSummary) -> Self {
         Self {
@@ -556,6 +580,11 @@ impl From<&crate::events::wire::RpcInstalledPluginSummary> for InstalledPluginSu
             skill_names: wire.skill_names.clone(),
             command_names: wire.command_names.clone(),
             mcp_server_names: wire.mcp_server_names.clone(),
+            mcp_servers: wire
+                .mcp_servers
+                .iter()
+                .map(PluginMcpServerSummary::from)
+                .collect(),
             unsupported_hooks: wire.unsupported_hooks.clone(),
             unsupported_agents: wire.unsupported_agents.clone(),
             unsupported_lsp: wire.unsupported_lsp.clone(),

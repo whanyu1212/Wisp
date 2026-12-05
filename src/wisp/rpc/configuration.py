@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from typing import Any, cast
 
 import anyio
 from typing_extensions import TypeAliasType
@@ -24,6 +26,20 @@ from wisp.skills.lifecycle import discover_skill_catalog
 from wisp.tools.context import ToolContext
 
 RuntimeBuilder = TypeAliasType("RuntimeBuilder", Callable[[WispConfig], Awaitable[WispRuntime]])
+
+
+def _build_provider_runtime(builder: RuntimeBuilder, config: WispConfig) -> Awaitable[WispRuntime]:
+    """Invoke a runtime builder for provider refresh without connecting or loading MCP."""
+
+    params = inspect.signature(builder).parameters
+    kwargs: dict[str, object] = {}
+    if "connect_mcp" in params:
+        kwargs["connect_mcp"] = False
+    if "include_plugin_mcp" in params:
+        kwargs["include_plugin_mcp"] = False
+    if kwargs:
+        return cast(Awaitable[WispRuntime], cast(Any, builder)(config, **kwargs))
+    return builder(config)
 
 
 @dataclass(frozen=True)
@@ -244,7 +260,7 @@ class RpcProjectConfiguration:
             # This temporary runtime exists only to refresh provider adapters. The
             # live runtime already owns the configured MCP processes.
             provider_config = config.model_copy(update={"mcp_servers": ()})
-            staged_runtime = await self.runtime_builder(provider_config)
+            staged_runtime = await _build_provider_runtime(self.runtime_builder, provider_config)
             try:
                 staged_providers = ProviderRegistry()
                 staged_providers.replace_all(runtime.providers_for_configuration(staged_runtime))
