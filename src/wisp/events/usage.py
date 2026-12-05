@@ -270,6 +270,15 @@ class SessionBranchSummary(BaseModel):
     branches: int = Field(default=0, ge=0)
 
 
+class SessionCacheSummary(BaseModel):
+    """Provider-normalized cumulative prompt-cache input tokens for a session."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    cache_read_tokens: int = Field(ge=0)
+    non_cached_input_tokens: int = Field(ge=0)
+
+
 class SessionStats(BaseModel):
     """Derived lifetime usage and active-context statistics for one session."""
 
@@ -284,6 +293,7 @@ class SessionStats(BaseModel):
     context: ContextBudget
     compaction: CompactionPolicyStatus | None = None
     cost: SessionCostSummary = Field(default_factory=SessionCostSummary)
+    cache_summary: SessionCacheSummary | None = None
     context_breakdown: ContextBreakdown | None = None
     branch: SessionBranchSummary = SessionBranchSummary()
     used_skill_names: tuple[str, ...] = ()

@@ -16,7 +16,7 @@ from wisp.agent.context_budget import (
 )
 from wisp.coding.compaction import NothingToCompactError, plan_manual_compaction
 from wisp.coding.context_breakdown import build_context_breakdown
-from wisp.coding.costs import aggregate_session_cost
+from wisp.coding.costs import aggregate_session_cost, billable_usage
 from wisp.coding.prompt import PromptPart
 from wisp.events import (
     AgentCompleted,
@@ -29,6 +29,7 @@ from wisp.events import (
     ModelResponseUsage,
     RunOutcome,
     SessionBranchSummary,
+    SessionCacheSummary,
     SessionStats,
     TokenUsage,
     ToolApprovalReviewed,
@@ -155,7 +156,8 @@ def build_session_stats(
     the snapshot also splits the budget's effective tokens by source.
     """
 
-    usage_records = tuple(_usage_records(entries))
+    provider_usage = tuple(_provider_usage_records(entries))
+    usage_records = tuple(usage for _, usage in provider_usage)
     entries_by_id = {entry.id: entry for entry in entries}
     active_entries = tuple(entries_by_id[entry_id] for entry_id in replay.path_entry_ids)
     durable_observation = _latest_observation(active_entries)
@@ -204,6 +206,7 @@ def build_session_stats(
             context=context,
             auto_compaction_enabled=auto_compaction_enabled,
         ),
+        cache_summary=_cache_summary(provider_usage),
         context_breakdown=breakdown,
         branch=session_branch_summary(entries),
         used_skill_names=_used_skill_names(active_entries),
@@ -315,17 +318,29 @@ def _compaction_policy_status(
     )
 
 
-def _usage_records(entries: Sequence[SessionEntry]) -> list[TokenUsage]:
-    records: list[TokenUsage] = []
+def _provider_usage_records(entries: Sequence[SessionEntry]) -> list[tuple[str | None, TokenUsage]]:
+    records: list[tuple[str | None, TokenUsage]] = []
     for entry in entries:
         if isinstance(entry, MessageSessionEntry) and entry.message.usage is not None:
-            records.append(entry.message.usage)
-        records.extend(response.usage for response in _subagent_responses(entry))
+            provider = (
+                entry.message.cost.provider
+                if entry.message.cost is not None
+                else entry.message.context_observation.provider
+                if entry.message.context_observation is not None
+                else entry.message.native_output.provider
+                if entry.message.native_output is not None
+                else None
+            )
+            records.append((provider, entry.message.usage))
+        records.extend(
+            (response.cost.provider if response.cost is not None else None, response.usage)
+            for response in _subagent_responses(entry)
+        )
         review = _command_review(entry)
         if review is not None and review.usage is not None:
-            records.append(review.usage)
+            records.append((review.provider, review.usage))
         if isinstance(entry, CompactionSessionEntry) and entry.compaction.usage is not None:
-            records.append(entry.compaction.usage)
+            records.append((entry.compaction.provider, entry.compaction.usage))
         if (
             isinstance(entry, EventSessionEntry)
             and entry.event.payload.get("type") == "compaction.completed"
@@ -334,10 +349,45 @@ def _usage_records(entries: Sequence[SessionEntry]) -> list[TokenUsage]:
             raw_usage = entry.event.payload.get("usage")
             if isinstance(raw_usage, dict):
                 try:
-                    records.append(TokenUsage.model_validate(raw_usage))
+                    usage = TokenUsage.model_validate(raw_usage)
                 except ValidationError:
-                    pass
+                    usage = None
+                if usage is not None:
+                    raw_provider = entry.event.payload.get("provider")
+                    raw_cost = entry.event.payload.get("cost")
+                    cost_provider = raw_cost.get("provider") if isinstance(raw_cost, dict) else None
+                    compaction_provider = (
+                        raw_provider
+                        if isinstance(raw_provider, str) and raw_provider
+                        else cost_provider
+                        if isinstance(cost_provider, str) and cost_provider
+                        else None
+                    )
+                    records.append((compaction_provider, usage))
     return records
+
+
+def _cache_summary(
+    records: Sequence[tuple[str | None, TokenUsage]],
+) -> SessionCacheSummary | None:
+    if not records:
+        return None
+    cache_read = 0
+    non_cached = 0
+    for provider, usage in records:
+        if provider is None or usage.cache_read_input_tokens is None:
+            return None
+        normalized = billable_usage(provider, usage)
+        if normalized is None:
+            return None
+        cache_read += normalized.cache_read_input_tokens
+        non_cached += normalized.input_tokens + normalized.cache_write_input_tokens
+    if cache_read + non_cached == 0:
+        return None
+    return SessionCacheSummary(
+        cache_read_tokens=cache_read,
+        non_cached_input_tokens=non_cached,
+    )
 
 
 def _cost_records(entries: Sequence[SessionEntry]) -> list[UsageCost | None]:

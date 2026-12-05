@@ -92,45 +92,10 @@ pub(super) struct CacheStats {
 
 impl CacheStats {
     pub(super) fn of(state: &UiState) -> Option<Self> {
-        let stats = state.context.stats.as_deref()?;
-        let usage = &stats.usage;
-        let cache_read = usage.cache_read_input_tokens?;
-        let cache_write = usage.cache_write_input_tokens.unwrap_or(0);
-
-        // Mirror `wisp.coding.costs._billable_usage` so inclusive vs. exclusive
-        // `input_tokens` reporting stays accurate across providers.
-        let (total_input, non_cached) = match state.provider.as_deref() {
-            Some("anthropic") => (
-                usage
-                    .input_tokens
-                    .saturating_add(cache_read)
-                    .saturating_add(cache_write),
-                usage.input_tokens.saturating_add(cache_write),
-            ),
-            Some("deepseek" | "openai" | "openai-codex" | "xai") => {
-                if cache_read.saturating_add(cache_write) > usage.input_tokens {
-                    return None;
-                }
-                (usage.input_tokens, usage.input_tokens - cache_read)
-            }
-            Some("google") => {
-                if cache_read > usage.input_tokens {
-                    return None;
-                }
-                (
-                    usage.input_tokens.saturating_add(cache_write),
-                    (usage.input_tokens - cache_read).saturating_add(cache_write),
-                )
-            }
-            _ => {
-                if cache_read <= usage.input_tokens && cache_write == 0 {
-                    (usage.input_tokens, usage.input_tokens - cache_read)
-                } else {
-                    return None;
-                }
-            }
-        };
-
+        let summary = state.context.stats.as_deref()?.cache_summary.as_ref()?;
+        let cache_read = summary.cache_read_tokens;
+        let non_cached = summary.non_cached_input_tokens;
+        let total_input = cache_read.saturating_add(non_cached);
         if total_input == 0 {
             return None;
         }
@@ -403,14 +368,11 @@ mod tests {
     use super::*;
     use crate::transcript::RunTotals;
     use wisp_protocol::events::{
-        ContextAccountingMethod, ContextBudget, ContextEstimate, SessionStats, SessionTokenUsage,
+        ContextAccountingMethod, ContextBudget, ContextEstimate, SessionCacheSummary, SessionStats,
+        SessionTokenUsage,
     };
 
-    fn dummy_stats(
-        input: u64,
-        cache_read: Option<u64>,
-        cache_write: Option<u64>,
-    ) -> Box<SessionStats> {
+    fn dummy_stats(cache_summary: Option<SessionCacheSummary>) -> Box<SessionStats> {
         let budget = ContextBudget {
             context_window: Some(200_000),
             reserve_tokens: 16_000,
@@ -427,11 +389,11 @@ mod tests {
             active_message_count: 4,
             compaction_count: 0,
             usage: SessionTokenUsage {
-                input_tokens: input,
+                input_tokens: 1_000,
                 output_tokens: 1_000,
-                total_tokens: input + 1_000,
-                cache_read_input_tokens: cache_read,
-                cache_write_input_tokens: cache_write,
+                total_tokens: 2_000,
+                cache_read_input_tokens: cache_summary.as_ref().map(|c| c.cache_read_tokens),
+                cache_write_input_tokens: None,
             },
             context: budget,
             compaction: None,
@@ -441,15 +403,16 @@ mod tests {
                 priced_record_count: 0,
                 unpriced_record_count: 0,
             },
+            cache_summary,
             context_breakdown: None,
             branch: Default::default(),
             used_skill_names: Vec::new(),
         })
     }
 
-    fn state_with_provider(provider: &str, stats: Box<SessionStats>) -> UiState {
-        let mut state = UiState::new(provider.into(), None, None);
-        state.context.stats = Some(stats);
+    fn state_with_cache(cache_summary: Option<SessionCacheSummary>) -> UiState {
+        let mut state = UiState::new("anthropic".into(), None, None);
+        state.context.stats = Some(dummy_stats(cache_summary));
         state
     }
 
@@ -487,44 +450,38 @@ mod tests {
     }
 
     #[test]
-    fn cache_stats_respects_provider_accounting_and_bounds() {
-        // OpenAI/Codex inclusive `input_tokens`: 142K read / 168K total -> 84.5%
-        let openai =
-            state_with_provider("openai-codex", dummy_stats(168_000, Some(142_000), Some(0)));
-        let c = CacheStats::of(&openai).expect("valid openai cache stats");
+    fn cache_stats_reads_normalized_summary_and_formats_bounds() {
+        let mixed = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 142_000,
+            non_cached_input_tokens: 26_000,
+        }));
+        let c = CacheStats::of(&mixed).expect("normalized cache summary");
         assert_eq!(c.cache_read, 142_000);
         assert_eq!(c.non_cached, 26_000);
         assert_eq!(c.format_hit_percent(), "84.5%");
 
-        // Anthropic exclusive `input_tokens`: 168K uncached+write total when read=142K, input=16K, write=10K
-        let anthropic = state_with_provider(
-            "anthropic",
-            dummy_stats(16_000, Some(142_000), Some(10_000)),
-        );
-        let c = CacheStats::of(&anthropic).expect("valid anthropic cache stats");
-        assert_eq!(c.cache_read, 142_000);
-        assert_eq!(c.non_cached, 26_000);
-        assert_eq!(c.format_hit_percent(), "84.5%");
+        // Absent or zero-total summary omits the Cache card cleanly.
+        assert!(CacheStats::of(&state_with_cache(None)).is_none());
+        let zero = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 0,
+            non_cached_input_tokens: 0,
+        }));
+        assert!(CacheStats::of(&zero).is_none());
 
-        // Google inclusive `input_tokens` with separate write
-        let google =
-            state_with_provider("google", dummy_stats(158_000, Some(142_000), Some(10_000)));
-        let c = CacheStats::of(&google).expect("valid google cache stats");
-        assert_eq!(c.non_cached, 26_000);
-        assert_eq!(c.format_hit_percent(), "84.5%");
-
-        // Guard against impossible inclusive usage
-        let inconsistent = state_with_provider("openai", dummy_stats(100, Some(120), Some(0)));
-        assert!(CacheStats::of(&inconsistent).is_none());
-
-        // Non-100% high ratio clamps at 99.9% while 100% exact prints 100%
-        let near_all = state_with_provider("openai", dummy_stats(100_000, Some(99_990), Some(0)));
+        // Non-100% high ratio clamps at 99.9% while 100% exact prints 100%.
+        let near_all = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 99_990,
+            non_cached_input_tokens: 10,
+        }));
         assert_eq!(
             CacheStats::of(&near_all).unwrap().format_hit_percent(),
             "99.9%"
         );
 
-        let exact_all = state_with_provider("anthropic", dummy_stats(0, Some(5_000), Some(0)));
+        let exact_all = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 5_000,
+            non_cached_input_tokens: 0,
+        }));
         let exact_stats = CacheStats::of(&exact_all).unwrap();
         assert!(exact_stats.all_cached);
         assert_eq!(exact_stats.format_hit_percent(), "100%");
@@ -554,8 +511,10 @@ mod tests {
 
     #[test]
     fn perf_rows_preserve_decimal_token_suffixes_at_default_and_split_widths() {
-        let mut state =
-            state_with_provider("openai-codex", dummy_stats(265_900, Some(142_500), Some(0)));
+        let mut state = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 142_500,
+            non_cached_input_tokens: 123_400,
+        }));
         let _ = state.transcript.append_prompt("turn 1".into());
         state.transcript.complete_message(1, "done".into());
         let mut totals = RunTotals::finished(2_000, 1);

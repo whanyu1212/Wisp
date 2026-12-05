@@ -2430,6 +2430,7 @@ mod tests {
                 priced_record_count: 3,
                 unpriced_record_count: 0,
             },
+            cache_summary: None,
             context_breakdown: None,
             branch: Default::default(),
             used_skill_names: Vec::new(),
@@ -4556,6 +4557,10 @@ mod tests {
                 cache_read_input_tokens: Some(142_000),
                 cache_write_input_tokens: Some(0),
             };
+            stats.cache_summary = Some(wisp_protocol::events::SessionCacheSummary {
+                cache_read_tokens: 142_000,
+                non_cached_input_tokens: 26_000,
+            });
         }
         let mut totals = crate::transcript::RunTotals::finished(2_000, 1);
         totals.output_tokens = Some(100);

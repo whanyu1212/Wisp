@@ -6806,6 +6806,15 @@
    "operation": "remove",
    "path": [
     "stats",
+    "cache_summary"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "session.stats",
+   "operation": "remove",
+   "path": [
+    "stats",
     "compaction"
    ],
    "accepted": true

@@ -1669,6 +1669,9 @@ fn side_panel_width_round_trips_and_validates_bounds() {
             .contains("18446744073709551617")
     );
 
+    store.save_side_panel_width(Some(480)).unwrap();
+    assert_eq!(store.load_side_panel_width(), Some(480));
+
     store.save_side_panel_width(None).unwrap();
     assert_eq!(store.load_side_panel_width(), None);
     assert!(
@@ -1681,11 +1684,12 @@ fn side_panel_width_round_trips_and_validates_bounds() {
     assert_eq!(store.load().active.slug, "wave");
 
     assert!(store.save_side_panel_width(Some(10)).is_err());
-    assert!(store.save_side_panel_width(Some(500)).is_err());
+    assert!(store.save_side_panel_width(Some(43)).is_err());
 
     for invalid in [
         br#"{"side_panel_width":10}"#.as_slice(),
-        br#"{"side_panel_width":500}"#,
+        br#"{"side_panel_width":43}"#,
+        br#"{"side_panel_width":-1}"#,
         br#"{"side_panel_width":"wide"}"#,
         br#"{bad json"#,
     ] {

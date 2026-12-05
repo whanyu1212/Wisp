@@ -12581,6 +12581,7 @@ mod tests {
                 priced_record_count: 0,
                 unpriced_record_count: 0,
             },
+            cache_summary: None,
             context_breakdown: None,
             branch: wisp_protocol::events::SessionBranchSummary {
                 branches: 2,

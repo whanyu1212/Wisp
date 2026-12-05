@@ -17,7 +17,6 @@ use std::{
 
 const MAX_PREFERENCE_BYTES: usize = 64 * 1024;
 const SIDE_PANEL_WIDTH_KEY: &str = "side_panel_width";
-const MAX_SAVED_SIDE_PANEL_WIDTH: u16 = 400;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeSelection {
@@ -124,9 +123,7 @@ impl ThemePreferences {
                     .get(SIDE_PANEL_WIDTH_KEY)
                     .and_then(|value| serde_json::from_str::<u16>(value.get()).ok())
             })
-            .filter(|width| {
-                (crate::side_panel::PANEL_WIDTH..=MAX_SAVED_SIDE_PANEL_WIDTH).contains(width)
-            })
+            .filter(|width| *width >= crate::side_panel::PANEL_WIDTH)
     }
 
     /// Missing or malformed JSON is repairable, but unreadable/non-UTF-8/oversized
@@ -181,11 +178,14 @@ impl ThemePreferences {
 
     pub fn save_side_panel_width(&self, width: Option<u16>) -> io::Result<()> {
         if let Some(w) = width
-            && !(crate::side_panel::PANEL_WIDTH..=MAX_SAVED_SIDE_PANEL_WIDTH).contains(&w)
+            && w < crate::side_panel::PANEL_WIDTH
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("side_panel_width {w} out of range"),
+                format!(
+                    "side_panel_width {w} below minimum {}",
+                    crate::side_panel::PANEL_WIDTH
+                ),
             ));
         }
         let mut document = self.read_document()?;
