@@ -278,6 +278,8 @@ async def test_rpc_host_plugin_lifecycle_refreshes_catalog_and_expands_commands_
         mkt = reported.snapshot.marketplaces[0]
         assert mkt.name == "demo-market"
         assert mkt.plugin_count == 1
+        assert len(mkt.plugins) == 1
+        assert mkt.plugins[0].name == "demo"
         assert mkt.commit_sha == sha_v1
 
         # 4. Install plugin -> emits SkillCatalogUpdated + RpcPluginsReported.

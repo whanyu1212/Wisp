@@ -1303,6 +1303,10 @@ pub(crate) mod tests {
 
         assert!(matches!(
             classify("/plugin", None),
+            Some(Command::Plugin(PluginCommand::Open))
+        ));
+        assert!(matches!(
+            classify("/plugin list", None),
             Some(Command::Plugin(PluginCommand::List {
                 enabled_only: false
             }))

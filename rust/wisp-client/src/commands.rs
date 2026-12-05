@@ -36,6 +36,7 @@ pub enum ClassifiedCommand {
 /// Subcommands supported by `/plugin`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PluginCommand {
+    Open,
     List {
         enabled_only: bool,
     },
@@ -615,7 +616,8 @@ fn parse_plugin(tail: &str, syntax: &str) -> SharedCommand {
     };
     let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
     match refs.as_slice() {
-        [] | ["list"] => SharedCommand::Plugin(PluginCommand::List {
+        [] => SharedCommand::Plugin(PluginCommand::Open),
+        ["list"] => SharedCommand::Plugin(PluginCommand::List {
             enabled_only: false,
         }),
         ["list", "--enabled-only"] => {

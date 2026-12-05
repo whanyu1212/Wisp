@@ -474,6 +474,11 @@ fn plugin_commands_and_snapshot_round_trip() {
                 "ref": "main",
                 "commit_sha": "abc123",
                 "plugin_count": 2,
+                "plugins": [{
+                    "name": "demo",
+                    "description": "Demo plugin",
+                    "version": "1.0.0"
+                }],
                 "updated_at": "2026-12-01T00:00:00Z",
                 "diagnostics": [{
                     "code": "fallback-manifest",
@@ -522,6 +527,12 @@ fn plugin_commands_and_snapshot_round_trip() {
     assert!(event.plugins_snapshot("other").is_none());
     let snap = event.plugins_snapshot("p-1").unwrap();
     assert_eq!(snap.marketplaces.len(), 1);
+    assert_eq!(snap.marketplaces[0].plugins.len(), 1);
+    assert_eq!(snap.marketplaces[0].plugins[0].name, "demo");
+    assert_eq!(
+        snap.marketplaces[0].plugins[0].version.as_deref(),
+        Some("1.0.0")
+    );
     assert_eq!(
         snap.marketplaces[0].source_kind,
         MarketplaceSourceKind::Github

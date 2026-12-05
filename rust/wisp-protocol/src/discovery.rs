@@ -285,6 +285,15 @@ impl MarketplaceSourceKind {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+pub struct MarketplacePluginEntry {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct PluginMarketplaceSummary {
     pub name: String,
@@ -296,6 +305,8 @@ pub struct PluginMarketplaceSummary {
     pub commit_sha: Option<String>,
     #[serde(default)]
     pub plugin_count: u64,
+    #[serde(default)]
+    pub plugins: Vec<MarketplacePluginEntry>,
     pub updated_at: String,
     #[serde(default)]
     pub diagnostics: Vec<PluginDiagnostic>,
@@ -537,6 +548,16 @@ impl From<&crate::events::wire::MarketplaceSourceKind> for MarketplaceSourceKind
     }
 }
 
+impl From<&crate::events::wire::RpcMarketplacePluginEntry> for MarketplacePluginEntry {
+    fn from(wire: &crate::events::wire::RpcMarketplacePluginEntry) -> Self {
+        Self {
+            name: wire.name.to_string(),
+            description: wire.description.clone(),
+            version: wire.version.clone(),
+        }
+    }
+}
+
 impl From<&crate::events::wire::RpcPluginMarketplaceSummary> for PluginMarketplaceSummary {
     fn from(wire: &crate::events::wire::RpcPluginMarketplaceSummary) -> Self {
         Self {
@@ -546,6 +567,11 @@ impl From<&crate::events::wire::RpcPluginMarketplaceSummary> for PluginMarketpla
             git_ref: wire.ref_.clone(),
             commit_sha: wire.commit_sha.clone(),
             plugin_count: wire.plugin_count,
+            plugins: wire
+                .plugins
+                .iter()
+                .map(MarketplacePluginEntry::from)
+                .collect(),
             updated_at: wire.updated_at.to_string(),
             diagnostics: wire
                 .diagnostics

@@ -3531,6 +3531,41 @@
       "title": "RpcInstalledPluginSummary",
       "type": "object"
     },
+    "RpcMarketplacePluginEntry": {
+      "additionalProperties": false,
+      "description": "Sanitized summary of one plugin listed in a registered marketplace.",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "RpcMarketplacePluginEntryDescription",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "RpcMarketplacePluginEntryName",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcMarketplacePluginEntryVersion"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "version"
+      ],
+      "title": "RpcMarketplacePluginEntry",
+      "type": "object"
+    },
     "RpcMcpHeaderFrom": {
       "additionalProperties": false,
       "description": "One HTTP header whose value Wisp builds from an environment variable.\n\nThe header is sent as ``\"{scheme} {value}\"``, or the bare value when\n``scheme`` is None. Showing it tells the user which variable's value goes to\nthe server.",
@@ -5002,6 +5037,14 @@
           "title": "RpcPluginMarketplaceSummaryPluginCount",
           "type": "integer"
         },
+        "plugins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcMarketplacePluginEntry"
+          },
+          "title": "RpcPluginMarketplaceSummaryPlugins",
+          "type": "array"
+        },
         "ref": {
           "anyOf": [
             {
@@ -5036,6 +5079,7 @@
         "ref",
         "commit_sha",
         "plugin_count",
+        "plugins",
         "updated_at",
         "diagnostics"
       ],

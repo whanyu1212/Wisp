@@ -2847,6 +2847,17 @@
     "snapshot",
     "marketplaces",
     0,
+    "plugins"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
     "ref"
    ],
    "accepted": true
@@ -2954,6 +2965,57 @@
     "marketplaces",
     0,
     "diagnostics",
+    0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
+    "plugins",
+    0,
+    "description"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
+    "plugins",
+    0,
+    "name"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
+    "plugins",
+    0,
+    "version"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
+    "plugins",
     0
    ],
    "accepted": false

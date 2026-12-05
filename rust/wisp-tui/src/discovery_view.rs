@@ -5,6 +5,7 @@ use crate::{
     dialog::{self, Dialog, Hint, PickerRow},
     mcp_manager::McpView,
     mouse::Rows,
+    plugin_manager::PluginView,
     reducer::{UiAction, UiState},
     session_picker::terminal_row,
     subagents_view::SubagentsView,
@@ -38,6 +39,7 @@ pub(crate) enum DiscoveryAction {
 
 pub(crate) enum DiscoveryView {
     Skills(SkillsView),
+    Plugins(Box<PluginView>),
     Mcp(Box<McpView>),
     Permissions(ChoiceView),
     Codemode(ChoiceView),
@@ -138,6 +140,7 @@ impl DiscoveryView {
     pub fn rendered_selection(&self) -> Option<&str> {
         match self {
             Self::Skills(view) => view.rendered.as_deref(),
+            Self::Plugins(view) => view.rendered_selection(),
             Self::Permissions(view) => view
                 .rendered
                 .and_then(|index| PERMISSION_CHOICES.get(index).map(|choice| choice.1)),
@@ -157,6 +160,10 @@ impl DiscoveryView {
         let mut view = SkillsView::default();
         view.sync(catalog);
         Self::Skills(view)
+    }
+
+    pub fn plugins() -> Self {
+        Self::Plugins(Box::default())
     }
 
     pub fn mcp() -> Self {
@@ -191,6 +198,9 @@ impl DiscoveryView {
         if let Self::Mcp(view) = self {
             return view.key_activates(key);
         }
+        if let Self::Plugins(view) = self {
+            return view.key_activates(key);
+        }
         key.code == KeyCode::Enter
             || (matches!(self, Self::Permissions(_))
                 && matches!(
@@ -202,6 +212,9 @@ impl DiscoveryView {
 
     pub fn invalidate_selection(&mut self) {
         if let Self::Mcp(view) = self {
+            view.invalidate();
+        }
+        if let Self::Plugins(view) = self {
             view.invalidate();
         }
         if let Self::Permissions(view) | Self::Codemode(view) = self {
@@ -242,10 +255,12 @@ impl DiscoveryView {
         true
     }
 
-    /// The MCP view, when it shows a panel docked above the composer.
-    pub fn docked_mcp(&mut self) -> Option<&mut McpView> {
+    /// Width-aware docked panel height when either MCP or Plugins shows a subflow
+    /// docked above the composer.
+    pub fn docked_panel_height(&mut self, width: u16) -> Option<u16> {
         match self {
-            Self::Mcp(view) if view.docked() => Some(view.as_mut()),
+            Self::Mcp(view) if view.docked() => Some(view.panel_height(width)),
+            Self::Plugins(view) if view.docked() => Some(view.panel_height(width)),
             _ => None,
         }
     }
@@ -267,13 +282,17 @@ impl DiscoveryView {
     pub fn handle_paste(&mut self, text: &str, state: &UiState) -> DiscoveryAction {
         match self {
             Self::Mcp(view) => view.handle_paste(text, state),
+            Self::Plugins(view) => view.handle_paste(text),
             _ => DiscoveryAction::None,
         }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, state: &UiState) -> DiscoveryAction {
-        // The MCP view takes typed text (hidden values), so it handles every key.
+        // The MCP and plugin views handle their own keys and text input.
         if let Self::Mcp(view) = self {
+            return view.handle_key(key, state);
+        }
+        if let Self::Plugins(view) = self {
             return view.handle_key(key, state);
         }
         if key.code == KeyCode::Esc {
@@ -294,7 +313,7 @@ impl DiscoveryView {
         if key.code == KeyCode::Char('r') {
             return DiscoveryAction::Refresh(match self {
                 Self::Skills(_) => UiAction::LoadSkills,
-                Self::Mcp(_) => unreachable!("the MCP view handles its own keys"),
+                Self::Plugins(_) | Self::Mcp(_) => unreachable!("handled by owning view"),
                 Self::Permissions(_) => UiAction::Permissions(None),
                 Self::Codemode(_) => UiAction::Codemode(None),
                 Self::Subagents(_) => UiAction::Subagents(None),
@@ -362,7 +381,7 @@ impl DiscoveryView {
             }
             Self::Subagents(view) => view.handle_key(key.code, state),
             Self::Skills(view) => view.handle_key(key.code, state.skills.snapshot.as_deref()),
-            Self::Mcp(_) => unreachable!("the MCP view handles its own keys"),
+            Self::Plugins(_) | Self::Mcp(_) => unreachable!("handled by owning view"),
         }
     }
 
@@ -388,6 +407,10 @@ impl DiscoveryView {
                 controls: view.render(frame, area, state, palette),
             },
             Self::Skills(view) => view.render(frame, area, state, notice, palette),
+            Self::Plugins(view) => dialog::Rendered {
+                rows: Rows::default(),
+                controls: view.render(frame, area, state, palette),
+            },
             Self::Mcp(view) => dialog::Rendered {
                 rows: Rows::default(),
                 controls: view.render(frame, area, state, palette),

@@ -18,6 +18,7 @@ from wisp.coding.session import CodingSession
 from wisp.events import (
     RpcCommandFinished,
     RpcInstalledPluginSummary,
+    RpcMarketplacePluginEntry,
     RpcMcpHeaderFrom,
     RpcMcpServerLaunch,
     RpcPluginDiagnostic,
@@ -179,6 +180,7 @@ def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
     marketplaces: list[RpcPluginMarketplaceSummary] = []
     for record in manager.list_marketplaces():
         plugin_count = 0
+        marketplace_plugins: tuple[RpcMarketplacePluginEntry, ...] = ()
         diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
         try:
             manifest = manager.get_marketplace_manifest(record.name)
@@ -186,6 +188,14 @@ def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
             _logger.warning("Could not load manifest for marketplace %s: %s", record.name, exc)
         else:
             plugin_count = len(manifest.plugins)
+            marketplace_plugins = tuple(
+                RpcMarketplacePluginEntry(
+                    name=entry.name,
+                    description=entry.description,
+                    version=entry.version,
+                )
+                for entry in manifest.plugins
+            )
             diagnostics = tuple(_rpc_plugin_diagnostic(d) for d in manifest.diagnostics)
         marketplaces.append(
             RpcPluginMarketplaceSummary(
@@ -195,6 +205,7 @@ def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
                 ref=record.source.ref,
                 commit_sha=record.commit_sha,
                 plugin_count=plugin_count,
+                plugins=marketplace_plugins,
                 updated_at=record.updated_at,
                 diagnostics=diagnostics,
             )
