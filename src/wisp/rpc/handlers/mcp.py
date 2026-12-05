@@ -335,6 +335,11 @@ class RpcMcpServers:
                 partial(self._load_active_servers, home_dir=home_dir, plugins_root=plugins_root)
             )
         except McpSettingsError as exc:
+            if self.runtime_server_configs:
+                await self._restart(())
+                if write_event is not None:
+                    write_event(McpStatusUpdated(status=rpc_mcp_status_snapshot(self._runtime)))
+                return f"MCP servers were stopped because user settings could not be read: {exc}"
             return f"MCP servers were not restarted: {exc}"
         if desired == self.runtime_server_configs:
             return None

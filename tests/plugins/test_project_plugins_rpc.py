@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,26 +13,31 @@ from typing import Any
 import anyio
 import pytest
 
+import wisp.plugins.manager as manager_module
 from tests.support.cli import _read_rpc_test_handshake
 from tests.support.paths import FIXTURES_DIR
 from tests.support.rpc import InProcessRpcHost
 from wisp.cli import rpc
 from wisp.config.runtime import WispConfig
 from wisp.events import (
+    ErrorEvent,
     KnownWispEvent,
     McpStatusUpdated,
     PluginsCatalogUpdated,
     RpcCommandFinished,
     RpcMcpStatusReported,
+    RpcPluginsReported,
     SkillCatalogUpdated,
     WispEvent,
 )
 from wisp.plugins import project as project_module
+from wisp.plugins.fetch import fetch_git_repo as real_fetch_git_repo
 from wisp.plugins.manager import PluginManager
 from wisp.plugins.mcp import discover_installed_plugin_mcp_servers, discover_plugin_mcp_servers
 from wisp.providers.events import ProviderResponseCompleted, ProviderResponseStarted
 from wisp.providers.fake import ScriptedProvider
 from wisp.rpc.commands import (
+    AddPluginMarketplaceCommand,
     ChangeDirectoryCommand,
     ForgetTrustCommand,
     GetMcpStatusCommand,
@@ -682,6 +689,140 @@ def test_rpc_cd_transitions_refresh_project_plugins_skills_and_mcp(
             mcp_c = [e for e in cd_c if isinstance(e, McpStatusUpdated)][-1]
             assert [srv.name for srv in mcp_c.status.servers] == ["srv-c"]
             assert mcp_c.status.servers[0].error is None
+        finally:
+            await harness.close()
+
+    anyio.run(scenario)
+
+
+def test_rpc_transition_stops_stale_project_mcp_on_malformed_user_settings(
+    tmp_path: Path,
+) -> None:
+    home = Path.home()
+    project = tmp_path / "project-a"
+    _setup_local_project(
+        project,
+        marketplace_name="mkt-a",
+        plugin_name="plug-a",
+        skill_name="check",
+        mcp_server_name="srv-a",
+        closed_marker=tmp_path / "srv-a-closed",
+    )
+    record_trust(project, True)
+    _preapprove_project_mcp(
+        home_dir=home,
+        project=project,
+        plugin_id="plug-a@mkt-a",
+        server_name="srv-a",
+    )
+
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.from_environment(
+            provider="fake",
+            session_dir=tmp_path / "sessions",
+            options=InProcessOptions(cwd=project, project_context_root=project),
+        )
+        stream = harness.events()
+        try:
+            mcp0 = await _send_command(harness, stream, GetMcpStatusCommand(id="mcp-0"))
+            rep0 = next(e for e in mcp0 if isinstance(e, RpcMcpStatusReported))
+            assert [srv.name for srv in rep0.status.servers] == ["srv-a"]
+
+            # Corrupt user settings before leaving/untrusting the project.
+            user_settings = home / ".wisp" / "settings.json"
+            user_settings.parent.mkdir(parents=True, exist_ok=True)
+            user_settings.write_text("{malformed", encoding="utf-8")
+
+            forget_events = await _send_command(harness, stream, ForgetTrustCommand(id="forget-1"))
+            err = next(
+                (e for e in forget_events if isinstance(e, ErrorEvent) and "stopped" in e.message),
+                None,
+            )
+            assert err is not None
+            mcp_evt = [e for e in forget_events if isinstance(e, McpStatusUpdated)][-1]
+            assert mcp_evt.status.servers == ()
+
+            mcp1 = await _send_command(harness, stream, GetMcpStatusCommand(id="mcp-1"))
+            rep1 = next(e for e in mcp1 if isinstance(e, RpcMcpStatusReported))
+            assert rep1.status.servers == ()
+        finally:
+            await harness.close()
+
+    anyio.run(scenario)
+
+
+def test_rpc_add_project_marketplace_resolves_redacted_ssh_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bare = tmp_path / "ssh-market.git"
+    work = tmp_path / "ssh-market-work"
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Wisp Test",
+        "GIT_AUTHOR_EMAIL": "wisp@example.com",
+        "GIT_COMMITTER_NAME": "Wisp Test",
+        "GIT_COMMITTER_EMAIL": "wisp@example.com",
+    }
+    bare.mkdir()
+    subprocess.run(("git", "init", "--bare", "--initial-branch=main"), cwd=bare, check=True)
+    subprocess.run(("git", "clone", str(bare), str(work)), cwd=tmp_path, check=True)
+    subprocess.run(("git", "checkout", "-b", "main"), cwd=work, check=True)
+    _write_json(
+        work / ".claude-plugin" / "marketplace.json",
+        {"name": "team-ssh", "plugins": [{"name": "helper", "source": "./helper"}]},
+    )
+    _write_json(
+        work / "helper" / ".claude-plugin" / "plugin.json",
+        {"name": "helper", "version": "1.0.0"},
+    )
+    subprocess.run(("git", "add", "."), cwd=work, check=True)
+    subprocess.run(("git", "commit", "-m", "init"), cwd=work, env=git_env, check=True)
+    subprocess.run(("git", "push", "origin", "main"), cwd=work, env=git_env, check=True)
+
+    ssh_url = "ssh://git@example.com/team/market.git"
+    redacted_url = "ssh://<redacted>@example.com/team/market.git"
+    project = tmp_path / "project"
+    _write_json(
+        project / ".wisp" / "settings.json",
+        {"extraKnownMarketplaces": {"team-ssh": {"source": {"source": "git", "url": ssh_url}}}},
+    )
+    record_trust(project, True)
+
+    fetched_urls: list[str] = []
+
+    def _recording_fetch(url: str, *args: object, **kwargs: object) -> object:
+        fetched_urls.append(url)
+        resolved = bare.as_uri() if url == ssh_url else url
+        kwargs["allow_local"] = True
+        return real_fetch_git_repo(resolved, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(manager_module, "fetch_git_repo", _recording_fetch)
+
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.from_environment(
+            provider="fake",
+            session_dir=tmp_path / "sessions",
+            options=InProcessOptions(cwd=project, project_context_root=project),
+        )
+        stream = harness.events()
+        try:
+            init_events = await _send_command(harness, stream, GetPluginsCommand(id="get-1"))
+            reported = next(e for e in init_events if isinstance(e, RpcPluginsReported))
+            assert [m.source for m in reported.snapshot.pending_marketplaces] == [redacted_url]
+
+            add_events = await _send_command(
+                harness,
+                stream,
+                AddPluginMarketplaceCommand(
+                    id="add-ssh",
+                    name="team-ssh",
+                    source=redacted_url,
+                ),
+            )
+            fin = next(e for e in add_events if isinstance(e, RpcCommandFinished))
+            assert fin.ok is True, fin.error
+            assert fetched_urls == [ssh_url]
         finally:
             await harness.close()
 

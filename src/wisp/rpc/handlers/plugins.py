@@ -46,6 +46,7 @@ from wisp.plugins.mcp import (
 from wisp.plugins.models import (
     InstalledPluginRecord,
     InstalledPluginsRegistry,
+    MarketplaceRecord,
     MarketplacesRegistry,
     PluginDiagnostic,
     PluginError,
@@ -749,6 +750,37 @@ async def _run_plugin_mutation_command(
                 )
         return manager.set_plugin_enabled(spec, enabled)
 
+    def _add_marketplace_or_project_declaration(
+        cmd: AddPluginMarketplaceCommand,
+    ) -> MarketplaceRecord:
+        if cmd.name is not None and agent.trusted and agent.project_context_root is not None:
+            declarations = load_project_plugin_declarations(
+                agent.project_context_root,
+                trusted=True,
+                home_dir=home_dir,
+            )
+            decl = declarations.marketplace_map().get(cmd.name.strip().lower())
+            if (
+                decl is not None
+                and decl.source.ref == cmd.ref
+                and (
+                    cmd.source == redact_url_credentials(decl.source.raw)
+                    or (decl.source.kind == "github" and decl.source.url == cmd.source)
+                )
+            ):
+                return manager.add_project_marketplace(
+                    agent.project_context_root,
+                    decl.name,
+                    trusted=True,
+                    confirm_remote=True,
+                )
+        return manager.add_marketplace(
+            cmd.source,
+            name=cmd.name,
+            ref=cmd.ref,
+            base_dir=session_cwd,
+        )
+
     def _run_mutation(fn: Callable[[], object], *, affects_skills: bool = False) -> None:
         nonlocal before_state, mutation_attempted, state_changed, refresh_skills
         if not mutation_attempted:
@@ -780,13 +812,7 @@ async def _run_plugin_mutation_command(
                     await anyio.to_thread.run_sync(
                         partial(
                             _run_mutation,
-                            partial(
-                                manager.add_marketplace,
-                                command.source,
-                                name=command.name,
-                                ref=command.ref,
-                                base_dir=session_cwd,
-                            ),
+                            partial(_add_marketplace_or_project_declaration, command),
                         )
                     )
                 elif isinstance(command, RemovePluginMarketplaceCommand):
