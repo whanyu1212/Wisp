@@ -1535,6 +1535,12 @@ async def build_session_runtime(
     """
 
     if include_plugin_mcp:
+        if project_root is None and not trusted and plugins_root is None:
+            return await build_runtime_for_config(
+                config,
+                anthropic_cache_ttl="1h",
+                connect_mcp=connect_mcp,
+            )
         return await build_runtime_for_config(
             config,
             anthropic_cache_ttl="1h",
