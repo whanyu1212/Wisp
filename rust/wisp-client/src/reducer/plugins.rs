@@ -19,11 +19,19 @@ struct PendingPluginOp {
     mutation: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct PassivePluginRefresh {
+    id: String,
+    report: Option<PluginsReport>,
+    superseded: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginState {
     pub snapshot: Option<Arc<PluginsSnapshot>>,
     pub error: Option<String>,
     pending: Option<PendingPluginOp>,
+    passive_refresh: Option<PassivePluginRefresh>,
 }
 
 impl PluginState {
@@ -36,10 +44,31 @@ impl PluginState {
     }
 
     pub(super) fn close(&mut self) {
+        self.passive_refresh = None;
         if self.pending.take().is_some() {
             self.error = Some("Connection closed before plugin operation finished.".into());
         }
     }
+}
+
+pub(super) fn load_passive(
+    state: &mut UiState,
+    ids: &mut impl CommandIdSource,
+) -> Result<Vec<UiEffect>, ProtocolDecodeError> {
+    if state.plugins.pending() || state.plugins.passive_refresh.is_some() || state.exit_requested {
+        return Ok(Vec::new());
+    }
+    let id = ids.next_id(CommandKind::GetPlugins);
+    let command = WispTypedClientRpcCommands::get_plugins(&id)?;
+    state.plugins.passive_refresh = Some(PassivePluginRefresh {
+        id,
+        report: None,
+        superseded: false,
+    });
+    Ok(vec![
+        UiEffect::SendCommand(command),
+        UiEffect::RequestRender,
+    ])
 }
 
 pub(super) fn start(
@@ -174,6 +203,9 @@ pub(super) fn start(
     };
 
     state.plugins.error = None;
+    if let Some(refresh) = &mut state.plugins.passive_refresh {
+        refresh.superseded = true;
+    }
     state.plugins.pending = Some(PendingPluginOp {
         id,
         command_type,
@@ -242,6 +274,9 @@ pub(super) fn set_mcp_approved(
         "Revoking plugin MCP approval…"
     };
     state.plugins.error = None;
+    if let Some(refresh) = &mut state.plugins.passive_refresh {
+        refresh.superseded = true;
+    }
     state.plugins.pending = Some(PendingPluginOp {
         id,
         command_type: "set_plugin_mcp_server_approved",
@@ -265,18 +300,29 @@ pub(super) fn observe(
             command_id,
             snapshot,
         } => {
-            let Some(pending) = &mut state.plugins.pending else {
-                return Ok(None);
-            };
-            if pending.id != *command_id {
-                return Ok(None);
+            if let Some(pending) = &mut state.plugins.pending
+                && pending.id == *command_id
+            {
+                pending.report = Some(if pending.report.is_some() {
+                    Err("Plugin command returned duplicate reports.".into())
+                } else {
+                    snapshot.clone()
+                });
+                return Ok(Some(Vec::new()));
             }
-            pending.report = Some(if pending.report.is_some() {
-                Err("Plugin command returned duplicate reports.".into())
-            } else {
-                snapshot.clone()
-            });
-            Ok(Some(Vec::new()))
+            if let Some(refresh) = &mut state.plugins.passive_refresh
+                && refresh.id == *command_id
+            {
+                if !refresh.superseded {
+                    refresh.report = Some(if refresh.report.is_some() {
+                        Err("Plugin command returned duplicate reports.".into())
+                    } else {
+                        snapshot.clone()
+                    });
+                }
+                return Ok(Some(Vec::new()));
+            }
+            Ok(None)
         }
         BackendEvent::CommandFinished {
             command_id,
@@ -361,24 +407,81 @@ pub(super) fn observe(
                 }
             }
         }
-        BackendEvent::PluginsCatalogUpdated(snapshot) => match snapshot {
-            Ok(snapshot) => {
-                state.plugins.snapshot = Some(Arc::clone(snapshot));
-                state.plugins.error = None;
-                Ok(Some(vec![
-                    UiEffect::PluginsSnapshotChanged,
-                    UiEffect::RequestRender,
-                ]))
+        BackendEvent::CommandFinished {
+            command_id,
+            command_type,
+            ok,
+            error,
+        } if command_type == "get_plugins"
+            && state
+                .plugins
+                .passive_refresh
+                .as_ref()
+                .is_some_and(|refresh| refresh.id == *command_id) =>
+        {
+            let refresh = state
+                .plugins
+                .passive_refresh
+                .take()
+                .expect("matched passive plugin refresh");
+            if refresh.superseded {
+                return Ok(Some(Vec::new()));
             }
-            Err(message) => {
-                let message = bounded_session_text(message, SESSION_NOTICE_MAX_BYTES);
-                state.plugins.error = Some(message.clone());
-                Ok(Some(vec![
-                    UiEffect::Notice(message),
-                    UiEffect::RequestRender,
-                ]))
+            let mut effects = Vec::new();
+            match (*ok, refresh.report) {
+                (true, Some(Ok(snapshot))) => {
+                    state.plugins.snapshot = Some(snapshot);
+                    state.plugins.error = None;
+                    effects.push(UiEffect::PluginsSnapshotChanged);
+                }
+                (false, Some(Ok(snapshot))) => {
+                    state.plugins.snapshot = Some(snapshot);
+                    effects.push(UiEffect::PluginsSnapshotChanged);
+                }
+                (_, Some(Err(msg))) => {
+                    if state.plugins.snapshot.is_none() {
+                        state.plugins.error =
+                            Some(bounded_session_text(&msg, SESSION_NOTICE_MAX_BYTES));
+                    }
+                }
+                (_, None) => {
+                    if state.plugins.snapshot.is_none() {
+                        let raw_message = if !*ok {
+                            error.as_deref().unwrap_or("Plugin operation failed.")
+                        } else {
+                            "Plugin command returned no report."
+                        };
+                        state.plugins.error =
+                            Some(bounded_session_text(raw_message, SESSION_NOTICE_MAX_BYTES));
+                    }
+                }
             }
-        },
+            effects.push(UiEffect::RequestRender);
+            Ok(Some(effects))
+        }
+        BackendEvent::PluginsCatalogUpdated(snapshot) => {
+            if let Some(refresh) = &mut state.plugins.passive_refresh {
+                refresh.superseded = true;
+            }
+            match snapshot {
+                Ok(snapshot) => {
+                    state.plugins.snapshot = Some(Arc::clone(snapshot));
+                    state.plugins.error = None;
+                    Ok(Some(vec![
+                        UiEffect::PluginsSnapshotChanged,
+                        UiEffect::RequestRender,
+                    ]))
+                }
+                Err(message) => {
+                    let message = bounded_session_text(message, SESSION_NOTICE_MAX_BYTES);
+                    state.plugins.error = Some(message.clone());
+                    Ok(Some(vec![
+                        UiEffect::Notice(message),
+                        UiEffect::RequestRender,
+                    ]))
+                }
+            }
+        }
         _ => Ok(None),
     }
 }
@@ -1310,5 +1413,96 @@ mod tests {
         let bulk_update_notice = format_plugin_notice(&PluginCommand::Update { spec: None }, &snap);
         assert!(bulk_update_notice.contains("Updated 1 plugin(s)."));
         assert!(bulk_update_notice.contains("Pending MCP confirmation: demo@market (srv-b)."));
+    }
+
+    #[test]
+    fn passive_load_is_nonblocking_silent_and_superseded_by_interactive_commands() {
+        let mut state = UiState::unconfigured();
+        state.input_ready = true;
+        let mut ids = Ids::default();
+
+        // Passive load emits get_plugins without blocking `pending()` or showing notices.
+        let effects = load_passive(&mut state, &mut ids).unwrap();
+        assert!(notices(&effects).is_empty());
+        assert!(!state.plugins.pending());
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, UiEffect::SendCommand(_)))
+        );
+
+        // Failure on a passive load records state.plugins.error without a footer notice.
+        let failed = reduce(
+            &mut state,
+            UiAction::BackendEvent(BackendEvent::CommandFinished {
+                command_id: "get_plugins-1".into(),
+                command_type: "get_plugins".into(),
+                ok: false,
+                error: Some("backend busy".into()),
+            }),
+            &mut ids,
+        )
+        .unwrap();
+        assert!(notices(&failed).is_empty());
+        assert_eq!(state.plugins.error.as_deref(), Some("backend busy"));
+
+        // While a passive refresh is in flight, opening /plugin, listing, or installing
+        // starts immediately without any "Wait..." notice and supersedes the stale passive reply.
+        let passive = load_passive(&mut state, &mut ids).unwrap();
+        assert!(notices(&passive).is_empty());
+        for command in [
+            PluginCommand::Open,
+            PluginCommand::List {
+                enabled_only: false,
+            },
+            PluginCommand::Install {
+                spec: "demo@market".into(),
+            },
+        ] {
+            let mut branch_state = state.clone();
+            let mut branch_ids = Ids::default();
+            let interactive = reduce(
+                &mut branch_state,
+                UiAction::Plugin(command),
+                &mut branch_ids,
+            )
+            .unwrap();
+            assert!(
+                !notices(&interactive)
+                    .iter()
+                    .any(|n| n.contains("Wait for the current")),
+                "{interactive:?}"
+            );
+            assert!(
+                interactive
+                    .iter()
+                    .any(|e| matches!(e, UiEffect::SendCommand(_)))
+            );
+
+            // Stale passive report + finish for get_plugins-2 must not clobber interactive snapshot.
+            reduce(
+                &mut branch_state,
+                UiAction::BackendEvent(BackendEvent::PluginsReported {
+                    command_id: "get_plugins-2".into(),
+                    snapshot: Ok(Arc::new(PluginsSnapshot::default())),
+                }),
+                &mut branch_ids,
+            )
+            .unwrap();
+            let stale_finish = reduce(
+                &mut branch_state,
+                UiAction::BackendEvent(BackendEvent::CommandFinished {
+                    command_id: "get_plugins-2".into(),
+                    command_type: "get_plugins".into(),
+                    ok: true,
+                    error: None,
+                }),
+                &mut branch_ids,
+            )
+            .unwrap();
+            assert!(stale_finish.is_empty());
+            assert!(branch_state.plugins.snapshot.is_none());
+            assert!(branch_state.plugins.pending());
+        }
     }
 }

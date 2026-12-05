@@ -173,6 +173,12 @@ pub(crate) struct SidePanel {
     output_from_dock: bool,
     /// Whether the next paint scrolls the peek that just opened into view.
     reveal_peek: Cell<bool>,
+    /// Open inline peek drawer for `MCP`, `skills`, or `plugins`.
+    inventory_drawer: Option<InventoryPane>,
+    /// Whether the next paint scrolls the inventory drawer that just opened into view.
+    reveal_inventory: Cell<bool>,
+    /// Whether live background work was active on the previous frame.
+    was_live_active: bool,
     /// Whether focus moved to the background processes since the reducer was last
     /// asked to read them.
     processes_wanted: bool,
@@ -199,6 +205,8 @@ struct Painted {
 pub(crate) enum Disclosure {
     /// The peek of a background process, by its id.
     Process(String),
+    /// The inline inventory peek drawer under the Session chip bar.
+    Inventory(InventoryPane),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -250,6 +258,7 @@ pub(crate) enum Target {
     Queue,
     Mcp,
     Skills,
+    Plugins,
     Context,
     Tree,
     /// The transcript card of a background process, by its id.
@@ -295,6 +304,20 @@ impl SidePanel {
         self.width_to_persist.take()
     }
 
+    /// Collapse an open inline inventory drawer once when live background work starts,
+    /// while still permitting the user to reopen it manually during a run.
+    pub(crate) fn sync_live_activity(&mut self, state: &UiState) {
+        let live = running::has_running_items(state);
+        if !self.was_live_active && live {
+            self.inventory_drawer = None;
+        }
+        self.was_live_active = live;
+    }
+
+    pub(crate) fn close_inventory_drawer(&mut self) {
+        self.inventory_drawer = None;
+    }
+
     pub(crate) fn docked(&self) -> bool {
         !self.hidden && docks(self.width)
     }
@@ -316,6 +339,7 @@ impl SidePanel {
         self.expanded = !self.expanded;
         self.scroll.set(0);
         self.close_peek();
+        self.inventory_drawer = None;
         if self.expanded {
             self.hidden = false;
             self.overlay = true;
@@ -338,6 +362,7 @@ impl SidePanel {
         self.mode = mode;
         self.timeline_open = false;
         self.close_peek();
+        self.inventory_drawer = None;
         self.cursor = None;
         self.scroll.set(0);
         if docks(self.width) {
@@ -393,6 +418,7 @@ impl SidePanel {
     pub(crate) fn toggle(&mut self) {
         self.expanded = false;
         self.timeline_open = false;
+        self.inventory_drawer = None;
         if docks(self.width) {
             self.close_peek();
             self.rehide = false;
@@ -428,6 +454,7 @@ impl SidePanel {
         self.mode = PanelMode::LiveWork;
         self.expanded = false;
         self.timeline_open = false;
+        self.inventory_drawer = None;
         self.rehide = hidden;
         self.cursor = Some(Cursor {
             section: Section::Running,
@@ -602,6 +629,26 @@ impl SidePanel {
         if let Some(handled) = self.peek_key(key, focused.as_ref(), state) {
             return handled;
         }
+        if let Some(PanelAction::Toggle(Disclosure::Inventory(pane))) = focused.as_ref()
+            && self.inventory_drawer == Some(*pane)
+        {
+            match key {
+                KeyCode::Enter => return OverlayKey::Open(pane.target()),
+                KeyCode::Esc => {
+                    self.inventory_drawer = None;
+                    return OverlayKey::Moved;
+                }
+                _ => {}
+            }
+        }
+        if self.mode == PanelMode::LiveWork
+            && !self.timeline_active()
+            && key == KeyCode::Esc
+            && self.inventory_drawer.is_some()
+        {
+            self.inventory_drawer = None;
+            return OverlayKey::Moved;
+        }
         if key == KeyCode::Esc {
             if self.mode == PanelMode::Files && self.files_view.borrow().has_filter() {
                 return self.handle_files_key(key, state);
@@ -618,11 +665,13 @@ impl SidePanel {
             self.cursor = None;
             self.scroll.set(0);
             self.close_peek();
+            self.inventory_drawer = None;
             return OverlayKey::Moved;
         }
         if self.mode == PanelMode::LiveWork && key == KeyCode::Char('t') {
             self.scroll.set(0);
             self.close_peek();
+            self.inventory_drawer = None;
             if self.expanded {
                 self.expanded = false;
                 self.timeline_open = false;
@@ -776,9 +825,19 @@ impl SidePanel {
                 self.overlay = true;
                 self.scroll.set(0);
                 self.close_peek();
+                self.inventory_drawer = None;
                 OverlayKey::Moved
             }
             PanelAction::Open(target) => OverlayKey::Open(target),
+            PanelAction::Toggle(Disclosure::Inventory(pane)) => {
+                if self.inventory_drawer == Some(pane) {
+                    self.inventory_drawer = None;
+                } else {
+                    self.inventory_drawer = Some(pane);
+                    self.reveal_inventory.set(true);
+                }
+                OverlayKey::Moved
+            }
             PanelAction::Toggle(Disclosure::Process(process_id)) => {
                 if self.overlay && self.peek.as_ref() == Some(&process_id) {
                     self.close_peek();
@@ -1643,7 +1702,8 @@ fn render_panel_with_surface(
         palette,
     );
     reading::recent_turns_rows(&mut workspace, state, max_recent_turns, body_width, palette);
-    reading::inventory_summary(&mut workspace, state, body_width, palette);
+    let inventory_span =
+        inventory::inventory_section(&mut workspace, state, panel, body_width, palette);
 
     // With focus, as `/ps` and the background strip open it, every running/finished
     // item is listed so each can be selected; the docked panel bounds each bucket.
@@ -1729,12 +1789,22 @@ fn render_panel_with_surface(
             rows.action(index, PanelAction::Open(Target::Queue));
         }
     }
+    let workspace_offset =
+        rows.lines.len() + usize::from(!rows.lines.is_empty() && !workspace.lines.is_empty());
+    let inventory_span =
+        inventory_span.map(|(first, last)| (workspace_offset + first, workspace_offset + last));
     rows.append_with_divider(workspace);
 
     let max_scroll = rows.lines.len().saturating_sub(body_height);
     let mut offset = panel.scroll.get().min(max_scroll);
-    // A peek that just opened scrolls into view, its process row first if it must.
-    if let Some((first, last)) = peek_span.filter(|_| panel.reveal_peek.take()) {
+    // A peek or drawer that just opened scrolls into view, its header/process row first if it must.
+    for (first, last) in [
+        peek_span.filter(|_| panel.reveal_peek.take()),
+        inventory_span.filter(|_| panel.reveal_inventory.take()),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let view_h = body_height.max(1);
         if last >= offset + view_h {
             offset = (last + 1 - view_h).min(first);
@@ -2250,6 +2320,7 @@ fn push_controls(rows: &mut PanelRows, panel: &SidePanel, width: usize, palette:
 }
 
 mod files;
+mod inventory;
 mod peek;
 mod perf;
 mod plan;
@@ -2258,6 +2329,8 @@ mod running;
 mod shortcuts;
 mod terminal_output;
 mod timeline;
+
+pub(crate) use inventory::InventoryPane;
 
 #[derive(Default)]
 struct PanelRows {
@@ -2873,23 +2946,136 @@ mod tests {
 
     #[test]
     fn inventory_summary_links_open_dialogs() {
-        let state = reading_session();
-        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("2 MCP"), "{text}");
-        assert!(text.contains("3 skills"), "{text}");
+        let mut state = reading_session();
+        state.plugins.snapshot = Some(Arc::new(wisp_protocol::events::PluginsSnapshot {
+            plugins: vec![wisp_protocol::events::InstalledPluginSummary {
+                plugin_id: "demo@market".into(),
+                name: "demo".into(),
+                marketplace: "market".into(),
+                version: None,
+                description: String::new(),
+                enabled: true,
+                commit_sha: "abc".into(),
+                skill_names: vec!["s".into()],
+                command_names: Vec::new(),
+                mcp_server_names: Vec::new(),
+                mcp_servers: Vec::new(),
+                unsupported_hooks: Vec::new(),
+                unsupported_agents: Vec::new(),
+                unsupported_lsp: Vec::new(),
+                diagnostics: Vec::new(),
+                scope: wisp_protocol::events::PluginScope::User,
+            }],
+            ..Default::default()
+        }));
 
-        // Keyboard navigation reaches each chip on the bottom inventory row.
+        // Collapsed by default: zero drawer rows, chips show chevrons.
+        let mut panel = SidePanel::default();
+        let closed = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(closed.contains("2 MCP ›"), "{closed}");
+        assert!(closed.contains("3 skills ›"), "{closed}");
+        assert!(closed.contains("1 plugin ›"), "{closed}");
+        assert!(!closed.contains("demo@market"), "{closed}");
+
+        // Clicking an inventory chip while docked opens the inline drawer without
+        // stealing focus from the composer, switches cleanly, and collapses back to 0 rows.
+        screen(&state, &mut panel, 200);
+        let hit_for = |panel: &SidePanel, action: &PanelAction| -> (u16, u16) {
+            let painted = panel.painted.borrow();
+            let hit = painted
+                .actions
+                .iter()
+                .find(|hit| &hit.action == action)
+                .expect("expected inventory hit");
+            let col = hit.columns.map_or(0, |(start, _)| start);
+            (painted.area.x + col, painted.area.y + hit.line as u16)
+        };
+        let (x, y) = hit_for(
+            &panel,
+            &PanelAction::Toggle(Disclosure::Inventory(InventoryPane::Plugins)),
+        );
+        assert_eq!(panel.click(x, y), OverlayKey::Moved);
+        assert!(!panel.overlay_open());
+        let open_plugins = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(open_plugins.contains("1 plugin ⌄"), "{open_plugins}");
+        assert!(open_plugins.contains("demo@market"), "{open_plugins}");
+        assert!(open_plugins.contains("/plugin"), "{open_plugins}");
+
+        // Clicking the drawer footer opens `/plugin`.
+        let (fx, fy) = hit_for(&panel, &PanelAction::Open(Target::Plugins));
+        assert_eq!(panel.click(fx, fy), OverlayKey::Open(Target::Plugins));
+
+        // Clicking the same chip again collapses it back to zero drawer rows.
+        let (px, py) = hit_for(
+            &panel,
+            &PanelAction::Toggle(Disclosure::Inventory(InventoryPane::Plugins)),
+        );
+        assert_eq!(panel.click(px, py), OverlayKey::Moved);
+        let collapsed_again = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(
+            !collapsed_again.contains("demo@market"),
+            "{collapsed_again}"
+        );
+
+        // Keyboard navigation peeks on first Enter and opens the full dialog on second Enter.
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Inventory);
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Mcp)
         );
+        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Moved);
+        assert_eq!(panel.inventory_drawer, None);
+
         panel.key(KeyCode::Right, &state);
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Skills)
         );
+    }
+
+    #[test]
+    fn inventory_drawer_auto_collapses_when_run_starts_and_can_reopen_during_run() {
+        let mut state = reading_session();
+        let mut panel = SidePanel::default();
+        panel.sync_live_activity(&state);
+        panel.inventory_drawer = Some(InventoryPane::Mcp);
+
+        state
+            .transcript
+            .observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: "sub-1".into(),
+                name: "spawn_agent".into(),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+                arguments: serde_json::json!({"task": "work"}),
+            });
+
+        // Edge transition from idle to running auto-collapses any open drawer.
+        panel.sync_live_activity(&state);
+        assert_eq!(panel.inventory_drawer, None);
+
+        // User can explicitly reopen a drawer mid-run and it stays open across frames.
+        panel.activate(PanelAction::Toggle(Disclosure::Inventory(
+            InventoryPane::Skills,
+        )));
+        panel.sync_live_activity(&state);
+        assert_eq!(panel.inventory_drawer, Some(InventoryPane::Skills));
+
+        // Switching tabs resets the drawer so Esc on Files works on the first keypress.
+        panel.show(PanelMode::Files);
+        panel.focus();
+        assert_eq!(panel.inventory_drawer, None);
+        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
+
+        // Even if a drawer were somehow still set under Timeline, Esc is not swallowed to Moved.
+        panel.show(PanelMode::LiveWork);
+        panel.focus();
+        panel.inventory_drawer = Some(InventoryPane::Mcp);
+        panel.timeline_open = true;
+        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
+        assert_eq!(panel.inventory_drawer, Some(InventoryPane::Mcp));
     }
 
     #[test]
@@ -3772,10 +3958,12 @@ mod tests {
         }
         panel.key(KeyCode::BackTab, &state);
         assert_eq!(panel.focused(&state).unwrap().section, Section::Inventory);
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Mcp)
         );
+        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Moved);
         panel.key(KeyCode::BackTab, &state);
         assert_eq!(panel.focused(&state).unwrap().section, Section::Timeline);
         assert_eq!(panel.key(KeyCode::Char('x'), &state), OverlayKey::Ignored);
@@ -4261,10 +4449,27 @@ mod tests {
             "{text}"
         );
 
-        // Narrow inventory rows omit chips that cannot fit padding + marker (min 4 cols).
-        let mut narrow_rows = PanelRows::new(3, Palette::default());
-        reading::inventory_summary(&mut narrow_rows, &state, 3, Palette::default());
-        assert!(narrow_rows.lines.is_empty());
+        // Narrow inventory rows omit chips when width cannot hold mark + label + chevron (min 7 cols),
+        // even if a drawer was left selected.
+        let open_panel = SidePanel {
+            inventory_drawer: Some(InventoryPane::Skills),
+            ..SidePanel::default()
+        };
+        for narrow_width in [5, 6] {
+            let mut narrow_rows = PanelRows::new(narrow_width, Palette::default());
+            assert!(
+                inventory::inventory_section(
+                    &mut narrow_rows,
+                    &state,
+                    &open_panel,
+                    narrow_width,
+                    Palette::default(),
+                )
+                .is_none()
+            );
+            assert!(narrow_rows.lines.is_empty(), "width={narrow_width}");
+            assert!(narrow_rows.actions.is_empty(), "width={narrow_width}");
+        }
     }
 
     #[test]

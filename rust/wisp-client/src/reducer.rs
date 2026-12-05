@@ -2490,6 +2490,7 @@ fn set_side_panel_visible(
     let mut effects = vec![UiEffect::RequestRender];
     if visible {
         effects.extend(discovery::load_mcp(state, ids)?);
+        effects.extend(plugins::load_passive(state, ids)?);
         effects.extend(discovery::permissions(state, None, ids)?);
         effects.extend(discovery::codemode(state, None, ids)?);
     }
@@ -7249,6 +7250,7 @@ mod tests {
             sent(&shown),
             [
                 "get_mcp_status",
+                "get_plugins",
                 "get_permissions",
                 "get_codemode",
                 "get_git_diff"

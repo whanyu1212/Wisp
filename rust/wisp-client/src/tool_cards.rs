@@ -347,6 +347,8 @@ pub struct ToolCardSnapshot {
     pub image_parts: Vec<crate::composer_images::TranscriptImage>,
     /// A codemode call's script and the calls it made; None for every other tool.
     pub script: Option<Box<crate::script_card::ScriptCard>>,
+    /// Skill name extracted from a `skill` tool call's arguments, when present.
+    pub loaded_skill: Option<String>,
     /// True for a user-initiated `!` shell command, kept local unless attached.
     pub user_shell: bool,
     /// True when this local `!` shell card's output is currently attached to the next prompt.
@@ -435,6 +437,7 @@ impl ToolCardSnapshot {
             images: Vec::new(),
             image_parts: Vec::new(),
             script: script_of_call(input),
+            loaded_skill: skill_name_of_call(&input.name, &input.arguments),
             user_shell: false,
             attached_to_prompt: false,
         }
@@ -513,6 +516,7 @@ impl ToolCardSnapshot {
         self.action_arguments = action_arguments;
         self.command_summary = command_summary(input);
         self.action_label = ActionLabel::from_call(input);
+        self.loaded_skill = skill_name_of_call(&input.name, &input.arguments);
         self.arguments_available = true;
         // A script's calls may already be on the card, from before its arguments.
         if let Some(arguments) = script_of_call(input) {
@@ -540,6 +544,7 @@ impl ToolCardSnapshot {
         self.command_summary = command_summary(resolved);
         self.action_label = ActionLabel::from_call(resolved);
         self.detail_source = resolved.detail_source.clone();
+        self.loaded_skill = skill_name_of_call(&resolved.name, &resolved.arguments);
         self.arguments_available = true;
         true
     }
@@ -2026,6 +2031,25 @@ pub fn mcp_target_of(name: &str) -> Option<String> {
         &one_line(&format!("{server}/{tool}")),
         TOOL_LABEL_MAX_CHARS * 2,
     ))
+}
+
+pub fn skill_name_of_call(name: &str, arguments: &Value) -> Option<String> {
+    if name != "skill" {
+        return None;
+    }
+    let object = arguments.as_object()?;
+    let raw = if let Some((items, _)) = generic_argument_items(object) {
+        if generic_non_string_keys(object)
+            .is_some_and(|keys| keys.iter().any(|item| item.as_str() == Some("name")))
+        {
+            return None;
+        }
+        items.get("name")?.as_str()?
+    } else {
+        object.get("name")?.as_str()?
+    };
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| bounded_tool_name(trimmed))
 }
 
 /// The arguments a generic tool's bounded record keeps, and how many it left out;
@@ -3694,5 +3718,77 @@ mod tests {
         value.exit_code = None;
         value.process_state = Some("cancelled".into());
         assert_eq!(tool_result_status(&value), ToolStatus::Cancelled);
+    }
+
+    #[test]
+    fn skill_call_captures_loaded_skill_name() {
+        let direct = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-1".into(),
+                name: "skill".into(),
+                arguments: serde_json::json!({"name": "quality-gates"}),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(direct.loaded_skill.as_deref(), Some("quality-gates"));
+
+        let resource = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-2".into(),
+                name: "skill".into(),
+                arguments: serde_json::json!({"name": "quality-gates", "resource": "CHECKLIST.md"}),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(resource.loaded_skill.as_deref(), Some("quality-gates"));
+
+        let empty = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-3".into(),
+                name: "skill".into(),
+                arguments: serde_json::json!({"name": "   "}),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(empty.loaded_skill, None);
+
+        let non_skill = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-4".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"name": "quality-gates"}),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(non_skill.loaded_skill, None);
+
+        let wrapped = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-5".into(),
+                name: "skill".into(),
+                arguments: bounded_tool_arguments(
+                    "skill",
+                    &serde_json::json!({"name": "  quality-gates  "}),
+                ),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(wrapped.loaded_skill.as_deref(), Some("quality-gates"));
+
+        let wrapped_non_string = ToolCardSnapshot::requested(
+            &ToolCallInput {
+                call_id: "call-6".into(),
+                name: "skill".into(),
+                arguments: bounded_tool_arguments("skill", &serde_json::json!({"name": 42})),
+                detail_source: ToolDetailSource::None,
+            },
+            ToolStatus::Requested,
+        );
+        assert_eq!(wrapped_non_string.loaded_skill, None);
     }
 }

@@ -1094,6 +1094,7 @@ impl LiveUi {
                     }
                     self.side_panel.reset_files_view();
                     self.side_panel.reset_timeline_view();
+                    self.side_panel.close_inventory_drawer();
                     self.reset_transcript_presentation();
                 }
                 UiEffect::HistoryWindowChanged { .. } | UiEffect::ReanchorTranscript { .. } => {
@@ -2031,6 +2032,7 @@ impl LiveUi {
             self.side_panel.observe_width(size.width);
         }
         self.side_panel.sync_files(&self.state.git_diff);
+        self.side_panel.sync_live_activity(&self.state);
         // A tiny terminal or a covering decision may omit the panel this frame.
         // Its previous hit regions must not outlive the pixels they described.
         self.side_panel.clear_paint();
@@ -5262,6 +5264,16 @@ impl LiveUi {
                 self.discovery_view =
                     Some(DiscoveryView::skills(self.state.skills.snapshot.as_deref()));
                 self.dispatch(UiAction::LoadSkills, writer, limit).await
+            }
+            side_panel::Target::Plugins => {
+                self.set_discovery_view(Some(DiscoveryView::plugins()));
+                self.notice = None;
+                self.dispatch(
+                    UiAction::Plugin(wisp_client::commands::PluginCommand::Open),
+                    writer,
+                    limit,
+                )
+                .await
             }
             side_panel::Target::Context => {
                 self.context_view = Some(context_view::ContextView::default());
@@ -12669,6 +12681,32 @@ mod tests {
         assert_eq!(request["type"], "get_session_tree");
         assert!(ui.notice.is_none());
         assert_eq!(ui.editor.text(), "keep this draft");
+    }
+
+    #[tokio::test]
+    async fn panel_plugins_target_opens_overlay_and_requests_plugins() {
+        let mut ui = LiveUi::default();
+        let (writer, mut receiver) = mpsc::channel(WRITER_CHANNEL_CAPACITY);
+        assert_eq!(
+            ui.open_from_panel(
+                side_panel::Target::Plugins,
+                &writer,
+                MAX_APPLICATION_FRAME_BYTES
+            )
+            .await
+            .unwrap(),
+            LoopControl::Continue
+        );
+        assert!(matches!(
+            ui.discovery_view,
+            Some(discovery_view::DiscoveryView::Plugins(_))
+        ));
+        let WriterMessage::Frame { payload, .. } = receiver.try_recv().unwrap() else {
+            panic!("plugins request expected");
+        };
+        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(request["type"], "get_plugins");
+        assert!(ui.notice.is_none());
     }
 
     #[tokio::test]
