@@ -61,6 +61,7 @@ from wisp.events import (
 from wisp.mcp.config import McpServerConfig, header_template_variable
 from wisp.mcp.credentials import McpTokenStore, uses_header_authorization
 from wisp.messages import Message
+from wisp.plugins.manager import PluginManager
 from wisp.plugins.mcp import load_effective_mcp_servers
 from wisp.plugins.models import PluginError
 from wisp.rpc.commands import (
@@ -266,6 +267,22 @@ class RpcMcpServers:
         self._restart_after_run = True
         return None
 
+    def desired_active_servers(
+        self,
+        *,
+        home_dir: Path | None = None,
+        plugins_root: Path | None = None,
+    ) -> tuple[McpServerConfig, ...]:
+        """Return effective user + approved plugin MCP server definitions."""
+
+        return self._load_active_servers(home_dir=home_dir, plugins_root=plugins_root)
+
+    @property
+    def runtime_server_configs(self) -> tuple[McpServerConfig, ...]:
+        """Return the MCP server configurations currently active in the runtime."""
+
+        return self._runtime.mcp_server_configs
+
     def _load_active_servers(
         self,
         *,
@@ -443,14 +460,18 @@ class RpcMcpServers:
             if isinstance(command, LogoutMcpServerCommand):
                 await anyio.to_thread.run_sync(self._sign_out, command.name)
             elif isinstance(command, MarkMcpToolsReadOnlyCommand):
+                await anyio.to_thread.run_sync(self._ensure_user_owned_server, command.name)
                 remote_names, started = self._accepted_hints(command)
                 await anyio.to_thread.run_sync(
                     lambda: mark_user_mcp_tools_read_only(
-                        command.name, remote_names, started=started
+                        command.name,
+                        remote_names,
+                        started=started,
+                        home_dir=self._home_dir,
                     )
                 )
             elif not isinstance(command, LoginMcpServerCommand):
-                await anyio.to_thread.run_sync(_change_settings, command)
+                await anyio.to_thread.run_sync(self._apply_settings_change, command)
             servers = await anyio.to_thread.run_sync(self._load_active_servers)
         except McpSettingsError as exc:
             return str(exc)
@@ -524,6 +545,69 @@ class RpcMcpServers:
             server for server in self._runtime.mcp_server_configs if server.name == command.name
         )
         return tuple(hints[name] for name in command.tool_names), started
+
+    def _plugin_server_owners(self, name: str) -> tuple[str, ...]:
+        try:
+            installed = PluginManager(
+                home_dir=self._home_dir,
+                plugins_root=self._plugins_root,
+            ).list_installed_plugins()
+        except (PluginError, OSError):
+            return ()
+        enabled_owners = tuple(
+            sorted(
+                record.plugin_id
+                for record in installed
+                if record.enabled and name in record.approved_mcp_servers
+            )
+        )
+        if enabled_owners:
+            return enabled_owners
+        return tuple(
+            sorted(record.plugin_id for record in installed if name in record.approved_mcp_servers)
+        )
+
+    def _is_user_configured_server(self, name: str) -> bool:
+        return any(server.name == name for server in load_user_mcp_servers(home_dir=self._home_dir))
+
+    def _ensure_user_owned_server(self, name: str) -> None:
+        if self._is_user_configured_server(name):
+            return
+        owners = self._plugin_server_owners(name)
+        if owners:
+            raise McpSettingsError(
+                f"MCP server {name!r} is provided by plugin {owners[0]!r}; "
+                "per-tool read-only overrides apply only to user-configured MCP servers"
+            )
+
+    def _apply_settings_change(self, command: McpServerCommand) -> None:
+        if isinstance(command, (RemoveMcpServerCommand, SetMcpServerEnabledCommand)):
+            if not self._is_user_configured_server(command.name):
+                owners = self._plugin_server_owners(command.name)
+                if owners:
+                    owner = owners[0]
+                    if isinstance(command, SetMcpServerEnabledCommand):
+                        if not command.enabled:
+                            manager = PluginManager(
+                                home_dir=self._home_dir,
+                                plugins_root=self._plugins_root,
+                            )
+                            try:
+                                for plugin_id in owners:
+                                    manager.revoke_plugin_mcp_server(plugin_id, command.name)
+                            except (PluginError, OSError) as exc:
+                                raise McpSettingsError(str(exc)) from exc
+                            return
+                        raise McpSettingsError(
+                            f"MCP server {command.name!r} is provided by plugin {owner!r}; "
+                            f"approve it with /plugin mcp approve {owner} {command.name}"
+                        )
+                    raise McpSettingsError(
+                        f"MCP server {command.name!r} is provided by plugin {owner!r}; "
+                        "disable it to revoke approval or uninstall the plugin with "
+                        f"/plugin uninstall {owner}"
+                    )
+        _change_settings(command, home_dir=self._home_dir)
 
     def _sign_out(self, name: str) -> None:
         if not self._token_store().delete(name):
@@ -603,7 +687,7 @@ def handle_rpc_mcp_snippet_preview_command(
     lifecycle.finish()
 
 
-def _change_settings(command: McpServerCommand) -> None:
+def _change_settings(command: McpServerCommand, *, home_dir: Path | None = None) -> None:
     """Apply one command's change to the user settings file.
 
     Raises:
@@ -623,9 +707,9 @@ def _change_settings(command: McpServerCommand) -> None:
         server = validated_mcp_server(
             command.name, {key: value for key, value in entry.items() if value}
         )
-        add_user_mcp_servers((server,), replace=command.replace)
+        add_user_mcp_servers((server,), replace=command.replace, home_dir=home_dir)
     elif isinstance(command, RemoveMcpServerCommand):
-        remove_user_mcp_server(command.name)
+        remove_user_mcp_server(command.name, home_dir=home_dir)
     elif isinstance(command, SetMcpServerEnabledCommand):
         expected = command.expected
         set_user_mcp_server_enabled(
@@ -634,6 +718,7 @@ def _change_settings(command: McpServerCommand) -> None:
             confirmed=(
                 None if expected is None else lambda saved: rpc_mcp_server_launch(saved) == expected
             ),
+            home_dir=home_dir,
         )
 
 

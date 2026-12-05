@@ -1260,3 +1260,276 @@ async def test_rpc_plugin_empty_and_invalid_mcp_keys_produce_valid_snapshot(
             assert by_name["valid-http"].launch is not None
     finally:
         await fixture.runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_rpc_plugin_mutation_reconciles_runtime_drift_after_external_tamper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wisp.rpc.handlers.mcp as rpc_mcp_module
+    from wisp.mcp.config import McpServerConfig
+    from wisp.plugins.manager import PluginManager
+    from wisp.plugins.mcp import load_approved_plugin_mcp_servers
+    from wisp.rpc.handlers.mcp import RpcMcpServers, RpcToolSelection
+    from wisp.rpc.host import RpcToolApprovalPolicy
+    from wisp.tools.approval import ToolApprovalPolicy
+
+    bare, work, _sha = _create_marketplace_repo(tmp_path)
+    _write_json(
+        work / "plugins" / "demo" / ".mcp.json",
+        {"mcpServers": {"plugin-mcp": {"url": "https://example.com/mcp"}}},
+    )
+    _commit_all(work, "add http mcp")
+
+    fixture = await build_rpc_executor_fixture(tmp_path)
+    plugins_root = tmp_path / "custom-plugins"
+    home_dir = tmp_path / "rpc-home"
+    home_dir.mkdir()
+    observed_restarts: list[tuple[str, ...]] = []
+
+    async def _fake_restart_mcp_servers(
+        runtime: object,
+        servers: tuple[McpServerConfig, ...],
+    ) -> None:
+        observed_restarts.append(tuple(s.name for s in servers))
+        fixture.runtime.replace_mcp_state(
+            None,
+            mcp_server_configs=servers,
+            disabled_mcp_servers=(),
+            failed_mcp_servers=(),
+            unavailable_tool_prefixes=(),
+        )
+
+    monkeypatch.setattr(rpc_mcp_module, "restart_mcp_servers", _fake_restart_mcp_servers)
+    approvals = RpcToolApprovalPolicy(ToolApprovalPolicy.require_approval())
+    mcp_servers = RpcMcpServers(
+        runtime=fixture.runtime,
+        agent=fixture.agent,
+        tool_selection=RpcToolSelection(all_tools=True, allow_read_tools=False, allowed_tools=()),
+        revoke_session_tool_grants=approvals.revoke_session_tool_grants,
+        home_dir=home_dir,
+        plugins_root=plugins_root,
+    )
+
+    try:
+        send, receive = anyio.create_memory_object_stream[_RpcControlEvent](8)
+        async with anyio.create_task_group() as task_group:
+            executor = fixture.executor(task_group=task_group, send=send)
+            executor.plugins_home_dir = home_dir
+            executor.plugins_root = plugins_root
+            executor.mcp_servers = mcp_servers
+
+            await dispatch_parsed(
+                executor,
+                {"type": "add_plugin_marketplace", "id": "add-1", "source": bare.as_uri()},
+            )
+            assert (await receive.receive()).ok is True
+            await dispatch_parsed(
+                executor,
+                {"type": "install_plugin", "id": "inst-1", "spec": "demo@demo-market"},
+            )
+            assert (await receive.receive()).ok is True
+
+            reported = [e for e in fixture.events if isinstance(e, RpcPluginsReported)][-1]
+            launch = reported.snapshot.plugins[0].mcp_servers[0].launch
+            assert launch is not None
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "set_plugin_mcp_server_approved",
+                    "id": "app-1",
+                    "spec": "demo@demo-market",
+                    "server_name": "plugin-mcp",
+                    "approved": True,
+                    "expected": launch.model_dump(mode="json"),
+                },
+            )
+            assert (await receive.receive()).ok is True
+            assert [s.name for s in fixture.runtime.mcp_server_configs] == ["plugin-mcp"]
+
+            # Simulate external deletion of the cached `.mcp.json` while the server is running.
+            installed = PluginManager(
+                home_dir=home_dir, plugins_root=plugins_root
+            ).get_installed_plugin("demo@demo-market")
+            install_path = Path(installed.cache_path)
+            (install_path / ".mcp.json").unlink()
+            assert (
+                load_approved_plugin_mcp_servers(home_dir=home_dir, plugins_root=plugins_root) == ()
+            )
+
+            observed_restarts.clear()
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "set_plugin_enabled",
+                    "id": "dis-1",
+                    "spec": "demo@demo-market",
+                    "enabled": False,
+                },
+            )
+            assert (await receive.receive()).ok is True
+            assert observed_restarts == [()]
+            assert fixture.runtime.mcp_server_configs == ()
+    finally:
+        await fixture.runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_rpc_mcp_management_handles_plugin_owned_servers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wisp.rpc.handlers.mcp as rpc_mcp_module
+    from wisp.mcp.config import McpServerConfig
+    from wisp.plugins.manager import PluginManager
+    from wisp.rpc.handlers.mcp import RpcMcpServers, RpcToolSelection
+    from wisp.rpc.host import RpcToolApprovalPolicy
+    from wisp.tools.approval import ToolApprovalPolicy
+
+    bare, work, _sha = _create_marketplace_repo(tmp_path)
+    _write_json(
+        work / "plugins" / "demo" / ".mcp.json",
+        {"mcpServers": {"plugin-mcp": {"url": "https://example.com/mcp"}}},
+    )
+    _commit_all(work, "add http mcp")
+
+    fixture = await build_rpc_executor_fixture(tmp_path)
+    plugins_root = tmp_path / "custom-plugins"
+    home_dir = tmp_path / "rpc-home"
+    home_dir.mkdir()
+    observed_restarts: list[tuple[str, ...]] = []
+
+    async def _fake_restart_mcp_servers(
+        runtime: object,
+        servers: tuple[McpServerConfig, ...],
+    ) -> None:
+        observed_restarts.append(tuple(s.name for s in servers))
+        fixture.runtime.replace_mcp_state(
+            None,
+            mcp_server_configs=servers,
+            disabled_mcp_servers=(),
+            failed_mcp_servers=(),
+            unavailable_tool_prefixes=(),
+        )
+
+    monkeypatch.setattr(rpc_mcp_module, "restart_mcp_servers", _fake_restart_mcp_servers)
+    approvals = RpcToolApprovalPolicy(ToolApprovalPolicy.require_approval())
+    mcp_servers = RpcMcpServers(
+        runtime=fixture.runtime,
+        agent=fixture.agent,
+        tool_selection=RpcToolSelection(all_tools=True, allow_read_tools=False, allowed_tools=()),
+        revoke_session_tool_grants=approvals.revoke_session_tool_grants,
+        home_dir=home_dir,
+        plugins_root=plugins_root,
+    )
+
+    try:
+        send, receive = anyio.create_memory_object_stream[_RpcControlEvent](8)
+        async with anyio.create_task_group() as task_group:
+            executor = fixture.executor(task_group=task_group, send=send)
+            executor.plugins_home_dir = home_dir
+            executor.plugins_root = plugins_root
+            executor.mcp_servers = mcp_servers
+
+            await dispatch_parsed(
+                executor,
+                {"type": "add_plugin_marketplace", "id": "add-1", "source": bare.as_uri()},
+            )
+            assert (await receive.receive()).ok is True
+            await dispatch_parsed(
+                executor,
+                {"type": "install_plugin", "id": "inst-1", "spec": "demo@demo-market"},
+            )
+            assert (await receive.receive()).ok is True
+
+            reported = [e for e in fixture.events if isinstance(e, RpcPluginsReported)][-1]
+            launch = reported.snapshot.plugins[0].mcp_servers[0].launch
+            assert launch is not None
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "set_plugin_mcp_server_approved",
+                    "id": "app-1",
+                    "spec": "demo@demo-market",
+                    "server_name": "plugin-mcp",
+                    "approved": True,
+                    "expected": launch.model_dump(mode="json"),
+                },
+            )
+            assert (await receive.receive()).ok is True
+            assert [s.name for s in fixture.runtime.mcp_server_configs] == ["plugin-mcp"]
+
+            # Remove returns a clear plugin-ownership error instead of "no MCP server configured".
+            await dispatch_parsed(
+                executor,
+                {"type": "remove_mcp_server", "id": "rm-1", "name": "plugin-mcp"},
+            )
+            assert (await receive.receive()).ok is False
+            rm_err = [
+                e
+                for e in fixture.events
+                if isinstance(e, RpcCommandFinished) and e.command_id == "rm-1"
+            ][0].error
+            assert rm_err is not None
+            assert "demo@demo-market" in rm_err
+
+            # Enable asks the user to use `/plugin mcp approve`.
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "set_mcp_server_enabled",
+                    "id": "en-1",
+                    "name": "plugin-mcp",
+                    "enabled": True,
+                    "expected": launch.model_dump(mode="json"),
+                },
+            )
+            assert (await receive.receive()).ok is False
+            en_err = [
+                e
+                for e in fixture.events
+                if isinstance(e, RpcCommandFinished) and e.command_id == "en-1"
+            ][0].error
+            assert en_err is not None
+            assert "/plugin mcp approve" in en_err
+
+            # Mark read-only explains per-tool overrides are user-configured only.
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "mark_mcp_tools_read_only",
+                    "id": "ro-1",
+                    "name": "plugin-mcp",
+                    "tool_names": ["read"],
+                },
+            )
+            assert (await receive.receive()).ok is False
+            ro_err = [
+                e
+                for e in fixture.events
+                if isinstance(e, RpcCommandFinished) and e.command_id == "ro-1"
+            ][0].error
+            assert ro_err is not None
+            assert "demo@demo-market" in ro_err
+
+            # Disable revokes plugin MCP approval and stops the running server.
+            observed_restarts.clear()
+            await dispatch_parsed(
+                executor,
+                {
+                    "type": "set_mcp_server_enabled",
+                    "id": "dis-1",
+                    "name": "plugin-mcp",
+                    "enabled": False,
+                },
+            )
+            assert (await receive.receive()).ok is True
+            assert observed_restarts == [()]
+            assert fixture.runtime.mcp_server_configs == ()
+            refreshed = PluginManager(
+                home_dir=home_dir, plugins_root=plugins_root
+            ).get_installed_plugin("demo@demo-market")
+            assert refreshed.approved_mcp_servers == {}
+    finally:
+        await fixture.runtime.aclose()

@@ -573,7 +573,20 @@ async def _run_plugin_mutation_command(
                     isinstance(command, SetPluginMcpServerApprovedCommand) and error is None
                 )
                 mcp_set_changed = state_changed and (before_mcp is None or after_mcp != before_mcp)
-                if mcp_set_changed or explicit_approve_or_revoke:
+                runtime_drift = False
+                if refresh_skills:
+                    try:
+                        desired_active = await anyio.to_thread.run_sync(
+                            partial(
+                                mcp_servers.desired_active_servers,
+                                home_dir=home_dir,
+                                plugins_root=plugins_root,
+                            )
+                        )
+                        runtime_drift = desired_active != mcp_servers.runtime_server_configs
+                    except Exception:  # noqa: BLE001 - fail safe to reconcile active MCP servers
+                        runtime_drift = True
+                if mcp_set_changed or explicit_approve_or_revoke or runtime_drift:
                     mcp_error = await mcp_servers.reload_active_servers(
                         home_dir=home_dir,
                         plugins_root=plugins_root,

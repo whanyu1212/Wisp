@@ -551,7 +551,12 @@ def test_preflight_tui_options_accepts_approved_plugin_mcp_tools(tmp_path: Path)
         "GIT_COMMITTER_NAME": "Wisp Test",
         "GIT_COMMITTER_EMAIL": "wisp@example.com",
     }
-    subprocess.run(["git", "init", "--bare", str(bare)], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(bare)],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
     subprocess.run(
         ["git", "init", "-b", "main"], cwd=work, env=env, check=True, capture_output=True
     )
