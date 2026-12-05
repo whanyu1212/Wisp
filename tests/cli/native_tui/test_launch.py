@@ -508,6 +508,95 @@ def test_preflight_tui_options_validation_and_resume(
     anyio.run(scenario)
 
 
+def test_preflight_tui_options_accepts_approved_plugin_mcp_tools(tmp_path: Path) -> None:
+    from wisp.plugins.manager import PluginManager
+    from wisp.plugins.mcp import discover_installed_plugin_mcp_servers
+
+    home = Path.home()
+
+    work = tmp_path / "market-work"
+    plugin_dir = work / "plugins" / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / ".claude-plugin").mkdir()
+    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "demo"}), encoding="utf-8"
+    )
+    (plugin_dir / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "plugin-approved": {"url": "https://approved.example/mcp"},
+                    "plugin-pending": {"url": "https://pending.example/mcp"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (work / ".claude-plugin").mkdir()
+    (work / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps(
+            {
+                "name": "demo-market",
+                "owner": {"name": "tester"},
+                "plugins": [{"name": "demo", "source": "./plugins/demo"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bare = tmp_path / "market.git"
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Wisp Test",
+        "GIT_AUTHOR_EMAIL": "wisp@example.com",
+        "GIT_COMMITTER_NAME": "Wisp Test",
+        "GIT_COMMITTER_EMAIL": "wisp@example.com",
+    }
+    subprocess.run(["git", "init", "--bare", str(bare)], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=work, env=env, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(bare)],
+        cwd=work,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=work, env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=work, env=env, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "push", "origin", "main"], cwd=work, env=env, check=True, capture_output=True
+    )
+
+    manager = PluginManager(home_dir=home)
+    manager.add_marketplace(bare.as_uri(), name="demo-market")
+    record = manager.install_plugin("demo@demo-market")
+    specs, _ = discover_installed_plugin_mcp_servers(record)
+    approved_spec = next(spec for spec in specs if spec.server_name == "plugin-approved")
+    manager.approve_plugin_mcp_server(
+        "demo@demo-market",
+        "plugin-approved",
+        expected=approved_spec.launch,
+    )
+
+    async def scenario() -> None:
+        cfg = WispConfig(provider="fake", session_dir=tmp_path / "sessions")
+        assert (
+            await _preflight_tui_options(
+                TuiOptions(config=cfg, allowed_tools=("mcp__plugin-approved__echo",)),
+            )
+            is None
+        )
+        with pytest.raises(UnknownToolError):
+            await _preflight_tui_options(
+                TuiOptions(config=cfg, allowed_tools=("mcp__plugin-pending__echo",)),
+            )
+
+    anyio.run(scenario)
+
+
 def test_launcher_and_rpc_handshake_defer_heavy_imports() -> None:
     launcher_check = (
         "import sys, wisp.cli.application, wisp.cli.native_tui.rust_launcher; "

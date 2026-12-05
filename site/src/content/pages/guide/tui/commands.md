@@ -224,7 +224,7 @@ Adding or enabling a server needs confirmation; reconnecting clears per-tool ses
 /verbosity [low|medium|high]              set transcript verbosity (low, medium, or high)
 /update [check|install]                   show instructions for updating outside the TUI
 /skills                                   inspect loaded skills and discovery diagnostics
-/plugin [list|install|uninstall|enable|disable|update|marketplace ...]  manage plugin marketplaces and installed plugins
+/plugin [list|install|uninstall|enable|disable|update|mcp|marketplace ...]  manage plugin marketplaces and installed plugins
 /mcp                                      manage MCP servers: add, remove, enable, disable, reconnect
 /quit                                     quit the TUI
 ```

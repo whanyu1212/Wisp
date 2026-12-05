@@ -79,6 +79,7 @@ from wisp.rpc.commands import (
     SetMcpServerEnabledCommand,
     SetPermissionsCommand,
     SetPluginEnabledCommand,
+    SetPluginMcpServerApprovedCommand,
     SetQueueModeCommand,
     SetSessionNameCommand,
     SetSubagentModelCommand,
@@ -390,6 +391,7 @@ class RpcCommandExecutor:
                 UninstallPluginCommand,
                 SetPluginEnabledCommand,
                 UpdatePluginCommand,
+                SetPluginMcpServerApprovedCommand,
             ),
         ):
             self.coordinator.running_command = running_command
@@ -402,6 +404,7 @@ class RpcCommandExecutor:
                     task_group=self.task_group,
                     send=self.send,
                     write_event=self.write_event,
+                    mcp_servers=self.mcp_servers,
                     home_dir=self.plugins_home_dir,
                     plugins_root=self.plugins_root,
                     running_command_factory=self.running_command_factory,

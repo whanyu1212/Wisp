@@ -26,6 +26,7 @@ pub enum McpAction {
     None,
     Close,
     Dispatch(UiAction),
+    DispatchAndClose(UiAction),
 }
 
 /// A choice with no default, armed only once painted.
@@ -221,6 +222,11 @@ pub enum McpConfirmKind {
         /// Hinted tools left for a later confirmation.
         remaining: usize,
     },
+    ApprovePluginMcp {
+        plugin_id: String,
+        server_name: String,
+        launch: McpServerLaunch,
+    },
 }
 
 impl McpConfirmKind {
@@ -231,6 +237,9 @@ impl McpConfirmKind {
             Self::Enable { name, .. } => format!("Enable MCP server {name}"),
             Self::Remove { name } => format!("Remove MCP server {name}"),
             Self::MarkReadOnly { name, .. } => format!("Mark {name} tools read-only"),
+            Self::ApprovePluginMcp { server_name, .. } => {
+                format!("Approve plugin MCP {server_name}")
+            }
         }
     }
 
@@ -240,6 +249,7 @@ impl McpConfirmKind {
             Self::Enable { .. } => ["Enable and connect", "Cancel"],
             Self::Remove { .. } => ["Remove", "Keep"],
             Self::MarkReadOnly { .. } => ["Mark read-only", "Cancel"],
+            Self::ApprovePluginMcp { .. } => ["Approve and connect", "Cancel"],
         }
     }
 
@@ -248,6 +258,9 @@ impl McpConfirmKind {
             Self::Add { launch, .. } | Self::Enable { launch, .. } if launch.command.is_some() => {
                 Some("Wisp runs this command every time it starts.")
             }
+            Self::ApprovePluginMcp { launch, .. } if launch.command.is_some() => {
+                Some("Wisp runs this command while this plugin is enabled.")
+            }
             Self::Remove { .. } => Some("Its settings are deleted and the server stops."),
             _ => None,
         }
@@ -255,8 +268,17 @@ impl McpConfirmKind {
 
     pub fn launch(&self) -> Option<&McpServerLaunch> {
         match self {
-            Self::Add { launch, .. } | Self::Enable { launch, .. } => Some(launch),
+            Self::Add { launch, .. }
+            | Self::Enable { launch, .. }
+            | Self::ApprovePluginMcp { launch, .. } => Some(launch),
             Self::Remove { .. } | Self::MarkReadOnly { .. } => None,
+        }
+    }
+
+    pub fn plugin_id(&self) -> Option<&str> {
+        match self {
+            Self::ApprovePluginMcp { plugin_id, .. } => Some(plugin_id),
+            _ => None,
         }
     }
 
@@ -285,6 +307,9 @@ impl McpConfirmKind {
             Self::MarkReadOnly {
                 name, tool_names, ..
             } => McpChange::MarkReadOnly { name, tool_names },
+            Self::ApprovePluginMcp { .. } => {
+                unreachable!("ApprovePluginMcp dispatches SetPluginMcpApproved")
+            }
         }
     }
 }
@@ -316,9 +341,32 @@ pub struct McpManager {
     rendered: Option<String>,
     flow: Option<McpFlow>,
     notice: Option<String>,
+    standalone_confirm: bool,
 }
 
 impl McpManager {
+    /// Open directly on a standalone plugin-MCP launch confirmation flow.
+    pub fn confirm_plugin_mcp(
+        plugin_id: String,
+        server_name: String,
+        launch: McpServerLaunch,
+    ) -> Self {
+        Self {
+            selected: None,
+            rendered: None,
+            flow: Some(McpFlow::Confirm(McpConfirm {
+                kind: McpConfirmKind::ApprovePluginMcp {
+                    plugin_id,
+                    server_name,
+                    launch,
+                },
+                pick: McpPick::default(),
+            })),
+            notice: None,
+            standalone_confirm: true,
+        }
+    }
+
     /// Whether the workflow shows a docked panel instead of the server list.
     pub fn is_flow_active(&self) -> bool {
         self.flow.is_some()
@@ -486,7 +534,13 @@ impl McpManager {
                 }
                 McpAction::None
             }
-            Some(McpFlow::Confirm(_)) => McpAction::None,
+            Some(McpFlow::Confirm(_)) => {
+                if self.standalone_confirm {
+                    McpAction::Close
+                } else {
+                    McpAction::None
+                }
+            }
             None => {
                 // Esc first stops waiting for a sign-in; once that was asked for, it
                 // closes the view while the cancel finishes.
@@ -808,14 +862,32 @@ impl McpManager {
 
     fn apply_confirm_choice(&mut self, confirm: McpConfirm, picked: Option<usize>) -> McpAction {
         match picked {
-            Some(0) => {
-                if let McpConfirmKind::Add { name, .. } = &confirm.kind {
-                    self.selected = Some(name.clone());
+            Some(0) => match confirm.kind {
+                McpConfirmKind::ApprovePluginMcp {
+                    plugin_id,
+                    server_name,
+                    launch,
+                } => McpAction::DispatchAndClose(UiAction::SetPluginMcpApproved {
+                    spec: plugin_id,
+                    server_name,
+                    approved: true,
+                    expected: Some(launch),
+                }),
+                other => {
+                    if let McpConfirmKind::Add { name, .. } = &other {
+                        self.selected = Some(name.clone());
+                    }
+                    let change = other.into_change();
+                    McpAction::Dispatch(UiAction::ChangeMcpServers(change))
                 }
-                let change = confirm.kind.into_change();
-                McpAction::Dispatch(UiAction::ChangeMcpServers(change))
+            },
+            Some(_) => {
+                if self.standalone_confirm {
+                    McpAction::Close
+                } else {
+                    McpAction::None
+                }
             }
-            Some(_) => McpAction::None,
             None => {
                 self.flow = Some(McpFlow::Confirm(confirm));
                 McpAction::None
@@ -1187,5 +1259,40 @@ mod tests {
         manager.mark_flow_painted(true);
         manager.choose_index(0);
         assert!(matches!(manager.flow(), Some(McpFlow::Confirm(_))));
+    }
+
+    #[test]
+    fn standalone_plugin_mcp_confirmation_arms_on_paint_and_closes_on_escape() {
+        let launch = McpServerLaunch {
+            command: Some("uvx".into()),
+            args: vec!["demo-server".into()],
+            ..Default::default()
+        };
+        let mut manager =
+            McpManager::confirm_plugin_mcp("demo@market".into(), "demo-mcp".into(), launch.clone());
+        assert!(manager.is_awaiting_choice());
+        // Unpainted confirm never fires accidentally.
+        assert!(matches!(manager.confirm_choice(), McpAction::None));
+        assert!(manager.is_awaiting_choice());
+
+        manager.mark_flow_painted(true);
+        let McpAction::DispatchAndClose(UiAction::SetPluginMcpApproved {
+            spec,
+            server_name,
+            approved,
+            expected,
+        }) = manager.choose_index(0)
+        else {
+            panic!("expected DispatchAndClose approval action");
+        };
+        assert_eq!(spec, "demo@market");
+        assert_eq!(server_name, "demo-mcp");
+        assert!(approved);
+        assert_eq!(expected, Some(launch.clone()));
+
+        let state = state(Vec::new());
+        let mut manager_esc =
+            McpManager::confirm_plugin_mcp("demo@market".into(), "demo-mcp".into(), launch);
+        assert!(matches!(manager_esc.escape(&state), McpAction::Close));
     }
 }

@@ -839,6 +839,17 @@ class RpcPluginDiagnostic(BaseModel):
     path: str | None = None
 
 
+class RpcPluginMcpServerSummary(BaseModel):
+    """Sanitized confirmation status and launch settings for a plugin-bundled MCP server."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    approved: bool = False
+    launch: RpcMcpServerLaunch | None = None
+    error: str | None = None
+
+
 class RpcPluginMarketplaceSummary(BaseModel):
     """Sanitized summary of one registered plugin marketplace."""
 
@@ -869,6 +880,7 @@ class RpcInstalledPluginSummary(BaseModel):
     skill_names: tuple[str, ...] = ()
     command_names: tuple[str, ...] = ()
     mcp_server_names: tuple[str, ...] = ()
+    mcp_servers: tuple[RpcPluginMcpServerSummary, ...] = ()
     unsupported_hooks: tuple[str, ...] = ()
     unsupported_agents: tuple[str, ...] = ()
     unsupported_lsp: tuple[str, ...] = ()

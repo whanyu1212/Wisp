@@ -103,13 +103,29 @@ async def _preflight_tui_options(options: TuiOptions) -> Path | None:
         try:
             if not runtime.providers.is_registered(options.config.provider):
                 raise UnknownProviderError(options.config.provider)
+            effective_mcp_servers = options.config.mcp_servers
+            if any(tool_name.startswith("mcp__") for tool_name in options.allowed_tools):
+                from functools import partial
+
+                import anyio
+
+                from wisp.plugins.mcp import load_effective_mcp_servers
+                from wisp.plugins.models import PluginError
+
+                try:
+                    effective_mcp_servers = await anyio.to_thread.run_sync(
+                        partial(
+                            load_effective_mcp_servers,
+                            user_servers=options.config.mcp_servers,
+                        )
+                    )
+                except (PluginError, OSError):
+                    effective_mcp_servers = options.config.mcp_servers
+            prefixes = tuple(f"mcp__{server.name}__" for server in effective_mcp_servers)
             for tool_name in set(options.allowed_tools):
                 try:
                     runtime.tools.get(tool_name)
                 except UnknownToolError:
-                    prefixes = tuple(
-                        f"mcp__{server.name}__" for server in options.config.mcp_servers
-                    )
                     if not tool_name.startswith(prefixes):
                         raise
         finally:

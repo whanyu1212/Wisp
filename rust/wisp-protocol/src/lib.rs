@@ -1330,6 +1330,33 @@ pub mod commands {
             ))
         }
 
+        /// Approve or revoke confirmation for a plugin-bundled MCP server.
+        pub fn set_plugin_mcp_server_approved(
+            id: &str,
+            spec: &str,
+            server_name: &str,
+            approved: bool,
+            expected: Option<&crate::discovery::McpServerLaunch>,
+        ) -> Result<Self, super::ProtocolDecodeError> {
+            if approved && expected.is_none() {
+                return Err(super::ProtocolDecodeError(
+                    "approving a plugin MCP server requires the confirmed launch settings".into(),
+                ));
+            }
+            build_command(
+                generated::WispTypedClientRpcCommands::SetPluginMcpServerApprovedCommand(
+                    generated::SetPluginMcpServerApprovedCommand {
+                        approved,
+                        expected: expected.map(mcp_launch_to_wire).transpose()?,
+                        id: Some(parse_field(id)?),
+                        server_name: parse_field(server_name)?,
+                        spec: parse_field(spec)?,
+                        type_: "set_plugin_mcp_server_approved".to_owned(),
+                    },
+                ),
+            )
+        }
+
         /// Inspect current MCP status without reconnecting servers.
         pub fn get_mcp_status(id: &str) -> Result<Self, super::ProtocolDecodeError> {
             build_command(generated::WispTypedClientRpcCommands::GetMcpStatusCommand(
@@ -2502,8 +2529,8 @@ pub mod events {
         InstalledPluginSummary, MarketplaceSourceKind, McpHeaderFrom, McpServerLaunch,
         McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn, McpStatusSnapshot,
         PluginCommandEntry, PluginDiagnostic, PluginDiagnosticSeverity, PluginMarketplaceSummary,
-        PluginsSnapshot, SkillCatalogEntry, SkillCatalogSnapshot, SkillDiagnostic,
-        SkillDiagnosticSeverity, SkillSource, is_valid_plugin_command_name,
+        PluginMcpServerSummary, PluginsSnapshot, SkillCatalogEntry, SkillCatalogSnapshot,
+        SkillDiagnostic, SkillDiagnosticSeverity, SkillSource, is_valid_plugin_command_name,
     };
     #[allow(clippy::all, dead_code, unused_imports)]
     pub mod wire {

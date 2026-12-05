@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 
 import anyio
@@ -12,6 +11,9 @@ from wisp.coding import CodingSession, CodingSessionConfiguration
 from wisp.config.runtime import WispConfig
 from wisp.config.settings import ResolvedSettings, TuiImageProtocol, resolve_settings
 from wisp.events import CodemodePresentation, RpcModelSelectionSnapshot, RpcSettingsReloaded
+from wisp.mcp.config import McpServerConfig
+from wisp.plugins.mcp import load_effective_mcp_servers
+from wisp.plugins.models import PluginError
 from wisp.providers.catalog import startup_effort
 from wisp.rpc.configuration import RpcProjectConfiguration
 from wisp.runtime.api import WispRuntime
@@ -52,6 +54,22 @@ class RpcSettingsReloader:
     startup_tui_images: TuiImageProtocol | None = None
     startup_tui_keybindings: dict[str, list[str]] | None = None
     has_startup_tui_snapshot: bool = False
+    plugins_root: Path | None = None
+
+    def _load_effective_mcp_servers(
+        self,
+        *,
+        user_servers: tuple[McpServerConfig, ...],
+        home_dir: Path | None = None,
+    ) -> tuple[McpServerConfig, ...]:
+        try:
+            return load_effective_mcp_servers(
+                home_dir=home_dir,
+                plugins_root=self.plugins_root,
+                user_servers=user_servers,
+            )
+        except (PluginError, OSError):
+            return user_servers
 
     def _candidate(self, *, home_dir: Path | None = None) -> tuple[WispConfig, ResolvedSettings]:
         overrides = self.project.config_overrides
@@ -79,6 +97,8 @@ class RpcSettingsReloader:
         config: WispConfig,
         settings: ResolvedSettings,
         command_id: str,
+        home_dir: Path | None = None,
+        effective_mcp_servers: tuple[McpServerConfig, ...] | None = None,
     ) -> _ReloadPlan:
         """Prepare and validate a candidate configuration without committing state."""
 
@@ -88,6 +108,8 @@ class RpcSettingsReloader:
             config=config,
             settings=settings,
             command_id=command_id,
+            home_dir=home_dir,
+            effective_mcp_servers=effective_mcp_servers,
         )
 
     async def reload(
@@ -116,11 +138,28 @@ class RpcSettingsReloader:
         """
         if agent.busy or runtime.mcp_connecting:
             raise RuntimeError("Settings reload is idle-only; wait for active work to finish")
-        config, settings = await anyio.to_thread.run_sync(
-            partial(self._candidate, home_dir=home_dir)
+
+        def _load_candidate_and_mcp() -> tuple[
+            WispConfig, ResolvedSettings, tuple[McpServerConfig, ...]
+        ]:
+            config, settings = self._candidate(home_dir=home_dir)
+            resolved_mcp = self._load_effective_mcp_servers(
+                user_servers=config.mcp_servers,
+                home_dir=home_dir,
+            )
+            return config, settings, resolved_mcp
+
+        config, settings, effective_mcp_servers = await anyio.to_thread.run_sync(
+            _load_candidate_and_mcp
         )
         plan = self._prepare(
-            agent=agent, runtime=runtime, config=config, settings=settings, command_id=command_id
+            agent=agent,
+            runtime=runtime,
+            config=config,
+            settings=settings,
+            command_id=command_id,
+            home_dir=home_dir,
+            effective_mcp_servers=effective_mcp_servers,
         )
         # No await or fallible preparation below: a prompt cannot observe a partial reload.
         agent.reconfigure(plan.configuration)
@@ -139,6 +178,8 @@ class RpcSettingsReloader:
         config: WispConfig,
         settings: ResolvedSettings,
         command_id: str,
+        home_dir: Path | None = None,
+        effective_mcp_servers: tuple[McpServerConfig, ...] | None = None,
     ) -> _ReloadPlan:
         """Resolve and validate every change before committing any live state."""
         choices = self.project.configure_overrides
@@ -229,6 +270,14 @@ class RpcSettingsReloader:
         # Project transitions rebuild providers, but never move the session store
         # or change the startup wake/exposure policy. MCP can be reconnected through
         # its own command, so compare against the definitions last started there.
+        resolved_mcp_servers = (
+            self._load_effective_mcp_servers(
+                user_servers=config.mcp_servers,
+                home_dir=home_dir,
+            )
+            if effective_mcp_servers is None
+            else effective_mcp_servers
+        )
         restart_baseline = {
             "session_dir": self.project.startup_config.session_dir,
             "wake_on_process_exit": self.project.startup_config.wake_on_process_exit,
@@ -239,7 +288,7 @@ class RpcSettingsReloader:
             name
             for name in type(config).model_fields
             if name not in LIVE_RELOAD_FIELDS
-            and getattr(config, name)
+            and (resolved_mcp_servers if name == "mcp_servers" else getattr(config, name))
             != restart_baseline.get(name, getattr(self.project.active_config, name))
         )
         if (

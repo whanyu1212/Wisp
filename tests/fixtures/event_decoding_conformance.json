@@ -3042,6 +3042,17 @@
     "snapshot",
     "plugins",
     0,
+    "mcp_servers"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
     "name"
    ],
    "accepted": false
@@ -3183,6 +3194,181 @@
     0,
     "diagnostics",
     0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "approved"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "error"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "name"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "args"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "command"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "env_from"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "env_names"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "header_names"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "headers_from"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch",
+    "url"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "mcp_servers",
+    0,
+    "launch"
    ],
    "accepted": false
   },

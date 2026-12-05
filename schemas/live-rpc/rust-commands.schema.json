@@ -2633,6 +2633,60 @@
       "title": "SetPluginEnabledCommand",
       "type": "object"
     },
+    "SetPluginMcpServerApprovedCommand": {
+      "additionalProperties": false,
+      "description": "Approve or revoke launch confirmation for one MCP server bundled by a plugin.",
+      "properties": {
+        "approved": {
+          "title": "SetPluginMcpServerApprovedCommandApproved",
+          "type": "boolean"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcMcpServerLaunch"
+            }
+          ],
+          "title": "SetPluginMcpServerApprovedCommandExpected"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "SetPluginMcpServerApprovedCommandId"
+        },
+        "server_name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "SetPluginMcpServerApprovedCommandServerName",
+          "type": "string"
+        },
+        "spec": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "SetPluginMcpServerApprovedCommandSpec",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_plugin_mcp_server_approved",
+          "default": "set_plugin_mcp_server_approved",
+          "title": "SetPluginMcpServerApprovedCommandType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "spec",
+        "server_name",
+        "approved"
+      ],
+      "title": "SetPluginMcpServerApprovedCommand",
+      "type": "object"
+    },
     "SetQueueModeCommand": {
       "additionalProperties": false,
       "description": "Set one active queue's drain mode.",
@@ -3468,6 +3522,7 @@
       "set_mcp_server_enabled": "#/$defs/SetMcpServerEnabledCommand",
       "set_permissions": "#/$defs/SetPermissionsCommand",
       "set_plugin_enabled": "#/$defs/SetPluginEnabledCommand",
+      "set_plugin_mcp_server_approved": "#/$defs/SetPluginMcpServerApprovedCommand",
       "set_queue_mode": "#/$defs/SetQueueModeCommand",
       "set_session_name": "#/$defs/SetSessionNameCommand",
       "set_subagent_model": "#/$defs/SetSubagentModelCommand",
@@ -3569,6 +3624,9 @@
     },
     {
       "$ref": "#/$defs/UpdatePluginCommand"
+    },
+    {
+      "$ref": "#/$defs/SetPluginMcpServerApprovedCommand"
     },
     {
       "$ref": "#/$defs/GetGitDiffCommand"

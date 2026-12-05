@@ -18,19 +18,31 @@ from wisp.coding.session import CodingSession
 from wisp.events import (
     RpcCommandFinished,
     RpcInstalledPluginSummary,
+    RpcMcpHeaderFrom,
+    RpcMcpServerLaunch,
     RpcPluginDiagnostic,
     RpcPluginMarketplaceSummary,
+    RpcPluginMcpServerSummary,
     RpcPluginsReported,
     RpcPluginsSnapshot,
     SkillCatalogUpdated,
 )
+from wisp.mcp.config import McpServerConfig
 from wisp.plugins.manager import PluginManager
 from wisp.plugins.manifests import redact_url_credentials
+from wisp.plugins.mcp import (
+    inspect_installed_plugin_mcp_servers,
+    is_plugin_mcp_server_approved,
+    load_approved_plugin_mcp_servers,
+)
 from wisp.plugins.models import (
+    InstalledPluginRecord,
     InstalledPluginsRegistry,
     MarketplacesRegistry,
     PluginDiagnostic,
     PluginError,
+    PluginMcpHeaderFrom,
+    PluginMcpLaunchFingerprint,
 )
 from wisp.rpc.commands import (
     AddPluginMarketplaceCommand,
@@ -38,6 +50,7 @@ from wisp.rpc.commands import (
     InstallPluginCommand,
     RemovePluginMarketplaceCommand,
     SetPluginEnabledCommand,
+    SetPluginMcpServerApprovedCommand,
     UninstallPluginCommand,
     UpdatePluginCommand,
     UpdatePluginMarketplaceCommand,
@@ -49,6 +62,7 @@ from wisp.rpc.coordinator import (
     _RpcSessionState,
 )
 from wisp.rpc.handlers.inspection import rpc_skill_catalog_snapshot
+from wisp.rpc.handlers.mcp import RpcMcpServers
 from wisp.rpc.lifecycle import RpcCommandLifecycle, RpcEventWriter, write_rpc_command_error
 from wisp.skills.lifecycle import discover_skill_catalog
 
@@ -62,7 +76,8 @@ PluginMutationCommand = TypeAliasType(
     | InstallPluginCommand
     | UninstallPluginCommand
     | SetPluginEnabledCommand
-    | UpdatePluginCommand,
+    | UpdatePluginCommand
+    | SetPluginMcpServerApprovedCommand,
 )
 _PLUGIN_SKILL_MUTATION_TYPES = (
     InstallPluginCommand,
@@ -76,6 +91,48 @@ CommandCompletedFactory = TypeAliasType(
 )
 
 
+def plugin_launch_to_rpc(launch: PluginMcpLaunchFingerprint) -> RpcMcpServerLaunch:
+    """Convert a plugin MCP launch fingerprint to the public RPC launch model."""
+
+    return RpcMcpServerLaunch(
+        command=launch.command,
+        args=launch.args,
+        url=launch.url,
+        env_names=launch.env_names,
+        env_from=launch.env_from,
+        header_names=launch.header_names,
+        headers_from=tuple(
+            RpcMcpHeaderFrom(
+                header=item.header,
+                variable=item.variable,
+                scheme=item.scheme,
+            )
+            for item in launch.headers_from
+        ),
+    )
+
+
+def rpc_launch_to_plugin(launch: RpcMcpServerLaunch) -> PluginMcpLaunchFingerprint:
+    """Convert an RPC confirmed launch model into a plugin MCP launch fingerprint."""
+
+    return PluginMcpLaunchFingerprint(
+        command=launch.command,
+        args=launch.args,
+        url=launch.url,
+        env_names=launch.env_names,
+        env_from=launch.env_from,
+        header_names=launch.header_names,
+        headers_from=tuple(
+            PluginMcpHeaderFrom(
+                header=item.header,
+                variable=item.variable,
+                scheme=item.scheme,
+            )
+            for item in launch.headers_from
+        ),
+    )
+
+
 def _rpc_plugin_diagnostic(diagnostic: PluginDiagnostic) -> RpcPluginDiagnostic:
     return RpcPluginDiagnostic(
         code=diagnostic.code,
@@ -83,6 +140,37 @@ def _rpc_plugin_diagnostic(diagnostic: PluginDiagnostic) -> RpcPluginDiagnostic:
         message=diagnostic.message,
         path=diagnostic.path,
     )
+
+
+def _rpc_plugin_mcp_servers(record: InstalledPluginRecord) -> tuple[RpcPluginMcpServerSummary, ...]:
+    try:
+        specs, invalid, _diagnostics = inspect_installed_plugin_mcp_servers(record)
+    except PluginError as exc:
+        message = redact_url_credentials(str(exc))
+        return tuple(
+            RpcPluginMcpServerSummary(name=name, approved=False, launch=None, error=message)
+            for name in sorted(record.inventory.mcp_server_names)
+            if name
+        )
+
+    summaries: dict[str, RpcPluginMcpServerSummary] = {}
+    for spec in specs:
+        summaries[spec.server_name] = RpcPluginMcpServerSummary(
+            name=spec.server_name,
+            approved=is_plugin_mcp_server_approved(record, spec),
+            launch=plugin_launch_to_rpc(spec.launch),
+            error=None,
+        )
+    for name in sorted({*record.inventory.mcp_server_names, *invalid}):
+        if not name or name in summaries:
+            continue
+        summaries[name] = RpcPluginMcpServerSummary(
+            name=name,
+            approved=False,
+            launch=None,
+            error=invalid.get(name, "MCP server configuration could not be validated."),
+        )
+    return tuple(summaries[name] for name in sorted(summaries))
 
 
 def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
@@ -124,6 +212,7 @@ def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
             skill_names=record.inventory.skills,
             command_names=record.inventory.commands,
             mcp_server_names=record.inventory.mcp_server_names,
+            mcp_servers=_rpc_plugin_mcp_servers(record),
             unsupported_hooks=record.inventory.unsupported_hooks,
             unsupported_agents=record.inventory.unsupported_agents,
             unsupported_lsp=record.inventory.unsupported_lsp,
@@ -222,6 +311,7 @@ def start_rpc_plugin_mutation_command(
     task_group: TaskGroup,
     send: MemoryObjectSendStream[_RpcControlEvent],
     write_event: RpcEventWriter,
+    mcp_servers: RpcMcpServers | None = None,
     home_dir: Path | None = None,
     plugins_root: Path | None = None,
     running_command_factory: RunningCommandFactory = _RpcRunningCommand,
@@ -243,6 +333,7 @@ def start_rpc_plugin_mutation_command(
         cancel_scope,
         send.clone(),
         write_event,
+        mcp_servers,
         home_dir,
         plugins_root,
         command_completed_factory,
@@ -262,6 +353,7 @@ async def _run_plugin_mutation_command(
     cancel_scope: anyio.CancelScope,
     send: MemoryObjectSendStream[_RpcControlEvent],
     write_event: RpcEventWriter,
+    mcp_servers: RpcMcpServers | None,
     home_dir: Path | None,
     plugins_root: Path | None,
     command_completed_factory: CommandCompletedFactory,
@@ -271,12 +363,19 @@ async def _run_plugin_mutation_command(
     refresh_skills = False
     outer_cancelled = False
     before_state: tuple[MarketplacesRegistry, InstalledPluginsRegistry] | None = None
+    before_mcp: tuple[McpServerConfig, ...] | None = None
     mutation_attempted = False
     session_cwd = agent.tool_context.cwd
     manager = PluginManager(home_dir=home_dir, plugins_root=plugins_root)
 
     def _persisted_state() -> tuple[MarketplacesRegistry, InstalledPluginsRegistry]:
         return manager.store.load_marketplaces(), manager.store.load_installed_plugins()
+
+    def _approved_mcp_snapshot() -> tuple[McpServerConfig, ...] | None:
+        try:
+            return load_approved_plugin_mcp_servers(home_dir=home_dir, plugins_root=plugins_root)
+        except (PluginError, OSError):
+            return None
 
     def _run_mutation(fn: Callable[[], object], *, affects_skills: bool = False) -> None:
         nonlocal before_state, mutation_attempted, state_changed, refresh_skills
@@ -292,6 +391,14 @@ async def _run_plugin_mutation_command(
             refresh_skills = True
 
     try:
+        if mcp_servers is not None:
+            try:
+                before_mcp = await anyio.to_thread.run_sync(_approved_mcp_snapshot)
+            except Exception:  # noqa: BLE001 - best-effort baseline before mutation
+                _logger.exception(
+                    "Failed to read baseline plugin MCP servers before %s", command.type
+                )
+                before_mcp = None
         # Keep dispatch and multi-item loops cancellable; each individual
         # ``anyio.to_thread.run_sync`` call uses ``abandon_on_cancel=False`` so an
         # already-started atomic store transaction finishes cleanly before exit.
@@ -380,6 +487,33 @@ async def _run_plugin_mutation_command(
                                     affects_skills=True,
                                 )
                             )
+                elif isinstance(command, SetPluginMcpServerApprovedCommand):
+                    if command.approved:
+                        assert command.expected is not None
+                        expected = rpc_launch_to_plugin(command.expected)
+                        await anyio.to_thread.run_sync(
+                            partial(
+                                _run_mutation,
+                                partial(
+                                    manager.approve_plugin_mcp_server,
+                                    command.spec,
+                                    command.server_name,
+                                    expected=expected,
+                                    home_dir=home_dir,
+                                ),
+                            )
+                        )
+                    else:
+                        await anyio.to_thread.run_sync(
+                            partial(
+                                _run_mutation,
+                                partial(
+                                    manager.revoke_plugin_mcp_server,
+                                    command.spec,
+                                    command.server_name,
+                                ),
+                            )
+                        )
                 else:
                     assert_never(command)
             except PluginError as exc:
@@ -431,6 +565,26 @@ async def _run_plugin_mutation_command(
                 _logger.exception("Failed to refresh skill catalog after %s", command.type)
                 if error is None:
                     error = "Plugin updated, but reloading the skill catalog failed."
+
+        if mcp_servers is not None and not agent.busy:
+            try:
+                after_mcp = await anyio.to_thread.run_sync(_approved_mcp_snapshot)
+                explicit_approve_or_revoke = (
+                    isinstance(command, SetPluginMcpServerApprovedCommand) and error is None
+                )
+                mcp_set_changed = state_changed and (before_mcp is None or after_mcp != before_mcp)
+                if mcp_set_changed or explicit_approve_or_revoke:
+                    mcp_error = await mcp_servers.reload_active_servers(
+                        home_dir=home_dir,
+                        plugins_root=plugins_root,
+                        write_event=write_event,
+                    )
+                    if error is None and mcp_error is not None:
+                        error = mcp_error
+            except Exception:  # noqa: BLE001 - do not crash RPC if MCP reload fails
+                _logger.exception("Failed to reload MCP servers after %s", command.type)
+                if error is None:
+                    error = "Plugin updated, but reloading MCP servers failed."
 
         if error is None or state_changed:
             try:

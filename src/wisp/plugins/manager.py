@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from wisp.config.mcp_servers import McpSettingsError, load_user_mcp_servers
 from wisp.plugins.fetch import (
     fetch_git_repo,
     materialize_into_parent,
@@ -21,6 +22,10 @@ from wisp.plugins.manifests import (
     resolve_contained_path,
     validate_plugin_identifier,
 )
+from wisp.plugins.mcp import (
+    discover_plugin_mcp_servers,
+    inspect_installed_plugin_mcp_servers,
+)
 from wisp.plugins.models import (
     DEFAULT_GIT_TIMEOUT_SECONDS,
     InstalledPluginRecord,
@@ -30,7 +35,10 @@ from wisp.plugins.models import (
     MarketplaceRecord,
     MarketplaceSourceSpec,
     MarketplacesRegistry,
+    PluginDiagnostic,
     PluginManifest,
+    PluginMcpLaunchFingerprint,
+    PluginMcpServerApproval,
     PluginNotFoundError,
     PluginSecurityError,
     PluginValidationError,
@@ -48,6 +56,7 @@ class PluginManager:
         home_dir: Path | None = None,
         git_timeout_seconds: float = DEFAULT_GIT_TIMEOUT_SECONDS,
     ) -> None:
+        self._home_dir = home_dir
         self.store = PluginStore(root=plugins_root, home_dir=home_dir)
         self.git_timeout_seconds = git_timeout_seconds
 
@@ -398,6 +407,80 @@ class PluginManager:
         _, record = self._resolve_installed_record(registry, spec)
         return record
 
+    def approve_plugin_mcp_server(
+        self,
+        spec: str,
+        server_name: str,
+        *,
+        expected: PluginMcpLaunchFingerprint,
+        home_dir: Path | None = None,
+    ) -> InstalledPluginRecord:
+        """Confirm and record launch approval for one MCP server bundled by ``spec``."""
+
+        resolved_home = home_dir if home_dir is not None else self._home_dir
+        with self.store.transaction_lock():
+            registry = self.store.load_installed_plugins()
+            plugin_id, record = self._resolve_installed_record(registry, spec)
+            specs, invalid, _diagnostics = inspect_installed_plugin_mcp_servers(record)
+            if server_name in invalid:
+                raise PluginValidationError(invalid[server_name])
+            parsed = next((item for item in specs if item.server_name == server_name), None)
+            if parsed is None:
+                raise PluginNotFoundError(
+                    f"Plugin {record.plugin_id!r} has no MCP server named {server_name!r}"
+                )
+            if parsed.launch != expected:
+                raise PluginValidationError(
+                    f"MCP server {server_name!r} launch settings changed while confirming"
+                )
+            try:
+                user_servers = load_user_mcp_servers(home_dir=resolved_home)
+            except McpSettingsError as exc:
+                raise PluginValidationError(str(exc)) from None
+            if any(user_server.name == server_name for user_server in user_servers):
+                raise PluginValidationError(
+                    f"MCP server {server_name!r} is already configured in user settings"
+                )
+            approved_map = dict(record.approved_mcp_servers)
+            approved_map[server_name] = PluginMcpServerApproval(
+                launch=parsed.launch,
+                config_sha256=parsed.config_sha256,
+                approved_at=_utc_now_iso(),
+            )
+            updated_record = record.model_copy(
+                update={
+                    "approved_mcp_servers": approved_map,
+                    "updated_at": _utc_now_iso(),
+                }
+            )
+            updated_plugins = dict(registry.plugins)
+            updated_plugins[plugin_id] = updated_record
+            self.store.save_installed_plugins(InstalledPluginsRegistry(plugins=updated_plugins))
+            return updated_record
+
+    def revoke_plugin_mcp_server(self, spec: str, server_name: str) -> InstalledPluginRecord:
+        """Revoke launch approval for one MCP server bundled by ``spec``."""
+
+        with self.store.transaction_lock():
+            registry = self.store.load_installed_plugins()
+            plugin_id, record = self._resolve_installed_record(registry, spec)
+            if server_name not in record.approved_mcp_servers:
+                raise PluginNotFoundError(
+                    f"MCP server {server_name!r} is not approved for plugin {record.plugin_id!r}"
+                )
+            approved_map = dict(record.approved_mcp_servers)
+            del approved_map[server_name]
+            updated_record = record.model_copy(
+                update={
+                    "approved_mcp_servers": approved_map,
+                    "updated_at": _utc_now_iso(),
+                }
+            )
+            updated_plugins = dict(registry.plugins)
+            updated_plugins[plugin_id] = updated_record
+            self.store.save_installed_plugins(InstalledPluginsRegistry(plugins=updated_plugins))
+            return updated_record
+
     def _commit_new_install(
         self,
         *,
@@ -487,6 +570,43 @@ class PluginManager:
         try:
             plugin_manifest, inventory = inventory_plugin(cache_dir, marketplace_entry=entry)
             data_dir = self.store.ensure_plugin_data_dir(current.name, current.marketplace)
+            updated_specs, _mcp_diagnostics = discover_plugin_mcp_servers(
+                cache_dir,
+                data_dir=data_dir,
+                declared_files=inventory.mcp_config_files,
+                inline_mcp=inventory.inline_mcp_servers,
+                plugin_id=current.plugin_id,
+            )
+            specs_by_name = {spec.server_name: spec for spec in updated_specs}
+            retained_approvals: dict[str, PluginMcpServerApproval] = {}
+            revoked_servers: list[str] = []
+            for server_name in sorted(current.approved_mcp_servers):
+                prev_approval = current.approved_mcp_servers[server_name]
+                candidate = specs_by_name.get(server_name)
+                if (
+                    candidate is not None
+                    and candidate.launch == prev_approval.launch
+                    and candidate.config_sha256 == prev_approval.config_sha256
+                ):
+                    retained_approvals[server_name] = prev_approval
+                else:
+                    revoked_servers.append(server_name)
+            if revoked_servers:
+                inventory = inventory.model_copy(
+                    update={
+                        "diagnostics": (
+                            *inventory.diagnostics,
+                            PluginDiagnostic(
+                                code="mcp-confirmation-required",
+                                severity="info",
+                                message=(
+                                    "Plugin update changed MCP server configuration; "
+                                    "re-confirmation required for: " + ", ".join(revoked_servers)
+                                ),
+                            ),
+                        )
+                    }
+                )
             updated_record = InstalledPluginRecord(
                 plugin_id=current.plugin_id,
                 name=current.name,
@@ -500,6 +620,7 @@ class PluginManager:
                 cache_path=str(cache_dir),
                 data_path=str(data_dir),
                 inventory=inventory,
+                approved_mcp_servers=retained_approvals,
                 installed_at=current.installed_at,
                 updated_at=_utc_now_iso(),
             )

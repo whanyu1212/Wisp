@@ -45,6 +45,7 @@ _SequentialRpcCommandType = TypeAliasType(
         "uninstall_plugin",
         "set_plugin_enabled",
         "update_plugin",
+        "set_plugin_mcp_server_approved",
         "get_sessions",
         "new_session",
         "select_session",

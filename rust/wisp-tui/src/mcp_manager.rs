@@ -22,7 +22,7 @@ use wisp_client::mcp_manager::{
     McpAction, McpAsk, McpConfirm, McpConfirmKind, McpEnvStep, McpFlow, McpManager, launch_rows,
     sanitize_detail, server_detail, servers_of, sign_in_detail,
 };
-use wisp_protocol::events::{McpServerSnapshot, McpServerStatus, McpSignIn};
+use wisp_protocol::events::{McpServerLaunch, McpServerSnapshot, McpServerStatus, McpSignIn};
 
 pub(crate) use wisp_client::mcp_manager::{
     header_forward_row, parse_header_template, shell_display, url_host,
@@ -42,10 +42,23 @@ fn into_discovery(action: McpAction) -> DiscoveryAction {
         McpAction::None => DiscoveryAction::None,
         McpAction::Close => DiscoveryAction::Close,
         McpAction::Dispatch(action) => DiscoveryAction::Refresh(action),
+        McpAction::DispatchAndClose(action) => DiscoveryAction::CloseAndDispatch(action),
     }
 }
 
 impl McpView {
+    /// Open directly on a confirmation prompt for a plugin-bundled MCP server.
+    pub fn confirm_plugin_mcp(
+        plugin_id: String,
+        server_name: String,
+        launch: McpServerLaunch,
+    ) -> Self {
+        Self {
+            manager: McpManager::confirm_plugin_mcp(plugin_id, server_name, launch),
+            detail: ReportView::default(),
+        }
+    }
+
     /// Whether the view shows a docked panel instead of the server list.
     pub fn docked(&self) -> bool {
         self.manager.is_flow_active()
@@ -436,13 +449,17 @@ fn panel_width(width: u16) -> usize {
 /// The confirmation's detail rows at `width`, every one wrapped in full: a
 /// confirmation must never hide part of what it confirms.
 fn confirm_details(kind: &McpConfirmKind, width: usize) -> Vec<String> {
-    let mut rows: Vec<String> = kind
-        .launch()
-        .map(launch_rows)
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|row| wrapped(row, width))
-        .collect();
+    let mut rows: Vec<String> = Vec::new();
+    if let Some(plugin_id) = kind.plugin_id() {
+        rows.extend(wrapped(&format!("plugin: {plugin_id}"), width));
+    }
+    rows.extend(
+        kind.launch()
+            .map(launch_rows)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|row| wrapped(row, width)),
+    );
     if matches!(kind, McpConfirmKind::Add { replace: true, .. }) {
         rows.extend(wrapped("Replaces the server saved under this name.", width));
     }
@@ -1701,5 +1718,57 @@ mod tests {
             let shown = draw(&mut view, &state, width, 20);
             assert!(shown.contains("Esc"), "{width}: {shown}");
         }
+    }
+
+    #[test]
+    fn plugin_mcp_confirmation_shows_plugin_launch_and_requires_paint_before_confirm() {
+        let state = UiState::unconfigured();
+        let launch_cfg = McpServerLaunch {
+            command: Some("/cache/bin/tool".into()),
+            args: vec!["--serve".into()],
+            env_names: vec!["API_TOKEN".into()],
+            ..Default::default()
+        };
+        let mut view = McpView::confirm_plugin_mcp(
+            "demo@market".into(),
+            "demo-mcp".into(),
+            launch_cfg.clone(),
+        );
+        assert!(view.docked());
+        // Unpainted Enter is ignored.
+        assert!(matches!(
+            press(&mut view, &state, KeyCode::Enter),
+            DiscoveryAction::None
+        ));
+
+        let rendered = draw(&mut view, &state, 100, 14);
+        assert!(
+            rendered.contains("Approve plugin MCP demo-mcp"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("plugin: demo@market"), "{rendered}");
+        assert!(rendered.contains("/cache/bin/tool --serve"), "{rendered}");
+        assert!(
+            rendered.contains("sets: API_TOKEN (values hidden)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Wisp runs this command while this plugin is enabled."),
+            "{rendered}"
+        );
+
+        let DiscoveryAction::CloseAndDispatch(UiAction::SetPluginMcpApproved {
+            spec,
+            server_name,
+            approved,
+            expected,
+        }) = press(&mut view, &state, KeyCode::Char('1'))
+        else {
+            panic!("expected CloseAndDispatch action");
+        };
+        assert_eq!(spec, "demo@market");
+        assert_eq!(server_name, "demo-mcp");
+        assert!(approved);
+        assert_eq!(expected, Some(launch_cfg));
     }
 }

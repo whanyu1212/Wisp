@@ -150,6 +150,12 @@ pub(crate) fn validate_command(
                 "RPC value violates the canonical schema",
             )?;
         }
+        Cmd::SetPluginMcpServerApprovedCommand(c) => {
+            check(
+                !c.approved || c.expected.is_some(),
+                "approving a plugin MCP server requires the confirmed launch settings",
+            )?;
+        }
         Cmd::GetSessionTreeCommand(c) => {
             check(
                 c.limit.get() <= 500,
