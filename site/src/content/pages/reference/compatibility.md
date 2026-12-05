@@ -184,6 +184,19 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.19.1 compatibility
+
+Use matching `0.19.1` backend and frontend versions. Saved-session `schema_version` (`6`) and
+event-envelope format (`1`) are unchanged from `0.19.0`.
+
+- `SessionStats` adds optional `cache_summary` (`SessionCacheSummary`) in the `0.19.1` live-RPC
+  schema bundle (`#1214`).
+- `~/.wisp/tui.json` adds optional `side_panel_width` for docked TUI width persistence (`#1214`).
+
+Backend, `wisp-tui`, `wisp-desktop`, and external RPC clients must upgrade together to `0.19.1` and
+use the `0.19.1` live-RPC schema bundle. See the
+[0.19.1 release checklist](../maintainers/releases/0.19.1-release.md).
+
 ## Wisp 0.19 compatibility
 
 0.19.0 reads existing 0.18.x sessions without migration. Session `schema_version` remains 6, the

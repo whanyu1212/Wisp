@@ -10,7 +10,28 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.19.0 — Unreleased
+## 0.19.1 — Unreleased
+
+- **Session side-panel `Speed` & `Cache` telemetry and persisted docked width.** Adds turn-level
+  `Speed` (`tok/s` sparkline, average, peak) and per-provider-normalized `Cache` hit-rate/token
+  cards (`SessionStats.cache_summary`) in the `Session` tab—condensing into a compact one-line
+  summary while work is running—and persists dragged docked side-panel widths in
+  `~/.wisp/tui.json` (`side_panel_width`) with double-click reset to automatic width
+  ([#1214](https://github.com/whanyu1212/Wisp/pull/1214)).
+- **Clickable Session inventory chips and single inline peek drawer.** Replaces the bottom two-chip
+  footer with wrapping `MCP` (active/call counts), `skills` (`M/N` loaded counts across direct and
+  nested `skill` calls plus live/replayed `/skill:` prompts), and `plugins` (health, pending
+  MCP/plugin warnings, non-blocking passive `get_plugins` refresh on panel open) chips backed by a
+  single mutually-exclusive inline peek drawer that auto-collapses when live work starts
+  ([#1215](https://github.com/whanyu1212/Wisp/pull/1215)).
+- **Compatibility:** Persisted session `schema_version` (`v6`) and event-envelope format (`v1`) are
+  unchanged. `SessionStats` adds optional `cache_summary` (`SessionCacheSummary`) in the `0.19.1`
+  live-RPC schema bundle; backend and frontends must upgrade together to `0.19.1`.
+
+<!-- Keeps links to the pre-release "0.19.0 — Unreleased" heading working. -->
+<a id="0190--unreleased"></a>
+
+## 0.19.0 — 2026-12-05
 
 - **Claude Code marketplace plugins across CLI, live RPC, and the Rust TUI.** Adds user-level and
   trust-gated project-scoped support for `.claude-plugin/marketplace.json` (with
