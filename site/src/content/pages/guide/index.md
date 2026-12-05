@@ -28,13 +28,13 @@ you can inspect, resume, or branch at any time.
 
 - **New to Wisp?** Follow [Installation](installation.md) and [Quickstart](quickstart.md), then
   skim [TUI basics](tui.md) for the workspace workflow.
-- **Tuning daily use?** Read [Tools & safety](tools-and-safety.md), [MCP & codemode](mcp.md), and
-  [Sessions](sessions.md).
+- **Tuning daily use?** Read [Tools & safety](tools-and-safety.md), [MCP & codemode](mcp.md),
+  [Plugins](plugins.md), and [Sessions](sessions.md).
 - **Going deeper?** Build a tool-using agent from scratch in
   [Crafting Coding Agents](../crafting-agents/index.md), or inspect runtime internals and evals
   under [Inside Wisp](../architecture/index.md).
 
-This guide tracks current Wisp (`0.17.x`); see
+This guide tracks current Wisp (`0.19.x`); see
 [Compatibility & versioning](../reference/compatibility.md) and the
 [changelog](https://github.com/whanyu1212/Wisp/blob/main/CHANGELOG.md) for release policy and
 per-version notes.

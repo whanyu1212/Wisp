@@ -184,6 +184,24 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.19 compatibility
+
+0.19.0 reads existing 0.18.x sessions without migration. Session `schema_version` remains 6, the
+event-envelope format remains 1, and saved permission/credential/trust files remain compatible. User
+plugin state is stored under `~/.wisp/plugins/`.
+
+The live JSONL-RPC contract expands with marketplace plugin management, MCP launch approval, and
+project plugin catalog updates (`#1209`, `#1210`, `#1212`):
+
+- New commands: `get_plugins`, `add_plugin_marketplace`, `remove_plugin_marketplace`,
+  `update_plugin_marketplace`, `install_plugin`, `uninstall_plugin`, `set_plugin_enabled`,
+  `update_plugin`, and `set_plugin_mcp_server_approved`.
+- New events: `rpc.plugins` and `plugins.catalog.updated`.
+
+Backend, `wisp-tui`, `wisp-desktop`, and external RPC clients must upgrade together to `0.19.0` and
+use the `0.19.0` live-RPC schema bundle. See the
+[0.19.0 release checklist](../maintainers/releases/0.19.0-release.md).
+
 ## Wisp 0.18.1 compatibility
 
 Use matching `0.18.1` backend and frontend versions. This patch fixes the docked TUI side-panel tab

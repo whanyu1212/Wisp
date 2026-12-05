@@ -188,6 +188,13 @@ Open `/mcp` to inspect server status and tools, add or remove a server, or sign 
 import and masked credentials, and distinguishes reconnect (`c`) from status refresh (`r`).
 Adding or enabling a server needs confirmation; reconnecting clears per-tool session grants.
 
+## Managing plugins
+
+Run `/plugin` to open the three-tab plugin manager (`Installed`, `Discover`, and `Marketplaces`) to
+add marketplaces, install, enable, disable, update, or uninstall plugins, and inspect or approve
+bundled MCP servers. Direct `/plugin ...` subcommands work from the composer as well, and plugin
+prompt commands invoke as `/<plugin>:<command> [args]`. See the [Plugins guide](../plugins.md).
+
 ## Slash commands
 
 ```text
