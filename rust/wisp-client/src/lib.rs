@@ -13,6 +13,7 @@ mod hydration_profile;
 pub mod lifecycle;
 pub mod mcp_manager;
 pub mod model_picker;
+pub mod plugin_manager;
 pub mod process;
 pub mod prompt_history;
 pub mod reducer;

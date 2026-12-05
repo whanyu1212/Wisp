@@ -2068,7 +2068,7 @@ async fn moved_overlays_render_shared_frame_and_clickable_close_hint() {
         ScriptDetail,
     }
 
-    let cases: [(&str, Target, &str, &str); 17] = [
+    let cases: [(&str, Target, &str, &str); 18] = [
         (
             "theme",
             Target::Kind(OverlayKind::Theme),
@@ -2103,6 +2103,12 @@ async fn moved_overlays_render_shared_frame_and_clickable_close_hint() {
             "skills",
             Target::Discovery(|| DiscoveryView::skills(None)),
             "─ Skills ─",
+            "Esc close",
+        ),
+        (
+            "plugins",
+            Target::Discovery(DiscoveryView::plugins),
+            "─ Plugins ─",
             "Esc close",
         ),
         (

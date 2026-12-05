@@ -41,6 +41,7 @@ mod mouse;
 mod mouse_tests;
 #[cfg(test)]
 mod overlay_tests;
+mod plugin_manager;
 mod pointer_shape;
 #[cfg(test)]
 mod pointer_shape_tests;
@@ -950,6 +951,14 @@ impl LiveUi {
                         view.sync_skills(self.state.skills.snapshot.as_deref());
                     }
                 }
+                UiEffect::PluginsSnapshotChanged => {
+                    if let Some(view) = &mut self.discovery_view
+                        && matches!(view, DiscoveryView::Plugins(_))
+                    {
+                        view.invalidate_selection();
+                        self.invalidate_overlay(OverlayKind::Discovery);
+                    }
+                }
                 UiEffect::ConfirmPluginMcp {
                     plugin_id,
                     server_name,
@@ -1462,6 +1471,7 @@ impl LiveUi {
     /// codemode snapshot when MCP servers or a prompt change it, but only while the
     /// side panel or the `/codemode` picker shows it, so it is told which this is.
     fn set_discovery_view(&mut self, view: Option<DiscoveryView>) {
+        self.invalidate_overlay(OverlayKind::Discovery);
         self.state.codemode_picker_open = matches!(view, Some(DiscoveryView::Codemode(_)));
         self.discovery_view = view;
     }
@@ -2359,10 +2369,10 @@ impl LiveUi {
             }
             // Measure at the docked panel's real width, which the conversation
             // surface's margins make narrower than the terminal.
-            let docked_mcp_height = if self
+            let docked_panel_height = if self
                 .discovery_view
                 .as_mut()
-                .and_then(DiscoveryView::docked_mcp)
+                .and_then(|view| view.docked_panel_height(column.width))
                 .is_some()
             {
                 let width = ui::docked_popup_area(
@@ -2376,8 +2386,7 @@ impl LiveUi {
                 .map_or(column.width, |area| area.width);
                 self.discovery_view
                     .as_mut()
-                    .and_then(DiscoveryView::docked_mcp)
-                    .map(|view| view.panel_height(width))
+                    .and_then(|view| view.docked_panel_height(width))
             } else {
                 None
             };
@@ -2394,7 +2403,7 @@ impl LiveUi {
             {
                 Some(view.panel_height(&self.state))
             } else if let Some(height) =
-                docked_mcp_height.filter(|_| overlay == Some(OverlayKind::Discovery))
+                docked_panel_height.filter(|_| overlay == Some(OverlayKind::Discovery))
             {
                 Some(height)
             } else if overlay == Some(OverlayKind::Connection)
@@ -4538,6 +4547,9 @@ impl LiveUi {
                 self.dispatch(action, writer, limit).await
             }
             Command::Plugin(command) => {
+                if matches!(command, wisp_client::commands::PluginCommand::Open) {
+                    self.set_discovery_view(Some(DiscoveryView::plugins()));
+                }
                 self.editor.clear();
                 self.notice = None;
                 self.render_pending = true;

@@ -3632,6 +3632,41 @@
       "title": "RpcInstalledPluginSummary",
       "type": "object"
     },
+    "RpcMarketplacePluginEntry": {
+      "additionalProperties": false,
+      "description": "Sanitized summary of one plugin listed in a registered marketplace.",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "version"
+      ],
+      "title": "RpcMarketplacePluginEntry",
+      "type": "object"
+    },
     "RpcMcpHeaderFrom": {
       "additionalProperties": false,
       "description": "One HTTP header whose value Wisp builds from an environment variable.\n\nThe header is sent as ``\"{scheme} {value}\"``, or the bare value when\n``scheme`` is None. Showing it tells the user which variable's value goes to\nthe server.",
@@ -5161,6 +5196,14 @@
           "title": "Plugin Count",
           "type": "integer"
         },
+        "plugins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcMarketplacePluginEntry"
+          },
+          "title": "Plugins",
+          "type": "array"
+        },
         "ref": {
           "anyOf": [
             {
@@ -5194,6 +5237,7 @@
         "ref",
         "commit_sha",
         "plugin_count",
+        "plugins",
         "updated_at",
         "diagnostics"
       ],
@@ -11787,6 +11831,13 @@
             ],
             "name": "fixture-marketplace",
             "plugin_count": 1,
+            "plugins": [
+              {
+                "description": "Fixture plugin description",
+                "name": "fixture-plugin",
+                "version": "1.0.0"
+              }
+            ],
             "ref": "main",
             "source": "owner/fixture-marketplace",
             "source_kind": "github",

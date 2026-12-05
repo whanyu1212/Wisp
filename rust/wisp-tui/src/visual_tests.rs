@@ -3942,3 +3942,184 @@ async fn session_timeline_waterfall_shows_parallel_batches_and_subagents() {
     row_containing(&narrow, "TURN #1 TIMELINE");
     row_containing(&narrow, "Subagent #1");
 }
+
+#[tokio::test]
+async fn plugin_overlay_tabs_sanitization_and_docked_flows_render_cleanly() {
+    use wisp_protocol::events::{
+        InstalledPluginSummary, MarketplacePluginEntry, MarketplaceSourceKind, PluginDiagnostic,
+        PluginDiagnosticSeverity, PluginMarketplaceSummary, PluginMcpServerSummary,
+        PluginsSnapshot,
+    };
+
+    let (writer, mut out) = mpsc::channel(16);
+    let mut ui = LiveUi {
+        state: UiState::new("fake".into(), None, None),
+        ..LiveUi::default()
+    };
+    let snap = Arc::new(PluginsSnapshot {
+        marketplaces: vec![PluginMarketplaceSummary {
+            name: "market".into(),
+            source_kind: MarketplaceSourceKind::Github,
+            source: "owner/market".into(),
+            git_ref: Some("main".into()),
+            commit_sha: Some("0123456789abcdef".into()),
+            plugin_count: 2,
+            plugins: vec![
+                MarketplacePluginEntry {
+                    name: "demo".into(),
+                    description: "Demo".into(),
+                    version: Some("1.0.0".into()),
+                },
+                MarketplacePluginEntry {
+                    name: "extra".into(),
+                    description: "Available plugin".into(),
+                    version: Some("0.4.0".into()),
+                },
+            ],
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            diagnostics: vec![],
+        }],
+        plugins: vec![InstalledPluginSummary {
+            plugin_id: "demo@market".into(),
+            name: "demo".into(),
+            marketplace: "market".into(),
+            version: Some("1.0.0".into()),
+            description: "Demo\x1b[31m\u{202e}".into(),
+            enabled: true,
+            commit_sha: "0123456789abcdef".into(),
+            skill_names: vec!["demo:review".into()],
+            command_names: vec!["demo:lint".into()],
+            mcp_server_names: vec!["demo-mcp".into()],
+            mcp_servers: vec![PluginMcpServerSummary {
+                name: "demo-mcp".into(),
+                approved: false,
+                launch: Some(wisp_protocol::events::McpServerLaunch {
+                    command: Some("npx".into()),
+                    args: vec!["-y".into(), "demo-server".into()],
+                    ..Default::default()
+                }),
+                error: None,
+            }],
+            unsupported_hooks: vec!["hooks/hooks.json".into()],
+            unsupported_agents: vec![],
+            unsupported_lsp: vec![],
+            diagnostics: vec![PluginDiagnostic {
+                code: "unsupported-hooks".into(),
+                severity: PluginDiagnosticSeverity::Info,
+                message: "Hooks skipped".into(),
+                path: Some("hooks/hooks.json".into()),
+            }],
+        }],
+    });
+    ui.state.plugins.snapshot = Some(Arc::clone(&snap));
+
+    // Submit `/plugin` to open the overlay and settle the initial `get_plugins` fetch.
+    for ch in "/plugin".chars() {
+        press(&mut ui, &writer, KeyCode::Char(ch)).await;
+    }
+    press(&mut ui, &writer, KeyCode::Enter).await;
+    assert!(matches!(ui.discovery_view, Some(DiscoveryView::Plugins(_))));
+    let _ = out.try_recv();
+    let _ = ui
+        .dispatch(
+            UiAction::BackendEvent(BackendEvent::PluginsReported {
+                command_id: "get_plugins-1".into(),
+                snapshot: Ok(Arc::clone(&snap)),
+            }),
+            &writer,
+            8192,
+        )
+        .await;
+    let _ = ui
+        .dispatch(
+            UiAction::BackendEvent(BackendEvent::CommandFinished {
+                command_id: "get_plugins-1".into(),
+                command_type: "get_plugins".into(),
+                ok: true,
+                error: None,
+            }),
+            &writer,
+            8192,
+        )
+        .await;
+
+    let installed_buf = draw(&mut ui, 100, 28);
+    row_containing(&installed_buf, "Plugins");
+    row_containing(&installed_buf, "enabled · 1 MCP pending · demo@market");
+    row_containing(&installed_buf, "Skills (1): demo:review");
+    assert!(
+        !(0..installed_buf.area().height).any(|y| buffer_row(&installed_buf, y).contains('\x1b'))
+    );
+    assert!(
+        !(0..installed_buf.area().height)
+            .any(|y| buffer_row(&installed_buf, y).contains('\u{202e}'))
+    );
+
+    // Switch to Discover (`2`) and Marketplaces (`3`), then back to Installed (`1`).
+    press(&mut ui, &writer, KeyCode::Char('2')).await;
+    let discover_buf = draw(&mut ui, 100, 28);
+    row_containing(&discover_buf, "available · extra@market");
+
+    press(&mut ui, &writer, KeyCode::Char('3')).await;
+    let marketplaces_buf = draw(&mut ui, 100, 28);
+    row_containing(&marketplaces_buf, "market [github] · 2 plugins");
+
+    press(&mut ui, &writer, KeyCode::Char('1')).await;
+    let _ = draw(&mut ui, 100, 28);
+
+    // Press `d` to dock the uninstall confirmation panel cleanly above the composer.
+    press(&mut ui, &writer, KeyCode::Char('d')).await;
+    let docked_buf = draw(&mut ui, 100, 28);
+    row_containing(&docked_buf, "Uninstall demo@market");
+    row_containing(&docked_buf, "Uninstall and purge data");
+    press(&mut ui, &writer, KeyCode::Char('1')).await;
+    let WriterMessage::Frame { payload, .. } = out.try_recv().expect("sent uninstall command")
+    else {
+        panic!("expected frame");
+    };
+    let line = std::str::from_utf8(&payload).expect("utf8 frame");
+    assert!(line.contains("\"type\":\"uninstall_plugin\""));
+
+    // Simulate snapshot arrival while `/plugin` overlay is open -> invalidates paint guard and overlay.
+    let mut updated_snap = (*snap).clone();
+    updated_snap.plugins[0].enabled = false;
+    let _ = ui
+        .dispatch(
+            UiAction::BackendEvent(BackendEvent::PluginsReported {
+                command_id: "uninstall_plugin-1".into(),
+                snapshot: Ok(Arc::new(updated_snap)),
+            }),
+            &writer,
+            8192,
+        )
+        .await;
+    let _ = ui
+        .dispatch(
+            UiAction::BackendEvent(BackendEvent::CommandFinished {
+                command_id: "uninstall_plugin-1".into(),
+                command_type: "uninstall_plugin".into(),
+                ok: true,
+                error: None,
+            }),
+            &writer,
+            8192,
+        )
+        .await;
+    assert!(ui.rendered_overlay.is_none());
+    if let Some(DiscoveryView::Plugins(view)) = &ui.discovery_view {
+        assert!(view.rendered_selection().is_none());
+    }
+
+    // Swapping to ConfirmPluginMcp also invalidates `rendered_overlay` before first paint.
+    let _ = draw(&mut ui, 100, 28);
+    assert_eq!(ui.rendered_overlay, Some(crate::OverlayKind::Discovery));
+    ui.set_discovery_view(Some(DiscoveryView::confirm_plugin_mcp(
+        "demo@market".into(),
+        "demo-mcp".into(),
+        wisp_protocol::events::McpServerLaunch {
+            command: Some("npx".into()),
+            ..Default::default()
+        },
+    )));
+    assert!(ui.rendered_overlay.is_none());
+}

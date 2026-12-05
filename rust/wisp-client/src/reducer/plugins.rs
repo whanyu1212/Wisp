@@ -61,7 +61,7 @@ pub(super) fn start(
     }
     let mutation = !matches!(
         action,
-        PluginCommand::List { .. } | PluginCommand::MarketplaceList
+        PluginCommand::Open | PluginCommand::List { .. } | PluginCommand::MarketplaceList
     );
     if mutation && (!state.can_select_model() || super::session_sync_pending(state)) {
         return Ok(vec![
@@ -79,7 +79,8 @@ pub(super) fn start(
         ])
     };
     let (id, command_type, command, progress_notice) = match &action {
-        PluginCommand::List { .. }
+        PluginCommand::Open
+        | PluginCommand::List { .. }
         | PluginCommand::MarketplaceList
         | PluginCommand::McpApprove { .. } => {
             let id = ids.next_id(CommandKind::GetPlugins);
@@ -290,18 +291,19 @@ pub(super) fn observe(
         {
             let pending = state.plugins.pending.take().expect("matched plugin op");
             if !*ok {
+                let mut effects = Vec::new();
                 if let Some(Ok(snapshot)) = pending.report {
                     state.plugins.snapshot = Some(snapshot);
+                    effects.push(UiEffect::PluginsSnapshotChanged);
                 }
                 let message = bounded_session_text(
                     error.as_deref().unwrap_or("Plugin operation failed."),
                     SESSION_NOTICE_MAX_BYTES,
                 );
                 state.plugins.error = Some(message.clone());
-                return Ok(Some(vec![
-                    UiEffect::Notice(message),
-                    UiEffect::RequestRender,
-                ]));
+                effects.push(UiEffect::Notice(message));
+                effects.push(UiEffect::RequestRender);
+                return Ok(Some(effects));
             }
             let report = pending
                 .report
@@ -311,19 +313,28 @@ pub(super) fn observe(
                     state.plugins.snapshot = Some(Arc::clone(&snapshot));
                     state.plugins.error = None;
                     if pending.command_type == "get_plugins" {
+                        if matches!(pending.action, PluginCommand::Open) {
+                            return Ok(Some(vec![
+                                UiEffect::PluginsSnapshotChanged,
+                                UiEffect::RequestRender,
+                            ]));
+                        }
                         if let PluginCommand::McpApprove { spec, server_name } = &pending.action {
-                            return Ok(Some(plugin_mcp_approve_effects(
+                            let mut effects = vec![UiEffect::PluginsSnapshotChanged];
+                            effects.extend(plugin_mcp_approve_effects(
                                 &snapshot,
                                 spec,
                                 server_name.as_deref(),
-                            )));
+                            ));
+                            return Ok(Some(effects));
                         }
                     }
                     let notice = bounded_session_text(
                         &format_plugin_notice(&pending.action, &snapshot),
                         SESSION_NOTICE_MAX_BYTES,
                     );
-                    let mut effects = vec![UiEffect::Notice(notice)];
+                    let mut effects =
+                        vec![UiEffect::PluginsSnapshotChanged, UiEffect::Notice(notice)];
                     if let PluginCommand::Install { spec }
                     | PluginCommand::Update { spec: Some(spec) } = &pending.action
                     {
@@ -606,6 +617,7 @@ fn plugin_mcp_approve_effects(
 
 fn format_plugin_notice(action: &PluginCommand, snapshot: &PluginsSnapshot) -> String {
     match action {
+        PluginCommand::Open => String::new(),
         PluginCommand::List { enabled_only } => {
             let plugins: Vec<_> = snapshot
                 .plugins
@@ -806,6 +818,7 @@ mod tests {
                 git_ref: Some("main".into()),
                 commit_sha: Some("0123456789abcdef".into()),
                 plugin_count: 1,
+                plugins: vec![],
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 diagnostics: vec![],
             }],

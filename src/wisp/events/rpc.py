@@ -850,6 +850,16 @@ class RpcPluginMcpServerSummary(BaseModel):
     error: str | None = None
 
 
+class RpcMarketplacePluginEntry(BaseModel):
+    """Sanitized summary of one plugin listed in a registered marketplace."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    version: str | None = None
+
+
 class RpcPluginMarketplaceSummary(BaseModel):
     """Sanitized summary of one registered plugin marketplace."""
 
@@ -861,6 +871,7 @@ class RpcPluginMarketplaceSummary(BaseModel):
     ref: str | None = None
     commit_sha: str | None = None
     plugin_count: int = Field(default=0, ge=0)
+    plugins: tuple[RpcMarketplacePluginEntry, ...] = ()
     updated_at: str = Field(min_length=1)
     diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
 

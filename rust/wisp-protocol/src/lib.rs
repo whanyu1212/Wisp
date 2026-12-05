@@ -2526,11 +2526,12 @@ pub mod events {
         SessionStats, SessionTokenUsage,
     };
     pub use crate::discovery::{
-        InstalledPluginSummary, MarketplaceSourceKind, McpHeaderFrom, McpServerLaunch,
-        McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn, McpStatusSnapshot,
-        PluginCommandEntry, PluginDiagnostic, PluginDiagnosticSeverity, PluginMarketplaceSummary,
-        PluginMcpServerSummary, PluginsSnapshot, SkillCatalogEntry, SkillCatalogSnapshot,
-        SkillDiagnostic, SkillDiagnosticSeverity, SkillSource, is_valid_plugin_command_name,
+        InstalledPluginSummary, MarketplacePluginEntry, MarketplaceSourceKind, McpHeaderFrom,
+        McpServerLaunch, McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn,
+        McpStatusSnapshot, PluginCommandEntry, PluginDiagnostic, PluginDiagnosticSeverity,
+        PluginMarketplaceSummary, PluginMcpServerSummary, PluginsSnapshot, SkillCatalogEntry,
+        SkillCatalogSnapshot, SkillDiagnostic, SkillDiagnosticSeverity, SkillSource,
+        is_valid_plugin_command_name,
     };
     #[allow(clippy::all, dead_code, unused_imports)]
     pub mod wire {

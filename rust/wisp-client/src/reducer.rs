@@ -2018,6 +2018,7 @@ pub enum UiEffect {
     ModelConfigurationApplied,
     CommandCatalogChanged,
     SkillCatalogChanged,
+    PluginsSnapshotChanged,
     ConfirmPluginMcp {
         plugin_id: String,
         server_name: String,
@@ -7005,6 +7006,7 @@ mod tests {
             | UiEffect::ModelConfigurationApplied
             | UiEffect::CommandCatalogChanged
             | UiEffect::SkillCatalogChanged
+            | UiEffect::PluginsSnapshotChanged
             | UiEffect::ProjectFilesChanged
             | UiEffect::ModeConfigurationApplied
             | UiEffect::AutoCompactionConfigured

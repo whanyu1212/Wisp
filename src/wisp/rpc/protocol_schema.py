@@ -629,6 +629,13 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
                     "ref": "main",
                     "commit_sha": "0123456789abcdef0123456789abcdef01234567",
                     "plugin_count": 1,
+                    "plugins": (
+                        {
+                            "name": "fixture-plugin",
+                            "description": "Fixture plugin description",
+                            "version": "1.0.0",
+                        },
+                    ),
                     "updated_at": "2026-12-01T00:00:00Z",
                     "diagnostics": (
                         {
