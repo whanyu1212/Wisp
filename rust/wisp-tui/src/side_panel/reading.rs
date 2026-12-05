@@ -232,22 +232,13 @@ pub(super) fn context_line(
         }
     }
 
-    let mut telemetry = Vec::new();
-    if let Some(totals) = latest_run_totals(state) {
-        if let (Some(tokens), Some(model_ms)) = (
-            totals.output_tokens.filter(|tokens| *tokens > 0),
-            totals.model_ms.filter(|ms| *ms > 0),
-        ) {
-            telemetry.push(format!(
-                "{} tok/s",
-                crate::transcript::tokens_per_second(tokens, model_ms)
-            ));
-        }
-        if let Some(duration_ms) = totals.duration_ms {
-            telemetry.push(format_duration(duration_ms));
-        }
-    }
-    let right_text = telemetry.join(" · ");
+    let perf = perf::PerfSummary::of(state);
+    let latest_duration_ms = latest_run_totals(state).and_then(|totals| totals.duration_ms);
+    let right_text = if compact {
+        perf::compact_telemetry(&perf, latest_duration_ms)
+    } else {
+        latest_duration_ms.map(format_duration).unwrap_or_default()
+    };
     let turn_tokens: Vec<u64> = split
         .breakdown
         .map(|breakdown| breakdown.turns.iter().map(|turn| turn.tokens).collect())
@@ -270,6 +261,10 @@ pub(super) fn context_line(
             vec![Span::styled(right_text, muted)]
         };
         rows.push(spread(left, right, width), None);
+    }
+
+    if !compact {
+        perf::perf_rows(rows, &perf, width, palette);
     }
 }
 

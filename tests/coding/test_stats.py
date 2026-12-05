@@ -697,3 +697,144 @@ def test_branch_summary_places_path(tmp_path) -> None:  # type: ignore[no-untype
         assert summary() == SessionBranchSummary(branches=2)
 
     anyio.run(scenario)
+
+
+def test_build_session_stats_normalizes_cache_summary_across_mixed_providers() -> None:
+    from decimal import Decimal
+
+    from wisp.events import SessionCacheSummary, UsageCost, UsageCostRates
+
+    def priced(provider: str, model: str) -> UsageCost:
+        return UsageCost(
+            provider=provider,
+            model=model,
+            rates=UsageCostRates(
+                input_usd_per_million=Decimal("3"),
+                output_usd_per_million=Decimal("15"),
+            ),
+            unavailable_reason="usage_incomplete",
+        )
+
+    # Turn 1: OpenAI inclusive input (1000 total = 600 cached + 400 new).
+    openai_msg = MessageSessionEntry(
+        id="m1",
+        session_id="s",
+        message=Message(
+            role="assistant",
+            content="first",
+            usage=TokenUsage(
+                input_tokens=1000,
+                output_tokens=50,
+                total_tokens=1050,
+                cache_read_input_tokens=600,
+                cache_write_input_tokens=0,
+            ),
+            cost=priced("openai-codex", "gpt-5"),
+        ),
+    )
+    # Turn 2: switched mid-session to Anthropic exclusive input
+    # (100 uncached + 200 cache_write + 400 cache_read -> 700 total, 300 non-cached).
+    anthropic_msg = MessageSessionEntry(
+        id="m2",
+        session_id="s",
+        parent_id="m1",
+        message=Message(
+            role="assistant",
+            content="second",
+            usage=TokenUsage(
+                input_tokens=100,
+                output_tokens=40,
+                total_tokens=140,
+                cache_read_input_tokens=400,
+                cache_write_input_tokens=200,
+            ),
+            cost=priced("anthropic", "claude-sonnet"),
+        ),
+    )
+    entries: tuple[SessionEntry, ...] = (openai_msg, anthropic_msg)
+    replay = replay_session_entries(entries)
+    stats = build_session_stats(
+        session_id="s",
+        entries=entries,
+        replay=replay,
+        provider_messages=replay.messages,
+        tools=(),
+        context_window=None,
+        reserve_tokens=16,
+    )
+    assert stats.cache_summary == SessionCacheSummary(
+        cache_read_tokens=1000,
+        non_cached_input_tokens=700,
+    )
+
+    # Reverse switch (Anthropic first, OpenAI second) produces identical normalized totals.
+    reversed_entries: tuple[SessionEntry, ...] = (
+        anthropic_msg.model_copy(update={"parent_id": None}),
+        openai_msg.model_copy(update={"parent_id": "m2"}),
+    )
+    reversed_replay = replay_session_entries(reversed_entries)
+    reversed_stats = build_session_stats(
+        session_id="s",
+        entries=reversed_entries,
+        replay=reversed_replay,
+        provider_messages=reversed_replay.messages,
+        tools=(),
+        context_window=None,
+        reserve_tokens=16,
+    )
+    assert reversed_stats.cache_summary == stats.cache_summary
+
+
+def test_build_session_stats_omits_cache_summary_without_provenance_or_cache_reads() -> None:
+    missing_provider = MessageSessionEntry(
+        id="m1",
+        session_id="s",
+        message=Message(
+            role="assistant",
+            content="ok",
+            usage=TokenUsage(
+                input_tokens=500,
+                output_tokens=20,
+                total_tokens=520,
+                cache_read_input_tokens=300,
+            ),
+        ),
+    )
+    replay_missing_provider = replay_session_entries((missing_provider,))
+    stats_no_provider = build_session_stats(
+        session_id="s",
+        entries=(missing_provider,),
+        replay=replay_missing_provider,
+        provider_messages=replay_missing_provider.messages,
+        tools=(),
+        context_window=None,
+        reserve_tokens=16,
+    )
+    assert stats_no_provider.cache_summary is None
+
+    no_cache_reads = MessageSessionEntry(
+        id="m2",
+        session_id="s",
+        message=Message(
+            role="assistant",
+            content="ok",
+            usage=TokenUsage(input_tokens=500, output_tokens=20, total_tokens=520),
+            context_observation=observe_context(
+                (Message(role="user", content="hi"),),
+                provider="openai-codex",
+                model="gpt-5",
+                input_tokens=500,
+            ),
+        ),
+    )
+    replay_no_reads = replay_session_entries((no_cache_reads,))
+    stats_no_reads = build_session_stats(
+        session_id="s",
+        entries=(no_cache_reads,),
+        replay=replay_no_reads,
+        provider_messages=replay_no_reads.messages,
+        tools=(),
+        context_window=None,
+        reserve_tokens=16,
+    )
+    assert stats_no_reads.cache_summary is None

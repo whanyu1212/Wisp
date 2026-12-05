@@ -11339,6 +11339,7 @@ mod tests {
                 priced_record_count: 1,
                 unpriced_record_count: 0,
             },
+            cache_summary: None,
             context_breakdown: None,
             branch: Default::default(),
             used_skill_names: Vec::new(),

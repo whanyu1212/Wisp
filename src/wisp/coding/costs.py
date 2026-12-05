@@ -31,7 +31,7 @@ class CostEstimator:
         usage: TokenUsage,
     ) -> UsageCost:
         selected_model = response_model or requested_model
-        billable = _billable_usage(provider, usage)
+        billable = billable_usage(provider, usage)
         canonical = (
             self._models.canonical_model(provider, selected_model)
             if self._models is not None and selected_model is not None
@@ -139,7 +139,8 @@ def format_usd(amount: Decimal) -> str:
     return f"${amount:.2f}"
 
 
-def _billable_usage(provider: str, usage: TokenUsage) -> BillableTokenUsage | None:
+def billable_usage(provider: str, usage: TokenUsage) -> BillableTokenUsage | None:
+    """Normalize provider-specific token counters into disjoint billable buckets."""
     cache_read = usage.cache_read_input_tokens or 0
     cache_write = usage.cache_write_input_tokens or 0
     if provider in {"deepseek", "openai", "openai-codex", "xai"}:

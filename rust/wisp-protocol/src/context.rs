@@ -107,6 +107,12 @@ pub struct ContextBreakdown {
     pub largest: Vec<ContextItem>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct SessionCacheSummary {
+    pub cache_read_tokens: u64,
+    pub non_cached_input_tokens: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SessionStats {
     pub session_id: Option<String>,
@@ -116,6 +122,8 @@ pub struct SessionStats {
     pub context: ContextBudget,
     pub compaction: Option<CompactionPolicyStatus>,
     pub cost: SessionCostSummary,
+    #[serde(default)]
+    pub cache_summary: Option<SessionCacheSummary>,
     pub context_breakdown: Option<ContextBreakdown>,
     #[serde(default)]
     pub branch: SessionBranchSummary,
@@ -336,6 +344,15 @@ impl From<&crate::events::wire::SessionBranchSummary> for SessionBranchSummary {
     }
 }
 
+impl From<&crate::events::wire::SessionCacheSummary> for SessionCacheSummary {
+    fn from(wire: &crate::events::wire::SessionCacheSummary) -> Self {
+        Self {
+            cache_read_tokens: wire.cache_read_tokens,
+            non_cached_input_tokens: wire.non_cached_input_tokens,
+        }
+    }
+}
+
 impl From<&crate::events::wire::SessionStats> for SessionStats {
     fn from(wire: &crate::events::wire::SessionStats) -> Self {
         Self {
@@ -346,6 +363,7 @@ impl From<&crate::events::wire::SessionStats> for SessionStats {
             context: ContextBudget::from(&wire.context),
             compaction: wire.compaction.as_ref().map(CompactionPolicyStatus::from),
             cost: SessionCostSummary::from(&wire.cost),
+            cache_summary: wire.cache_summary.as_ref().map(SessionCacheSummary::from),
             context_breakdown: wire.context_breakdown.as_ref().map(ContextBreakdown::from),
             branch: SessionBranchSummary::from(&wire.branch),
             used_skill_names: wire.used_skill_names.clone(),

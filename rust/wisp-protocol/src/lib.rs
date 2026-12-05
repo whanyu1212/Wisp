@@ -2522,8 +2522,8 @@ pub mod events {
         CompactionCompleted, CompactionOutcome, CompactionPolicyStatus, CompactionReason,
         CompactionStarted, ContextAccountingMethod, ContextBreakdown, ContextBudget,
         ContextEstimate, ContextEstimated, ContextItem, ContextSource, ContextSourceItem,
-        ContextSourceUsage, ContextTurnGrowth, SessionBranchSummary, SessionCostSummary,
-        SessionStats, SessionTokenUsage,
+        ContextSourceUsage, ContextTurnGrowth, SessionBranchSummary, SessionCacheSummary,
+        SessionCostSummary, SessionStats, SessionTokenUsage,
     };
     pub use crate::discovery::{
         InstalledPluginSummary, MarketplacePluginEntry, MarketplaceSourceKind, McpHeaderFrom,

@@ -8495,6 +8495,28 @@
       "title": "SessionBranchSummary",
       "type": "object"
     },
+    "SessionCacheSummary": {
+      "additionalProperties": false,
+      "description": "Provider-normalized cumulative prompt-cache input tokens for a session.",
+      "properties": {
+        "cache_read_tokens": {
+          "minimum": 0,
+          "title": "Cache Read Tokens",
+          "type": "integer"
+        },
+        "non_cached_input_tokens": {
+          "minimum": 0,
+          "title": "Non Cached Input Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cache_read_tokens",
+        "non_cached_input_tokens"
+      ],
+      "title": "SessionCacheSummary",
+      "type": "object"
+    },
     "SessionCostSummary": {
       "additionalProperties": false,
       "description": "Cumulative persisted list-price accounting for a session.",
@@ -8642,6 +8664,17 @@
             "siblings": 0
           }
         },
+        "cache_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCacheSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "compaction": {
           "anyOf": [
             {
@@ -8719,6 +8752,7 @@
         "context",
         "compaction",
         "cost",
+        "cache_summary",
         "context_breakdown",
         "branch",
         "used_skill_names"
@@ -12600,6 +12634,7 @@
           "branches": 0,
           "siblings": 0
         },
+        "cache_summary": null,
         "compaction": null,
         "compaction_count": 0,
         "context": {
