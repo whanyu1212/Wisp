@@ -645,6 +645,7 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
                             "path": ".agents/plugins/marketplace.json",
                         },
                     ),
+                    "scope": "user",
                 },
             ),
             "plugins": (
@@ -684,9 +685,52 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
                             "path": "hooks/hooks.json",
                         },
                     ),
+                    "scope": "user",
+                },
+            ),
+            "project_trusted": True,
+            "pending_marketplaces": (
+                {
+                    "name": "project-remote",
+                    "source_kind": "github",
+                    "source": "owner/project-remote",
+                    "ref": "main",
+                    "source_file": ".wisp/settings.json",
+                    "requires_confirmation": True,
+                },
+            ),
+            "pending_plugins": (
+                {
+                    "plugin_id": "remote-plugin@project-remote",
+                    "name": "remote-plugin",
+                    "marketplace": "project-remote",
+                    "marketplace_registered": False,
+                    "marketplace_source_kind": "github",
+                    "marketplace_source": "owner/project-remote",
+                    "marketplace_ref": "main",
+                    "requires_confirmation": True,
+                    "source_file": ".wisp/settings.json",
+                },
+            ),
+            "project_diagnostics": (
+                {
+                    "code": "invalid-project-settings",
+                    "severity": "warning",
+                    "message": "Ignored malformed project plugin entry",
+                    "path": ".claude/settings.json",
                 },
             ),
         },
+    },
+    "plugins.catalog.updated": {
+        "snapshot": {
+            "marketplaces": (),
+            "plugins": (),
+            "project_trusted": False,
+            "pending_marketplaces": (),
+            "pending_plugins": (),
+            "project_diagnostics": (),
+        }
     },
     "rpc.trust": {
         "command_id": "command-1",

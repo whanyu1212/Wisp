@@ -199,6 +199,7 @@ def read_plugin_command_metadata(
     command_file: Path,
     max_frontmatter_bytes: int,
     plugin_data: Path | None = None,
+    source: SkillSource = "user:plugin",
 ) -> tuple[PluginCommandEntry, int, tuple[SkillDiagnostic, ...]]:
     """Read bounded metadata (with optional YAML frontmatter) from a plugin command file."""
 
@@ -229,7 +230,7 @@ def read_plugin_command_metadata(
                 description=f"Run plugin command /{canonical_name}",
                 root=plugin_root,
                 relative_path=relative_path,
-                source="user:plugin",
+                source=source,
                 argument_hint=None,
                 plugin_root=plugin_root,
                 plugin_data=plugin_data,
@@ -263,7 +264,7 @@ def read_plugin_command_metadata(
             code="unsupported-field",
             severity="warning",
             message=f"unsupported frontmatter field {field!r} was ignored",
-            source="user:plugin",
+            source=source,
             path=command_file,
         )
         for field in sorted(set(raw) - _COMMAND_SUPPORTED_FIELDS)
@@ -274,7 +275,7 @@ def read_plugin_command_metadata(
             description=description,
             root=plugin_root,
             relative_path=relative_path,
-            source="user:plugin",
+            source=source,
             argument_hint=argument_hint,
             plugin_root=plugin_root,
             plugin_data=plugin_data,

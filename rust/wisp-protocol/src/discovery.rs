@@ -8,6 +8,8 @@ pub enum SkillSource {
     ProjectWisp,
     #[serde(rename = "project:agents")]
     ProjectAgents,
+    #[serde(rename = "project:plugin")]
+    ProjectPlugin,
     #[serde(rename = "user:wisp")]
     UserWisp,
     #[serde(rename = "user:agents")]
@@ -23,6 +25,7 @@ impl SkillSource {
         match self {
             Self::ProjectWisp => "project:wisp",
             Self::ProjectAgents => "project:agents",
+            Self::ProjectPlugin => "project:plugin",
             Self::UserWisp => "user:wisp",
             Self::UserAgents => "user:agents",
             Self::UserPlugin => "user:plugin",
@@ -285,6 +288,23 @@ impl MarketplaceSourceKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginScope {
+    #[default]
+    User,
+    Project,
+}
+
+impl PluginScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Project => "project",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 pub struct MarketplacePluginEntry {
     pub name: String,
@@ -310,6 +330,8 @@ pub struct PluginMarketplaceSummary {
     pub updated_at: String,
     #[serde(default)]
     pub diagnostics: Vec<PluginDiagnostic>,
+    #[serde(default)]
+    pub scope: PluginScope,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -350,6 +372,42 @@ pub struct InstalledPluginSummary {
     pub unsupported_lsp: Vec<String>,
     #[serde(default)]
     pub diagnostics: Vec<PluginDiagnostic>,
+    #[serde(default)]
+    pub scope: PluginScope,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PendingProjectMarketplace {
+    pub name: String,
+    pub source_kind: MarketplaceSourceKind,
+    pub source: String,
+    #[serde(rename = "ref", default)]
+    pub git_ref: Option<String>,
+    pub source_file: String,
+    #[serde(default = "default_true")]
+    pub requires_confirmation: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PendingProjectPlugin {
+    pub plugin_id: String,
+    pub name: String,
+    pub marketplace: String,
+    #[serde(default)]
+    pub marketplace_registered: bool,
+    #[serde(default)]
+    pub marketplace_source_kind: Option<MarketplaceSourceKind>,
+    #[serde(default)]
+    pub marketplace_source: Option<String>,
+    #[serde(default)]
+    pub marketplace_ref: Option<String>,
+    #[serde(default = "default_true")]
+    pub requires_confirmation: bool,
+    pub source_file: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -358,6 +416,14 @@ pub struct PluginsSnapshot {
     pub marketplaces: Vec<PluginMarketplaceSummary>,
     #[serde(default)]
     pub plugins: Vec<InstalledPluginSummary>,
+    #[serde(default)]
+    pub project_trusted: bool,
+    #[serde(default)]
+    pub pending_marketplaces: Vec<PendingProjectMarketplace>,
+    #[serde(default)]
+    pub pending_plugins: Vec<PendingProjectPlugin>,
+    #[serde(default)]
+    pub project_diagnostics: Vec<PluginDiagnostic>,
 }
 
 impl From<&crate::events::wire::SkillSource> for SkillSource {
@@ -365,6 +431,7 @@ impl From<&crate::events::wire::SkillSource> for SkillSource {
         match wire {
             crate::events::wire::SkillSource::ProjectWisp => Self::ProjectWisp,
             crate::events::wire::SkillSource::ProjectAgents => Self::ProjectAgents,
+            crate::events::wire::SkillSource::ProjectPlugin => Self::ProjectPlugin,
             crate::events::wire::SkillSource::UserWisp => Self::UserWisp,
             crate::events::wire::SkillSource::UserAgents => Self::UserAgents,
             crate::events::wire::SkillSource::UserPlugin => Self::UserPlugin,
@@ -514,6 +581,16 @@ fn plugin_diagnostic_code_str(code: &crate::events::wire::PluginDiagnosticCode) 
         PluginDiagnosticCode::MissingComponentPath => "missing-component-path",
         PluginDiagnosticCode::InvalidMcpConfig => "invalid-mcp-config",
         PluginDiagnosticCode::FallbackManifest => "fallback-manifest",
+        PluginDiagnosticCode::InvalidProjectSettings => "invalid-project-settings",
+    }
+}
+
+impl From<&crate::events::wire::PluginScope> for PluginScope {
+    fn from(wire: &crate::events::wire::PluginScope) -> Self {
+        match wire {
+            crate::events::wire::PluginScope::User => Self::User,
+            crate::events::wire::PluginScope::Project => Self::Project,
+        }
     }
 }
 
@@ -578,6 +655,7 @@ impl From<&crate::events::wire::RpcPluginMarketplaceSummary> for PluginMarketpla
                 .iter()
                 .map(PluginDiagnostic::from)
                 .collect(),
+            scope: PluginScope::from(&wire.scope),
         }
     }
 }
@@ -619,6 +697,39 @@ impl From<&crate::events::wire::RpcInstalledPluginSummary> for InstalledPluginSu
                 .iter()
                 .map(PluginDiagnostic::from)
                 .collect(),
+            scope: PluginScope::from(&wire.scope),
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcPendingProjectMarketplace> for PendingProjectMarketplace {
+    fn from(wire: &crate::events::wire::RpcPendingProjectMarketplace) -> Self {
+        Self {
+            name: wire.name.to_string(),
+            source_kind: MarketplaceSourceKind::from(&wire.source_kind),
+            source: wire.source.to_string(),
+            git_ref: wire.ref_.clone(),
+            source_file: wire.source_file.to_string(),
+            requires_confirmation: wire.requires_confirmation,
+        }
+    }
+}
+
+impl From<&crate::events::wire::RpcPendingProjectPlugin> for PendingProjectPlugin {
+    fn from(wire: &crate::events::wire::RpcPendingProjectPlugin) -> Self {
+        Self {
+            plugin_id: wire.plugin_id.to_string(),
+            name: wire.name.to_string(),
+            marketplace: wire.marketplace.to_string(),
+            marketplace_registered: wire.marketplace_registered,
+            marketplace_source_kind: wire
+                .marketplace_source_kind
+                .as_ref()
+                .map(MarketplaceSourceKind::from),
+            marketplace_source: wire.marketplace_source.clone(),
+            marketplace_ref: wire.marketplace_ref.clone(),
+            requires_confirmation: wire.requires_confirmation,
+            source_file: wire.source_file.to_string(),
         }
     }
 }
@@ -635,6 +746,22 @@ impl From<&crate::events::wire::RpcPluginsSnapshot> for PluginsSnapshot {
                 .plugins
                 .iter()
                 .map(InstalledPluginSummary::from)
+                .collect(),
+            project_trusted: wire.project_trusted,
+            pending_marketplaces: wire
+                .pending_marketplaces
+                .iter()
+                .map(PendingProjectMarketplace::from)
+                .collect(),
+            pending_plugins: wire
+                .pending_plugins
+                .iter()
+                .map(PendingProjectPlugin::from)
+                .collect(),
+            project_diagnostics: wire
+                .project_diagnostics
+                .iter()
+                .map(PluginDiagnostic::from)
                 .collect(),
         }
     }

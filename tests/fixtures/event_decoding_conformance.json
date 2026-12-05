@@ -904,6 +904,90 @@
    "accepted": false
   },
   {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_trusted"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "plugins.catalog.updated",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot"
+   ],
+   "accepted": false
+  },
+  {
    "event": "process.ended",
    "operation": "remove",
    "path": [
@@ -2784,7 +2868,43 @@
    "operation": "remove",
    "path": [
     "snapshot",
+    "pending_marketplaces"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
     "plugins"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_trusted"
    ],
    "accepted": true
   },
@@ -2859,6 +2979,17 @@
     "marketplaces",
     0,
     "ref"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "marketplaces",
+    0,
+    "scope"
    ],
    "accepted": true
   },
@@ -3025,6 +3156,191 @@
    "operation": "remove",
    "path": [
     "snapshot",
+    "pending_marketplaces",
+    0,
+    "name"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0,
+    "ref"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0,
+    "requires_confirmation"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0,
+    "source"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0,
+    "source_file"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0,
+    "source_kind"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "pending_marketplaces",
+    0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "marketplace"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "marketplace_ref"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "marketplace_registered"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "marketplace_source"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "marketplace_source_kind"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "name"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "plugin_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "requires_confirmation"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0,
+    "source_file"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "pending_plugins",
+    0
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
     "plugins",
     0,
     "command_names"
@@ -3129,6 +3445,17 @@
     "plugin_id"
    ],
    "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "plugins",
+    0,
+    "scope"
+   ],
+   "accepted": true
   },
   {
    "event": "rpc.plugins",
@@ -3431,6 +3758,60 @@
     "mcp_servers",
     0,
     "launch"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics",
+    0,
+    "code"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics",
+    0,
+    "message"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics",
+    0,
+    "path"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "remove",
+   "path": [
+    "snapshot",
+    "project_diagnostics",
+    0,
+    "severity"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.plugins",
+   "operation": "add_unknown",
+   "path": [
+    "snapshot",
+    "project_diagnostics",
+    0
    ],
    "accepted": false
   },

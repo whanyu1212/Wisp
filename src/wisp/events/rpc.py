@@ -15,6 +15,7 @@ from wisp.plugins.models import (
     MarketplaceSourceKind,
     PluginDiagnosticCode,
     PluginDiagnosticSeverity,
+    PluginScope,
 )
 from wisp.project_files import (
     MAX_PROJECT_FILES,
@@ -861,7 +862,7 @@ class RpcMarketplacePluginEntry(BaseModel):
 
 
 class RpcPluginMarketplaceSummary(BaseModel):
-    """Sanitized summary of one registered plugin marketplace."""
+    """Sanitized summary of one registered or project-local plugin marketplace."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -874,10 +875,11 @@ class RpcPluginMarketplaceSummary(BaseModel):
     plugins: tuple[RpcMarketplacePluginEntry, ...] = ()
     updated_at: str = Field(min_length=1)
     diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
+    scope: PluginScope = "user"
 
 
 class RpcInstalledPluginSummary(BaseModel):
-    """Sanitized summary of one installed plugin and its discovered inventory."""
+    """Sanitized summary of one installed or project-local plugin and its inventory."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -896,15 +898,49 @@ class RpcInstalledPluginSummary(BaseModel):
     unsupported_agents: tuple[str, ...] = ()
     unsupported_lsp: tuple[str, ...] = ()
     diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
+    scope: PluginScope = "user"
+
+
+class RpcPendingProjectMarketplace(BaseModel):
+    """Project-declared marketplace pending explicit user confirmation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    source_kind: MarketplaceSourceKind
+    source: str = Field(min_length=1)
+    ref: str | None = None
+    source_file: str = Field(min_length=1)
+    requires_confirmation: bool = True
+
+
+class RpcPendingProjectPlugin(BaseModel):
+    """Project-enabled plugin pending marketplace registration or installation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plugin_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    marketplace: str = Field(min_length=1)
+    marketplace_registered: bool = False
+    marketplace_source_kind: MarketplaceSourceKind | None = None
+    marketplace_source: str | None = None
+    marketplace_ref: str | None = None
+    requires_confirmation: bool = True
+    source_file: str = Field(min_length=1)
 
 
 class RpcPluginsSnapshot(BaseModel):
-    """Sanitized snapshot of registered marketplaces and installed plugins."""
+    """Sanitized snapshot of registered, project-local, and pending plugins."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     marketplaces: tuple[RpcPluginMarketplaceSummary, ...] = ()
     plugins: tuple[RpcInstalledPluginSummary, ...] = ()
+    project_trusted: bool = False
+    pending_marketplaces: tuple[RpcPendingProjectMarketplace, ...] = ()
+    pending_plugins: tuple[RpcPendingProjectPlugin, ...] = ()
+    project_diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
 
 
 class RpcPluginsReported(WispEvent):
@@ -912,6 +948,13 @@ class RpcPluginsReported(WispEvent):
 
     type: Literal["rpc.plugins"] = "rpc.plugins"
     command_id: str
+    snapshot: RpcPluginsSnapshot
+
+
+class PluginsCatalogUpdated(WispEvent):
+    """A project-root or trust transition replaced the active plugin snapshot."""
+
+    type: Literal["plugins.catalog.updated"] = "plugins.catalog.updated"
     snapshot: RpcPluginsSnapshot
 
 

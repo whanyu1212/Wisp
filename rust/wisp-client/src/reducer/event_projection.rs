@@ -138,6 +138,9 @@ impl BackendEvent {
                     snapshot,
                 })
             }
+            WireEvent::PluginsCatalogUpdated(payload) => Ok(Self::PluginsCatalogUpdated(
+                discovery_report(&payload.snapshot, || event.updated_plugins_snapshot()),
+            )),
             WireEvent::RpcMcpStatusReported(payload) => {
                 let command_id = exact_str(&payload.command_id, "rpc.mcp", "command_id", 256)?;
                 let status = discovery_report(&payload.status, || event.mcp_status(&command_id));

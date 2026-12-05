@@ -67,6 +67,8 @@ class RpcSettingsReloader:
                 home_dir=home_dir,
                 plugins_root=self.plugins_root,
                 user_servers=user_servers,
+                project_root=self.project.project_context_root,
+                trusted=self.project.trusted,
             )
         except (PluginError, OSError):
             return user_servers

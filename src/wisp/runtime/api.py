@@ -192,6 +192,18 @@ class WispRuntime:
         object.__setattr__(self, "failed_mcp_servers", failed_mcp_servers)
         object.__setattr__(self, "unavailable_tool_prefixes", unavailable_tool_prefixes)
 
+    def prepare_deferred_mcp_servers(self, servers: tuple[McpServerConfig, ...]) -> None:
+        """Replace unstarted startup MCP configs before ``connect_at_startup`` runs."""
+
+        self.replace_mcp_state(
+            None,
+            mcp_server_configs=servers,
+            disabled_mcp_servers=tuple(server.name for server in servers if not server.enabled),
+            failed_mcp_servers=(),
+            unavailable_tool_prefixes=(),
+        )
+        object.__setattr__(self, "mcp_connecting", any(server.enabled for server in servers))
+
     def capture_provider_configuration(self) -> None:
         """Record the providers owned by runtime configuration.
 

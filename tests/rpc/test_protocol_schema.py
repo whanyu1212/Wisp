@@ -357,7 +357,8 @@ def test_event_schema_contains_every_current_discriminator_once() -> None:
     variants = cast(list[dict[str, str]], schema["oneOf"])
     references = {variant["$ref"] for variant in variants}
 
-    assert len(mapping) == 80
+    assert len(mapping) == 81
+    assert mapping["plugins.catalog.updated"] == "#/$defs/PluginsCatalogUpdated"
     assert mapping["tool.approval.reviewed"] == "#/$defs/ToolApprovalReviewed"
     assert len(set(mapping.values())) == len(mapping)
     assert references == set(mapping.values())

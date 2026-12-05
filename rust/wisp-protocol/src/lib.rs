@@ -2528,8 +2528,9 @@ pub mod events {
     pub use crate::discovery::{
         InstalledPluginSummary, MarketplacePluginEntry, MarketplaceSourceKind, McpHeaderFrom,
         McpServerLaunch, McpServerPreview, McpServerSnapshot, McpServerStatus, McpSignIn,
-        McpStatusSnapshot, PluginCommandEntry, PluginDiagnostic, PluginDiagnosticSeverity,
-        PluginMarketplaceSummary, PluginMcpServerSummary, PluginsSnapshot, SkillCatalogEntry,
+        McpStatusSnapshot, PendingProjectMarketplace, PendingProjectPlugin, PluginCommandEntry,
+        PluginDiagnostic, PluginDiagnosticSeverity, PluginMarketplaceSummary,
+        PluginMcpServerSummary, PluginScope, PluginsSnapshot, SkillCatalogEntry,
         SkillCatalogSnapshot, SkillDiagnostic, SkillDiagnosticSeverity, SkillSource,
         is_valid_plugin_command_name,
     };
@@ -2822,6 +2823,16 @@ pub mod events {
                 wire::WispCurrentLiveEventOutput::RpcPluginsReported(event)
                     if event.command_id == id =>
                 {
+                    Some(PluginsSnapshot::from(&event.snapshot))
+                }
+                _ => None,
+            }
+        }
+
+        /// Project the authoritative plugin catalog broadcast after a project/trust transition.
+        pub fn updated_plugins_snapshot(&self) -> Option<PluginsSnapshot> {
+            match self.payload() {
+                wire::WispCurrentLiveEventOutput::PluginsCatalogUpdated(event) => {
                     Some(PluginsSnapshot::from(&event.snapshot))
                 }
                 _ => None,

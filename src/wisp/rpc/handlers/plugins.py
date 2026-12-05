@@ -16,11 +16,15 @@ from typing_extensions import TypeAliasType
 
 from wisp.coding.session import CodingSession
 from wisp.events import (
+    ErrorEvent,
+    PluginsCatalogUpdated,
     RpcCommandFinished,
     RpcInstalledPluginSummary,
     RpcMarketplacePluginEntry,
     RpcMcpHeaderFrom,
     RpcMcpServerLaunch,
+    RpcPendingProjectMarketplace,
+    RpcPendingProjectPlugin,
     RpcPluginDiagnostic,
     RpcPluginMarketplaceSummary,
     RpcPluginMcpServerSummary,
@@ -32,19 +36,28 @@ from wisp.mcp.config import McpServerConfig
 from wisp.plugins.manager import PluginManager
 from wisp.plugins.manifests import redact_url_credentials
 from wisp.plugins.mcp import (
+    PluginMcpServerSpec,
     inspect_installed_plugin_mcp_servers,
+    inspect_plugin_mcp_servers,
     is_plugin_mcp_server_approved,
+    is_project_mcp_server_approved,
     load_approved_plugin_mcp_servers,
 )
 from wisp.plugins.models import (
     InstalledPluginRecord,
     InstalledPluginsRegistry,
+    MarketplaceRecord,
     MarketplacesRegistry,
     PluginDiagnostic,
     PluginError,
     PluginMcpHeaderFrom,
     PluginMcpLaunchFingerprint,
+    PluginNotFoundError,
+    PluginSecurityError,
+    PluginValidationError,
+    ProjectPluginApprovalsRegistry,
 )
+from wisp.plugins.project import load_project_plugin_declarations
 from wisp.rpc.commands import (
     AddPluginMarketplaceCommand,
     GetPluginsCommand,
@@ -143,26 +156,63 @@ def _rpc_plugin_diagnostic(diagnostic: PluginDiagnostic) -> RpcPluginDiagnostic:
     )
 
 
-def _rpc_plugin_mcp_servers(record: InstalledPluginRecord) -> tuple[RpcPluginMcpServerSummary, ...]:
+def _rpc_plugin_mcp_servers(
+    record: InstalledPluginRecord,
+    *,
+    project_root: Path | None = None,
+    project_approvals: ProjectPluginApprovalsRegistry | None = None,
+    use_project_approval: bool = False,
+) -> tuple[RpcPluginMcpServerSummary, ...]:
     try:
         specs, invalid, _diagnostics = inspect_installed_plugin_mcp_servers(record)
     except PluginError as exc:
-        message = redact_url_credentials(str(exc))
-        return tuple(
-            RpcPluginMcpServerSummary(name=name, approved=False, launch=None, error=message)
-            for name in sorted(record.inventory.mcp_server_names)
-            if name
-        )
+        return _rpc_mcp_error_summaries(record.inventory.mcp_server_names, exc)
 
+    return _build_rpc_mcp_summaries(
+        specs=specs,
+        invalid=invalid,
+        declared_names=record.inventory.mcp_server_names,
+        is_approved=lambda spec: (
+            is_project_mcp_server_approved(
+                project_approvals,
+                project_root=project_root,
+                plugin_id=record.plugin_id,
+                spec=spec,
+            )
+            if use_project_approval and project_root is not None and project_approvals is not None
+            else is_plugin_mcp_server_approved(record, spec)
+        ),
+    )
+
+
+def _rpc_mcp_error_summaries(
+    declared_names: tuple[str, ...],
+    exc: PluginError,
+) -> tuple[RpcPluginMcpServerSummary, ...]:
+    message = redact_url_credentials(str(exc))
+    return tuple(
+        RpcPluginMcpServerSummary(name=name, approved=False, launch=None, error=message)
+        for name in sorted(declared_names)
+        if name
+    )
+
+
+def _build_rpc_mcp_summaries(
+    *,
+    specs: tuple[PluginMcpServerSpec, ...],
+    invalid: dict[str, str],
+    declared_names: tuple[str, ...],
+    is_approved: Callable[[PluginMcpServerSpec], bool],
+) -> tuple[RpcPluginMcpServerSummary, ...]:
     summaries: dict[str, RpcPluginMcpServerSummary] = {}
     for spec in specs:
         summaries[spec.server_name] = RpcPluginMcpServerSummary(
             name=spec.server_name,
-            approved=is_plugin_mcp_server_approved(record, spec),
+            approved=is_approved(spec),
             launch=plugin_launch_to_rpc(spec.launch),
             error=None,
         )
-    for name in sorted({*record.inventory.mcp_server_names, *invalid}):
+    for name in sorted({*declared_names, *invalid}):
         if not name or name in summaries:
             continue
         summaries[name] = RpcPluginMcpServerSummary(
@@ -174,8 +224,13 @@ def _rpc_plugin_mcp_servers(record: InstalledPluginRecord) -> tuple[RpcPluginMcp
     return tuple(summaries[name] for name in sorted(summaries))
 
 
-def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
-    """Project registered marketplaces and installed plugins into their RPC snapshot."""
+def rpc_plugins_snapshot(
+    manager: PluginManager,
+    *,
+    project_root: Path | None = None,
+    trusted: bool = False,
+) -> RpcPluginsSnapshot:
+    """Project registered, project-local, and pending plugins into their RPC snapshot."""
 
     marketplaces: list[RpcPluginMarketplaceSummary] = []
     for record in manager.list_marketplaces():
@@ -208,30 +263,234 @@ def rpc_plugins_snapshot(manager: PluginManager) -> RpcPluginsSnapshot:
                 plugins=marketplace_plugins,
                 updated_at=record.updated_at,
                 diagnostics=diagnostics,
+                scope="user",
             )
         )
 
-    plugins = tuple(
-        RpcInstalledPluginSummary(
-            plugin_id=record.plugin_id,
-            name=record.name,
-            marketplace=record.marketplace,
-            version=record.version,
-            description=record.description,
-            enabled=record.enabled,
-            commit_sha=record.commit_sha,
-            skill_names=record.inventory.skills,
-            command_names=record.inventory.commands,
-            mcp_server_names=record.inventory.mcp_server_names,
-            mcp_servers=_rpc_plugin_mcp_servers(record),
-            unsupported_hooks=record.inventory.unsupported_hooks,
-            unsupported_agents=record.inventory.unsupported_agents,
-            unsupported_lsp=record.inventory.unsupported_lsp,
-            diagnostics=tuple(_rpc_plugin_diagnostic(d) for d in record.inventory.diagnostics),
-        )
-        for record in manager.list_installed_plugins()
+    project_status = (
+        manager.inspect_project_plugins(project_root, trusted=True)
+        if trusted and project_root is not None
+        else None
     )
-    return RpcPluginsSnapshot(marketplaces=tuple(marketplaces), plugins=plugins)
+    overrides = (
+        project_status.declarations.enabled_overrides() if project_status is not None else {}
+    )
+    project_approvals = (
+        manager.store.load_project_approvals() if project_status is not None else None
+    )
+
+    if project_status is not None:
+        for local_market in project_status.local_marketplaces:
+            marketplaces.append(
+                RpcPluginMarketplaceSummary(
+                    name=local_market.name,
+                    source_kind=local_market.source.kind,
+                    source=redact_url_credentials(local_market.source.raw),
+                    ref=local_market.source.ref,
+                    commit_sha=None,
+                    plugin_count=len(local_market.manifest.plugins),
+                    plugins=tuple(
+                        RpcMarketplacePluginEntry(
+                            name=entry.name,
+                            description=entry.description,
+                            version=entry.version,
+                        )
+                        for entry in local_market.manifest.plugins
+                    ),
+                    updated_at="project",
+                    diagnostics=tuple(
+                        _rpc_plugin_diagnostic(d) for d in local_market.manifest.diagnostics
+                    ),
+                    scope="project",
+                )
+            )
+        marketplaces.sort(key=lambda item: (0 if item.scope == "user" else 1, item.name.lower()))
+
+    plugins: list[RpcInstalledPluginSummary] = []
+    for installed_record in manager.list_installed_plugins():
+        override = overrides.get(installed_record.plugin_id.lower())
+        effective_enabled = installed_record.enabled if override is None else override
+        use_project_approval = not installed_record.enabled and override is True
+        plugins.append(
+            RpcInstalledPluginSummary(
+                plugin_id=installed_record.plugin_id,
+                name=installed_record.name,
+                marketplace=installed_record.marketplace,
+                version=installed_record.version,
+                description=installed_record.description,
+                enabled=effective_enabled,
+                commit_sha=installed_record.commit_sha,
+                skill_names=installed_record.inventory.skills,
+                command_names=installed_record.inventory.commands,
+                mcp_server_names=installed_record.inventory.mcp_server_names,
+                mcp_servers=_rpc_plugin_mcp_servers(
+                    installed_record,
+                    project_root=project_root,
+                    project_approvals=project_approvals,
+                    use_project_approval=use_project_approval,
+                ),
+                unsupported_hooks=installed_record.inventory.unsupported_hooks,
+                unsupported_agents=installed_record.inventory.unsupported_agents,
+                unsupported_lsp=installed_record.inventory.unsupported_lsp,
+                diagnostics=tuple(
+                    _rpc_plugin_diagnostic(d) for d in installed_record.inventory.diagnostics
+                ),
+                scope="user",
+            )
+        )
+
+    pending_marketplaces: tuple[RpcPendingProjectMarketplace, ...] = ()
+    pending_plugins: tuple[RpcPendingProjectPlugin, ...] = ()
+    project_diagnostics: tuple[RpcPluginDiagnostic, ...] = ()
+
+    if project_status is not None and project_root is not None:
+        assert project_approvals is not None
+        for local_plugin in project_status.local_plugins:
+            try:
+                specs, invalid, _mcp_diags = inspect_plugin_mcp_servers(
+                    Path(local_plugin.plugin_dir),
+                    data_dir=Path(local_plugin.data_dir),
+                    declared_files=local_plugin.inventory.mcp_config_files,
+                    inline_mcp=local_plugin.inventory.inline_mcp_servers,
+                    plugin_id=local_plugin.plugin_id,
+                )
+            except PluginError as exc:
+                mcp_summaries = _rpc_mcp_error_summaries(
+                    local_plugin.inventory.mcp_server_names, exc
+                )
+            else:
+                local_plugin_id = local_plugin.plugin_id
+
+                def _local_approved(
+                    spec: PluginMcpServerSpec,
+                    *,
+                    plugin_id: str = local_plugin_id,
+                ) -> bool:
+                    return is_project_mcp_server_approved(
+                        project_approvals,
+                        project_root=project_root,
+                        plugin_id=plugin_id,
+                        spec=spec,
+                    )
+
+                mcp_summaries = _build_rpc_mcp_summaries(
+                    specs=specs,
+                    invalid=invalid,
+                    declared_names=local_plugin.inventory.mcp_server_names,
+                    is_approved=_local_approved,
+                )
+            plugins.append(
+                RpcInstalledPluginSummary(
+                    plugin_id=local_plugin.plugin_id,
+                    name=local_plugin.name,
+                    marketplace=local_plugin.marketplace,
+                    version=local_plugin.version,
+                    description=local_plugin.description,
+                    enabled=True,
+                    commit_sha="local",
+                    skill_names=local_plugin.inventory.skills,
+                    command_names=local_plugin.inventory.commands,
+                    mcp_server_names=local_plugin.inventory.mcp_server_names,
+                    mcp_servers=mcp_summaries,
+                    unsupported_hooks=local_plugin.inventory.unsupported_hooks,
+                    unsupported_agents=local_plugin.inventory.unsupported_agents,
+                    unsupported_lsp=local_plugin.inventory.unsupported_lsp,
+                    diagnostics=tuple(
+                        _rpc_plugin_diagnostic(d) for d in local_plugin.inventory.diagnostics
+                    ),
+                    scope="project",
+                )
+            )
+        plugins.sort(key=lambda item: (0 if item.scope == "user" else 1, item.plugin_id.lower()))
+        pending_marketplaces = tuple(
+            RpcPendingProjectMarketplace(
+                name=item.name,
+                source_kind=item.source_kind,
+                source=item.source,
+                ref=item.ref,
+                source_file=item.source_file,
+                requires_confirmation=item.requires_confirmation,
+            )
+            for item in project_status.pending_marketplaces
+        )
+        pending_plugins = tuple(
+            RpcPendingProjectPlugin(
+                plugin_id=item.plugin_id,
+                name=item.name,
+                marketplace=item.marketplace,
+                marketplace_registered=item.marketplace_registered,
+                marketplace_source_kind=item.marketplace_source_kind,
+                marketplace_source=item.marketplace_source,
+                marketplace_ref=item.marketplace_ref,
+                requires_confirmation=item.requires_confirmation,
+                source_file=item.source_file,
+            )
+            for item in project_status.pending_plugins
+        )
+        project_diagnostics = tuple(
+            _rpc_plugin_diagnostic(item) for item in project_status.diagnostics
+        )
+
+    return RpcPluginsSnapshot(
+        marketplaces=tuple(marketplaces),
+        plugins=tuple(plugins),
+        project_trusted=trusted and project_root is not None,
+        pending_marketplaces=pending_marketplaces,
+        pending_plugins=pending_plugins,
+        project_diagnostics=project_diagnostics,
+    )
+
+
+def build_plugins_catalog_updated_event(
+    *,
+    project_root: Path | None,
+    trusted: bool,
+    home_dir: Path | None = None,
+    plugins_root: Path | None = None,
+) -> PluginsCatalogUpdated:
+    """Build an unsolicited ``plugins.catalog.updated`` event for the active project/trust state."""
+
+    manager = PluginManager(home_dir=home_dir, plugins_root=plugins_root)
+    snapshot = rpc_plugins_snapshot(manager, project_root=project_root, trusted=trusted)
+    return PluginsCatalogUpdated(snapshot=snapshot)
+
+
+async def refresh_project_plugin_state(
+    *,
+    agent: CodingSession,
+    mcp_servers: RpcMcpServers | None,
+    home_dir: Path | None = None,
+    plugins_root: Path | None = None,
+    write_event: RpcEventWriter,
+) -> None:
+    """Reconcile MCP servers and emit ``plugins.catalog.updated`` after a project/trust switch."""
+
+    if mcp_servers is not None and not agent.busy:
+        try:
+            mcp_error = await mcp_servers.reconcile_for_project_transition(
+                home_dir=home_dir,
+                plugins_root=plugins_root,
+                write_event=write_event,
+            )
+            if mcp_error is not None:
+                write_event(ErrorEvent(message=mcp_error))
+        except Exception:  # noqa: BLE001 - do not abort /cd or trust transitions
+            _logger.exception("Failed to reconcile MCP servers during project transition")
+
+    try:
+        event = await anyio.to_thread.run_sync(
+            partial(
+                build_plugins_catalog_updated_event,
+                project_root=agent.project_context_root,
+                trusted=agent.trusted,
+                home_dir=home_dir,
+                plugins_root=plugins_root,
+            ),
+            abandon_on_cancel=True,
+        )
+        write_event(event)
+    except Exception:  # noqa: BLE001 - do not abort /cd or trust transitions
+        _logger.exception("Failed to build plugins.catalog.updated during project transition")
 
 
 def start_rpc_get_plugins_command(
@@ -243,6 +502,8 @@ def start_rpc_get_plugins_command(
     write_event: RpcEventWriter,
     home_dir: Path | None = None,
     plugins_root: Path | None = None,
+    project_root: Path | None = None,
+    trusted: bool = False,
     running_command_factory: RunningCommandFactory = _RpcRunningCommand,
     command_completed_factory: CommandCompletedFactory = _RpcCommandCompleted,
 ) -> _RpcRunningCommand:
@@ -259,6 +520,8 @@ def start_rpc_get_plugins_command(
         write_event,
         home_dir,
         plugins_root,
+        project_root,
+        trusted,
         command_completed_factory,
     )
     return running_command_factory(
@@ -276,6 +539,8 @@ async def _run_get_plugins_command(
     write_event: RpcEventWriter,
     home_dir: Path | None,
     plugins_root: Path | None,
+    project_root: Path | None,
+    trusted: bool,
     command_completed_factory: CommandCompletedFactory,
 ) -> None:
     error: str | None = None
@@ -285,7 +550,13 @@ async def _run_get_plugins_command(
             try:
                 manager = PluginManager(home_dir=home_dir, plugins_root=plugins_root)
                 snapshot = await anyio.to_thread.run_sync(
-                    rpc_plugins_snapshot, manager, abandon_on_cancel=True
+                    partial(
+                        rpc_plugins_snapshot,
+                        manager,
+                        project_root=project_root,
+                        trusted=trusted,
+                    ),
+                    abandon_on_cancel=True,
                 )
                 write_event(RpcPluginsReported(command_id=command_id, snapshot=snapshot))
             except PluginError as exc:
@@ -384,9 +655,131 @@ async def _run_plugin_mutation_command(
 
     def _approved_mcp_snapshot() -> tuple[McpServerConfig, ...] | None:
         try:
-            return load_approved_plugin_mcp_servers(home_dir=home_dir, plugins_root=plugins_root)
+            return load_approved_plugin_mcp_servers(
+                home_dir=home_dir,
+                plugins_root=plugins_root,
+                project_root=agent.project_context_root,
+                trusted=agent.trusted,
+            )
         except (PluginError, OSError):
             return None
+
+    def _set_plugin_mcp_approved(
+        cmd: SetPluginMcpServerApprovedCommand,
+    ) -> None:
+        is_project_target = _targets_project_plugin_mcp(
+            manager,
+            spec=cmd.spec,
+            project_root=agent.project_context_root,
+            trusted=agent.trusted,
+        )
+        if is_project_target:
+            if not agent.trusted or agent.project_context_root is None:
+                raise PluginSecurityError(
+                    "Project must be trusted before managing project plugin MCP servers"
+                )
+            if cmd.approved:
+                assert cmd.expected is not None
+                manager.approve_project_plugin_mcp_server(
+                    agent.project_context_root,
+                    cmd.spec,
+                    cmd.server_name,
+                    trusted=agent.trusted,
+                    expected=rpc_launch_to_plugin(cmd.expected),
+                    home_dir=home_dir,
+                )
+            else:
+                manager.revoke_project_plugin_mcp_server(
+                    agent.project_context_root,
+                    cmd.spec,
+                    cmd.server_name,
+                )
+            return
+
+        if cmd.approved:
+            assert cmd.expected is not None
+            manager.approve_plugin_mcp_server(
+                cmd.spec,
+                cmd.server_name,
+                expected=rpc_launch_to_plugin(cmd.expected),
+                home_dir=home_dir,
+            )
+        else:
+            manager.revoke_plugin_mcp_server(cmd.spec, cmd.server_name)
+
+    def _install_plugin_or_project_remote(spec: str) -> InstalledPluginRecord:
+        try:
+            return manager.install_plugin(spec)
+        except PluginNotFoundError:
+            if not agent.trusted or agent.project_context_root is None:
+                raise
+            plugin_name, marketplace_name = manager.parse_plugin_spec(spec)
+            if marketplace_name is None:
+                raise
+            target = f"{plugin_name}@{marketplace_name}".lower()
+            status = manager.inspect_project_plugins(agent.project_context_root, trusted=True)
+            local_market_keys = {m.name.lower() for m in status.local_marketplaces}
+            if any(
+                pp.plugin_id.lower() == target
+                and not pp.marketplace_registered
+                and pp.marketplace.lower() in local_market_keys
+                for pp in status.pending_plugins
+            ):
+                return manager.install_project_plugin(
+                    agent.project_context_root,
+                    spec,
+                    trusted=True,
+                    confirm_remote=True,
+                )
+            raise
+
+    def _set_plugin_enabled_respecting_project(spec: str, enabled: bool) -> InstalledPluginRecord:
+        if agent.trusted and agent.project_context_root is not None:
+            record = manager.get_installed_plugin(spec)
+            declarations = load_project_plugin_declarations(
+                agent.project_context_root,
+                trusted=True,
+                home_dir=home_dir,
+            )
+            override = declarations.enabled_overrides().get(record.plugin_id.lower())
+            if override is not None:
+                state_label = "enabled" if override else "disabled"
+                raise PluginValidationError(
+                    f"{record.plugin_id} is {state_label} by project settings; "
+                    "edit .wisp/settings.json or .claude/settings.json to change it."
+                )
+        return manager.set_plugin_enabled(spec, enabled)
+
+    def _add_marketplace_or_project_declaration(
+        cmd: AddPluginMarketplaceCommand,
+    ) -> MarketplaceRecord:
+        if cmd.name is not None and agent.trusted and agent.project_context_root is not None:
+            declarations = load_project_plugin_declarations(
+                agent.project_context_root,
+                trusted=True,
+                home_dir=home_dir,
+            )
+            decl = declarations.marketplace_map().get(cmd.name.strip().lower())
+            if (
+                decl is not None
+                and decl.source.ref == cmd.ref
+                and (
+                    cmd.source == redact_url_credentials(decl.source.raw)
+                    or (decl.source.kind == "github" and decl.source.url == cmd.source)
+                )
+            ):
+                return manager.add_project_marketplace(
+                    agent.project_context_root,
+                    decl.name,
+                    trusted=True,
+                    confirm_remote=True,
+                )
+        return manager.add_marketplace(
+            cmd.source,
+            name=cmd.name,
+            ref=cmd.ref,
+            base_dir=session_cwd,
+        )
 
     def _run_mutation(fn: Callable[[], object], *, affects_skills: bool = False) -> None:
         nonlocal before_state, mutation_attempted, state_changed, refresh_skills
@@ -419,13 +812,7 @@ async def _run_plugin_mutation_command(
                     await anyio.to_thread.run_sync(
                         partial(
                             _run_mutation,
-                            partial(
-                                manager.add_marketplace,
-                                command.source,
-                                name=command.name,
-                                ref=command.ref,
-                                base_dir=session_cwd,
-                            ),
+                            partial(_add_marketplace_or_project_declaration, command),
                         )
                     )
                 elif isinstance(command, RemovePluginMarketplaceCommand):
@@ -455,7 +842,7 @@ async def _run_plugin_mutation_command(
                     await anyio.to_thread.run_sync(
                         partial(
                             _run_mutation,
-                            partial(manager.install_plugin, command.spec),
+                            partial(_install_plugin_or_project_remote, command.spec),
                             affects_skills=True,
                         )
                     )
@@ -475,7 +862,11 @@ async def _run_plugin_mutation_command(
                     await anyio.to_thread.run_sync(
                         partial(
                             _run_mutation,
-                            partial(manager.set_plugin_enabled, command.spec, command.enabled),
+                            partial(
+                                _set_plugin_enabled_respecting_project,
+                                command.spec,
+                                command.enabled,
+                            ),
                             affects_skills=True,
                         )
                     )
@@ -499,32 +890,9 @@ async def _run_plugin_mutation_command(
                                 )
                             )
                 elif isinstance(command, SetPluginMcpServerApprovedCommand):
-                    if command.approved:
-                        assert command.expected is not None
-                        expected = rpc_launch_to_plugin(command.expected)
-                        await anyio.to_thread.run_sync(
-                            partial(
-                                _run_mutation,
-                                partial(
-                                    manager.approve_plugin_mcp_server,
-                                    command.spec,
-                                    command.server_name,
-                                    expected=expected,
-                                    home_dir=home_dir,
-                                ),
-                            )
-                        )
-                    else:
-                        await anyio.to_thread.run_sync(
-                            partial(
-                                _run_mutation,
-                                partial(
-                                    manager.revoke_plugin_mcp_server,
-                                    command.spec,
-                                    command.server_name,
-                                ),
-                            )
-                        )
+                    await anyio.to_thread.run_sync(
+                        partial(_run_mutation, partial(_set_plugin_mcp_approved, command))
+                    )
                 else:
                     assert_never(command)
             except PluginError as exc:
@@ -612,7 +980,14 @@ async def _run_plugin_mutation_command(
 
         if error is None or state_changed:
             try:
-                snapshot = await anyio.to_thread.run_sync(rpc_plugins_snapshot, manager)
+                snapshot = await anyio.to_thread.run_sync(
+                    partial(
+                        rpc_plugins_snapshot,
+                        manager,
+                        project_root=agent.project_context_root,
+                        trusted=agent.trusted,
+                    )
+                )
                 write_event(RpcPluginsReported(command_id=command_id, snapshot=snapshot))
             except PluginError as exc:
                 if error is None:
@@ -677,8 +1052,46 @@ async def _finish_plugin_command(
         )
 
 
+def _targets_project_plugin_mcp(
+    manager: PluginManager,
+    *,
+    spec: str,
+    project_root: Path | None,
+    trusted: bool,
+) -> bool:
+    if not trusted or project_root is None:
+        return False
+    plugin_name, marketplace_name = manager.parse_plugin_spec(spec)
+    status = manager.inspect_project_plugins(project_root, trusted=True)
+    if marketplace_name is not None:
+        target = f"{plugin_name}@{marketplace_name}".lower()
+        return any(item.plugin_id.lower() == target for item in status.local_plugins) or any(
+            item.lower() == target for item in status.enabled_user_plugin_ids
+        )
+    if marketplace_name is None:
+        project_ids: dict[str, str] = {}
+        for item in status.local_plugins:
+            if item.name.lower() == plugin_name.lower():
+                project_ids[item.plugin_id.lower()] = item.plugin_id
+        for pid in status.enabled_user_plugin_ids:
+            if pid.split("@", 1)[0].lower() == plugin_name.lower():
+                project_ids[pid.lower()] = pid
+        all_ids = dict(project_ids)
+        for record in manager.list_installed_plugins():
+            if record.name.lower() == plugin_name.lower():
+                all_ids.setdefault(record.plugin_id.lower(), record.plugin_id)
+        if len(all_ids) > 1:
+            raise PluginValidationError(
+                f"Multiple plugins match {spec!r}; specify one of: "
+                + ", ".join(sorted(all_ids.values()))
+            )
+        return bool(project_ids)
+
+
 __all__ = [
     "PluginMutationCommand",
+    "build_plugins_catalog_updated_event",
+    "refresh_project_plugin_state",
     "rpc_plugins_snapshot",
     "start_rpc_get_plugins_command",
     "start_rpc_plugin_mutation_command",

@@ -113,6 +113,8 @@ class RpcProjectConfiguration:
     project_context_root: Path
     runtime_builder: RuntimeBuilder
     configure_overrides: _RpcConfigureOverrides = field(default_factory=_RpcConfigureOverrides)
+    plugins_home_dir: Path | None = None
+    plugins_root: Path | None = None
     # The configuration in effect, and whether its project is trusted. Provider
     # adapters are rebuilt only when a new configuration differs from this one.
     active_config: WispConfig = field(init=False)
@@ -212,6 +214,8 @@ class RpcProjectConfiguration:
             project_root=root,
             trusted=trusted,
             protected_paths=config.protected_paths,
+            home_dir=self.plugins_home_dir,
+            plugins_root=self.plugins_root,
         )
         overrides = self.configure_overrides
         effective_provider = overrides.effective_provider(config.provider)

@@ -178,7 +178,7 @@ def interpolate_plugin_variables(
 ) -> TruncatedText:
     """Substitute ``${CLAUDE_PLUGIN_ROOT}`` and ``${CLAUDE_PLUGIN_DATA}`` for plugin skills."""
 
-    if entry.source != "user:plugin":
+    if entry.source not in {"user:plugin", "project:plugin"}:
         return TruncatedText(text=text, truncated=False)
     return _bounded_substitute(
         text,
@@ -244,7 +244,7 @@ async def expand_skill_invocation(
         abandon_on_cancel=True,
     )
     content_sha256 = hashlib.sha256(resource.text.encode("utf-8")).hexdigest()
-    if entry.source == "user:plugin":
+    if entry.source in {"user:plugin", "project:plugin"}:
         rendered = _interpolate_plugin_template(
             resource.text,
             request=invocation.request,

@@ -361,6 +361,24 @@ pub(super) fn observe(
                 }
             }
         }
+        BackendEvent::PluginsCatalogUpdated(snapshot) => match snapshot {
+            Ok(snapshot) => {
+                state.plugins.snapshot = Some(Arc::clone(snapshot));
+                state.plugins.error = None;
+                Ok(Some(vec![
+                    UiEffect::PluginsSnapshotChanged,
+                    UiEffect::RequestRender,
+                ]))
+            }
+            Err(message) => {
+                let message = bounded_session_text(message, SESSION_NOTICE_MAX_BYTES);
+                state.plugins.error = Some(message.clone());
+                Ok(Some(vec![
+                    UiEffect::Notice(message),
+                    UiEffect::RequestRender,
+                ]))
+            }
+        },
         _ => Ok(None),
     }
 }
@@ -821,6 +839,7 @@ mod tests {
                 plugins: vec![],
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 diagnostics: vec![],
+                scope: wisp_protocol::events::PluginScope::User,
             }],
             plugins: vec![InstalledPluginSummary {
                 plugin_id: "demo@market".into(),
@@ -838,7 +857,12 @@ mod tests {
                 unsupported_agents: vec![],
                 unsupported_lsp: vec![],
                 diagnostics: vec![],
+                scope: wisp_protocol::events::PluginScope::User,
             }],
+            project_trusted: false,
+            pending_marketplaces: Vec::new(),
+            pending_plugins: Vec::new(),
+            project_diagnostics: Vec::new(),
         }
     }
 

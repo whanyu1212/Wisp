@@ -3978,6 +3978,7 @@ async fn plugin_overlay_tabs_sanitization_and_docked_flows_render_cleanly() {
             ],
             updated_at: "2026-12-01T00:00:00Z".into(),
             diagnostics: vec![],
+            scope: wisp_protocol::events::PluginScope::User,
         }],
         plugins: vec![InstalledPluginSummary {
             plugin_id: "demo@market".into(),
@@ -4009,7 +4010,12 @@ async fn plugin_overlay_tabs_sanitization_and_docked_flows_render_cleanly() {
                 message: "Hooks skipped".into(),
                 path: Some("hooks/hooks.json".into()),
             }],
+            scope: wisp_protocol::events::PluginScope::User,
         }],
+        project_trusted: false,
+        pending_marketplaces: vec![],
+        pending_plugins: vec![],
+        project_diagnostics: vec![],
     });
     ui.state.plugins.snapshot = Some(Arc::clone(&snap));
 

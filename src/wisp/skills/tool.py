@@ -57,7 +57,7 @@ class SkillTool:
             ),
             abandon_on_cancel=True,
         )
-        if entry.source == "user:plugin" and resource.resource == "SKILL.md":
+        if entry.source in {"user:plugin", "project:plugin"} and resource.resource == "SKILL.md":
             interpolated = interpolate_plugin_variables(
                 resource.text,
                 entry=entry,

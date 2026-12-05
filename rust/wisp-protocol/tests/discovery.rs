@@ -550,3 +550,89 @@ fn plugin_commands_and_snapshot_round_trip() {
         PluginDiagnosticSeverity::Info
     );
 }
+
+#[test]
+fn project_plugins_and_catalog_updates_decode_with_scope_and_pending_fields() {
+    use wisp_protocol::events::{PluginScope, SkillSource};
+
+    let mut skill_event = fixture("rpc.skills");
+    skill_event["catalog"]["entries"][0]["source"] = json!("project:plugin");
+    let decoded_skills = events::deserialize(skill_event)
+        .unwrap()
+        .skill_catalog("skills-1")
+        .unwrap()
+        .clone();
+    assert_eq!(decoded_skills.entries[0].source, SkillSource::ProjectPlugin);
+    assert_eq!(decoded_skills.entries[0].source.as_str(), "project:plugin");
+
+    let update_event = events::deserialize(json!({
+        "type": "plugins.catalog.updated",
+        "timestamp": "2026-12-01T00:00:00Z",
+        "snapshot": {
+            "project_trusted": true,
+            "marketplaces": [{
+                "name": "repo-local",
+                "scope": "project",
+                "source_kind": "local",
+                "source": ".wisp-marketplace",
+                "ref": null,
+                "commit_sha": null,
+                "plugin_count": 1,
+                "plugins": [{
+                    "name": "helper",
+                    "description": "Project helper",
+                    "version": "0.1.0"
+                }],
+                "updated_at": "2026-12-01T00:00:00Z",
+                "diagnostics": []
+            }],
+            "plugins": [{
+                "plugin_id": "helper@repo-local",
+                "name": "helper",
+                "marketplace": "repo-local",
+                "scope": "project",
+                "version": "0.1.0",
+                "description": "Project helper",
+                "enabled": true,
+                "commit_sha": "local",
+                "skill_names": ["helper:check"],
+                "command_names": [],
+                "mcp_server_names": [],
+                "mcp_servers": [],
+                "unsupported_hooks": [],
+                "unsupported_agents": [],
+                "unsupported_lsp": [],
+                "diagnostics": []
+            }],
+            "pending_marketplaces": [{
+                "name": "remote-team",
+                "source_kind": "github",
+                "source": "acme/team-plugins",
+                "ref": "main",
+                "source_file": "/repo/.wisp/settings.json",
+                "requires_confirmation": true
+            }],
+            "pending_plugins": [{
+                "plugin_id": "lint@remote-team",
+                "name": "lint",
+                "marketplace": "remote-team",
+                "marketplace_registered": false,
+                "marketplace_source_kind": "github",
+                "marketplace_source": "acme/team-plugins",
+                "marketplace_ref": "main",
+                "requires_confirmation": true,
+                "source_file": "/repo/.wisp/settings.json"
+            }],
+            "project_diagnostics": []
+        }
+    }))
+    .unwrap();
+    let snap = update_event.updated_plugins_snapshot().unwrap();
+    assert!(snap.project_trusted);
+    assert_eq!(snap.marketplaces[0].scope, PluginScope::Project);
+    assert_eq!(snap.plugins[0].scope, PluginScope::Project);
+    assert_eq!(snap.pending_marketplaces.len(), 1);
+    assert_eq!(snap.pending_marketplaces[0].name, "remote-team");
+    assert_eq!(snap.pending_plugins.len(), 1);
+    assert_eq!(snap.pending_plugins[0].plugin_id, "lint@remote-team");
+}

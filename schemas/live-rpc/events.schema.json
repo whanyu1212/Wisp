@@ -1995,7 +1995,8 @@
         "mcp-confirmation-required",
         "missing-component-path",
         "invalid-mcp-config",
-        "fallback-manifest"
+        "fallback-manifest",
+        "invalid-project-settings"
       ],
       "type": "string"
     },
@@ -2006,6 +2007,40 @@
         "error"
       ],
       "type": "string"
+    },
+    "PluginScope": {
+      "enum": [
+        "user",
+        "project"
+      ],
+      "type": "string"
+    },
+    "PluginsCatalogUpdated": {
+      "additionalProperties": false,
+      "description": "A project-root or trust transition replaced the active plugin snapshot.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/RpcPluginsSnapshot"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "plugins.catalog.updated",
+          "default": "plugins.catalog.updated",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "snapshot"
+      ],
+      "title": "PluginsCatalogUpdated",
+      "type": "object"
     },
     "ProcessEnded": {
       "additionalProperties": false,
@@ -3503,7 +3538,7 @@
     },
     "RpcInstalledPluginSummary": {
       "additionalProperties": false,
-      "description": "Sanitized summary of one installed plugin and its discovered inventory.",
+      "description": "Sanitized summary of one installed or project-local plugin and its inventory.",
       "properties": {
         "command_names": {
           "default": [],
@@ -3567,6 +3602,10 @@
           "title": "Plugin Id",
           "type": "string"
         },
+        "scope": {
+          "$ref": "#/$defs/PluginScope",
+          "default": "user"
+        },
         "skill_names": {
           "default": [],
           "items": {
@@ -3627,7 +3666,8 @@
         "unsupported_hooks",
         "unsupported_agents",
         "unsupported_lsp",
-        "diagnostics"
+        "diagnostics",
+        "scope"
       ],
       "title": "RpcInstalledPluginSummary",
       "type": "object"
@@ -5055,6 +5095,141 @@
       "title": "RpcOpenAICompatibleSettingsSnapshot",
       "type": "object"
     },
+    "RpcPendingProjectMarketplace": {
+      "additionalProperties": false,
+      "description": "Project-declared marketplace pending explicit user confirmation.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        },
+        "requires_confirmation": {
+          "default": true,
+          "title": "Requires Confirmation",
+          "type": "boolean"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "source_file": {
+          "minLength": 1,
+          "title": "Source File",
+          "type": "string"
+        },
+        "source_kind": {
+          "$ref": "#/$defs/MarketplaceSourceKind"
+        }
+      },
+      "required": [
+        "name",
+        "source_kind",
+        "source",
+        "ref",
+        "source_file",
+        "requires_confirmation"
+      ],
+      "title": "RpcPendingProjectMarketplace",
+      "type": "object"
+    },
+    "RpcPendingProjectPlugin": {
+      "additionalProperties": false,
+      "description": "Project-enabled plugin pending marketplace registration or installation.",
+      "properties": {
+        "marketplace": {
+          "minLength": 1,
+          "title": "Marketplace",
+          "type": "string"
+        },
+        "marketplace_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Marketplace Ref"
+        },
+        "marketplace_registered": {
+          "default": false,
+          "title": "Marketplace Registered",
+          "type": "boolean"
+        },
+        "marketplace_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Marketplace Source"
+        },
+        "marketplace_source_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketplaceSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "requires_confirmation": {
+          "default": true,
+          "title": "Requires Confirmation",
+          "type": "boolean"
+        },
+        "source_file": {
+          "minLength": 1,
+          "title": "Source File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin_id",
+        "name",
+        "marketplace",
+        "marketplace_registered",
+        "marketplace_source_kind",
+        "marketplace_source",
+        "marketplace_ref",
+        "requires_confirmation",
+        "source_file"
+      ],
+      "title": "RpcPendingProjectPlugin",
+      "type": "object"
+    },
     "RpcPermissionsReported": {
       "additionalProperties": false,
       "description": "Permission snapshot returned by a permission inspection or change.",
@@ -5163,7 +5338,7 @@
     },
     "RpcPluginMarketplaceSummary": {
       "additionalProperties": false,
-      "description": "Sanitized summary of one registered plugin marketplace.",
+      "description": "Sanitized summary of one registered or project-local plugin marketplace.",
       "properties": {
         "commit_sha": {
           "anyOf": [
@@ -5216,6 +5391,10 @@
           "default": null,
           "title": "Ref"
         },
+        "scope": {
+          "$ref": "#/$defs/PluginScope",
+          "default": "user"
+        },
         "source": {
           "minLength": 1,
           "title": "Source",
@@ -5239,7 +5418,8 @@
         "plugin_count",
         "plugins",
         "updated_at",
-        "diagnostics"
+        "diagnostics",
+        "scope"
       ],
       "title": "RpcPluginMarketplaceSummary",
       "type": "object"
@@ -5325,7 +5505,7 @@
     },
     "RpcPluginsSnapshot": {
       "additionalProperties": false,
-      "description": "Sanitized snapshot of registered marketplaces and installed plugins.",
+      "description": "Sanitized snapshot of registered, project-local, and pending plugins.",
       "properties": {
         "marketplaces": {
           "default": [],
@@ -5335,6 +5515,22 @@
           "title": "Marketplaces",
           "type": "array"
         },
+        "pending_marketplaces": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPendingProjectMarketplace"
+          },
+          "title": "Pending Marketplaces",
+          "type": "array"
+        },
+        "pending_plugins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPendingProjectPlugin"
+          },
+          "title": "Pending Plugins",
+          "type": "array"
+        },
         "plugins": {
           "default": [],
           "items": {
@@ -5342,11 +5538,28 @@
           },
           "title": "Plugins",
           "type": "array"
+        },
+        "project_diagnostics": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RpcPluginDiagnostic"
+          },
+          "title": "Project Diagnostics",
+          "type": "array"
+        },
+        "project_trusted": {
+          "default": false,
+          "title": "Project Trusted",
+          "type": "boolean"
         }
       },
       "required": [
         "marketplaces",
-        "plugins"
+        "plugins",
+        "project_trusted",
+        "pending_marketplaces",
+        "pending_plugins",
+        "project_diagnostics"
       ],
       "title": "RpcPluginsSnapshot",
       "type": "object"
@@ -8701,6 +8914,7 @@
       "enum": [
         "project:wisp",
         "project:agents",
+        "project:plugin",
         "user:wisp",
         "user:agents",
         "user:plugin",
@@ -11080,6 +11294,7 @@
       "message.delta": "#/$defs/MessageDelta",
       "message.started": "#/$defs/MessageStarted",
       "model.provider_auto_switched": "#/$defs/ModelProviderAutoSwitched",
+      "plugins.catalog.updated": "#/$defs/PluginsCatalogUpdated",
       "process.ended": "#/$defs/ProcessEnded",
       "project.config.applied": "#/$defs/ProjectConfigApplied",
       "project_files.invalidated": "#/$defs/ProjectFilesInvalidated",
@@ -11390,6 +11605,9 @@
     },
     {
       "$ref": "#/$defs/RpcPluginsReported"
+    },
+    {
+      "$ref": "#/$defs/PluginsCatalogUpdated"
     }
   ],
   "title": "Wisp current live event output",
@@ -11532,6 +11750,18 @@
       "provider": "fixture",
       "timestamp": "2026-01-02T03:04:05Z",
       "type": "model.provider_auto_switched"
+    },
+    "plugins.catalog.updated": {
+      "snapshot": {
+        "marketplaces": [],
+        "pending_marketplaces": [],
+        "pending_plugins": [],
+        "plugins": [],
+        "project_diagnostics": [],
+        "project_trusted": false
+      },
+      "timestamp": "2026-01-02T03:04:05Z",
+      "type": "plugins.catalog.updated"
     },
     "process.ended": {
       "command": "make test",
@@ -11839,9 +12069,33 @@
               }
             ],
             "ref": "main",
+            "scope": "user",
             "source": "owner/fixture-marketplace",
             "source_kind": "github",
             "updated_at": "2026-12-01T00:00:00Z"
+          }
+        ],
+        "pending_marketplaces": [
+          {
+            "name": "project-remote",
+            "ref": "main",
+            "requires_confirmation": true,
+            "source": "owner/project-remote",
+            "source_file": ".wisp/settings.json",
+            "source_kind": "github"
+          }
+        ],
+        "pending_plugins": [
+          {
+            "marketplace": "project-remote",
+            "marketplace_ref": "main",
+            "marketplace_registered": false,
+            "marketplace_source": "owner/project-remote",
+            "marketplace_source_kind": "github",
+            "name": "remote-plugin",
+            "plugin_id": "remote-plugin@project-remote",
+            "requires_confirmation": true,
+            "source_file": ".wisp/settings.json"
           }
         ],
         "plugins": [
@@ -11886,6 +12140,7 @@
             ],
             "name": "fixture-plugin",
             "plugin_id": "fixture-plugin@fixture-marketplace",
+            "scope": "user",
             "skill_names": [
               "fixture-plugin:review"
             ],
@@ -11896,7 +12151,16 @@
             "unsupported_lsp": [],
             "version": "1.0.0"
           }
-        ]
+        ],
+        "project_diagnostics": [
+          {
+            "code": "invalid-project-settings",
+            "message": "Ignored malformed project plugin entry",
+            "path": ".claude/settings.json",
+            "severity": "warning"
+          }
+        ],
+        "project_trusted": true
       },
       "timestamp": "2026-01-02T03:04:05Z",
       "type": "rpc.plugins"

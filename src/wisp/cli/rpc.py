@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import signal
 import sys
@@ -11,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from queue import Queue
 from threading import Thread
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 from anyio.streams.memory import MemoryObjectSendStream
@@ -126,7 +127,13 @@ async def _run_rpc(
             runtime_builder = build_session_runtime
         else:
             runtime_builder = sys.modules[__name__].build_session_runtime
-        runtime = await runtime_builder(config, connect_mcp=False)
+        runtime_params = inspect.signature(runtime_builder).parameters
+        runtime_kwargs: dict[str, Any] = {"connect_mcp": False}
+        if "project_root" in runtime_params:
+            runtime_kwargs["project_root"] = project_context_root
+        if "trusted" in runtime_params:
+            runtime_kwargs["trusted"] = startup_trusted
+        runtime = await runtime_builder(config, **runtime_kwargs)
         # The receiver stays open through runtime.aclose(), so a second signal sent while
         # cleanup runs waits in its queue instead of ending the process mid-cleanup.
         with _shutdown_signal_receiver() as shutdown_signals:

@@ -20,6 +20,7 @@ SkillSource = TypeAliasType(
     Literal[
         "project:wisp",
         "project:agents",
+        "project:plugin",
         "user:wisp",
         "user:agents",
         "user:plugin",

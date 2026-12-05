@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -26,12 +27,14 @@ from wisp.plugins.models import (
     MARKETPLACES_DIR_NAME,
     MARKETPLACES_FILENAME,
     PLUGINS_DIR_NAME,
+    PROJECT_APPROVALS_FILENAME,
     STORE_LOCK_FILENAME,
     InstalledPluginsRegistry,
     MarketplacesRegistry,
     PluginSecurityError,
     PluginStoreError,
     PluginValidationError,
+    ProjectPluginApprovalsRegistry,
 )
 
 PRIVATE_DIR_MODE = 0o700
@@ -164,6 +167,10 @@ class PluginStore:
         return self.root / INSTALLED_FILENAME
 
     @property
+    def project_approvals_path(self) -> Path:
+        return self.root / PROJECT_APPROVALS_FILENAME
+
+    @property
     def marketplaces_dir(self) -> Path:
         return self.root / MARKETPLACES_DIR_NAME
 
@@ -232,6 +239,26 @@ class PluginStore:
 
         return self._update_registry(self.installed_path, InstalledPluginsRegistry, mutator)
 
+    def load_project_approvals(self) -> ProjectPluginApprovalsRegistry:
+        """Load ``project-approvals.json``, returning an empty registry if absent."""
+
+        return self._load_registry(self.project_approvals_path, ProjectPluginApprovalsRegistry)
+
+    def save_project_approvals(self, registry: ProjectPluginApprovalsRegistry) -> None:
+        """Atomically persist ``project-approvals.json`` under :meth:`transaction_lock`."""
+
+        self._save_registry(self.project_approvals_path, registry)
+
+    def update_project_approvals(
+        self,
+        mutator: Callable[[ProjectPluginApprovalsRegistry], ProjectPluginApprovalsRegistry],
+    ) -> ProjectPluginApprovalsRegistry:
+        """Execute a locked read-modify-write update on ``project-approvals.json``."""
+
+        return self._update_registry(
+            self.project_approvals_path, ProjectPluginApprovalsRegistry, mutator
+        )
+
     def _update_registry(
         self,
         path: Path,
@@ -265,6 +292,15 @@ class PluginStore:
         safe_plugin = validate_plugin_identifier(plugin, kind="plugin")
         safe_market = validate_plugin_identifier(marketplace, kind="marketplace")
         return self.data_dir / f"{safe_plugin}@{safe_market}"
+
+    def project_plugin_data_dir(self, project_root: Path, plugin: str, marketplace: str) -> Path:
+        """Return a deterministic user-owned data directory for a project-local plugin."""
+
+        safe_plugin = validate_plugin_identifier(plugin, kind="plugin")
+        safe_market = validate_plugin_identifier(marketplace, kind="marketplace")
+        project_key = project_root.expanduser().resolve(strict=False).as_posix()
+        digest = hashlib.sha256(project_key.encode("utf-8")).hexdigest()[:16]
+        return self.data_dir / "_projects" / digest / safe_market / safe_plugin
 
     def ensure_plugin_data_dir(self, plugin: str, marketplace: str) -> Path:
         """Create and validate ``data/<plugin>@<marketplace>`` with private permissions."""

@@ -17,6 +17,8 @@ from wisp.events import (
 from wisp.rpc.commands import ForgetTrustCommand, GetTrustCommand, SetTrustCommand
 from wisp.rpc.coordinator import _RpcRunningCommand
 from wisp.rpc.handlers.inspection import rpc_skill_catalog_snapshot
+from wisp.rpc.handlers.mcp import RpcMcpServers
+from wisp.rpc.handlers.plugins import refresh_project_plugin_state
 from wisp.rpc.lifecycle import RpcCommandLifecycle, RpcEventWriter
 
 _logger = logging.getLogger(__name__)
@@ -100,6 +102,9 @@ async def handle_rpc_set_trust_command(
     apply_project_trust: ApplyProjectTrust | None,
     record_trust_decision: Callable[[Path, bool], None] | None,
     write_event: RpcEventWriter,
+    mcp_servers: RpcMcpServers | None = None,
+    plugins_home_dir: Path | None = None,
+    plugins_root: Path | None = None,
 ) -> None:
     """Handle upfront ``set_trust`` between active runs while keeping broad roots transient."""
 
@@ -130,6 +135,13 @@ async def handle_rpc_set_trust_command(
             if applied is not None:
                 write_event(applied)
             write_event(SkillCatalogUpdated(catalog=rpc_skill_catalog_snapshot(agent)))
+            await refresh_project_plugin_state(
+                agent=agent,
+                mcp_servers=mcp_servers,
+                home_dir=plugins_home_dir,
+                plugins_root=plugins_root,
+                write_event=write_event,
+            )
         elif persist:
             await persist_trust()
 
@@ -158,6 +170,9 @@ async def handle_rpc_forget_trust_command(
     apply_project_trust: ApplyProjectTrust | None,
     clear_trust_decision: Callable[[Path], None] | None,
     write_event: RpcEventWriter,
+    mcp_servers: RpcMcpServers | None = None,
+    plugins_home_dir: Path | None = None,
+    plugins_root: Path | None = None,
 ) -> None:
     """Handle ``forget_trust`` between active runs, clearing saved and cached decisions."""
 
@@ -182,6 +197,13 @@ async def handle_rpc_forget_trust_command(
             if applied is not None:
                 write_event(applied)
             write_event(SkillCatalogUpdated(catalog=rpc_skill_catalog_snapshot(agent)))
+            await refresh_project_plugin_state(
+                agent=agent,
+                mcp_servers=mcp_servers,
+                home_dir=plugins_home_dir,
+                plugins_root=plugins_root,
+                write_event=write_event,
+            )
         else:
             await trust_gate.forget_decision()
         if clear_trust_decision is not None:

@@ -102,6 +102,7 @@ from wisp.rpc.handlers.mcp import (
     handle_rpc_mcp_snippet_preview_command,
 )
 from wisp.rpc.handlers.plugins import (
+    refresh_project_plugin_state,
     start_rpc_get_plugins_command,
     start_rpc_plugin_mutation_command,
 )
@@ -377,6 +378,8 @@ class RpcCommandExecutor:
                     write_event=self.write_event,
                     home_dir=self.plugins_home_dir,
                     plugins_root=self.plugins_root,
+                    project_root=self.agent.project_context_root,
+                    trusted=self.agent.trusted,
                     running_command_factory=self.running_command_factory,
                     command_completed_factory=self.command_completed_factory,
                 )
@@ -897,6 +900,14 @@ class RpcCommandExecutor:
             self.agent, self.approval_policy, moved, command_id=lifecycle.command_id
         ):
             self.write_event(event)
+        if moved.project_root is not None:
+            await refresh_project_plugin_state(
+                agent=self.agent,
+                mcp_servers=self.mcp_servers,
+                home_dir=self.plugins_home_dir,
+                plugins_root=self.plugins_root,
+                write_event=self.write_event,
+            )
         self.write_event(await rpc_workspace_report(self.agent.tool_context.cwd))
         lifecycle.finish()
         return _RpcDispatchResult(running_command=running_command)
@@ -1218,6 +1229,9 @@ class RpcCommandExecutor:
                 apply_project_trust=self.apply_project_trust,
                 record_trust_decision=self.record_trust_decision,
                 write_event=self.write_event,
+                mcp_servers=self.mcp_servers,
+                plugins_home_dir=self.plugins_home_dir,
+                plugins_root=self.plugins_root,
             )
         elif isinstance(command, ForgetTrustCommand):
             await handle_rpc_forget_trust_command(
@@ -1228,6 +1242,9 @@ class RpcCommandExecutor:
                 apply_project_trust=self.apply_project_trust,
                 clear_trust_decision=self.clear_trust_decision,
                 write_event=self.write_event,
+                mcp_servers=self.mcp_servers,
+                plugins_home_dir=self.plugins_home_dir,
+                plugins_root=self.plugins_root,
             )
         else:
             assert_never(command)
