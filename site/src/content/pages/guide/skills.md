@@ -24,10 +24,11 @@ wisp skills [project-path]
 | Precedence | Location |
 |---|---|
 | 1 (highest) | `<project>/.wisp/skills/<name>/SKILL.md` |
-| 2 | `<project>/.agents/skills/<name>/SKILL.md` |
+| 2 | `<project>/.agents/skills/<name>/SKILL.md` (and trusted project-local plugins) |
 | 3 | `~/.wisp/skills/<name>/SKILL.md` |
 | 4 | `~/.agents/skills/<name>/SKILL.md` |
-| 5 (lowest) | Wisp package-owned skills |
+| 5 | Enabled marketplace plugins (`<plugin>:<name>`, plus unique unprefixed alias) |
+| 6 (lowest) | Wisp package-owned skills |
 
 Each `SKILL.md` must begin with bounded YAML frontmatter containing a specification-valid `name` and
 `description`; the declared name must match its parent directory. Invalid skills are skipped
@@ -102,8 +103,7 @@ even if the source skill later changes or disappears; a new invocation reads the
 records a new hash. Live and restored TUI transcripts show a compact invocation row from that typed
 metadata instead of exposing the provider-visible expansion.
 
-Skill installation, hot reload, bundled-script execution, fuzzy completion, and skill-management UI
-remain unsupported.
+Standalone skill installation (outside [marketplace plugins](plugins.md)), hot reload for edited `SKILL.md` files, bundled-script auto-execution, fuzzy completion, and a separate skill-management UI remain unsupported.
 
 ## Examples
 

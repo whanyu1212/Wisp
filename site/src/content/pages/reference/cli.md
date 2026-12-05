@@ -175,6 +175,40 @@ wisp skills [PROJECT]
 Lists valid Agent Skills and isolated discovery diagnostics. Project skills are skipped unless the
 project is trusted; bundled and user skills remain discoverable.
 
+### Plugins
+
+```text
+wisp plugin marketplace add SOURCE [--name NAME] [--ref REF]
+wisp plugin marketplace list
+wisp plugin marketplace update [NAME]
+wisp plugin marketplace remove NAME [--force]
+wisp plugin install SPEC [--yes|-y]
+wisp plugin uninstall SPEC [--purge-data]
+wisp plugin enable SPEC
+wisp plugin disable SPEC
+wisp plugin update [SPEC] [--yes|-y]
+wisp plugin list [--enabled-only]
+wisp plugin mcp list [SPEC]
+wisp plugin mcp approve SPEC [SERVER] [--yes|-y]
+wisp plugin mcp revoke SPEC [SERVER]
+wisp plugin project status
+wisp plugin project sync [--yes|-y]
+```
+
+Manages Claude Code marketplace plugins under `~/.wisp/plugins/` and trust-gated project plugin
+declarations. See the [Plugins guide](../guide/plugins.md) for manifest formats, TUI `/plugin`
+shortcuts, and project trust boundaries.
+
+- `SOURCE` accepts GitHub `owner/repo` shorthand, HTTPS/SSH Git URLs, or local directory paths;
+  `SPEC` accepts `<plugin>@<marketplace>` or `<plugin>` when unambiguous.
+- Plugin-bundled MCP servers stay unapproved on `install` and `update` unless `--yes`/`-y` is passed
+  or you approve their inspected launch settings afterward with `wisp plugin mcp approve`.
+- `uninstall --purge-data` removes the plugin's persistent `${CLAUDE_PLUGIN_DATA}` directory in
+  addition to uninstalling the cached plugin.
+- `project status` and `project sync` ignore untrusted repositories until project trust is granted;
+  `project sync` asks before fetching remote project-declared marketplaces or plugins unless `--yes`
+  is supplied.
+
 ## Output streams
 
 | Mode | stdout | stderr |

@@ -98,8 +98,8 @@ test("the real collections expose the same section order, course sequence, and n
   assert.equal(using[mcpIndex - 1]!.source, "guide/tools-and-safety.md");
   assert.equal(using[mcpIndex + 1]!.source, "guide/sessions.md");
   assert.deepEqual(
-    using.slice(-2).map((page) => page.source),
-    ["guide/skills.md", "guide/troubleshooting.md"],
+    using.slice(-3).map((page) => page.source),
+    ["guide/skills.md", "guide/plugins.md", "guide/troubleshooting.md"],
   );
   for (const retired of ["guide/upgrading-to-0.3.md", "guide/upgrading.md"]) {
     const entry = metadata.find((page) => page.source === retired);

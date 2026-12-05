@@ -39,7 +39,8 @@ with both prompt versions. [Method and per-task results](evals/tool_use/reports/
 
 ## Explore Wisp
 
-- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files`, turn-scoped `/diff`, `!` local shell, `/permissions`), quickstart, and reference
+- **[Try Wisp](https://whanyu1212.github.io/Wisp/guide/tui.html)** — Rust TUI workspace (`Session | Files`, turn-scoped `/diff`, `!` local shell, `/permissions`, `/plugin`), quickstart, and reference
+- **[Plugins](https://whanyu1212.github.io/Wisp/guide/plugins.html)** — Claude Code marketplace plugins (`skills`, `$ARGUMENTS` prompt slash commands, confirmation-gated MCP servers, and trust-gated project declarations)
 - **[Build an agent — Crafting Coding Agents (Part I)](https://whanyu1212.github.io/Wisp/crafting-agents/)** — five runnable Python chapters from a minimal loop to controlled side effects, plus production case studies
 - **[Inspect the evidence — Inside Wisp](https://whanyu1212.github.io/Wisp/architecture/)** — shared runtime boundaries, [SWE-bench Pro V2 pilot & fault-injection/fuzzing receipts](https://whanyu1212.github.io/Wisp/architecture/evals-and-reliability.html), and 50k hydration benchmarks
 - **[Docs home](https://whanyu1212.github.io/Wisp/)** · **[Examples](examples/)** · **[Changelog](CHANGELOG.md)**
