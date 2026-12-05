@@ -250,7 +250,7 @@ impl PluginConfirmKind {
             } => {
                 if *installed_count > 0 {
                     vec![
-                        "Force remove and uninstall its plugins".into(),
+                        "Force remove marketplace (keep installed plugins)".into(),
                         "Cancel".into(),
                     ]
                 } else {
@@ -289,9 +289,12 @@ impl PluginConfirmKind {
                 let mut rows = vec![format!("Marketplace: {}", sanitize_control_text(name))];
                 if *installed_count > 0 {
                     rows.push(format!(
-                        "{installed_count} installed plugin{} will be uninstalled.",
+                        "{installed_count} installed plugin{} will remain installed.",
                         if *installed_count == 1 { "" } else { "s" }
                     ));
+                    rows.push(
+                        "Uninstall them separately to remove plugins or MCP approvals.".into(),
+                    );
                 }
                 rows
             }
@@ -1442,5 +1445,37 @@ mod tests {
         assert!(!detail.contains('\u{202e}'));
         assert!(detail.contains("Commands (1): commands/audit.md"));
         assert!(!detail.contains("/commands/audit.md"));
+    }
+
+    #[test]
+    fn force_remove_marketplace_confirmation_states_retained_plugins() {
+        let state = sample_state();
+        let mut manager = PluginManager::default();
+        manager.set_tab(PluginTab::Marketplaces);
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        manager.begin_remove(&state);
+
+        let Some(PluginFlow::Confirm(confirm)) = manager.flow() else {
+            panic!("confirm flow active");
+        };
+        let choices = confirm.kind.choices();
+        assert_eq!(
+            choices[0],
+            "Force remove marketplace (keep installed plugins)"
+        );
+        assert!(!choices[0].contains("uninstall"));
+
+        let details = confirm.kind.details().join("\n");
+        assert!(details.contains("1 installed plugin will remain installed."));
+        assert!(details.contains("Uninstall them separately"));
+
+        manager.mark_confirm_painted(true);
+        assert!(matches!(
+            manager.choose_index(0, &state),
+            PluginAction::Dispatch(UiAction::Plugin(PluginCommand::MarketplaceRemove {
+                ref name,
+                force: true,
+            })) if name == "market"
+        ));
     }
 }
