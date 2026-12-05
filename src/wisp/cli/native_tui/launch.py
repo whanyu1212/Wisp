@@ -109,14 +109,20 @@ async def _preflight_tui_options(options: TuiOptions) -> Path | None:
 
                 import anyio
 
+                from wisp.coding.prompt import resolve_project_context_root
                 from wisp.plugins.mcp import load_effective_mcp_servers
                 from wisp.plugins.models import PluginError
 
+                project_root = (
+                    resolve_project_context_root(Path.cwd()) if options.project_trusted else None
+                )
                 try:
                     effective_mcp_servers = await anyio.to_thread.run_sync(
                         partial(
                             load_effective_mcp_servers,
                             user_servers=options.config.mcp_servers,
+                            project_root=project_root,
+                            trusted=bool(options.project_trusted),
                         )
                     )
                 except (PluginError, OSError):

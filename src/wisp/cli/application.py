@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import stat
 import sys
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -787,7 +788,13 @@ async def _run_print(
         runtime_builder = build_runtime_for_config
     else:
         runtime_builder = sys.modules[__name__].build_runtime_for_config
-    runtime = await runtime_builder(config)
+    runtime_params = inspect.signature(runtime_builder).parameters
+    runtime_kwargs: dict[str, Any] = {}
+    if "project_root" in runtime_params:
+        runtime_kwargs["project_root"] = project_context_root
+    if "trusted" in runtime_params:
+        runtime_kwargs["trusted"] = trusted
+    runtime = await runtime_builder(config, **runtime_kwargs)
     try:
         work = partial(
             _run_print_with_runtime,

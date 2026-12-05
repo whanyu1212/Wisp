@@ -1552,6 +1552,7 @@ pub enum BackendEvent {
         command_id: String,
         snapshot: plugins::PluginsReport,
     },
+    PluginsCatalogUpdated(plugins::PluginsReport),
     PermissionsReported {
         command_id: String,
         permissions: Result<std::sync::Arc<wisp_protocol::events::PermissionState>, String>,
@@ -6309,6 +6310,7 @@ fn handle_backend_event(
         | BackendEvent::ProjectFilesInvalidated(_)
         | BackendEvent::SkillCatalogReported { .. }
         | BackendEvent::SkillCatalogUpdated(_)
+        | BackendEvent::PluginsCatalogUpdated(_)
         | BackendEvent::McpStatusReported { .. }
         | BackendEvent::McpStatusUpdated(_)
         | BackendEvent::McpSnippetPreviewed { .. }

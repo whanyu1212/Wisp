@@ -85,7 +85,15 @@ class InProcessRpcHost:
     ) -> Self:
         selected_options = options or InProcessOptions()
         owns_runtime = runtime is None
-        resolved_runtime = runtime if runtime is not None else await build_session_runtime(config)
+        resolved_runtime = (
+            runtime
+            if runtime is not None
+            else await build_session_runtime(
+                config,
+                project_root=selected_options.project_context_root,
+                trusted=selected_options.startup_trusted,
+            )
+        )
         event_send, event_receive = anyio.create_memory_object_stream[KnownWispEvent](1_024)
 
         def write_event(event: WispEvent) -> None:

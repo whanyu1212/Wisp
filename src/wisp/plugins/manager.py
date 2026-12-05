@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from wisp.config.mcp_servers import McpSettingsError, load_user_mcp_servers
 from wisp.plugins.fetch import (
@@ -19,12 +20,14 @@ from wisp.plugins.manifests import (
     inventory_plugin,
     is_link_like,
     load_marketplace_manifest,
+    redact_url_credentials,
     resolve_contained_path,
     validate_plugin_identifier,
 )
 from wisp.plugins.mcp import (
     discover_plugin_mcp_servers,
     inspect_installed_plugin_mcp_servers,
+    inspect_plugin_mcp_servers,
 )
 from wisp.plugins.models import (
     DEFAULT_GIT_TIMEOUT_SECONDS,
@@ -33,15 +36,27 @@ from wisp.plugins.models import (
     MarketplaceManifest,
     MarketplacePluginEntry,
     MarketplaceRecord,
+    MarketplaceSourceKind,
     MarketplaceSourceSpec,
     MarketplacesRegistry,
+    PendingProjectMarketplace,
+    PendingProjectPlugin,
+    PluginConfirmationRequiredError,
     PluginDiagnostic,
+    PluginError,
     PluginManifest,
     PluginMcpLaunchFingerprint,
     PluginMcpServerApproval,
     PluginNotFoundError,
     PluginSecurityError,
     PluginValidationError,
+    ProjectPluginApprovalsRegistry,
+    ProjectPluginStatus,
+)
+from wisp.plugins.project import (
+    canonical_project_key,
+    load_project_plugin_declarations,
+    resolve_project_local_state,
 )
 from wisp.plugins.store import PluginStore, ensure_private_directory
 
@@ -71,6 +86,14 @@ class PluginManager:
         """Fetch, validate, materialize, and register a plugin marketplace."""
 
         source_spec = parse_marketplace_source(source, ref=ref, base_dir=base_dir)
+        return self._add_marketplace_spec(source_spec, name=name)
+
+    def _add_marketplace_spec(
+        self,
+        source_spec: MarketplaceSourceSpec,
+        *,
+        name: str | None = None,
+    ) -> MarketplaceRecord:
         name_override = (
             validate_plugin_identifier(name, kind="marketplace") if name is not None else None
         )
@@ -481,6 +504,518 @@ class PluginManager:
             self.store.save_installed_plugins(InstalledPluginsRegistry(plugins=updated_plugins))
             return updated_record
 
+    def inspect_project_plugins(
+        self,
+        project_root: Path | None,
+        *,
+        trusted: bool,
+    ) -> ProjectPluginStatus:
+        """Inspect project-declared marketplaces, local plugins, pending installs, and overrides."""
+
+        if not trusted or project_root is None:
+            return ProjectPluginStatus(project_root=project_root, trusted=False)
+
+        declarations = load_project_plugin_declarations(
+            project_root,
+            trusted=True,
+            home_dir=self._home_dir,
+        )
+        marketplaces_reg = self.store.load_marketplaces()
+        installed_reg = self.store.load_installed_plugins()
+
+        registered_by_key = {
+            name.lower(): rec for name, rec in marketplaces_reg.marketplaces.items()
+        }
+        installed_by_key = {pid.lower(): rec for pid, rec in installed_reg.plugins.items()}
+        overrides = declarations.enabled_overrides()
+
+        local_marketplaces, local_plugins, local_diagnostics = resolve_project_local_state(
+            declarations,
+            store=self.store,
+            installed_plugin_ids=installed_reg.plugins.keys(),
+            registered_marketplace_names=marketplaces_reg.marketplaces.keys(),
+        )
+        local_plugin_keys = {item.plugin_id.lower() for item in local_plugins}
+        all_diagnostics = [*declarations.diagnostics, *local_diagnostics]
+
+        pending_marketplaces: list[PendingProjectMarketplace] = []
+        for market_decl in declarations.marketplaces:
+            if market_decl.name.lower() in registered_by_key:
+                continue
+            if market_decl.source.kind == "local":
+                continue
+            pending_marketplaces.append(
+                PendingProjectMarketplace(
+                    name=market_decl.name,
+                    source_kind=market_decl.source.kind,
+                    source=redact_url_credentials(market_decl.source.raw),
+                    ref=market_decl.source.ref,
+                    source_file=market_decl.source_file,
+                    requires_confirmation=True,
+                )
+            )
+
+        manifest_by_registered_key: dict[str, MarketplaceManifest | None] = {}
+        local_market_by_key = {item.name.lower(): item for item in local_marketplaces}
+        pending_plugins: list[PendingProjectPlugin] = []
+        for plugin_decl in declarations.plugins:
+            if not plugin_decl.enabled:
+                continue
+            plugin_key = plugin_decl.plugin_id.lower()
+            if plugin_key in installed_by_key or plugin_key in local_plugin_keys:
+                continue
+            market_key = plugin_decl.marketplace.lower()
+            reg_market = registered_by_key.get(market_key)
+            decl_market = declarations.marketplace_map().get(market_key)
+            local_market = local_market_by_key.get(market_key)
+
+            entry_remote = False
+            if reg_market is not None:
+                if market_key not in manifest_by_registered_key:
+                    try:
+                        manifest_by_registered_key[market_key] = load_marketplace_manifest(
+                            Path(reg_market.materialized_path)
+                        )
+                    except PluginError:
+                        manifest_by_registered_key[market_key] = None
+                manifest = manifest_by_registered_key[market_key]
+                entry = (
+                    next(
+                        (
+                            item
+                            for item in manifest.plugins
+                            if item.name.lower() == plugin_decl.name.lower()
+                        ),
+                        None,
+                    )
+                    if manifest is not None
+                    else None
+                )
+                entry_remote = entry is None or entry.source.kind != "relative"
+                requires_confirmation = reg_market.source.kind != "local" or entry_remote
+                if entry is not None and entry.source.kind != "relative":
+                    source_kind, source, ref = _pending_remote_plugin_source(entry)
+                else:
+                    source_kind = reg_market.source.kind
+                    source = redact_url_credentials(reg_market.source.raw)
+                    ref = reg_market.source.ref
+            elif local_market is not None:
+                entry = next(
+                    (
+                        item
+                        for item in local_market.manifest.plugins
+                        if item.name.lower() == plugin_decl.name.lower()
+                    ),
+                    None,
+                )
+                if entry is None:
+                    continue
+                requires_confirmation = entry.source.kind != "relative"
+                if entry.source.kind != "relative":
+                    source_kind, source, ref = _pending_remote_plugin_source(entry)
+                else:
+                    source_kind = local_market.source.kind
+                    source = local_market.source.raw
+                    ref = local_market.source.ref
+            elif decl_market is not None:
+                requires_confirmation = decl_market.source.kind != "local"
+                source_kind = decl_market.source.kind
+                source = redact_url_credentials(decl_market.source.raw)
+                ref = decl_market.source.ref
+            else:
+                all_diagnostics.append(
+                    PluginDiagnostic(
+                        code="missing-component-path",
+                        severity="warning",
+                        message=(
+                            f"Project plugin {plugin_decl.plugin_id!r} references unregistered "
+                            f"marketplace {plugin_decl.marketplace!r}"
+                        ),
+                        path=plugin_decl.source_file,
+                    )
+                )
+                continue
+
+            pending_plugins.append(
+                PendingProjectPlugin(
+                    plugin_id=plugin_decl.plugin_id,
+                    name=plugin_decl.name,
+                    marketplace=plugin_decl.marketplace,
+                    marketplace_registered=reg_market is not None,
+                    marketplace_source_kind=source_kind,
+                    marketplace_source=source,
+                    marketplace_ref=ref,
+                    requires_confirmation=requires_confirmation,
+                    source_file=plugin_decl.source_file,
+                )
+            )
+
+        disabled_ids = tuple(
+            sorted(
+                rec.plugin_id
+                for pid_key, rec in installed_by_key.items()
+                if overrides.get(pid_key) is False
+            )
+        )
+        enabled_user_ids = tuple(
+            sorted(
+                rec.plugin_id
+                for pid_key, rec in installed_by_key.items()
+                if not rec.enabled and overrides.get(pid_key) is True
+            )
+        )
+        return ProjectPluginStatus(
+            project_root=declarations.project_root,
+            trusted=True,
+            declarations=declarations,
+            local_marketplaces=local_marketplaces,
+            local_plugins=local_plugins,
+            pending_marketplaces=tuple(pending_marketplaces),
+            pending_plugins=tuple(pending_plugins),
+            disabled_plugin_ids=disabled_ids,
+            enabled_user_plugin_ids=enabled_user_ids,
+            diagnostics=tuple(all_diagnostics),
+        )
+
+    def add_project_marketplace(
+        self,
+        project_root: Path,
+        name: str,
+        *,
+        trusted: bool,
+        confirm_remote: bool = False,
+    ) -> MarketplaceRecord:
+        """Register one project-declared marketplace after trust and remote confirmation."""
+
+        if not trusted:
+            raise PluginSecurityError(
+                "Project must be trusted before adding project-declared marketplaces"
+            )
+        declarations = load_project_plugin_declarations(
+            project_root,
+            trusted=True,
+            home_dir=self._home_dir,
+        )
+        decl = declarations.marketplace_map().get(name.strip().lower())
+        if decl is None:
+            raise PluginNotFoundError(
+                f"Marketplace {name!r} is not declared in trusted project settings"
+            )
+        if decl.source.kind != "local" and not confirm_remote:
+            raise PluginConfirmationRequiredError(
+                f"Explicit confirmation required before fetching remote project marketplace "
+                f"{decl.name!r} from {redact_url_credentials(decl.source.raw)!r}"
+            )
+        return self._add_marketplace_spec(decl.source, name=decl.name)
+
+    def install_project_plugin(
+        self,
+        project_root: Path,
+        plugin_id: str,
+        *,
+        trusted: bool,
+        confirm_remote: bool = False,
+    ) -> InstalledPluginRecord:
+        """Install one project-enabled plugin after trust and remote confirmation checks."""
+
+        if not trusted:
+            raise PluginSecurityError(
+                "Project must be trusted before installing project-declared plugins"
+            )
+        plugin_name, marketplace_name = self.parse_plugin_spec(plugin_id)
+        if marketplace_name is None:
+            raise PluginValidationError("Project plugin spec must use '<plugin>@<marketplace>'")
+        target_id = f"{plugin_name}@{marketplace_name}"
+
+        declarations = load_project_plugin_declarations(
+            project_root,
+            trusted=True,
+            home_dir=self._home_dir,
+        )
+        plugin_decl = next(
+            (
+                item
+                for item in declarations.plugins
+                if item.enabled and item.plugin_id.lower() == target_id.lower()
+            ),
+            None,
+        )
+        if plugin_decl is None:
+            raise PluginNotFoundError(
+                f"Plugin {target_id!r} is not enabled in trusted project settings"
+            )
+
+        registered = {k.lower(): v for k, v in self.store.load_marketplaces().marketplaces.items()}
+        reg_market = registered.get(marketplace_name.lower())
+        if reg_market is None:
+            market_decl = declarations.marketplace_map().get(marketplace_name.lower())
+            if market_decl is None:
+                raise PluginNotFoundError(
+                    f"Marketplace {marketplace_name!r} for {target_id!r} "
+                    "is not registered or declared"
+                )
+            if market_decl.source.kind != "local":
+                if not confirm_remote:
+                    raise PluginConfirmationRequiredError(
+                        f"Explicit confirmation required before adding remote marketplace "
+                        f"{market_decl.name!r} to install {target_id!r}"
+                    )
+                reg_market = self.add_project_marketplace(
+                    project_root,
+                    market_decl.name,
+                    trusted=True,
+                    confirm_remote=True,
+                )
+            else:
+                local_dir = Path(market_decl.source.local_path or "")
+                manifest = load_marketplace_manifest(local_dir)
+                entry = next(
+                    (item for item in manifest.plugins if item.name.lower() == plugin_name.lower()),
+                    None,
+                )
+                if entry is None:
+                    raise PluginNotFoundError(
+                        f"Plugin {plugin_name!r} was not found in local marketplace "
+                        f"{market_decl.name!r}"
+                    )
+                resolved_id = f"{entry.name}@{market_decl.name}"
+                existing_plugins = self.store.load_installed_plugins().plugins
+                if any(key.lower() == resolved_id.lower() for key in existing_plugins):
+                    raise PluginValidationError(
+                        f"Plugin {resolved_id!r} is already installed; use update_plugin instead"
+                    )
+                if entry.source.kind != "relative" and not confirm_remote:
+                    raise PluginConfirmationRequiredError(
+                        f"Explicit confirmation required before fetching remote plugin "
+                        f"{target_id!r}"
+                    )
+                now = _utc_now_iso()
+                ephemeral_market = MarketplaceRecord(
+                    name=market_decl.name,
+                    source=market_decl.source,
+                    commit_sha=None,
+                    materialized_path=str(local_dir),
+                    manifest_path=manifest.manifest_path,
+                    added_at=now,
+                    updated_at=now,
+                )
+                if entry.source.kind == "relative":
+                    with self.store.transaction_lock():
+                        with self._fetch_plugin_tree(ephemeral_market, entry) as (
+                            source_dir,
+                            immutable_git_sha,
+                        ):
+                            return self._commit_new_install(
+                                plugin_id=resolved_id,
+                                plugin_name=entry.name,
+                                marketplace_name=market_decl.name,
+                                entry=entry,
+                                source_dir=source_dir,
+                                fixed_rev=immutable_git_sha,
+                                require_marketplace=False,
+                            )
+                with self._fetch_plugin_tree(ephemeral_market, entry) as (
+                    source_dir,
+                    immutable_git_sha,
+                ):
+                    with self.store.transaction_lock():
+                        return self._commit_new_install(
+                            plugin_id=resolved_id,
+                            plugin_name=entry.name,
+                            marketplace_name=market_decl.name,
+                            entry=entry,
+                            source_dir=source_dir,
+                            fixed_rev=immutable_git_sha,
+                            require_marketplace=False,
+                        )
+
+        manifest = load_marketplace_manifest(Path(reg_market.materialized_path))
+        entry = next(
+            (item for item in manifest.plugins if item.name.lower() == plugin_name.lower()),
+            None,
+        )
+        if entry is None:
+            raise PluginNotFoundError(
+                f"Plugin {plugin_name!r} was not found in marketplace {reg_market.name!r}"
+            )
+        if (
+            reg_market.source.kind != "local" or entry.source.kind != "relative"
+        ) and not confirm_remote:
+            raise PluginConfirmationRequiredError(
+                f"Explicit confirmation required before fetching remote plugin {target_id!r}"
+            )
+        return self.install_plugin(f"{entry.name}@{reg_market.name}")
+
+    def approve_project_plugin_mcp_server(
+        self,
+        project_root: Path,
+        spec: str,
+        server_name: str,
+        *,
+        trusted: bool,
+        expected: PluginMcpLaunchFingerprint,
+        home_dir: Path | None = None,
+    ) -> PluginMcpServerApproval:
+        """Confirm and store launch approval for a project-scoped plugin MCP server."""
+
+        if not trusted:
+            raise PluginSecurityError(
+                "Project must be trusted before approving project plugin MCP servers"
+            )
+        resolved_home = home_dir if home_dir is not None else self._home_dir
+        plugin_id, plugin_dir, data_dir, declared_files, inline_mcp = (
+            self._resolve_project_mcp_target(project_root, spec)
+        )
+        specs, invalid, _diagnostics = inspect_plugin_mcp_servers(
+            plugin_dir,
+            data_dir=data_dir,
+            declared_files=declared_files,
+            inline_mcp=inline_mcp,
+            plugin_id=plugin_id,
+        )
+        if server_name in invalid:
+            raise PluginValidationError(invalid[server_name])
+        parsed = next((item for item in specs if item.server_name == server_name), None)
+        if parsed is None:
+            raise PluginNotFoundError(
+                f"Plugin {plugin_id!r} has no MCP server named {server_name!r}"
+            )
+        if parsed.launch != expected:
+            raise PluginValidationError(
+                f"MCP server {server_name!r} launch settings changed while confirming"
+            )
+        try:
+            user_servers = load_user_mcp_servers(home_dir=resolved_home)
+        except McpSettingsError as exc:
+            raise PluginValidationError(str(exc)) from None
+        if any(user_server.name == server_name for user_server in user_servers):
+            raise PluginValidationError(
+                f"MCP server {server_name!r} is already configured in user settings"
+            )
+
+        approval = PluginMcpServerApproval(
+            launch=parsed.launch,
+            config_sha256=parsed.config_sha256,
+            approved_at=_utc_now_iso(),
+        )
+        project_key = canonical_project_key(project_root)
+        with self.store.transaction_lock():
+            registry = self.store.load_project_approvals()
+            projects = {
+                proj_k: {plug_k: dict(srv_map) for plug_k, srv_map in plug_map.items()}
+                for proj_k, plug_map in registry.projects.items()
+            }
+            plugin_map = projects.setdefault(project_key, {}).setdefault(plugin_id, {})
+            plugin_map[server_name] = approval
+            self.store.save_project_approvals(ProjectPluginApprovalsRegistry(projects=projects))
+        return approval
+
+    def revoke_project_plugin_mcp_server(
+        self,
+        project_root: Path,
+        spec: str,
+        server_name: str,
+    ) -> None:
+        """Revoke saved project-scoped MCP server approval for ``spec``."""
+
+        plugin_name, marketplace_name = self.parse_plugin_spec(spec)
+        project_key = canonical_project_key(project_root)
+        with self.store.transaction_lock():
+            registry = self.store.load_project_approvals()
+            proj_entries = registry.projects.get(project_key, {})
+            target_id: str | None = None
+            if marketplace_name is not None:
+                candidate = f"{plugin_name}@{marketplace_name}"
+                for existing_id in proj_entries:
+                    if existing_id.lower() == candidate.lower():
+                        target_id = existing_id
+                        break
+            else:
+                matches = [
+                    existing_id
+                    for existing_id in sorted(proj_entries)
+                    if existing_id.split("@", 1)[0].lower() == plugin_name.lower()
+                ]
+                if len(matches) > 1:
+                    raise PluginValidationError(
+                        f"Multiple project plugin approvals match {plugin_name!r}; "
+                        + "specify one of: "
+                        + ", ".join(matches)
+                    )
+                if len(matches) == 1:
+                    target_id = matches[0]
+            if target_id is None or server_name not in proj_entries.get(target_id, {}):
+                raise PluginNotFoundError(
+                    f"MCP server {server_name!r} has no project approval for {spec!r}"
+                )
+            projects = {
+                proj_k: {plug_k: dict(srv_map) for plug_k, srv_map in plug_map.items()}
+                for proj_k, plug_map in registry.projects.items()
+            }
+            del projects[project_key][target_id][server_name]
+            if not projects[project_key][target_id]:
+                del projects[project_key][target_id]
+            if not projects[project_key]:
+                del projects[project_key]
+            self.store.save_project_approvals(ProjectPluginApprovalsRegistry(projects=projects))
+
+    def _resolve_project_mcp_target(
+        self,
+        project_root: Path,
+        spec: str,
+    ) -> tuple[str, Path, Path, tuple[str, ...], Mapping[str, Mapping[str, Any]]]:
+        plugin_name, marketplace_name = self.parse_plugin_spec(spec)
+        status = self.inspect_project_plugins(project_root, trusted=True)
+        installed_reg = self.store.load_installed_plugins()
+        candidates: list[
+            tuple[str, str, Path, Path, tuple[str, ...], Mapping[str, Mapping[str, Any]]]
+        ] = []
+        for local_plugin in status.local_plugins:
+            candidates.append(
+                (
+                    local_plugin.plugin_id,
+                    local_plugin.name,
+                    Path(local_plugin.plugin_dir),
+                    Path(local_plugin.data_dir),
+                    local_plugin.inventory.mcp_config_files,
+                    local_plugin.inventory.inline_mcp_servers,
+                )
+            )
+        for enabled_id in status.enabled_user_plugin_ids:
+            record = installed_reg.plugins.get(enabled_id)
+            if record is not None:
+                candidates.append(
+                    (
+                        record.plugin_id,
+                        record.name,
+                        Path(record.cache_path),
+                        Path(record.data_path),
+                        record.inventory.mcp_config_files,
+                        record.inventory.inline_mcp_servers,
+                    )
+                )
+        if marketplace_name is not None:
+            wanted = f"{plugin_name}@{marketplace_name}"
+            match = next((item for item in candidates if item[0].lower() == wanted.lower()), None)
+            if match is None:
+                raise PluginNotFoundError(
+                    f"Plugin {wanted!r} is not an active project-scoped plugin"
+                )
+            return match[0], match[2], match[3], match[4], match[5]
+
+        matches = [item for item in candidates if item[1].lower() == plugin_name.lower()]
+        if not matches:
+            raise PluginNotFoundError(
+                f"Plugin {plugin_name!r} is not an active project-scoped plugin"
+            )
+        if len(matches) > 1:
+            raise PluginValidationError(
+                f"Multiple project-scoped plugins match {plugin_name!r}; specify one of: "
+                + ", ".join(item[0] for item in matches)
+            )
+        match = matches[0]
+        return match[0], match[2], match[3], match[4], match[5]
+
     def _commit_new_install(
         self,
         *,
@@ -827,6 +1362,18 @@ class PluginManager:
             target.rmdir()
         except OSError:
             pass
+
+
+def _pending_remote_plugin_source(
+    entry: MarketplacePluginEntry,
+) -> tuple[MarketplaceSourceKind, str, str | None]:
+    source = entry.source
+    if source.kind == "github":
+        location = source.repo or redact_url_credentials(source.url or "")
+        return "github", location, source.ref
+    if source.kind in {"git", "git-subdir"}:
+        return "git", redact_url_credentials(source.url or ""), source.ref
+    return "local", source.path or "", None
 
 
 def _is_bare_git_repo(path: Path) -> bool:

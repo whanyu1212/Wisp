@@ -6,7 +6,8 @@ use crate::reducer::{UiAction, UiState};
 use crate::text_sanitize::sanitize_control_text;
 use std::collections::HashMap;
 use wisp_protocol::events::{
-    InstalledPluginSummary, PluginDiagnostic, PluginMarketplaceSummary, PluginsSnapshot,
+    InstalledPluginSummary, MarketplaceSourceKind, PendingProjectMarketplace, PendingProjectPlugin,
+    PluginDiagnostic, PluginMarketplaceSummary, PluginScope, PluginsSnapshot,
 };
 
 /// Upper byte bound for marketplace source inputs (matching RPC validation).
@@ -213,6 +214,19 @@ pub enum PluginConfirmKind {
         /// `(server_name, approved)` pairs capped to fit single-digit choices (`1..=8`).
         servers: Vec<(String, bool)>,
     },
+    AddProjectMarketplace {
+        name: String,
+        source_kind: MarketplaceSourceKind,
+        source: String,
+        git_ref: Option<String>,
+        source_file: String,
+    },
+    InstallProjectPlugin {
+        plugin_id: String,
+        marketplace_source: Option<String>,
+        marketplace_ref: Option<String>,
+        source_file: String,
+    },
 }
 
 impl PluginConfirmKind {
@@ -234,6 +248,15 @@ impl PluginConfirmKind {
             ),
             Self::SelectMcp { plugin_id, .. } => {
                 format!("Manage MCP on {}", sanitize_control_text(plugin_id))
+            }
+            Self::AddProjectMarketplace { name, .. } => {
+                format!("Add project marketplace {}", sanitize_control_text(name))
+            }
+            Self::InstallProjectPlugin { plugin_id, .. } => {
+                format!(
+                    "Install project plugin {}",
+                    sanitize_control_text(plugin_id)
+                )
             }
         }
     }
@@ -274,6 +297,12 @@ impl PluginConfirmKind {
                 rows.push("Cancel".into());
                 rows
             }
+            Self::AddProjectMarketplace { .. } => {
+                vec!["Confirm and add remote marketplace".into(), "Cancel".into()]
+            }
+            Self::InstallProjectPlugin { .. } => {
+                vec!["Confirm and install remote plugin".into(), "Cancel".into()]
+            }
         }
     }
 
@@ -310,6 +339,51 @@ impl PluginConfirmKind {
                 format!("Plugin: {}", sanitize_control_text(plugin_id)),
                 "Choose a bundled MCP server to approve or revoke.".into(),
             ],
+            Self::AddProjectMarketplace {
+                name,
+                source_kind,
+                source,
+                git_ref,
+                source_file,
+            } => {
+                let mut rows = vec![
+                    format!(
+                        "Marketplace: {} [{}]",
+                        sanitize_control_text(name),
+                        source_kind.as_str()
+                    ),
+                    format!("Source: {}", sanitize_control_text(source)),
+                ];
+                if let Some(ref_val) = git_ref {
+                    rows.push(format!("Ref: {}", sanitize_control_text(ref_val)));
+                }
+                rows.push(format!(
+                    "Declared in: {}",
+                    sanitize_control_text(source_file)
+                ));
+                rows.push("Fetches and registers this remote marketplace.".into());
+                rows
+            }
+            Self::InstallProjectPlugin {
+                plugin_id,
+                marketplace_source,
+                marketplace_ref,
+                source_file,
+            } => {
+                let mut rows = vec![format!("Plugin: {}", sanitize_control_text(plugin_id))];
+                if let Some(src) = marketplace_source {
+                    rows.push(format!("Source: {}", sanitize_control_text(src)));
+                }
+                if let Some(ref_val) = marketplace_ref {
+                    rows.push(format!("Ref: {}", sanitize_control_text(ref_val)));
+                }
+                rows.push(format!(
+                    "Declared in: {}",
+                    sanitize_control_text(source_file)
+                ));
+                rows.push("Bundled MCP servers still require separate approval.".into());
+                rows
+            }
         }
     }
 }
@@ -331,14 +405,60 @@ pub struct DiscoverEntry {
     pub plugin_id: String,
     pub name: String,
     pub marketplace: String,
+    pub marketplace_scope: PluginScope,
     pub version: Option<String>,
     pub description: String,
     pub installed: bool,
     pub enabled: Option<bool>,
+    pub project_pending: bool,
+    pub requires_confirmation: bool,
+    pub marketplace_registered: bool,
+    pub source_file: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MarketplaceEntry<'a> {
+    Registered(&'a PluginMarketplaceSummary),
+    PendingProject(&'a PendingProjectMarketplace),
+}
+
+impl<'a> MarketplaceEntry<'a> {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Registered(m) => &m.name,
+            Self::PendingProject(m) => &m.name,
+        }
+    }
 }
 
 pub fn snapshot_of(state: &UiState) -> Option<&PluginsSnapshot> {
     state.plugins.snapshot.as_deref()
+}
+
+pub fn marketplace_entries(snapshot: &PluginsSnapshot) -> Vec<MarketplaceEntry<'_>> {
+    let mut entries: Vec<MarketplaceEntry<'_>> = snapshot
+        .marketplaces
+        .iter()
+        .map(MarketplaceEntry::Registered)
+        .collect();
+    for pending in &snapshot.pending_marketplaces {
+        if !snapshot
+            .marketplaces
+            .iter()
+            .any(|m| m.name.eq_ignore_ascii_case(&pending.name))
+        {
+            entries.push(MarketplaceEntry::PendingProject(pending));
+        }
+    }
+    entries
+}
+
+fn marketplace_add_source(source_kind: MarketplaceSourceKind, source: &str) -> String {
+    if source_kind == MarketplaceSourceKind::Github && !source.contains("://") {
+        format!("https://github.com/{source}.git")
+    } else {
+        source.to_owned()
+    }
 }
 
 pub fn discover_entries(snapshot: &PluginsSnapshot) -> Vec<DiscoverEntry> {
@@ -347,21 +467,66 @@ pub fn discover_entries(snapshot: &PluginsSnapshot) -> Vec<DiscoverEntry> {
         .iter()
         .map(|p| (p.plugin_id.as_str(), p))
         .collect();
+    let pending_by_id: HashMap<String, &PendingProjectPlugin> = snapshot
+        .pending_plugins
+        .iter()
+        .map(|p| (p.plugin_id.to_ascii_lowercase(), p))
+        .collect();
     let mut entries = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     for marketplace in &snapshot.marketplaces {
         for plugin in &marketplace.plugins {
             let plugin_id = format!("{}@{}", plugin.name, marketplace.name);
             let installed = installed_by_id.get(plugin_id.as_str()).copied();
+            let lower_id = plugin_id.to_ascii_lowercase();
+            let pending = pending_by_id.get(&lower_id).copied();
+            seen_ids.insert(lower_id);
+            let is_pending = installed.is_none() && pending.is_some();
             entries.push(DiscoverEntry {
                 plugin_id,
                 name: plugin.name.clone(),
                 marketplace: marketplace.name.clone(),
+                marketplace_scope: marketplace.scope,
                 version: plugin.version.clone(),
                 description: plugin.description.clone(),
                 installed: installed.is_some(),
                 enabled: installed.map(|item| item.enabled),
+                project_pending: is_pending,
+                requires_confirmation: pending
+                    .filter(|_| installed.is_none())
+                    .is_some_and(|p| p.requires_confirmation),
+                marketplace_registered: marketplace.scope == PluginScope::User,
+                source_file: pending
+                    .filter(|_| installed.is_none())
+                    .map(|p| p.source_file.clone()),
             });
         }
+    }
+    for pending in &snapshot.pending_plugins {
+        if !seen_ids.insert(pending.plugin_id.to_ascii_lowercase()) {
+            continue;
+        }
+        entries.push(DiscoverEntry {
+            plugin_id: pending.plugin_id.clone(),
+            name: pending.name.clone(),
+            marketplace: pending.marketplace.clone(),
+            marketplace_scope: if pending.marketplace_registered {
+                PluginScope::User
+            } else {
+                PluginScope::Project
+            },
+            version: None,
+            description: format!(
+                "Project-enabled plugin from {}",
+                sanitize_control_text(&pending.source_file)
+            ),
+            installed: false,
+            enabled: None,
+            project_pending: true,
+            requires_confirmation: pending.requires_confirmation,
+            marketplace_registered: pending.marketplace_registered,
+            source_file: Some(pending.source_file.clone()),
+        });
     }
     entries.sort_by(|left, right| {
         left.name
@@ -415,18 +580,24 @@ pub fn installed_detail(plugin: &InstalledPluginSummary) -> Vec<String> {
         .unwrap_or_default();
     let mut lines = vec![
         format!(
-            "{}{version}  [{}]",
+            "{}{version}  [{}]{}",
             sanitize_control_text(&plugin.plugin_id),
             if plugin.enabled {
                 "enabled"
             } else {
                 "disabled"
+            },
+            if plugin.scope == PluginScope::Project {
+                " [project]"
+            } else {
+                ""
             }
         ),
         format!(
-            "marketplace: {}   commit: {}",
+            "marketplace: {}   commit: {}   scope: {}",
             sanitize_control_text(&plugin.marketplace),
             short_rev(Some(&plugin.commit_sha)),
+            plugin.scope.as_str(),
         ),
     ];
     if !plugin.description.is_empty() {
@@ -557,10 +728,14 @@ pub fn discover_detail(entry: &DiscoverEntry) -> Vec<String> {
         .filter(|v| !v.is_empty())
         .map(|v| format!(" v{v}"))
         .unwrap_or_default();
-    let status = match entry.enabled {
-        Some(true) => "installed (enabled)",
-        Some(false) => "installed (disabled)",
-        None => "available",
+    let status = if entry.project_pending {
+        "project pending confirmation"
+    } else {
+        match entry.enabled {
+            Some(true) => "installed (enabled)",
+            Some(false) => "installed (disabled)",
+            None => "available",
+        }
     };
     let mut lines = vec![
         format!(
@@ -569,6 +744,12 @@ pub fn discover_detail(entry: &DiscoverEntry) -> Vec<String> {
         ),
         format!("marketplace: {}", sanitize_control_text(&entry.marketplace)),
     ];
+    if let Some(source_file) = &entry.source_file {
+        lines.push(format!(
+            "declared in: {}",
+            sanitize_control_text(source_file)
+        ));
+    }
     if !entry.description.is_empty() {
         lines.push(String::new());
         lines.push(sanitize_control_text(&entry.description));
@@ -576,11 +757,52 @@ pub fn discover_detail(entry: &DiscoverEntry) -> Vec<String> {
     lines.push(String::new());
     if entry.installed {
         lines.push("Switch to Installed tab to enable/disable, update, or configure MCP.".into());
+    } else if entry.project_pending && !entry.marketplace_registered {
+        lines.push(format!(
+            "Press Enter to confirm adding marketplace {} first.",
+            sanitize_control_text(&entry.marketplace)
+        ));
+    } else if entry.project_pending && entry.requires_confirmation {
+        lines.push(format!(
+            "Press Enter or i to confirm remote install of {}.",
+            sanitize_control_text(&entry.plugin_id)
+        ));
     } else {
         lines.push(format!(
             "Press Enter or i to install {}.",
             sanitize_control_text(&entry.plugin_id)
         ));
+    }
+    lines
+}
+
+pub fn pending_marketplace_detail(marketplace: &PendingProjectMarketplace) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "{}  [{}] [project pending]",
+            sanitize_control_text(&marketplace.name),
+            marketplace.source_kind.as_str()
+        ),
+        format!("source: {}", sanitize_control_text(&marketplace.source)),
+        format!(
+            "ref: {}",
+            marketplace
+                .git_ref
+                .as_deref()
+                .map(sanitize_control_text)
+                .unwrap_or_else(|| "default".into())
+        ),
+        format!(
+            "declared in: {}",
+            sanitize_control_text(&marketplace.source_file)
+        ),
+        String::new(),
+        "Remote confirmation required before fetching into your user plugin store.".into(),
+        "Press Enter to review and confirm adding this marketplace.".into(),
+    ];
+    if !marketplace.requires_confirmation {
+        lines.pop();
+        lines.push("Press Enter to add this project marketplace.".into());
     }
     lines
 }
@@ -595,9 +817,14 @@ pub fn marketplace_detail(
         .count();
     let mut lines = vec![
         format!(
-            "{}  [{}]",
+            "{}  [{}]{}",
             sanitize_control_text(&marketplace.name),
-            marketplace.source_kind.as_str()
+            marketplace.source_kind.as_str(),
+            if marketplace.scope == PluginScope::Project {
+                " [project]"
+            } else {
+                ""
+            }
         ),
         format!("source: {}", sanitize_control_text(&marketplace.source)),
         format!(
@@ -732,10 +959,9 @@ impl PluginManager {
                 .into_iter()
                 .map(|e| e.plugin_id)
                 .collect(),
-            PluginTab::Marketplaces => snapshot
-                .marketplaces
-                .iter()
-                .map(|m| m.name.clone())
+            PluginTab::Marketplaces => marketplace_entries(snapshot)
+                .into_iter()
+                .map(|entry| entry.name().to_owned())
                 .collect(),
         }
     }
@@ -832,6 +1058,52 @@ impl PluginManager {
         )));
     }
 
+    pub fn confirm_selected(&mut self, state: &UiState) -> PluginAction {
+        if self.flow.is_some() {
+            return PluginAction::None;
+        }
+        match self.tab {
+            PluginTab::Discover => self.begin_install(state),
+            PluginTab::Marketplaces => {
+                let Some(key) = self.rendered_key(state) else {
+                    return PluginAction::None;
+                };
+                let Some(snapshot) = snapshot_of(state) else {
+                    return PluginAction::None;
+                };
+                let Some(MarketplaceEntry::PendingProject(pending)) = marketplace_entries(snapshot)
+                    .into_iter()
+                    .find(|entry| entry.name() == key)
+                else {
+                    return PluginAction::None;
+                };
+                if !self.ready_for_change(state) {
+                    return PluginAction::None;
+                }
+                self.notice = None;
+                if pending.requires_confirmation {
+                    self.flow = Some(PluginFlow::Confirm(PluginConfirm {
+                        kind: PluginConfirmKind::AddProjectMarketplace {
+                            name: pending.name.clone(),
+                            source_kind: pending.source_kind,
+                            source: pending.source.clone(),
+                            git_ref: pending.git_ref.clone(),
+                            source_file: pending.source_file.clone(),
+                        },
+                        pick: PluginPick::default(),
+                    }));
+                    return PluginAction::None;
+                }
+                PluginAction::Dispatch(UiAction::Plugin(PluginCommand::MarketplaceAdd {
+                    source: marketplace_add_source(pending.source_kind, &pending.source),
+                    name: Some(pending.name.clone()),
+                    git_ref: pending.git_ref.clone(),
+                }))
+            }
+            PluginTab::Installed => PluginAction::None,
+        }
+    }
+
     pub fn begin_install(&mut self, state: &UiState) -> PluginAction {
         if self.flow.is_some() {
             return PluginAction::None;
@@ -855,6 +1127,60 @@ impl PluginManager {
                 return PluginAction::None;
             }
             if !self.ready_for_change(state) {
+                return PluginAction::None;
+            }
+            if entry.project_pending {
+                if !entry.marketplace_registered
+                    && let Some(pm) = snapshot
+                        .pending_marketplaces
+                        .iter()
+                        .find(|item| item.name.eq_ignore_ascii_case(&entry.marketplace))
+                {
+                    self.notice = None;
+                    if pm.requires_confirmation {
+                        self.flow = Some(PluginFlow::Confirm(PluginConfirm {
+                            kind: PluginConfirmKind::AddProjectMarketplace {
+                                name: pm.name.clone(),
+                                source_kind: pm.source_kind,
+                                source: pm.source.clone(),
+                                git_ref: pm.git_ref.clone(),
+                                source_file: pm.source_file.clone(),
+                            },
+                            pick: PluginPick::default(),
+                        }));
+                        return PluginAction::None;
+                    }
+                    return PluginAction::Dispatch(UiAction::Plugin(
+                        PluginCommand::MarketplaceAdd {
+                            source: marketplace_add_source(pm.source_kind, &pm.source),
+                            name: Some(pm.name.clone()),
+                            git_ref: pm.git_ref.clone(),
+                        },
+                    ));
+                }
+                if entry.requires_confirmation
+                    && let Some(pp) = snapshot
+                        .pending_plugins
+                        .iter()
+                        .find(|item| item.plugin_id == entry.plugin_id)
+                {
+                    self.notice = None;
+                    self.flow = Some(PluginFlow::Confirm(PluginConfirm {
+                        kind: PluginConfirmKind::InstallProjectPlugin {
+                            plugin_id: pp.plugin_id.clone(),
+                            marketplace_source: pp.marketplace_source.clone(),
+                            marketplace_ref: pp.marketplace_ref.clone(),
+                            source_file: pp.source_file.clone(),
+                        },
+                        pick: PluginPick::default(),
+                    }));
+                    return PluginAction::None;
+                }
+            } else if entry.marketplace_scope == PluginScope::Project {
+                self.notice = Some(format!(
+                    "{} is in a project-local marketplace; enable it in repo settings.",
+                    sanitize_control_text(&entry.plugin_id)
+                ));
                 return PluginAction::None;
             }
             self.notice = None;
@@ -884,6 +1210,13 @@ impl PluginManager {
         else {
             return PluginAction::None;
         };
+        if plugin.scope == PluginScope::Project {
+            self.notice = Some(format!(
+                "{} is project-scoped; edit repo settings to enable or disable it.",
+                sanitize_control_text(&plugin.plugin_id)
+            ));
+            return PluginAction::None;
+        }
         if !self.ready_for_change(state) {
             return PluginAction::None;
         }
@@ -900,13 +1233,38 @@ impl PluginManager {
         }
         match self.tab {
             PluginTab::Installed => {
-                if snapshot_of(state).is_none_or(|s| s.plugins.is_empty()) {
+                let Some(snapshot) = snapshot_of(state) else {
+                    self.notice = Some("No plugins installed.".into());
+                    return PluginAction::None;
+                };
+                if snapshot.plugins.is_empty() {
                     self.notice = Some("No plugins installed.".into());
                     return PluginAction::None;
                 }
                 let Some(key) = self.rendered_key(state) else {
                     return PluginAction::None;
                 };
+                if all {
+                    if !snapshot
+                        .plugins
+                        .iter()
+                        .any(|item| item.scope == PluginScope::User)
+                    {
+                        self.notice = Some("No user-installed plugins to update.".into());
+                        return PluginAction::None;
+                    }
+                } else if snapshot
+                    .plugins
+                    .iter()
+                    .find(|item| item.plugin_id == key)
+                    .is_some_and(|item| item.scope == PluginScope::Project)
+                {
+                    self.notice = Some(format!(
+                        "{} is project-local; update it in the repository.",
+                        sanitize_control_text(&key)
+                    ));
+                    return PluginAction::None;
+                }
                 if !self.ready_for_change(state) {
                     return PluginAction::None;
                 }
@@ -915,13 +1273,46 @@ impl PluginManager {
                 PluginAction::Dispatch(UiAction::Plugin(PluginCommand::Update { spec }))
             }
             PluginTab::Marketplaces => {
-                if snapshot_of(state).is_none_or(|s| s.marketplaces.is_empty()) {
+                let Some(snapshot) = snapshot_of(state) else {
+                    self.notice = Some("No plugin marketplaces registered.".into());
+                    return PluginAction::None;
+                };
+                let entries = marketplace_entries(snapshot);
+                if entries.is_empty() {
                     self.notice = Some("No plugin marketplaces registered.".into());
                     return PluginAction::None;
                 }
                 let Some(key) = self.rendered_key(state) else {
                     return PluginAction::None;
                 };
+                if all {
+                    if !snapshot
+                        .marketplaces
+                        .iter()
+                        .any(|item| item.scope == PluginScope::User)
+                    {
+                        self.notice = Some("No user plugin marketplaces to update.".into());
+                        return PluginAction::None;
+                    }
+                } else if let Some(entry) = entries.into_iter().find(|entry| entry.name() == key) {
+                    match entry {
+                        MarketplaceEntry::PendingProject(pending) => {
+                            self.notice = Some(format!(
+                                "{} is pending project confirmation; press Enter to add it.",
+                                sanitize_control_text(&pending.name)
+                            ));
+                            return PluginAction::None;
+                        }
+                        MarketplaceEntry::Registered(m) if m.scope == PluginScope::Project => {
+                            self.notice = Some(format!(
+                                "{} is project-local and managed in the repository.",
+                                sanitize_control_text(&m.name)
+                            ));
+                            return PluginAction::None;
+                        }
+                        MarketplaceEntry::Registered(_) => {}
+                    }
+                }
                 if !self.ready_for_change(state) {
                     return PluginAction::None;
                 }
@@ -942,6 +1333,18 @@ impl PluginManager {
                 let Some(key) = self.rendered_key(state) else {
                     return;
                 };
+                if snapshot_of(state).is_some_and(|s| {
+                    s.plugins
+                        .iter()
+                        .find(|p| p.plugin_id == key)
+                        .is_some_and(|p| p.scope == PluginScope::Project)
+                }) {
+                    self.notice = Some(format!(
+                        "{} is project-local; remove it in the repository.",
+                        sanitize_control_text(&key)
+                    ));
+                    return;
+                }
                 if !self.ready_for_change(state) {
                     return;
                 }
@@ -958,6 +1361,28 @@ impl PluginManager {
                 let Some(snapshot) = snapshot_of(state) else {
                     return;
                 };
+                if let Some(entry) = marketplace_entries(snapshot)
+                    .into_iter()
+                    .find(|item| item.name() == key)
+                {
+                    match entry {
+                        MarketplaceEntry::PendingProject(pending) => {
+                            self.notice = Some(format!(
+                                "{} is declared in project settings and not installed.",
+                                sanitize_control_text(&pending.name)
+                            ));
+                            return;
+                        }
+                        MarketplaceEntry::Registered(m) if m.scope == PluginScope::Project => {
+                            self.notice = Some(format!(
+                                "{} is project-local and managed in the repository.",
+                                sanitize_control_text(&m.name)
+                            ));
+                            return;
+                        }
+                        MarketplaceEntry::Registered(_) => {}
+                    }
+                }
                 let installed_count = snapshot
                     .plugins
                     .iter()
@@ -1163,6 +1588,24 @@ impl PluginManager {
                         }
                     }
                 }),
+            PluginConfirmKind::AddProjectMarketplace {
+                name,
+                source_kind,
+                source,
+                git_ref,
+                ..
+            } => match choice {
+                0 => Some(PluginCommand::MarketplaceAdd {
+                    source: marketplace_add_source(source_kind, &source),
+                    name: Some(name),
+                    git_ref,
+                }),
+                _ => None,
+            },
+            PluginConfirmKind::InstallProjectPlugin { plugin_id, .. } => match choice {
+                0 => Some(PluginCommand::Install { spec: plugin_id }),
+                _ => None,
+            },
         };
         let Some(command) = action else {
             self.flow = None;
@@ -1211,6 +1654,7 @@ mod tests {
                 ],
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 diagnostics: vec![],
+                scope: PluginScope::User,
             }],
             plugins: vec![InstalledPluginSummary {
                 plugin_id: "demo@market".into(),
@@ -1248,7 +1692,12 @@ mod tests {
                 unsupported_agents: vec![],
                 unsupported_lsp: vec![],
                 diagnostics: vec![],
+                scope: PluginScope::User,
             }],
+            project_trusted: false,
+            pending_marketplaces: vec![],
+            pending_plugins: vec![],
+            project_diagnostics: vec![],
         }));
         state
     }
@@ -1476,6 +1925,309 @@ mod tests {
                 ref name,
                 force: true,
             })) if name == "market"
+        ));
+    }
+
+    #[test]
+    fn project_scoped_guards_protect_repo_entries_while_allowing_mcp_management() {
+        let mut state = sample_state();
+        let mut snap = (**state.plugins.snapshot.as_ref().unwrap()).clone();
+        snap.project_trusted = true;
+        snap.marketplaces = vec![PluginMarketplaceSummary {
+            name: "repo-market".into(),
+            source_kind: MarketplaceSourceKind::Local,
+            source: ".wisp-marketplace".into(),
+            git_ref: None,
+            commit_sha: None,
+            plugin_count: 1,
+            plugins: vec![MarketplacePluginEntry {
+                name: "repo-plug".into(),
+                description: "Local repo plugin".into(),
+                version: None,
+            }],
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            diagnostics: vec![],
+            scope: PluginScope::Project,
+        }];
+        snap.plugins = vec![InstalledPluginSummary {
+            plugin_id: "repo-plug@repo-market".into(),
+            name: "repo-plug".into(),
+            marketplace: "repo-market".into(),
+            version: None,
+            description: "Local repo plugin".into(),
+            enabled: true,
+            commit_sha: "local".into(),
+            skill_names: vec![],
+            command_names: vec![],
+            mcp_server_names: vec!["repo-srv".into()],
+            mcp_servers: vec![PluginMcpServerSummary {
+                name: "repo-srv".into(),
+                approved: false,
+                launch: Some(McpServerLaunch {
+                    command: Some("npx".into()),
+                    args: vec!["-y".into(), "repo-mcp".into()],
+                    ..Default::default()
+                }),
+                error: None,
+            }],
+            unsupported_hooks: vec![],
+            unsupported_agents: vec![],
+            unsupported_lsp: vec![],
+            diagnostics: vec![],
+            scope: PluginScope::Project,
+        }];
+        state.plugins.snapshot = Some(Arc::new(snap));
+
+        let mut manager = PluginManager::default();
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(manager.toggle_enabled(&state), PluginAction::None));
+        assert!(manager.notice().unwrap().contains("project-scoped"));
+
+        assert!(matches!(
+            manager.update_selected(false, &state),
+            PluginAction::None
+        ));
+        assert!(manager.notice().unwrap().contains("project-local"));
+
+        assert!(matches!(
+            manager.update_selected(true, &state),
+            PluginAction::None
+        ));
+        assert!(
+            manager
+                .notice()
+                .unwrap()
+                .contains("No user-installed plugins")
+        );
+
+        manager.begin_remove(&state);
+        assert!(!manager.is_flow_active());
+        assert!(manager.notice().unwrap().contains("project-local"));
+
+        // MCP approval works cleanly for project-scoped plugins too.
+        assert!(matches!(
+            manager.manage_mcp(&state),
+            PluginAction::Dispatch(UiAction::Plugin(PluginCommand::McpApprove {
+                ref spec,
+                server_name: Some(ref server),
+            })) if spec == "repo-plug@repo-market" && server == "repo-srv"
+        ));
+
+        manager.set_tab(PluginTab::Marketplaces);
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(
+            manager.update_selected(false, &state),
+            PluginAction::None
+        ));
+        assert!(manager.notice().unwrap().contains("project-local"));
+        manager.begin_remove(&state);
+        assert!(!manager.is_flow_active());
+    }
+
+    #[test]
+    fn pending_project_entries_require_confirmation_before_dispatching() {
+        use wisp_protocol::events::PendingProjectPlugin;
+
+        let mut state = sample_state();
+        let mut snap = (**state.plugins.snapshot.as_ref().unwrap()).clone();
+        snap.project_trusted = true;
+        snap.pending_marketplaces = vec![PendingProjectMarketplace {
+            name: "team-market".into(),
+            source_kind: MarketplaceSourceKind::Github,
+            source: "acme/team-plugins".into(),
+            git_ref: Some("main".into()),
+            source_file: "/repo/.wisp/settings.json".into(),
+            requires_confirmation: true,
+        }];
+        snap.pending_plugins = vec![
+            PendingProjectPlugin {
+                plugin_id: "lint@team-market".into(),
+                name: "lint".into(),
+                marketplace: "team-market".into(),
+                marketplace_registered: false,
+                marketplace_source_kind: Some(MarketplaceSourceKind::Github),
+                marketplace_source: Some("acme/team-plugins".into()),
+                marketplace_ref: Some("main".into()),
+                requires_confirmation: true,
+                source_file: "/repo/.wisp/settings.json".into(),
+            },
+            PendingProjectPlugin {
+                plugin_id: "extra@market".into(),
+                name: "extra".into(),
+                marketplace: "market".into(),
+                marketplace_registered: true,
+                marketplace_source_kind: Some(MarketplaceSourceKind::Github),
+                marketplace_source: Some("owner/market".into()),
+                marketplace_ref: Some("main".into()),
+                requires_confirmation: true,
+                source_file: "/repo/.claude/settings.json".into(),
+            },
+        ];
+        state.plugins.snapshot = Some(Arc::new(snap));
+
+        let mut manager = PluginManager::default();
+        manager.set_tab(PluginTab::Marketplaces);
+        assert_eq!(
+            manager.current_keys(&state),
+            vec!["market".to_owned(), "team-market".to_owned()]
+        );
+        manager.move_selection(true, &state);
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(
+            manager.confirm_selected(&state),
+            PluginAction::None
+        ));
+        let Some(PluginFlow::Confirm(confirm)) = manager.flow() else {
+            panic!("expected AddProjectMarketplace confirm flow");
+        };
+        assert!(matches!(
+            confirm.kind,
+            PluginConfirmKind::AddProjectMarketplace { ref name, .. } if name == "team-market"
+        ));
+        manager.mark_confirm_painted(true);
+        assert!(matches!(
+            manager.choose_index(0, &state),
+            PluginAction::Dispatch(UiAction::Plugin(PluginCommand::MarketplaceAdd {
+                ref source,
+                name: Some(ref name),
+                git_ref: Some(ref git_ref),
+            })) if source == "https://github.com/acme/team-plugins.git"
+                && name == "team-market"
+                && git_ref == "main"
+        ));
+
+        // Discover tab opens InstallProjectPlugin confirm for extra@market (registered marketplace).
+        manager.set_tab(PluginTab::Discover);
+        assert_eq!(
+            manager.current_keys(&state),
+            vec![
+                "demo@market".to_owned(),
+                "extra@market".to_owned(),
+                "lint@team-market".to_owned(),
+            ]
+        );
+        manager.move_selection(true, &state);
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(manager.begin_install(&state), PluginAction::None));
+        let Some(PluginFlow::Confirm(confirm2)) = manager.flow() else {
+            panic!("expected InstallProjectPlugin confirm flow for registered marketplace");
+        };
+        assert!(matches!(
+            confirm2.kind,
+            PluginConfirmKind::InstallProjectPlugin { ref plugin_id, .. }
+                if plugin_id == "extra@market"
+        ));
+        manager.mark_confirm_painted(true);
+        assert!(matches!(
+            manager.choose_index(0, &state),
+            PluginAction::Dispatch(UiAction::Plugin(PluginCommand::Install { ref spec }))
+                if spec == "extra@market"
+        ));
+
+        // Discover tab opens AddProjectMarketplace confirm when the marketplace is unregistered.
+        manager.move_selection(true, &state);
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(manager.begin_install(&state), PluginAction::None));
+        let Some(PluginFlow::Confirm(confirm3)) = manager.flow() else {
+            panic!("expected AddProjectMarketplace confirm flow for unregistered marketplace");
+        };
+        assert!(matches!(
+            confirm3.kind,
+            PluginConfirmKind::AddProjectMarketplace { ref name, .. } if name == "team-market"
+        ));
+    }
+
+    #[test]
+    fn discover_project_local_non_pending_and_pending_remote_entries() {
+        use wisp_protocol::events::PendingProjectPlugin;
+
+        let mut state = sample_state();
+        let mut snap = (**state.plugins.snapshot.as_ref().unwrap()).clone();
+        snap.project_trusted = true;
+        snap.marketplaces.push(PluginMarketplaceSummary {
+            name: "repo-local".into(),
+            source_kind: MarketplaceSourceKind::Local,
+            source: ".wisp-marketplace".into(),
+            git_ref: None,
+            commit_sha: None,
+            plugin_count: 2,
+            plugins: vec![
+                MarketplacePluginEntry {
+                    name: "local-opt".into(),
+                    description: "Optional local plugin".into(),
+                    version: None,
+                },
+                MarketplacePluginEntry {
+                    name: "remote-helper".into(),
+                    description: "Remote plugin inside local market".into(),
+                    version: None,
+                },
+            ],
+            updated_at: "project".into(),
+            diagnostics: vec![],
+            scope: PluginScope::Project,
+        });
+        snap.pending_plugins = vec![PendingProjectPlugin {
+            plugin_id: "remote-helper@repo-local".into(),
+            name: "remote-helper".into(),
+            marketplace: "repo-local".into(),
+            marketplace_registered: false,
+            marketplace_source_kind: Some(MarketplaceSourceKind::Github),
+            marketplace_source: Some("acme/remote-helper".into()),
+            marketplace_ref: Some("main".into()),
+            requires_confirmation: true,
+            source_file: "/repo/.wisp/settings.json".into(),
+        }];
+        state.plugins.snapshot = Some(Arc::new(snap));
+
+        let mut manager = PluginManager::default();
+        manager.set_tab(PluginTab::Discover);
+        let keys = manager.current_keys(&state);
+        assert_eq!(
+            keys,
+            vec![
+                "demo@market".to_owned(),
+                "extra@market".to_owned(),
+                "local-opt@repo-local".to_owned(),
+                "remote-helper@repo-local".to_owned(),
+            ]
+        );
+
+        // Move to local-opt@repo-local: not pending and project-local -> notice instead of install.
+        manager.move_selection(true, &state);
+        manager.move_selection(true, &state);
+        assert_eq!(
+            manager.selected_key(&state).as_deref(),
+            Some("local-opt@repo-local")
+        );
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(manager.begin_install(&state), PluginAction::None));
+        assert!(!manager.is_flow_active());
+        assert!(
+            manager
+                .notice()
+                .unwrap()
+                .contains("project-local marketplace")
+        );
+
+        // Move to remote-helper@repo-local: opens InstallProjectPlugin confirm showing remote source.
+        manager.move_selection(true, &state);
+        assert_eq!(
+            manager.selected_key(&state).as_deref(),
+            Some("remote-helper@repo-local")
+        );
+        manager.mark_browse_rendered(manager.selected_key(&state));
+        assert!(matches!(manager.begin_install(&state), PluginAction::None));
+        let Some(PluginFlow::Confirm(confirm)) = manager.flow() else {
+            panic!("expected InstallProjectPlugin confirm dialog");
+        };
+        assert!(matches!(
+            confirm.kind,
+            PluginConfirmKind::InstallProjectPlugin {
+                ref plugin_id,
+                marketplace_source: Some(ref src),
+                ..
+            } if plugin_id == "remote-helper@repo-local" && src == "acme/remote-helper"
         ));
     }
 }

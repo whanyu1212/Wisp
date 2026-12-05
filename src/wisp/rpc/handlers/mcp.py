@@ -64,6 +64,8 @@ from wisp.messages import Message
 from wisp.plugins.manager import PluginManager
 from wisp.plugins.mcp import load_effective_mcp_servers
 from wisp.plugins.models import PluginError
+from wisp.plugins.project import canonical_project_key
+from wisp.plugins.store import PluginStore
 from wisp.rpc.commands import (
     AddMcpServerCommand,
     LoginMcpServerCommand,
@@ -177,6 +179,19 @@ class RpcMcpServers:
         self._restart_lock = anyio.Lock()
         self._startup_settled = anyio.Event()
         if not runtime.mcp_connecting:
+            self._startup_settled.set()
+
+    async def prepare_startup_project_move(self) -> None:
+        """Re-resolve deferred startup MCP configs when resume restores another project."""
+
+        if not self._runtime.mcp_connecting:
+            return
+        try:
+            servers = await anyio.to_thread.run_sync(self._load_active_servers)
+        except McpSettingsError:
+            servers = ()
+        self._runtime.prepare_deferred_mcp_servers(servers)
+        if not self._runtime.mcp_connecting:
             self._startup_settled.set()
 
     async def connect_at_startup(self) -> tuple[str, ...]:
@@ -297,10 +312,36 @@ class RpcMcpServers:
                 home_dir=resolved_home,
                 plugins_root=resolved_root,
                 user_servers=user_servers,
+                project_root=self._agent.project_context_root,
+                trusted=self._agent.trusted,
             )
         except PluginError as exc:
             _logger.warning("Could not load approved plugin MCP servers: %s", exc)
             return user_servers
+
+    async def reconcile_for_project_transition(
+        self,
+        *,
+        home_dir: Path | None = None,
+        plugins_root: Path | None = None,
+        write_event: RpcEventWriter | None = None,
+    ) -> str | None:
+        """Restart MCP servers only if the active set changed after a project/trust transition."""
+
+        if self._agent.busy:
+            return None
+        try:
+            desired = await anyio.to_thread.run_sync(
+                partial(self._load_active_servers, home_dir=home_dir, plugins_root=plugins_root)
+            )
+        except McpSettingsError as exc:
+            return f"MCP servers were not restarted: {exc}"
+        if desired == self.runtime_server_configs:
+            return None
+        error = await self._restart(desired)
+        if write_event is not None:
+            write_event(McpStatusUpdated(status=rpc_mcp_status_snapshot(self._runtime)))
+        return error
 
     async def reload_active_servers(
         self,
@@ -567,13 +608,31 @@ class RpcMcpServers:
             sorted(record.plugin_id for record in installed if name in record.approved_mcp_servers)
         )
 
+    def _project_plugin_server_owners(self, name: str) -> tuple[str, ...]:
+        project_root = self._agent.project_context_root
+        if not self._agent.trusted or project_root is None:
+            return ()
+        try:
+            approvals = PluginStore(
+                home_dir=self._home_dir,
+                root=self._plugins_root,
+            ).load_project_approvals()
+        except (PluginError, OSError):
+            return ()
+        proj_entries = approvals.projects.get(canonical_project_key(project_root), {})
+        return tuple(
+            sorted(
+                plugin_id for plugin_id, server_map in proj_entries.items() if name in server_map
+            )
+        )
+
     def _is_user_configured_server(self, name: str) -> bool:
         return any(server.name == name for server in load_user_mcp_servers(home_dir=self._home_dir))
 
     def _ensure_user_owned_server(self, name: str) -> None:
         if self._is_user_configured_server(name):
             return
-        owners = self._plugin_server_owners(name)
+        owners = (*self._project_plugin_server_owners(name), *self._plugin_server_owners(name))
         if owners:
             raise McpSettingsError(
                 f"MCP server {name!r} is provided by plugin {owners[0]!r}; "
@@ -583,18 +642,25 @@ class RpcMcpServers:
     def _apply_settings_change(self, command: McpServerCommand) -> None:
         if isinstance(command, (RemoveMcpServerCommand, SetMcpServerEnabledCommand)):
             if not self._is_user_configured_server(command.name):
-                owners = self._plugin_server_owners(command.name)
-                if owners:
-                    owner = owners[0]
+                user_owners = self._plugin_server_owners(command.name)
+                project_owners = self._project_plugin_server_owners(command.name)
+                if user_owners or project_owners:
+                    owner = project_owners[0] if project_owners else user_owners[0]
                     if isinstance(command, SetMcpServerEnabledCommand):
                         if not command.enabled:
                             manager = PluginManager(
                                 home_dir=self._home_dir,
                                 plugins_root=self._plugins_root,
                             )
+                            project_root = self._agent.project_context_root
                             try:
-                                for plugin_id in owners:
+                                for plugin_id in user_owners:
                                     manager.revoke_plugin_mcp_server(plugin_id, command.name)
+                                if project_root is not None:
+                                    for plugin_id in project_owners:
+                                        manager.revoke_project_plugin_mcp_server(
+                                            project_root, plugin_id, command.name
+                                        )
                             except (PluginError, OSError) as exc:
                                 raise McpSettingsError(str(exc)) from exc
                             return

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,6 +11,7 @@ from typing_extensions import TypeAliasType
 PLUGINS_DIR_NAME = "plugins"
 MARKETPLACES_FILENAME = "marketplaces.json"
 INSTALLED_FILENAME = "installed.json"
+PROJECT_APPROVALS_FILENAME = "project-approvals.json"
 MARKETPLACES_DIR_NAME = "marketplaces"
 CACHE_DIR_NAME = "cache"
 DATA_DIR_NAME = "data"
@@ -37,8 +39,10 @@ PluginDiagnosticCode = TypeAliasType(
         "missing-component-path",
         "invalid-mcp-config",
         "fallback-manifest",
+        "invalid-project-settings",
     ],
 )
+PluginScope = TypeAliasType("PluginScope", Literal["user", "project"])
 MarketplaceSourceKind = TypeAliasType(
     "MarketplaceSourceKind",
     Literal["github", "git", "local"],
@@ -71,6 +75,10 @@ class PluginStoreError(PluginError):
 
 class PluginNotFoundError(PluginError):
     """Raised when a requested marketplace or plugin does not exist."""
+
+
+class PluginConfirmationRequiredError(PluginError):
+    """Raised when an operation requires explicit user confirmation before continuing."""
 
 
 class PluginDiagnostic(BaseModel):
@@ -279,3 +287,129 @@ class InstalledPluginsRegistry(BaseModel):
 
     schema_version: Literal[1] = 1
     plugins: dict[str, InstalledPluginRecord] = Field(default_factory=dict)
+
+
+class ProjectMarketplaceDeclaration(BaseModel):
+    """One marketplace entry declared in project settings (``.wisp`` / ``.claude``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    source: MarketplaceSourceSpec
+    source_file: str
+
+
+class ProjectPluginDeclaration(BaseModel):
+    """One plugin activation or suppression entry declared in project settings."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plugin_id: str
+    name: str
+    marketplace: str
+    enabled: bool
+    source_file: str
+
+
+class ProjectPluginDeclarations(BaseModel):
+    """Validated project-scoped marketplace and plugin declarations for a project root."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    project_root: Path | None = None
+    trusted: bool = False
+    marketplaces: tuple[ProjectMarketplaceDeclaration, ...] = ()
+    plugins: tuple[ProjectPluginDeclaration, ...] = ()
+    diagnostics: tuple[PluginDiagnostic, ...] = ()
+
+    def marketplace_map(self) -> dict[str, ProjectMarketplaceDeclaration]:
+        """Return project-declared marketplaces keyed by lowercase marketplace name."""
+
+        return {entry.name.lower(): entry for entry in self.marketplaces}
+
+    def enabled_overrides(self) -> dict[str, bool]:
+        """Return per-plugin ``enabledPlugins`` overrides keyed by lowercase ``plugin_id``."""
+
+        return {entry.plugin_id.lower(): entry.enabled for entry in self.plugins}
+
+
+class ProjectLocalPlugin(BaseModel):
+    """In-repo local plugin activated directly for a trusted project without user cache writes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plugin_id: str
+    name: str
+    marketplace: str
+    version: str | None = None
+    description: str = ""
+    plugin_dir: str
+    data_dir: str
+    inventory: PluginComponentInventory
+    source_file: str
+
+
+class ProjectPluginApprovalsRegistry(BaseModel):
+    """User-owned MCP approvals for project-scoped and project-enabled plugins."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    projects: dict[str, dict[str, dict[str, PluginMcpServerApproval]]] = Field(default_factory=dict)
+
+
+class PendingProjectMarketplace(BaseModel):
+    """Project-declared marketplace not yet registered in the user's plugin store."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    source_kind: MarketplaceSourceKind
+    source: str
+    ref: str | None = None
+    source_file: str
+    requires_confirmation: bool = True
+
+
+class PendingProjectPlugin(BaseModel):
+    """Project-enabled plugin requiring confirmation or installation before activation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plugin_id: str
+    name: str
+    marketplace: str
+    marketplace_registered: bool
+    marketplace_source_kind: MarketplaceSourceKind | None = None
+    marketplace_source: str | None = None
+    marketplace_ref: str | None = None
+    requires_confirmation: bool = True
+    source_file: str
+
+
+class ProjectLocalMarketplace(BaseModel):
+    """Validated in-repo marketplace manifest loaded directly for a trusted project."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    source: MarketplaceSourceSpec
+    manifest: MarketplaceManifest
+    source_file: str
+
+
+class ProjectPluginStatus(BaseModel):
+    """Resolved project-scoped marketplaces, local plugins, pending installs, and overrides."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    project_root: Path | None = None
+    trusted: bool = False
+    declarations: ProjectPluginDeclarations = Field(default_factory=ProjectPluginDeclarations)
+    local_marketplaces: tuple[ProjectLocalMarketplace, ...] = ()
+    local_plugins: tuple[ProjectLocalPlugin, ...] = ()
+    pending_marketplaces: tuple[PendingProjectMarketplace, ...] = ()
+    pending_plugins: tuple[PendingProjectPlugin, ...] = ()
+    disabled_plugin_ids: tuple[str, ...] = ()
+    enabled_user_plugin_ids: tuple[str, ...] = ()
+    diagnostics: tuple[PluginDiagnostic, ...] = ()

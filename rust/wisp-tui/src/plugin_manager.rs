@@ -19,11 +19,11 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use wisp_client::plugin_manager::{
-    DiscoverEntry, PluginAction, PluginConfirm, PluginFlow, PluginManager, PluginTab,
-    PluginTextInput, discover_detail, discover_entries, installed_detail, marketplace_detail,
-    short_rev, snapshot_of,
+    DiscoverEntry, MarketplaceEntry, PluginAction, PluginConfirm, PluginFlow, PluginManager,
+    PluginTab, PluginTextInput, discover_detail, discover_entries, installed_detail,
+    marketplace_detail, marketplace_entries, pending_marketplace_detail, short_rev, snapshot_of,
 };
-use wisp_protocol::events::{InstalledPluginSummary, PluginMarketplaceSummary};
+use wisp_protocol::events::{InstalledPluginSummary, PluginScope};
 
 const ENLARGE_HINT: &str = "Make the terminal larger to see everything before confirming.";
 
@@ -146,8 +146,13 @@ impl PluginView {
                 DiscoveryAction::None
             }
             KeyCode::Char('i') => into_discovery(self.manager.begin_install(state)),
-            KeyCode::Enter if self.manager.tab() == PluginTab::Discover => {
-                into_discovery(self.manager.begin_install(state))
+            KeyCode::Enter
+                if matches!(
+                    self.manager.tab(),
+                    PluginTab::Discover | PluginTab::Marketplaces
+                ) =>
+            {
+                into_discovery(self.manager.confirm_selected(state))
             }
             KeyCode::Char('e') => into_discovery(self.manager.toggle_enabled(state)),
             KeyCode::Char('u') => into_discovery(self.manager.update_selected(false, state)),
@@ -399,15 +404,18 @@ impl PluginView {
                     palette,
                 );
             }
-            PluginTab::Marketplaces => self.render_marketplaces_body(
-                frame,
-                inner,
-                snapshot.marketplaces.as_slice(),
-                snapshot.plugins.as_slice(),
-                selected_key.as_deref(),
-                status,
-                palette,
-            ),
+            PluginTab::Marketplaces => {
+                let entries = marketplace_entries(snapshot);
+                self.render_marketplaces_body(
+                    frame,
+                    inner,
+                    &entries,
+                    snapshot.plugins.as_slice(),
+                    selected_key.as_deref(),
+                    status,
+                    palette,
+                );
+            }
         }
         layout.controls
     }
@@ -492,7 +500,7 @@ impl PluginView {
         &mut self,
         frame: &mut Frame<'_>,
         inner: Rect,
-        marketplaces: &[PluginMarketplaceSummary],
+        marketplaces: &[MarketplaceEntry<'_>],
         installed: &[InstalledPluginSummary],
         selected_key: Option<&str>,
         mut status: Vec<Line<'static>>,
@@ -508,21 +516,24 @@ impl PluginView {
             return;
         }
         let selected_idx = selected_key
-            .and_then(|key| marketplaces.iter().position(|item| item.name == key))
+            .and_then(|key| marketplaces.iter().position(|item| item.name() == key))
             .unwrap_or(0);
         let rows: Vec<Line<'static>> = marketplaces
             .iter()
             .enumerate()
-            .map(|(idx, m)| marketplace_row(m, idx == selected_idx, width, palette))
+            .map(|(idx, m)| marketplace_row(*m, idx == selected_idx, width, palette))
             .collect();
-        let detail_lines = marketplace_detail(&marketplaces[selected_idx], installed);
+        let detail_lines = match marketplaces[selected_idx] {
+            MarketplaceEntry::Registered(m) => marketplace_detail(m, installed),
+            MarketplaceEntry::PendingProject(p) => pending_marketplace_detail(p),
+        };
         self.render_split_list(
             frame,
             inner,
             status,
             rows,
             selected_idx,
-            Some(marketplaces[selected_idx].name.clone()),
+            Some(marketplaces[selected_idx].name().to_owned()),
             &detail_lines,
         );
     }
@@ -597,7 +608,12 @@ fn installed_row(
     } else {
         String::new()
     };
-    let text = format!("{state}{mcp_note} · {}", plugin.plugin_id);
+    let scope = if plugin.scope == PluginScope::Project {
+        " [project]"
+    } else {
+        ""
+    };
+    let text = format!("{state}{mcp_note}{scope} · {}", plugin.plugin_id);
     select_line(&text, selected, width, palette)
 }
 
@@ -609,6 +625,8 @@ fn discover_row(
 ) -> Line<'static> {
     let status = if entry.installed {
         "installed"
+    } else if entry.project_pending {
+        "project pending"
     } else {
         "available"
     };
@@ -617,23 +635,37 @@ fn discover_row(
 }
 
 fn marketplace_row(
-    marketplace: &PluginMarketplaceSummary,
+    entry: MarketplaceEntry<'_>,
     selected: bool,
     width: usize,
     palette: Palette,
 ) -> Line<'static> {
-    let text = format!(
-        "{} [{}] · {} plugin{}, rev {}",
-        marketplace.name,
-        marketplace.source_kind.as_str(),
-        marketplace.plugin_count,
-        if marketplace.plugin_count == 1 {
-            ""
-        } else {
-            "s"
-        },
-        short_rev(marketplace.commit_sha.as_deref()),
-    );
+    let text = match entry {
+        MarketplaceEntry::Registered(marketplace) => {
+            let scope = if marketplace.scope == PluginScope::Project {
+                " · project"
+            } else {
+                ""
+            };
+            format!(
+                "{} [{}{scope}] · {} plugin{}, rev {}",
+                marketplace.name,
+                marketplace.source_kind.as_str(),
+                marketplace.plugin_count,
+                if marketplace.plugin_count == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                short_rev(marketplace.commit_sha.as_deref()),
+            )
+        }
+        MarketplaceEntry::PendingProject(pending) => format!(
+            "{} [{} · project pending] · press Enter to add",
+            pending.name,
+            pending.source_kind.as_str(),
+        ),
+    };
     select_line(&text, selected, width, palette)
 }
 
@@ -906,6 +938,7 @@ mod tests {
                 ],
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 diagnostics: vec![],
+                scope: PluginScope::User,
             }],
             plugins: vec![InstalledPluginSummary {
                 plugin_id: "demo@market".into(),
@@ -928,7 +961,12 @@ mod tests {
                 unsupported_agents: vec![],
                 unsupported_lsp: vec![],
                 diagnostics: vec![],
+                scope: PluginScope::User,
             }],
+            project_trusted: false,
+            pending_marketplaces: vec![],
+            pending_plugins: vec![],
+            project_diagnostics: vec![],
         }));
         state
     }
@@ -1078,5 +1116,58 @@ mod tests {
         assert!(
             buffer_text(terminal.backend().buffer()).contains("Wait for the current operation")
         );
+    }
+
+    #[test]
+    fn renders_project_badges_and_pending_marketplace_confirmation() {
+        use wisp_protocol::events::PendingProjectMarketplace;
+
+        let mut state = sample_state();
+        let mut snap = (**state.plugins.snapshot.as_ref().unwrap()).clone();
+        snap.project_trusted = true;
+        snap.plugins[0].scope = PluginScope::Project;
+        snap.pending_marketplaces = vec![PendingProjectMarketplace {
+            name: "team-market".into(),
+            source_kind: MarketplaceSourceKind::Github,
+            source: "acme/team-plugins".into(),
+            git_ref: Some("main".into()),
+            source_file: "/repo/.wisp/settings.json".into(),
+            requires_confirmation: true,
+        }];
+        state.plugins.snapshot = Some(Arc::new(snap));
+
+        let mut view = PluginView::default();
+        let palette = Palette::default();
+        let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                view.render(frame, frame.area(), &state, palette);
+            })
+            .unwrap();
+        assert!(buffer_text(terminal.backend().buffer()).contains("[project]"));
+
+        // Switch to Marketplaces tab (`3`) and select pending project marketplace (`Down`), then `Enter`.
+        view.handle_key(
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+            &state,
+        );
+        view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &state);
+        terminal
+            .draw(|frame| {
+                view.render(frame, frame.area(), &state, palette);
+            })
+            .unwrap();
+        assert!(buffer_text(terminal.backend().buffer()).contains("project pending"));
+
+        view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &state);
+        assert!(view.docked());
+        terminal
+            .draw(|frame| {
+                view.render(frame, frame.area(), &state, palette);
+            })
+            .unwrap();
+        let confirm_text = buffer_text(terminal.backend().buffer());
+        assert!(confirm_text.contains("Add project marketplace team-market"));
+        assert!(confirm_text.contains("Confirm and add remote marketplace"));
     }
 }

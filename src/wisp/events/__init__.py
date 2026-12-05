@@ -73,6 +73,7 @@ from wisp.events.rpc import (
     McpStatusUpdated,
     PermissionMode,
     PermissionState,
+    PluginsCatalogUpdated,
     ProjectFilesInvalidated,
     ReloadSettingName,
     RpcCodemodeReported,
@@ -109,6 +110,8 @@ from wisp.events.rpc import (
     RpcModelProviderSnapshot,
     RpcModelSelectionSnapshot,
     RpcOpenAICompatibleSettingsSnapshot,
+    RpcPendingProjectMarketplace,
+    RpcPendingProjectPlugin,
     RpcPermissionsReported,
     RpcPluginCommandEntry,
     RpcPluginDiagnostic,
@@ -321,6 +324,7 @@ __all__ = [
     "ManagedProcessState",
     "McpStatusUpdated",
     "MessageCompleted",
+    "PluginsCatalogUpdated",
     "MessageDelta",
     "MessageRole",
     "MessageStarted",
@@ -397,6 +401,8 @@ __all__ = [
     "RpcProcessOutputChunk",
     "RpcInstalledPluginSummary",
     "RpcMarketplacePluginEntry",
+    "RpcPendingProjectMarketplace",
+    "RpcPendingProjectPlugin",
     "RpcPluginCommandEntry",
     "RpcPluginDiagnostic",
     "RpcPluginMarketplaceSummary",
@@ -555,7 +561,8 @@ KnownWispEvent = TypeAliasType(
         | RpcUpdateStatusReported
         | RpcUpdateInstalled
         | RpcSettingsReported
-        | RpcPluginsReported,
+        | RpcPluginsReported
+        | PluginsCatalogUpdated,
         Field(discriminator="type"),
     ],
 )

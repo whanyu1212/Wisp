@@ -60,6 +60,7 @@ from wisp.rpc.execution import (
 )
 from wisp.rpc.handlers.inspection import rpc_skill_catalog_snapshot, rpc_workspace_report
 from wisp.rpc.handlers.mcp import RpcMcpServers, RpcToolSelection, rpc_mcp_status_snapshot
+from wisp.rpc.handlers.plugins import refresh_project_plugin_state
 from wisp.rpc.handlers.project_files import RpcProjectFiles
 from wisp.rpc.handlers.reload import RpcSettingsReloader
 from wisp.rpc.protocol import CAPABILITY_CLIENT_OPENS_URLS, CAPABILITY_TUI_SETTINGS
@@ -960,6 +961,11 @@ class RpcHost:
             if event is not None:
                 publish_event(event)
             publish_event(SkillCatalogUpdated(catalog=rpc_skill_catalog_snapshot(agent)))
+            await refresh_project_plugin_state(
+                agent=agent,
+                mcp_servers=host.mcp_servers,
+                write_event=publish_event,
+            )
 
         trust_gate = RpcTrustGate(
             project_context_root,
@@ -979,10 +985,12 @@ class RpcHost:
         # This runs before the host indexes project files, so nothing needs
         # refreshing yet.
         startup_move_events: tuple[WispEvent, ...] = ()
+        startup_moved_project = False
         if session_state.session is not None:
             try:
                 restored = await working_directory.restore(session_state.session)
                 startup_move_events = directory_move_events(agent, approval_policy, restored)
+                startup_moved_project = restored.project_root is not None
             except Exception as exc:
                 # A session whose project cannot be entered still resumes, here.
                 _logger.exception("Could not restore the resumed session's folder")
@@ -1022,6 +1030,7 @@ class RpcHost:
 
         async def work_from_active_path(session: JsonlSession | None, command_id: str) -> None:
             assert host is not None
+            plugin_transition_events: list[WispEvent] = []
             try:
                 moved = await host._refresh_working_directory(
                     partial(
@@ -1033,15 +1042,23 @@ class RpcHost:
                 move_events = directory_move_events(
                     agent, approval_policy, moved, command_id=command_id
                 )
+                if moved.project_root is not None:
+                    await refresh_project_plugin_state(
+                        agent=agent,
+                        mcp_servers=host.mcp_servers,
+                        write_event=plugin_transition_events.append,
+                    )
             except Exception as exc:
                 # This runs inside the coordinator's completion of the selection, so a
                 # project that cannot be entered must not stop the host.
                 _logger.exception("Could not restore the session's folder")
                 move_events = (ErrorEvent(message=_restore_failure(agent, exc)),)
+                plugin_transition_events.clear()
             # Rendered now, before the command's own completion events, so a client
             # knows the folder and project by the time the selection finishes.
             events: tuple[WispEvent, ...] = (
                 *move_events,
+                *plugin_transition_events,
                 await rpc_workspace_report(
                     agent.tool_context.cwd,
                     session_images_dir=sessions.root / IMAGE_DIRECTORY_NAME,
@@ -1127,6 +1144,14 @@ class RpcHost:
             write_event(ErrorEvent(message=notice))
         for event in startup_move_events:
             write_event(event)
+        if startup_moved_project:
+            if runtime.mcp_connecting and host.mcp_servers is not None:
+                await host.mcp_servers.prepare_startup_project_move()
+            await refresh_project_plugin_state(
+                agent=agent,
+                mcp_servers=host.mcp_servers if not runtime.mcp_connecting else None,
+                write_event=write_event,
+            )
         write_event(
             await rpc_workspace_report(
                 agent.tool_context.cwd,
@@ -1424,6 +1449,9 @@ async def build_runtime_for_config(
     anthropic_cache_ttl: AnthropicCacheTtl = "5m",
     connect_mcp: bool = True,
     include_plugin_mcp: bool = True,
+    project_root: Path | None = None,
+    trusted: bool = False,
+    plugins_root: Path | None = None,
 ) -> WispRuntime:
     """Build a runtime from the configuration's auth, retry, timeout, MCP, and endpoint settings.
 
@@ -1436,6 +1464,10 @@ async def build_runtime_for_config(
             before returning. Defaults to True.
         include_plugin_mcp (bool, optional): Whether to merge approved plugin MCP
             servers into the runtime's MCP list. Defaults to True.
+        project_root (Path | None, optional): Active project root for trust-gated
+            project plugin MCP servers. Defaults to None.
+        trusted (bool, optional): Whether ``project_root`` is trusted. Defaults to False.
+        plugins_root (Path | None, optional): Optional plugin store override. Defaults to None.
 
     Returns:
         WispRuntime: Runtime with built-in extensions and configured MCP servers.
@@ -1445,7 +1477,13 @@ async def build_runtime_for_config(
     if include_plugin_mcp:
         try:
             effective_mcp_servers = await anyio.to_thread.run_sync(
-                partial(load_effective_mcp_servers, user_servers=config.mcp_servers)
+                partial(
+                    load_effective_mcp_servers,
+                    user_servers=config.mcp_servers,
+                    plugins_root=plugins_root,
+                    project_root=project_root,
+                    trusted=trusted,
+                )
             )
         except (PluginError, OSError) as exc:
             _logger.warning("Could not load approved plugin MCP servers: %s", exc)
@@ -1467,6 +1505,9 @@ async def build_session_runtime(
     *,
     connect_mcp: bool = True,
     include_plugin_mcp: bool = True,
+    project_root: Path | None = None,
+    trusted: bool = False,
+    plugins_root: Path | None = None,
 ) -> WispRuntime:
     """Build the runtime for a session hosted by `RpcHost`, with a 1-hour Anthropic cache.
 
@@ -1484,6 +1525,10 @@ async def build_session_runtime(
             agent run until they have. Defaults to True.
         include_plugin_mcp (bool, optional): Whether to merge approved plugin MCP
             servers into the runtime's MCP list. Defaults to True.
+        project_root (Path | None, optional): Active project root for trust-gated
+            project plugin MCP servers. Defaults to None.
+        trusted (bool, optional): Whether ``project_root`` is trusted. Defaults to False.
+        plugins_root (Path | None, optional): Optional plugin store override. Defaults to None.
 
     Returns:
         WispRuntime: Runtime with built-in extensions and configured MCP servers.
@@ -1494,6 +1539,9 @@ async def build_session_runtime(
             config,
             anthropic_cache_ttl="1h",
             connect_mcp=connect_mcp,
+            project_root=project_root,
+            trusted=trusted,
+            plugins_root=plugins_root,
         )
     return await build_runtime_for_config(
         config,

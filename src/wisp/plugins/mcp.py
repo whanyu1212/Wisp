@@ -24,6 +24,13 @@ from wisp.plugins.models import (
     PluginError,
     PluginMcpHeaderFrom,
     PluginMcpLaunchFingerprint,
+    ProjectLocalPlugin,
+    ProjectPluginApprovalsRegistry,
+)
+from wisp.plugins.project import (
+    canonical_project_key,
+    load_project_plugin_declarations,
+    resolve_project_local_plugins,
 )
 from wisp.plugins.store import PluginStore
 
@@ -351,22 +358,77 @@ def is_plugin_mcp_server_approved(
     return approval.launch == spec.launch and approval.config_sha256 == spec.config_sha256
 
 
+def is_project_mcp_server_approved(
+    approvals: ProjectPluginApprovalsRegistry,
+    *,
+    project_root: Path,
+    plugin_id: str,
+    spec: PluginMcpServerSpec,
+) -> bool:
+    """Return True only when ``approvals`` holds a matching project approval for ``spec``."""
+
+    proj_entries = approvals.projects.get(canonical_project_key(project_root), {})
+    plugin_entries = proj_entries.get(plugin_id)
+    if plugin_entries is None:
+        for existing_id, servers in proj_entries.items():
+            if existing_id.lower() == plugin_id.lower():
+                plugin_entries = servers
+                break
+    if plugin_entries is None:
+        return False
+    approval = plugin_entries.get(spec.server_name)
+    if approval is None:
+        return False
+    return approval.launch == spec.launch and approval.config_sha256 == spec.config_sha256
+
+
 def load_approved_plugin_mcp_servers(
     *,
     home_dir: Path | None = None,
     plugins_root: Path | None = None,
+    project_root: Path | None = None,
+    trusted: bool = False,
 ) -> tuple[McpServerConfig, ...]:
     """Load confirmed, enabled plugin-bundled MCP servers in deterministic ``plugin_id`` order.
 
     Fails closed per server: re-parses materialized files from disk and rejects any
     server whose stored launch fingerprint or canonical config digest no longer matches.
+    When ``trusted`` is True and ``project_root`` is provided, applies project-scoped
+    ``enabledPlugins`` overrides and project-approved repo-local plugin MCP servers.
     """
 
-    registry = PluginStore(root=plugins_root, home_dir=home_dir).load_installed_plugins()
+    store = PluginStore(root=plugins_root, home_dir=home_dir)
+    registry = store.load_installed_plugins()
     chosen: dict[str, McpServerConfig] = {}
+
+    overrides: dict[str, bool] = {}
+    project_approvals = ProjectPluginApprovalsRegistry()
+    local_plugins: tuple[ProjectLocalPlugin, ...] = ()
+    if trusted and project_root is not None:
+        declarations = load_project_plugin_declarations(
+            project_root,
+            trusted=True,
+            home_dir=home_dir,
+        )
+        overrides = declarations.enabled_overrides()
+        project_approvals = store.load_project_approvals()
+        local_plugins, _local_diags = resolve_project_local_plugins(
+            declarations,
+            store=store,
+            installed_plugin_ids=registry.plugins.keys(),
+        )
+
     for plugin_id in sorted(registry.plugins):
         record = registry.plugins[plugin_id]
-        if not record.enabled or not record.approved_mcp_servers:
+        override = overrides.get(plugin_id.lower())
+        if override is False:
+            continue
+        use_project_approval = not record.enabled and override is True
+        if not record.enabled and not use_project_approval:
+            continue
+        if not use_project_approval and not record.approved_mcp_servers:
+            continue
+        if use_project_approval and not project_approvals.projects:
             continue
         try:
             specs, _diagnostics = discover_installed_plugin_mcp_servers(record)
@@ -374,10 +436,49 @@ def load_approved_plugin_mcp_servers(
             _logger.warning("Skipping MCP servers for plugin %s: %s", plugin_id, exc)
             continue
         for spec in specs:
-            if not is_plugin_mcp_server_approved(record, spec):
+            approved = (
+                is_project_mcp_server_approved(
+                    project_approvals,
+                    project_root=project_root,
+                    plugin_id=plugin_id,
+                    spec=spec,
+                )
+                if use_project_approval and project_root is not None
+                else is_plugin_mcp_server_approved(record, spec)
+            )
+            if not approved:
                 continue
             if spec.server_name not in chosen:
                 chosen[spec.server_name] = spec.config
+
+    if trusted and project_root is not None and local_plugins and project_approvals.projects:
+        for local_plugin in local_plugins:
+            try:
+                specs, _diagnostics = discover_plugin_mcp_servers(
+                    Path(local_plugin.plugin_dir),
+                    data_dir=Path(local_plugin.data_dir),
+                    declared_files=local_plugin.inventory.mcp_config_files,
+                    inline_mcp=local_plugin.inventory.inline_mcp_servers,
+                    plugin_id=local_plugin.plugin_id,
+                )
+            except PluginError as exc:
+                _logger.warning(
+                    "Skipping MCP servers for project plugin %s: %s",
+                    local_plugin.plugin_id,
+                    exc,
+                )
+                continue
+            for spec in specs:
+                if not is_project_mcp_server_approved(
+                    project_approvals,
+                    project_root=project_root,
+                    plugin_id=local_plugin.plugin_id,
+                    spec=spec,
+                ):
+                    continue
+                if spec.server_name not in chosen:
+                    chosen[spec.server_name] = spec.config
+
     return tuple(chosen[name] for name in sorted(chosen))
 
 
@@ -386,6 +487,8 @@ def load_effective_mcp_servers(
     home_dir: Path | None = None,
     plugins_root: Path | None = None,
     user_servers: Sequence[McpServerConfig] | None = None,
+    project_root: Path | None = None,
+    trusted: bool = False,
 ) -> tuple[McpServerConfig, ...]:
     """Merge user MCP servers with approved plugin MCP servers (user config always wins)."""
 
@@ -398,7 +501,10 @@ def load_effective_mcp_servers(
     remaining = max(0, MAX_MCP_SERVERS - len(merged))
     if remaining > 0:
         for plugin_server in load_approved_plugin_mcp_servers(
-            home_dir=home_dir, plugins_root=plugins_root
+            home_dir=home_dir,
+            plugins_root=plugins_root,
+            project_root=project_root,
+            trusted=trusted,
         ):
             if plugin_server.name in merged:
                 continue
@@ -417,6 +523,7 @@ __all__ = [
     "inspect_installed_plugin_mcp_servers",
     "inspect_plugin_mcp_servers",
     "is_plugin_mcp_server_approved",
+    "is_project_mcp_server_approved",
     "load_approved_plugin_mcp_servers",
     "load_effective_mcp_servers",
     "plugin_mcp_config_sha256",

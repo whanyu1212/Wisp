@@ -565,7 +565,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 80);
+    assert_eq!(fixtures.len(), 81);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -584,6 +584,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::MessageDelta(_) => "message.delta",
             Wire::MessageStarted(_) => "message.started",
             Wire::ModelProviderAutoSwitched(_) => "model.provider_auto_switched",
+            Wire::PluginsCatalogUpdated(_) => "plugins.catalog.updated",
             Wire::ProcessEnded(_) => "process.ended",
             Wire::ProjectConfigApplied(_) => "project.config.applied",
             Wire::ProjectFilesInvalidated(_) => "project_files.invalidated",
