@@ -10,17 +10,77 @@ from __future__ import annotations
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from typing_extensions import TypeAliasType
 
 if TYPE_CHECKING:
     from wisp.tools.context import ToolContext
+
+_ProjectWalkBackend = Literal["auto", "python", "native"]
+_ProjectStep = TypeAliasType(
+    "_ProjectStep",
+    tuple[bool, str, int, int, list[tuple[str, bool, int, int]]],
+)
+
+
+class _NativeProjectWalk(Protocol):
+    def next_directory(self, max_examined: int) -> _ProjectStep | None: ...
+
+    def descend(self, children: list[tuple[str, int, int]]) -> None: ...
+
+    @property
+    def has_pending(self) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+class _NativeProjectWalkFactory(Protocol):
+    def __call__(
+        self,
+        descriptor: int,
+        root_path: Path,
+        *,
+        ignored_dirs: list[str],
+    ) -> _NativeProjectWalk: ...
+
+
+_NATIVE_PROJECT_WALK_UNLOADED = object()
+_NATIVE_PROJECT_WALK: object = _NATIVE_PROJECT_WALK_UNLOADED
+
+
+def _load_native_project_walk() -> _NativeProjectWalkFactory | None:
+    """Lazily load ``wisp._native.NativeProjectWalk`` on POSIX UTF-8 filesystems."""
+
+    global _NATIVE_PROJECT_WALK
+    if _NATIVE_PROJECT_WALK is not _NATIVE_PROJECT_WALK_UNLOADED:
+        return cast(_NativeProjectWalkFactory | None, _NATIVE_PROJECT_WALK)
+    if (
+        os.name == "nt"
+        or sys.getfilesystemencoding() != "utf-8"
+        or sys.getfilesystemencodeerrors() != "surrogateescape"
+    ):
+        _NATIVE_PROJECT_WALK = None
+        return None
+    try:
+        native_module = import_module("wisp._native")
+    except ModuleNotFoundError as exc:
+        if exc.name == "wisp._native":
+            _NATIVE_PROJECT_WALK = None
+            return None
+        raise
+    factory = getattr(native_module, "NativeProjectWalk", None)
+    _NATIVE_PROJECT_WALK = factory
+    return cast(_NativeProjectWalkFactory | None, factory)
+
 
 MAX_PROJECT_FILES = 10_000
 MAX_PROJECT_PATH_CHARS = 4_096
@@ -334,11 +394,160 @@ def collect_project_directory(
     )
 
 
+def _collect_project_snapshot_native(
+    walk_factory: _NativeProjectWalkFactory,
+    config: FileIndexConfig,
+    *,
+    root: Path,
+    budget: _ScanBudget,
+    on_progress: Callable[[ProjectSnapshot], None] | None,
+) -> ProjectSnapshot | None:
+    """Collect a project snapshot via ``NativeProjectWalk``, or return ``None`` for Python."""
+
+    from wisp.tools.files.paths import is_protected_path
+    from wisp.tools.files.secure_fs import open_directory, secure_tool_path
+    from wisp.tools.result import ToolError
+    from wisp.tools.search.tools import IGNORED_DIRS
+
+    max_entries = max(0, config.max_entries)
+    max_depth = max(0, config.max_depth)
+    budget.check()
+    if max_entries == 0:
+        return ProjectSnapshot(
+            root=root,
+            child_adjacency=(ProjectChildren(parent="", children=()),),
+            truncation=SnapshotTruncation(entry_limit_reached=True),
+        )
+    try:
+        secured = secure_tool_path(str(root), config.context)
+        dir_cm = open_directory(secured)
+    except (OSError, RuntimeError, ValueError, ToolError):
+        if on_progress is not None:
+            raise
+        return ProjectSnapshot(
+            root=root,
+            child_adjacency=(ProjectChildren(parent="", children=()),),
+        )
+
+    try:
+        with dir_cm as root_descriptor:
+            if not isinstance(root_descriptor, int):
+                return None
+            try:
+                walk = walk_factory(
+                    root_descriptor,
+                    secured.path,
+                    ignored_dirs=list(IGNORED_DIRS),
+                )
+            except OSError:
+                return None
+
+            collected: list[ProjectEntry] = []
+            adjacency: dict[str, list[str]] = {"": []}
+            entry_limit_reached = False
+            depth_limit_reached = False
+            enumeration_limit_reached = False
+            progress_count = 0
+            progress_interval = _FIRST_PROGRESS_INTERVAL_SECONDS
+            next_progress_at = 0.0
+            progress_entry_count = 0
+
+            with closing(walk):
+                while walk.has_pending:
+                    budget.check()
+                    if len(collected) >= max_entries:
+                        entry_limit_reached = True
+                        break
+                    step = walk.next_directory(budget.remaining)
+                    if step is None:
+                        break
+                    budget_exhausted, relative_dir, depth, examined, raw_entries = step
+                    if budget_exhausted:
+                        budget.remaining = 0
+                        enumeration_limit_reached = True
+                        break
+                    budget.remaining -= examined
+                    budget.check()
+                    current = root if not relative_dir else root / relative_dir
+                    prefix = "" if not relative_dir else f"{relative_dir}/"
+                    descend: list[tuple[str, int, int]] = []
+                    for name, is_dir, device, inode in raw_entries:
+                        budget.check()
+                        relative = prefix + name
+                        if len(relative) > MAX_PROJECT_PATH_CHARS:
+                            continue
+                        if is_dir and not name.isascii() and name.casefold() in IGNORED_DIRS:
+                            continue
+                        if is_protected_path(current / name, config.context):
+                            continue
+                        if len(collected) >= max_entries:
+                            entry_limit_reached = True
+                            break
+                        entry: ProjectEntry = (
+                            ProjectDirectory(relative) if is_dir else ProjectFile(relative)
+                        )
+                        collected.append(entry)
+                        adjacency.setdefault(relative_dir, []).append(entry.path)
+                        if is_dir:
+                            adjacency.setdefault(entry.path, [])
+                            if depth + 1 < max_depth:
+                                descend.append((name, device, inode))
+                            else:
+                                depth_limit_reached = True
+                    if not entry_limit_reached:
+                        walk.descend(descend)
+                    if (
+                        on_progress is not None
+                        and walk.has_pending
+                        and len(collected) > progress_entry_count
+                        and not entry_limit_reached
+                        and progress_count < _MAX_PROGRESS_REPORTS
+                        and monotonic() >= next_progress_at
+                    ):
+                        on_progress(
+                            ProjectSnapshot(
+                                root=root,
+                                entries=tuple(
+                                    sorted(collected, key=lambda item: item.display_path)
+                                ),
+                                truncation=SnapshotTruncation(
+                                    depth_limit_reached=depth_limit_reached
+                                ),
+                            )
+                        )
+                        progress_count += 1
+                        progress_entry_count = len(collected)
+                        next_progress_at = monotonic() + progress_interval
+                        progress_interval *= 2
+            budget.check()
+            return ProjectSnapshot(
+                root=root,
+                entries=tuple(sorted(collected, key=lambda item: item.display_path)),
+                child_adjacency=tuple(
+                    ProjectChildren(parent=parent, children=tuple(sorted(children)))
+                    for parent, children in sorted(adjacency.items())
+                ),
+                truncation=SnapshotTruncation(
+                    entry_limit_reached=entry_limit_reached,
+                    depth_limit_reached=depth_limit_reached,
+                    enumeration_limit_reached=enumeration_limit_reached,
+                ),
+            )
+    except (OSError, RuntimeError, ValueError, ToolError):
+        if on_progress is not None:
+            raise
+        return ProjectSnapshot(
+            root=root,
+            child_adjacency=(ProjectChildren(parent="", children=()),),
+        )
+
+
 def collect_project_snapshot(
     config: FileIndexConfig,
     *,
     cancelled: Event | None = None,
     on_progress: Callable[[ProjectSnapshot], None] | None = None,
+    _backend: _ProjectWalkBackend = "auto",
 ) -> ProjectSnapshot:
     """Collect a deterministic bounded hierarchy through guarded directories.
 
@@ -364,9 +573,29 @@ def collect_project_snapshot(
 
     from wisp.tools.result import ToolError
 
+    if _backend not in {"auto", "python", "native"}:
+        raise ValueError(f"unknown project walk backend: {_backend}")
+
     # Keep the root lexical: resolving here could follow a replacement symlink.
     root = Path(os.path.abspath(config.root.expanduser()))
     budget = _ScanBudget.start(config, cancelled)
+    if _backend != "python":
+        walk_factory = _load_native_project_walk()
+        if walk_factory is None:
+            if _backend == "native":
+                raise RuntimeError("the native project walk backend is not installed")
+        else:
+            native_snapshot = _collect_project_snapshot_native(
+                walk_factory,
+                config,
+                root=root,
+                budget=budget,
+                on_progress=on_progress,
+            )
+            if native_snapshot is not None:
+                return native_snapshot
+            # Native handoff declined (e.g. non-descriptor root); restart fresh in Python.
+            budget = _ScanBudget.start(config, cancelled)
     collected: list[ProjectEntry] = []
     adjacency: dict[str, list[str]] = {"": []}
     stack: list[tuple[Path, int, str, tuple[int, int] | None]] = [(root, 0, "", None)]

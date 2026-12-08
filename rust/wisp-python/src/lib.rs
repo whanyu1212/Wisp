@@ -5,6 +5,10 @@
 #[cfg(unix)]
 mod walk;
 
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,7 +16,9 @@ use pyo3::exceptions::{PyOSError, PyOverflowError, PyRuntimeError, PyValueError}
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyTuple};
 use wisp_process_text::PendingText as ProcessPendingText;
-use wisp_search::{ScanConfig, ScanError, ScanResult};
+#[cfg(unix)]
+use wisp_search::batch::{BatchFile, BatchScanConfig, BatchScanResult};
+use wisp_search::{CompiledPattern, ScanConfig, ScanError, ScanOptions, ScanResult};
 
 /// Incrementally decoded process output with bounded tail retention.
 #[pyclass(module = "wisp._native")]
@@ -138,6 +144,55 @@ impl From<ScanResult> for GrepScanResult {
     }
 }
 
+/// A precompiled literal or linear-time regex pattern for native grep scans.
+#[pyclass(module = "wisp._native", frozen)]
+struct CompiledGrepPattern {
+    inner: Arc<CompiledPattern>,
+}
+
+/// Compiles a literal or regex pattern for native grep scans.
+#[pyfunction]
+#[pyo3(signature = (pattern, *, literal=false, ignore_case=false))]
+fn compile_grep(pattern: &str, literal: bool, ignore_case: bool) -> PyResult<CompiledGrepPattern> {
+    let compiled =
+        CompiledPattern::compile(pattern, literal, ignore_case).map_err(scan_error_to_python)?;
+    Ok(CompiledGrepPattern {
+        inner: Arc::new(compiled),
+    })
+}
+
+/// Aggregated result from scanning one pre-authorized directory batch.
+#[cfg(unix)]
+#[pyclass(module = "wisp._native", frozen, get_all)]
+struct GrepBatchResult {
+    lines: Vec<String>,
+    byte_count: usize,
+    match_count: usize,
+    had_extra_match: bool,
+    exhausted: bool,
+    oversized_files: Vec<String>,
+    unreadable_files: Vec<(String, i32)>,
+    fallback_index: Option<usize>,
+    cancelled: bool,
+}
+
+#[cfg(unix)]
+impl From<BatchScanResult> for GrepBatchResult {
+    fn from(result: BatchScanResult) -> Self {
+        Self {
+            lines: result.lines,
+            byte_count: result.byte_count,
+            match_count: result.match_count,
+            had_extra_match: result.had_extra_match,
+            exhausted: result.exhausted,
+            oversized_files: result.oversized_files,
+            unreadable_files: result.unreadable_files,
+            fallback_index: result.fallback_index,
+            cancelled: result.cancelled,
+        }
+    }
+}
+
 /// Scans one already-opened file descriptor for a case-sensitive literal.
 #[pyfunction]
 #[pyo3(signature = (
@@ -192,6 +247,128 @@ fn scan_literal_fd(
         .map_err(scan_error_to_python)
 }
 
+/// Scans one already-opened file descriptor using a precompiled literal or regex pattern.
+#[pyfunction]
+#[pyo3(signature = (
+    fd,
+    pattern,
+    display_path,
+    *,
+    context_lines,
+    remaining_matches,
+    prior_lines,
+    prior_bytes,
+    prefix_separator,
+    max_output_lines,
+    max_output_bytes,
+    max_line_chars,
+    max_display_chars,
+    cancellation
+))]
+#[allow(clippy::too_many_arguments)]
+fn scan_pattern_fd(
+    py: Python<'_>,
+    fd: i64,
+    pattern: PyRef<'_, CompiledGrepPattern>,
+    display_path: String,
+    context_lines: usize,
+    remaining_matches: usize,
+    prior_lines: usize,
+    prior_bytes: usize,
+    prefix_separator: bool,
+    max_output_lines: usize,
+    max_output_bytes: usize,
+    max_line_chars: usize,
+    max_display_chars: usize,
+    cancellation: PyRef<'_, GrepCancellation>,
+) -> PyResult<GrepScanResult> {
+    let pattern = Arc::clone(&pattern.inner);
+    let cancellation = Arc::clone(&cancellation.inner);
+    let options = ScanOptions {
+        display_path,
+        context_lines,
+        remaining_matches,
+        prior_lines,
+        prior_bytes,
+        prefix_separator,
+        max_output_lines,
+        max_output_bytes,
+        max_line_chars,
+        max_display_chars,
+    };
+    py.detach(move || wisp_search::scan_pattern_fd(fd, &pattern, &options, &cancellation))
+        .map(GrepScanResult::from)
+        .map_err(scan_error_to_python)
+}
+
+/// Opens and scans pre-authorized files relative to one open directory descriptor.
+#[cfg(unix)]
+#[pyfunction]
+#[pyo3(signature = (
+    directory_fd,
+    files,
+    pattern,
+    *,
+    context_lines,
+    remaining_matches,
+    prior_lines,
+    prior_bytes,
+    max_output_lines,
+    max_output_bytes,
+    max_line_chars,
+    max_display_chars,
+    cancellation
+))]
+#[allow(clippy::too_many_arguments)]
+fn scan_batch_at(
+    py: Python<'_>,
+    directory_fd: i32,
+    files: Vec<(OsString, String, u64, u64)>,
+    pattern: PyRef<'_, CompiledGrepPattern>,
+    context_lines: usize,
+    remaining_matches: usize,
+    prior_lines: usize,
+    prior_bytes: usize,
+    max_output_lines: usize,
+    max_output_bytes: usize,
+    max_line_chars: usize,
+    max_display_chars: usize,
+    cancellation: PyRef<'_, GrepCancellation>,
+) -> PyResult<GrepBatchResult> {
+    let pattern = Arc::clone(&pattern.inner);
+    let cancellation = Arc::clone(&cancellation.inner);
+    let batch_files: Vec<BatchFile> = files
+        .into_iter()
+        .map(|(leaf, display_path, device, inode)| BatchFile {
+            leaf: leaf.into_vec(),
+            display_path,
+            device,
+            inode,
+        })
+        .collect();
+    let config = BatchScanConfig {
+        context_lines,
+        remaining_matches,
+        prior_lines,
+        prior_bytes,
+        max_output_lines,
+        max_output_bytes,
+        max_line_chars,
+        max_display_chars,
+    };
+    py.detach(move || {
+        wisp_search::batch::scan_batch_at(
+            directory_fd,
+            &batch_files,
+            &pattern,
+            &config,
+            &cancellation,
+        )
+    })
+    .map(GrepBatchResult::from)
+    .map_err(scan_error_to_python)
+}
+
 fn scan_error_to_python(error: ScanError) -> PyErr {
     match error {
         ScanError::InvalidConfig(_) | ScanError::LineTooLong { .. } => {
@@ -219,15 +396,21 @@ fn effective_limit(value: &Bound<'_, PyAny>) -> PyResult<usize> {
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PendingText>()?;
+    module.add_class::<CompiledGrepPattern>()?;
     module.add_class::<GrepCancellation>()?;
     module.add_class::<GrepScanResult>()?;
     #[cfg(unix)]
     {
+        module.add_class::<GrepBatchResult>()?;
         module.add_class::<walk::NativeWalk>()?;
+        module.add_class::<walk::NativeProjectWalk>()?;
         module.add(
             "NativeWalkError",
             module.py().get_type::<walk::NativeWalkError>(),
         )?;
+        module.add_function(wrap_pyfunction!(scan_batch_at, module)?)?;
     }
-    module.add_function(wrap_pyfunction!(scan_literal_fd, module)?)
+    module.add_function(wrap_pyfunction!(compile_grep, module)?)?;
+    module.add_function(wrap_pyfunction!(scan_literal_fd, module)?)?;
+    module.add_function(wrap_pyfunction!(scan_pattern_fd, module)?)
 }

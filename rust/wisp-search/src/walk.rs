@@ -450,7 +450,7 @@ impl Frame {
 }
 
 /// Closes a descriptor that is not a directory stream.
-struct Descriptor(RawFd);
+pub(crate) struct Descriptor(pub(crate) RawFd);
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
@@ -459,12 +459,24 @@ impl Drop for Descriptor {
     }
 }
 
-fn directory_flags() -> OFlag {
+impl io::Read for Descriptor {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match read(self.0, buffer) {
+                Ok(count) => return Ok(count),
+                Err(Errno::EINTR) => {}
+                Err(error) => return Err(io::Error::from_raw_os_error(error as i32)),
+            }
+        }
+    }
+}
+
+pub(crate) fn directory_flags() -> OFlag {
     OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
 }
 
 /// `O_NONBLOCK` keeps a FIFO with an ignore file's name from blocking the walk.
-fn file_flags() -> OFlag {
+pub(crate) fn file_flags() -> OFlag {
     OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC
 }
 
@@ -614,7 +626,7 @@ fn read_bounded(file: &Descriptor, limit: usize) -> Option<Vec<u8>> {
     Some(content)
 }
 
-fn is_regular(stat: &FileStat) -> bool {
+pub(crate) fn is_regular(stat: &FileStat) -> bool {
     SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
 }
 
@@ -624,13 +636,13 @@ fn is_hidden(name: &[u8]) -> bool {
 
 /// `st_dev` and `st_ino` as Python's `os.stat_result` reports them.
 #[allow(clippy::unnecessary_cast)]
-fn file_identity(stat: &FileStat) -> (u64, u64) {
+pub(crate) fn file_identity(stat: &FileStat) -> (u64, u64) {
     // `dev_t` is `i32` on macOS and `u64` on Linux. CPython widens it as unsigned,
     // except `NODEV`, which is never a regular file's device.
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
-fn join(directory: &[u8], name: &[u8]) -> Vec<u8> {
+pub(crate) fn join(directory: &[u8], name: &[u8]) -> Vec<u8> {
     if directory.is_empty() {
         return name.to_vec();
     }

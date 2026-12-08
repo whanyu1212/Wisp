@@ -35,6 +35,7 @@ MACOS_SMOKE_TEST_PREFIXES = (
 )
 NATIVE_CONFORMANCE_TESTS = frozenset(
     {
+        "tests/test_native_project_files_conformance.py",
         "tests/tools/search/test_native_grep_conformance.py",
         "tests/tools/search/test_native_walk_conformance.py",
         "tests/tools/shell/test_pending_text_conformance.py",

@@ -51,7 +51,9 @@ def test_grep_regex_timeout_is_actionable(
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
     with pytest.raises(ToolError) as caught:
-        run_tool(GrepTool(), {"pattern": "(text)+"}, ToolContext(cwd=tmp_path))
+        run_tool(
+            GrepTool(_scanner_backend="python"), {"pattern": "(text)+"}, ToolContext(cwd=tmp_path)
+        )
 
     assert caught.value.failure_code == "invalid_pattern"
     assert caught.value.retryable is True
@@ -72,7 +74,9 @@ def test_grep_times_out_real_backtracking(tmp_path: Path, monkeypatch: MonkeyPat
     (tmp_path / "notes.txt").write_text("a" * 30 + "\n", encoding="utf-8")
 
     with pytest.raises(ToolError, match="regex evaluation time limit"):
-        run_tool(GrepTool(), {"pattern": "(a|aa)+b"}, ToolContext(cwd=tmp_path))
+        run_tool(
+            GrepTool(_scanner_backend="python"), {"pattern": "(a|aa)+b"}, ToolContext(cwd=tmp_path)
+        )
 
 
 def test_grep_retries_lines_that_time_out_while_starved(
@@ -105,7 +109,9 @@ def test_grep_retries_lines_that_time_out_while_starved(
     )
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
-    result = run_tool(GrepTool(), {"pattern": "^match"}, ToolContext(cwd=tmp_path))
+    result = run_tool(
+        GrepTool(_scanner_backend="python"), {"pattern": "^match"}, ToolContext(cwd=tmp_path)
+    )
 
     assert result.data is not None
     assert result.data["count"] == 25
@@ -150,7 +156,9 @@ def test_grep_fails_without_retry_once_the_retry_budget_is_spent(
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
     with pytest.raises(ToolError, match="regex evaluation time limit") as caught:
-        run_tool(GrepTool(), {"pattern": "slow"}, ToolContext(cwd=tmp_path))
+        run_tool(
+            GrepTool(_scanner_backend="python"), {"pattern": "slow"}, ToolContext(cwd=tmp_path)
+        )
 
     assert caught.value.failure_code == "invalid_pattern"
     assert timeouts == [
@@ -180,11 +188,11 @@ def test_native_grep_loader_only_falls_back_for_absent_extension(
 def test_native_grep_selection_preserves_python_only_matching_modes(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    sentinel = object()
-    monkeypatch.setattr(search_tools_module, "_NATIVE_GREP", sentinel)
+    legacy = object()
+    monkeypatch.setattr(search_tools_module, "_NATIVE_GREP", legacy)
 
     assert (
-        search_tools_module._select_native_grep("auto", literal=True, ignore_case=False) is sentinel
+        search_tools_module._select_native_grep("auto", literal=True, ignore_case=False) is legacy
     )
     assert (
         search_tools_module._select_native_grep("python", literal=True, ignore_case=False) is None
@@ -193,6 +201,30 @@ def test_native_grep_selection_preserves_python_only_matching_modes(
         search_tools_module._select_native_grep("native", literal=False, ignore_case=False) is None
     )
     assert search_tools_module._select_native_grep("native", literal=True, ignore_case=True) is None
+
+    class FullNative:
+        def compile_grep(self, *_args: object, **_kwargs: object) -> object:
+            return object()
+
+        def scan_pattern_fd(self, *_args: object, **_kwargs: object) -> object:
+            return object()
+
+    full = FullNative()
+    monkeypatch.setattr(search_tools_module, "_NATIVE_GREP", full)
+    for literal in (False, True):
+        for ignore_case in (False, True):
+            assert (
+                search_tools_module._select_native_grep(
+                    "auto", literal=literal, ignore_case=ignore_case
+                )
+                is full
+            )
+            assert (
+                search_tools_module._select_native_grep(
+                    "python", literal=literal, ignore_case=ignore_case
+                )
+                is None
+            )
 
 
 def test_native_grep_explicit_backend_requires_installed_extension(

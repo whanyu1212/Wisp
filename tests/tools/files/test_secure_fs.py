@@ -1217,7 +1217,20 @@ def test_grep_worker_stops_after_awaiting_task_is_cancelled(
         if False:
             yield search_module._WalkedFile(tmp_path / "unreachable")
 
+    def fake_iter_batches(
+        *args: object,
+        cancel_event: Event | None = None,
+        **kwargs: object,
+    ) -> Iterator[tuple[int | None, list[search_module._WalkedFile]]]:
+        started.set()
+        assert cancel_event is not None
+        cancel_event.wait(2)
+        stopped.set()
+        if False:
+            yield (None, [search_module._WalkedFile(tmp_path / "unreachable")])
+
     monkeypatch.setattr(search_module, "_iter_walked_files", fake_iter_files)
+    monkeypatch.setattr(search_module, "_iter_walked_batches", fake_iter_batches)
 
     async def scenario() -> None:
         async def invoke() -> None:
@@ -1305,10 +1318,12 @@ def test_regex_search_times_out_pathological_backtracking(tmp_path: Path) -> Non
     (tmp_path / "data.txt").write_text(("a" * 200_000) + "!\n", encoding="utf-8")
 
     started = time.monotonic()
+    # Lookahead keeps this pattern on the Python backtracking engine even when the
+    # linear-time native regex scanner is installed.
     with pytest.raises(ToolError, match="regex evaluation time limit"):
         run_tool(
             GrepTool(),
-            {"path": ".", "pattern": "(a+)+$"},
+            {"path": ".", "pattern": "(?=a)(a+)+$"},
             ToolContext(cwd=tmp_path),
         )
     # The first attempt plus one retry from the per-search budget, with slack for slow hosts.

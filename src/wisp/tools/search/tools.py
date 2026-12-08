@@ -140,8 +140,43 @@ class _NativeGrepScanResult(Protocol):
     def status(self) -> str: ...
 
 
+class _NativeGrepPattern(Protocol):
+    """Opaque precompiled pattern owned by ``wisp._native``."""
+
+
+class _NativeGrepBatchResult(Protocol):
+    """Aggregated result of scanning one pre-authorized directory batch."""
+
+    @property
+    def lines(self) -> list[str]: ...
+
+    @property
+    def byte_count(self) -> int: ...
+
+    @property
+    def match_count(self) -> int: ...
+
+    @property
+    def had_extra_match(self) -> bool: ...
+
+    @property
+    def exhausted(self) -> bool: ...
+
+    @property
+    def oversized_files(self) -> list[str]: ...
+
+    @property
+    def unreadable_files(self) -> list[tuple[str, int]]: ...
+
+    @property
+    def fallback_index(self) -> int | None: ...
+
+    @property
+    def cancelled(self) -> bool: ...
+
+
 class _NativeGrepModule(Protocol):
-    """Subset of ``wisp._native`` used by descriptor-safe literal grep."""
+    """Subset of ``wisp._native`` used by descriptor-safe literal and regex grep."""
 
     def GrepCancellation(self) -> _NativeGrepCancellation: ...
 
@@ -162,6 +197,49 @@ class _NativeGrepModule(Protocol):
         max_display_chars: int,
         cancellation: _NativeGrepCancellation,
     ) -> _NativeGrepScanResult: ...
+
+    def compile_grep(
+        self,
+        pattern: str,
+        *,
+        literal: bool = False,
+        ignore_case: bool = False,
+    ) -> _NativeGrepPattern: ...
+
+    def scan_pattern_fd(
+        self,
+        fd: int,
+        pattern: _NativeGrepPattern,
+        display_path: str,
+        *,
+        context_lines: int,
+        remaining_matches: int,
+        prior_lines: int,
+        prior_bytes: int,
+        prefix_separator: bool,
+        max_output_lines: int,
+        max_output_bytes: int,
+        max_line_chars: int,
+        max_display_chars: int,
+        cancellation: _NativeGrepCancellation,
+    ) -> _NativeGrepScanResult: ...
+
+    def scan_batch_at(
+        self,
+        directory_fd: int,
+        files: list[tuple[str, str, int, int]],
+        pattern: _NativeGrepPattern,
+        *,
+        context_lines: int,
+        remaining_matches: int,
+        prior_lines: int,
+        prior_bytes: int,
+        max_output_lines: int,
+        max_output_bytes: int,
+        max_line_chars: int,
+        max_display_chars: int,
+        cancellation: _NativeGrepCancellation,
+    ) -> _NativeGrepBatchResult: ...
 
 
 _NativeWalkBatch = TypeAliasType(
@@ -550,16 +628,161 @@ def _select_native_grep(
     literal: bool,
     ignore_case: bool,
 ) -> _NativeGrepModule | None:
-    """Select the native kernel only where its matching semantics are exact."""
+    """Select the native kernel where its matching semantics are supported."""
 
-    supported = literal and not ignore_case
-    if backend == "python" or not supported:
+    if backend == "python":
         return None
     if _NATIVE_GREP is None:
         if backend == "native":
             raise RuntimeError("the native grep backend is not installed")
         return None
-    return _NATIVE_GREP
+    if literal and not ignore_case:
+        return _NATIVE_GREP
+    if hasattr(_NATIVE_GREP, "compile_grep") and hasattr(_NATIVE_GREP, "scan_pattern_fd"):
+        return _NATIVE_GREP
+    return None
+
+
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_TURKISH_I_CODEPOINTS = frozenset({0x0130, 0x0131})
+_REGEX_SINGLE_CHAR_ESCAPES = {
+    "a": 0x07,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+}
+
+
+def _decode_regex_atom(pattern: str, index: int) -> tuple[int | None, int]:
+    """Decode one regex literal or character escape starting at ``index``."""
+
+    length = len(pattern)
+    char = pattern[index]
+    if char != "\\":
+        return ord(char), index + 1
+    if index + 1 >= length:
+        return None, index + 1
+    esc = pattern[index + 1]
+    if esc in {"u", "U", "x"}:
+        width = 4 if esc == "u" else (8 if esc == "U" else 2)
+        if index + 2 + width <= length:
+            digits = pattern[index + 2 : index + 2 + width]
+            if all(digit in _HEX_DIGITS for digit in digits):
+                return int(digits, 16), index + 2 + width
+    if esc in _REGEX_SINGLE_CHAR_ESCAPES:
+        return _REGEX_SINGLE_CHAR_ESCAPES[esc], index + 2
+    if not esc.isalnum() and esc != "_":
+        return ord(esc), index + 2
+    return None, index + 2
+
+
+def _can_use_native_regex(pattern: str, *, ignore_case: bool = False) -> bool:
+    """Return whether Python ``regex`` and Rust ``regex`` interpret ``pattern`` identically.
+
+    Rejects constructs that both engines accept with different semantics:
+    - nested character classes or set operators (``[``, ``--``, ``&&``, ``~~``) inside ``[...]``
+    - ``\\<`` and ``\\>`` outside ``[...]`` (literal in Python ``regex``, word bounds in Rust)
+    - inline ``(?x)`` (verbose inside ``[...]``), ``(?-u)`` (ASCII mode in Rust only), and
+      ``(?R)`` (recursion in Python ``regex``, CRLF flag in Rust)
+    - Turkish ``İ``/``ı`` (literal, ``\\u``/``\\U`` escape, or character range) inside a
+      case-insensitive pattern (folded with ``i``/``I`` in Python)
+    """
+
+    index = 0
+    length = len(pattern)
+    in_class = False
+    prev_class_cp: int | None = None
+    case_insensitive = ignore_case
+    references_turkish_i = False
+    while index < length:
+        char = pattern[index]
+        if not in_class and char == "\\":
+            if index + 1 < length and pattern[index + 1] in "<>":
+                return False
+            codepoint, index = _decode_regex_atom(pattern, index)
+            if codepoint in _TURKISH_I_CODEPOINTS:
+                references_turkish_i = True
+            continue
+        if not in_class and char == "[":
+            in_class = True
+            prev_class_cp = None
+            index += 1
+            if index < length and pattern[index] == "^":
+                index += 1
+            if index < length and pattern[index] == "]":
+                prev_class_cp = ord("]")
+                index += 1
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+                prev_class_cp = None
+                index += 1
+                continue
+            if char == "[":
+                return False
+            if char in "-&~" and index + 1 < length and pattern[index + 1] == char:
+                return False
+            if (
+                char == "-"
+                and prev_class_cp is not None
+                and index + 1 < length
+                and pattern[index + 1] != "]"
+            ):
+                if pattern[index + 1] == "[":
+                    return False
+                end_cp, index = _decode_regex_atom(pattern, index + 1)
+                if end_cp is not None and (
+                    end_cp in _TURKISH_I_CODEPOINTS
+                    or (prev_class_cp <= 0x0131 and end_cp >= 0x0130)
+                ):
+                    references_turkish_i = True
+                prev_class_cp = None
+                continue
+            codepoint, index = _decode_regex_atom(pattern, index)
+            if codepoint in _TURKISH_I_CODEPOINTS:
+                references_turkish_i = True
+            prev_class_cp = codepoint
+            continue
+        if char == "(" and index + 1 < length and pattern[index + 1] == "?":
+            cursor = index + 2
+            negated = False
+            while cursor < length and pattern[cursor] in "aiLmsuxR-":
+                flag = pattern[cursor]
+                if flag == "-":
+                    negated = True
+                elif flag == "i" and not negated:
+                    case_insensitive = True
+                elif flag in {"x", "R"} or (flag == "u" and negated):
+                    return False
+                cursor += 1
+        elif ord(char) in _TURKISH_I_CODEPOINTS:
+            references_turkish_i = True
+        index += 1
+    return not (case_insensitive and references_turkish_i)
+
+
+def _compile_native_pattern(
+    module: _NativeGrepModule,
+    pattern: str,
+    *,
+    literal: bool,
+    ignore_case: bool,
+) -> _NativeGrepPattern | None:
+    """Compile ``pattern`` in ``wisp._native``, returning ``None`` to fall back to Python."""
+
+    if not hasattr(module, "compile_grep") or not hasattr(module, "scan_pattern_fd"):
+        return None
+    if literal and ignore_case and not pattern.isascii():
+        return None
+    if not literal and not _can_use_native_regex(pattern, ignore_case=ignore_case):
+        return None
+    try:
+        return module.compile_grep(pattern, literal=literal, ignore_case=ignore_case)
+    except ValueError:
+        return None
 
 
 def _native_arguments_supported(pattern: str, *limits: int) -> bool:
@@ -584,6 +807,7 @@ class _GrepScanner:
     block_matcher: BlockMatcher | None
     context_lines: int
     native_module: _NativeGrepModule | None
+    native_pattern: _NativeGrepPattern | None
     native_cancellation: _NativeGrepCancellation | None
     cancel_event: Event | None
 
@@ -676,19 +900,44 @@ def _python_grep(
 ) -> ToolResult:
     secure_path = _coerce_secure_path(path, context)
 
+    # Always validate non-literal patterns with Python's regex engine up front so
+    # syntax errors produce consistent ToolError messages and Rust-only syntax is rejected.
+    python_matcher = (
+        None if literal else _build_matcher(pattern, ignore_case=ignore_case, literal=False)
+    )
+    native_pattern: _NativeGrepPattern | None = None
+    if native_module is not None:
+        native_pattern = _compile_native_pattern(
+            native_module,
+            pattern,
+            literal=literal,
+            ignore_case=ignore_case,
+        )
+        if native_pattern is None and not (literal and not ignore_case):
+            native_module = None
+
     effective_context_lines = _bounded_context_lines(context_lines, context)
     scanner = _GrepScanner(
         pattern=pattern,
         ignore_case=ignore_case,
         literal=literal,
         matcher=(
-            None
-            if native_module is not None
-            else _build_matcher(pattern, ignore_case=ignore_case, literal=literal)
+            python_matcher
+            if python_matcher is not None
+            else (
+                None
+                if native_module is not None
+                else _build_matcher(pattern, ignore_case=ignore_case, literal=literal)
+            )
         ),
-        block_matcher=_build_block_matcher(pattern, ignore_case=ignore_case, literal=literal),
+        block_matcher=(
+            None
+            if native_module is not None and not (literal and ignore_case)
+            else _build_block_matcher(pattern, ignore_case=ignore_case, literal=literal)
+        ),
         context_lines=effective_context_lines,
         native_module=native_module,
+        native_pattern=native_pattern,
         native_cancellation=native_cancellation,
         cancel_event=cancel_event,
     )
@@ -711,69 +960,118 @@ def _python_grep(
 
     ignore_override_matcher = _glob_ignore_override(glob, glob_matcher, display_path)
     report = _WalkReport()
-    files = (
-        _iter_walked_files(secure_path, context, cancel_event=cancel_event, report=report)
-        if ignore_override_matcher is None
-        else _iter_walked_files(
+    can_batch = (
+        native_module is not None
+        and native_pattern is not None
+        and native_cancellation is not None
+        and hasattr(native_module, "scan_batch_at")
+    )
+    stopped = False
+    if can_batch:
+        assert native_module is not None
+        assert native_pattern is not None
+        assert native_cancellation is not None
+        batches = _iter_walked_batches(
             secure_path,
             context,
             ignore_override_matcher=ignore_override_matcher,
             cancel_event=cancel_event,
             report=report,
         )
-    )
-    stopped = False
-    with closing(files):
-        for walked_file in files:
-            file_path = walked_file.path
-            if cancel_event is not None and cancel_event.is_set():
-                stopped = True
-                break
-            if glob_matcher is not None and not glob_matcher(display_path(file_path)):
-                continue
-            scan = findings.start_file(context)
-            try:
-                _scan_file(
-                    scanner,
-                    walked_file,
-                    scan,
-                    context=context,
-                    remaining_matches=max_results - findings.match_count,
-                    display_path=partial(display_path, file_path),
-                )
-            except _SearchStopped:
-                # Matches already found in this file are kept; the rest is unread.
-                stopped = True
-            except (_WalkedFileChanged, _BinaryFileDetected, UnicodeDecodeError):
-                continue
-            except _OversizedLineDetected:
-                oversized_path = display_path(file_path)
-                if file_path == secure_path.path:
-                    raise ToolError(
-                        f"grep cannot search {oversized_path}: it has a line longer than "
-                        f"{_PYTHON_GREP_MAX_LINE_CHARS} characters"
-                    ) from None
-                findings.oversized_files.append(oversized_path)
-                continue
-            except OSError as exc:
-                unreadable_path = display_path(file_path)
-                reason = exc.strerror or str(exc)
-                if file_path == secure_path.path:
-                    raise ToolError(f"grep cannot read {unreadable_path}: {reason}") from exc
-                findings.unreadable_files.append(f"{unreadable_path} ({reason})")
-                continue
+        with closing(batches):
+            for dir_fd, batch_files in batches:
+                if cancel_event is not None and cancel_event.is_set():
+                    stopped = True
+                    break
+                if dir_fd is None:
+                    for walked_file in batch_files:
+                        if cancel_event is not None and cancel_event.is_set():
+                            stopped = True
+                            break
+                        if glob_matcher is not None and not glob_matcher(
+                            display_path(walked_file.path)
+                        ):
+                            continue
+                        finished = _scan_one_walked_file(
+                            scanner,
+                            walked_file,
+                            findings,
+                            secure_path=secure_path,
+                            max_results=max_results,
+                            context=context,
+                            display_path=display_path,
+                            report=report,
+                        )
+                        if finished is _SCAN_STOPPED:
+                            stopped = True
+                            break
+                        if isinstance(finished, ToolResult):
+                            return finished
+                    if stopped:
+                        break
+                    continue
 
-            findings.keep(scan)
-            if stopped:
-                break
-            if scan.had_extra_match or scan.output.exhausted:
-                return findings.result(
+                eligible = [
+                    wf
+                    for wf in batch_files
+                    if glob_matcher is None or glob_matcher(display_path(wf.path))
+                ]
+                if not eligible:
+                    continue
+                outcome = _scan_directory_batch_natively(
+                    native_module,
+                    native_pattern,
+                    native_cancellation,
+                    dir_fd,
+                    eligible,
+                    scanner=scanner,
+                    findings=findings,
+                    secure_path=secure_path,
                     max_results=max_results,
                     context=context,
-                    truncated=True,
-                    match_limit_reached=scan.had_extra_match,
-                    deep_directories_skipped=report.deep_directories_skipped,
+                    display_path=display_path,
+                    report=report,
                 )
+                if outcome is _SCAN_STOPPED:
+                    stopped = True
+                    break
+                if isinstance(outcome, ToolResult):
+                    return outcome
+    else:
+        files = (
+            _iter_walked_files(secure_path, context, cancel_event=cancel_event, report=report)
+            if ignore_override_matcher is None
+            else _iter_walked_files(
+                secure_path,
+                context,
+                ignore_override_matcher=ignore_override_matcher,
+                cancel_event=cancel_event,
+                report=report,
+            )
+        )
+        with closing(files):
+            for walked_file in files:
+                file_path = walked_file.path
+                if cancel_event is not None and cancel_event.is_set():
+                    stopped = True
+                    break
+                if glob_matcher is not None and not glob_matcher(display_path(file_path)):
+                    continue
+                finished = _scan_one_walked_file(
+                    scanner,
+                    walked_file,
+                    findings,
+                    secure_path=secure_path,
+                    max_results=max_results,
+                    context=context,
+                    display_path=display_path,
+                    report=report,
+                )
+                if finished is _SCAN_STOPPED:
+                    stopped = True
+                    break
+                if isinstance(finished, ToolResult):
+                    return finished
 
     return _finished_grep_result(
         findings,
@@ -785,6 +1083,193 @@ def _python_grep(
         max_results=max_results,
         context=context,
     )
+
+
+_SCAN_STOPPED = object()
+
+
+def _scan_one_walked_file(
+    scanner: _GrepScanner,
+    walked_file: _WalkedFile,
+    findings: _GrepFindings,
+    *,
+    secure_path: SecureToolPath,
+    max_results: int,
+    context: ToolContext,
+    display_path: Callable[[Path], str],
+    report: _WalkReport,
+) -> ToolResult | object | None:
+    """Scan one walked file into ``findings``, returning a terminal result or ``_SCAN_STOPPED``."""
+
+    file_path = walked_file.path
+    scan = findings.start_file(context)
+    stopped = False
+    try:
+        _scan_file(
+            scanner,
+            walked_file,
+            scan,
+            context=context,
+            remaining_matches=max_results - findings.match_count,
+            display_path=partial(display_path, file_path),
+        )
+    except _SearchStopped:
+        stopped = True
+    except (_WalkedFileChanged, _BinaryFileDetected, UnicodeDecodeError):
+        return None
+    except _OversizedLineDetected:
+        oversized_path = display_path(file_path)
+        if file_path == secure_path.path:
+            raise ToolError(
+                f"grep cannot search {oversized_path}: it has a line longer than "
+                f"{_PYTHON_GREP_MAX_LINE_CHARS} characters"
+            ) from None
+        findings.oversized_files.append(oversized_path)
+        return None
+    except OSError as exc:
+        unreadable_path = display_path(file_path)
+        reason = exc.strerror or str(exc)
+        if file_path == secure_path.path:
+            raise ToolError(f"grep cannot read {unreadable_path}: {reason}") from exc
+        findings.unreadable_files.append(f"{unreadable_path} ({reason})")
+        return None
+
+    findings.keep(scan)
+    if stopped:
+        return _SCAN_STOPPED
+    if scan.had_extra_match or scan.output.exhausted:
+        return findings.result(
+            max_results=max_results,
+            context=context,
+            truncated=True,
+            match_limit_reached=scan.had_extra_match,
+            deep_directories_skipped=report.deep_directories_skipped,
+        )
+    return None
+
+
+def _scan_directory_batch_natively(
+    module: _NativeGrepModule,
+    native_pattern: _NativeGrepPattern,
+    cancellation: _NativeGrepCancellation,
+    directory_fd: int,
+    files: list[_WalkedFile],
+    *,
+    scanner: _GrepScanner,
+    findings: _GrepFindings,
+    secure_path: SecureToolPath,
+    max_results: int,
+    context: ToolContext,
+    display_path: Callable[[Path], str],
+    report: _WalkReport,
+) -> ToolResult | object | None:
+    """Scan a directory's eligible files in Rust while keeping UTF-8/casefold fallbacks exact."""
+
+    index = 0
+    total = len(files)
+    while index < total:
+        if scanner.cancel_event is not None and scanner.cancel_event.is_set():
+            return _SCAN_STOPPED
+        chunk_specs: list[tuple[str, str, int, int]] = []
+        chunk_files: list[_WalkedFile] = []
+        while index < total:
+            walked_file = files[index]
+            if walked_file.leaf is None or walked_file.expected_identity is None:
+                break
+            shown = display_path(walked_file.path)
+            try:
+                shown.encode("utf-8")
+            except UnicodeEncodeError:
+                break
+            device, inode = walked_file.expected_identity
+            chunk_specs.append((walked_file.leaf, shown, device, inode))
+            chunk_files.append(walked_file)
+            index += 1
+
+        if chunk_specs:
+            offset = 0
+            while offset < len(chunk_specs):
+                if scanner.cancel_event is not None and scanner.cancel_event.is_set():
+                    return _SCAN_STOPPED
+                batch_result = module.scan_batch_at(
+                    directory_fd,
+                    chunk_specs[offset:],
+                    native_pattern,
+                    context_lines=scanner.context_lines,
+                    remaining_matches=max_results - findings.match_count,
+                    prior_lines=len(findings.records),
+                    prior_bytes=findings.byte_count,
+                    max_output_lines=context.max_output_lines,
+                    max_output_bytes=context.max_output_bytes,
+                    max_line_chars=_PYTHON_GREP_MAX_LINE_CHARS,
+                    max_display_chars=_GREP_MAX_DISPLAY_CHARS,
+                    cancellation=cancellation,
+                )
+                findings.oversized_files.extend(batch_result.oversized_files)
+                for unreadable_path, code in batch_result.unreadable_files:
+                    findings.unreadable_files.append(f"{unreadable_path} ({os.strerror(code)})")
+                batch_scan = findings.start_file(context)
+                batch_scan.matches = batch_result.match_count
+                batch_scan.had_extra_match = batch_result.had_extra_match
+                batch_scan.output.lines = list(batch_result.lines)
+                batch_scan.output.byte_count = batch_result.byte_count
+                batch_scan.output.exhausted = batch_result.exhausted
+                findings.keep(batch_scan)
+                if batch_result.cancelled:
+                    return _SCAN_STOPPED
+                if batch_result.had_extra_match or batch_result.exhausted:
+                    return findings.result(
+                        max_results=max_results,
+                        context=context,
+                        truncated=True,
+                        match_limit_reached=batch_result.had_extra_match,
+                        deep_directories_skipped=report.deep_directories_skipped,
+                    )
+                if batch_result.fallback_index is None:
+                    break
+                fallback_pos = offset + batch_result.fallback_index
+                python_only = _GrepScanner(
+                    pattern=scanner.pattern,
+                    ignore_case=scanner.ignore_case,
+                    literal=scanner.literal,
+                    matcher=scanner.matcher,
+                    block_matcher=scanner.block_matcher,
+                    context_lines=scanner.context_lines,
+                    native_module=None,
+                    native_pattern=None,
+                    native_cancellation=None,
+                    cancel_event=scanner.cancel_event,
+                )
+                fallback_outcome = _scan_one_walked_file(
+                    python_only,
+                    chunk_files[fallback_pos],
+                    findings,
+                    secure_path=secure_path,
+                    max_results=max_results,
+                    context=context,
+                    display_path=display_path,
+                    report=report,
+                )
+                if fallback_outcome is _SCAN_STOPPED or isinstance(fallback_outcome, ToolResult):
+                    return fallback_outcome
+                offset = fallback_pos + 1
+
+        if index < total:
+            # Handle the file that broke the native batch (e.g. non-UTF-8 display path).
+            single_outcome = _scan_one_walked_file(
+                scanner,
+                files[index],
+                findings,
+                secure_path=secure_path,
+                max_results=max_results,
+                context=context,
+                display_path=display_path,
+                report=report,
+            )
+            index += 1
+            if single_outcome is _SCAN_STOPPED or isinstance(single_outcome, ToolResult):
+                return single_outcome
+    return None
 
 
 def _finished_grep_result(
@@ -887,12 +1372,16 @@ def _scan_file(
                 descriptor,
                 scan,
                 pattern=scanner.pattern,
+                native_pattern=scanner.native_pattern,
                 display_path=native_path,
                 context_lines=scanner.context_lines,
                 remaining_matches=remaining_matches,
                 cancellation=scanner.native_cancellation,
             ):
                 return
+            # On macOS, /dev/fd/{fd} shares the open file description's offset with
+            # `descriptor`, so rewind before falling back to Python line scanning.
+            os.lseek(descriptor, 0, os.SEEK_SET)
         _scan_file_lines(
             descriptor,
             scan,
@@ -914,27 +1403,29 @@ def _scan_file_natively(
     scan: _FileScan,
     *,
     pattern: str,
+    native_pattern: _NativeGrepPattern | None = None,
     display_path: str,
     context_lines: int,
     remaining_matches: int,
     cancellation: _NativeGrepCancellation,
 ) -> bool:
-    """Scan one open file with the native literal scanner, into ``scan``.
+    """Scan one open file with the native scanner, into ``scan``.
 
     Args:
         module (_NativeGrepModule): The loaded native extension.
         descriptor (int): The file, opened by the secure walk.
         scan (_FileScan): Receives the file's records and matches; its output
             supplies the budget already spent by earlier files.
-        pattern (str): Literal to find.
+        pattern (str): Literal pattern used when ``native_pattern`` is absent.
+        native_pattern (_NativeGrepPattern | None): Precompiled literal or regex pattern.
         display_path (str): The file's name in records; must encode as UTF-8.
         context_lines (int): Context lines around each match.
         remaining_matches (int): Matches the call may still report.
         cancellation (_NativeGrepCancellation): Stops the scan once the call stops.
 
     Returns:
-        bool: False when the scanner cannot read this descriptor here, so the caller
-        scans the file in Python instead.
+        bool: False when the scanner cannot read this descriptor here or requests Python
+        fallback, so the caller scans the file in Python instead.
 
     Raises:
         ToolError: The scanner rejected its inputs.
@@ -945,27 +1436,46 @@ def _scan_file_natively(
 
     output = scan.output
     try:
-        result = module.scan_literal_fd(
-            descriptor,
-            pattern,
-            display_path,
-            context_lines=context_lines,
-            remaining_matches=remaining_matches,
-            prior_lines=output.prior_lines,
-            prior_bytes=output.prior_bytes,
-            prefix_separator=output.prefix_separator,
-            max_output_lines=output.max_lines,
-            max_output_bytes=output.max_bytes,
-            max_line_chars=_PYTHON_GREP_MAX_LINE_CHARS,
-            max_display_chars=_GREP_MAX_DISPLAY_CHARS,
-            cancellation=cancellation,
-        )
+        if native_pattern is not None:
+            result = module.scan_pattern_fd(
+                descriptor,
+                native_pattern,
+                display_path,
+                context_lines=context_lines,
+                remaining_matches=remaining_matches,
+                prior_lines=output.prior_lines,
+                prior_bytes=output.prior_bytes,
+                prefix_separator=output.prefix_separator,
+                max_output_lines=output.max_lines,
+                max_output_bytes=output.max_bytes,
+                max_line_chars=_PYTHON_GREP_MAX_LINE_CHARS,
+                max_display_chars=_GREP_MAX_DISPLAY_CHARS,
+                cancellation=cancellation,
+            )
+        else:
+            result = module.scan_literal_fd(
+                descriptor,
+                pattern,
+                display_path,
+                context_lines=context_lines,
+                remaining_matches=remaining_matches,
+                prior_lines=output.prior_lines,
+                prior_bytes=output.prior_bytes,
+                prefix_separator=output.prefix_separator,
+                max_output_lines=output.max_lines,
+                max_output_bytes=output.max_bytes,
+                max_line_chars=_PYTHON_GREP_MAX_LINE_CHARS,
+                max_display_chars=_GREP_MAX_DISPLAY_CHARS,
+                cancellation=cancellation,
+            )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     except (OSError, RuntimeError):
         # Some Linux sandboxes do not mount /proc, and unsupported
         # targets cannot duplicate a descriptor for Rust. Keep the
         # optional accelerator transparent in those environments.
+        return False
+    if result.status == "fallback":
         return False
     if result.status == "binary":
         raise _BinaryFileDetected
@@ -1426,6 +1936,151 @@ _MISSING_OR_LINK_ERRNOS = frozenset({errno.ENOENT, errno.ELOOP, errno.ENOTDIR})
 
 class _WalkedFileChanged(Exception):
     """A previously eligible entry changed while it was being opened."""
+
+
+def _iter_walked_batches(
+    path: Path | SecureToolPath,
+    context: ToolContext,
+    *,
+    ignore_override_matcher: PathMatcher | None = None,
+    cancel_event: Event | None = None,
+    report: _WalkReport | None = None,
+) -> Generator[tuple[int | None, list[_WalkedFile]], None, None]:
+    """Yield per-directory file batches while the parent descriptor stays open.
+
+    When the native walk is active, yields ``(directory_descriptor, files)`` for each
+    directory run before advancing the walk, so callers can pass ``directory_descriptor``
+    directly to ``scan_batch_at``. Falls back to ``(None, [file])`` items for single-file
+    targets or the Python walk.
+    """
+
+    secure_path = _coerce_secure_path(path, context)
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    try:
+        with open_directory(secure_path) as descriptor:
+            ancestor_specs, in_git_repository = _ancestor_ignore_specs(
+                secure_path.path,
+                context,
+                cancel_event=cancel_event,
+            )
+            boundary = context.boundary_for(secure_path.path) or context.boundary()
+            native = _NATIVE_WALK
+            native_walk = (
+                None
+                if native is None
+                else _open_native_walk(
+                    native,
+                    descriptor,
+                    secure_path.path,
+                    ancestor_specs,
+                    in_git_repository=in_git_repository,
+                    include_ignored=ignore_override_matcher is not None,
+                )
+            )
+            if native is not None and native_walk is not None:
+                yield from _native_walk_batches(
+                    native,
+                    native_walk,
+                    secure_path.path,
+                    context,
+                    ignore_override_matcher=ignore_override_matcher,
+                    boundary=boundary,
+                    cancel_event=cancel_event,
+                    report=report,
+                )
+                return
+            for walked in _walk_directory(
+                descriptor,
+                secure_path.path,
+                context,
+                ignore_specs=ancestor_specs,
+                ignore_override_matcher=ignore_override_matcher,
+                boundary=boundary,
+                in_git_repository=in_git_repository,
+                cancel_event=cancel_event,
+                report=report,
+            ):
+                yield (None, [walked])
+            return
+    except ToolError as directory_error:
+        try:
+            with open_file(secure_path) as descriptor:
+                if _is_path_within_tool_cwd(secure_path.path, context):
+                    yield (
+                        None,
+                        [
+                            _WalkedFile(
+                                path=secure_path.path,
+                                opened_descriptor=descriptor,
+                            )
+                        ],
+                    )
+                return
+        except ToolError as file_error:
+            cause = file_error.__cause__
+            if isinstance(cause, OSError) and cause.errno not in _MISSING_OR_LINK_ERRNOS:
+                raise
+            raise directory_error from None
+
+
+def _native_walk_batches(
+    native: _NativeWalkModule,
+    walk: _NativeWalk,
+    root: Path,
+    context: ToolContext,
+    *,
+    ignore_override_matcher: PathMatcher | None,
+    boundary: Path,
+    cancel_event: Event | None,
+    report: _WalkReport | None = None,
+) -> Iterator[tuple[int, list[_WalkedFile]]]:
+    """Yield filtered ``(directory_descriptor, files)`` batches from ``NativeWalk``."""
+
+    real_root = Path(os.path.realpath(root))
+    in_boundary = context.allow_outside_cwd or real_root.is_relative_to(boundary)
+    cancelled = cancel_event is not None and cancel_event.is_set()
+    if cancelled or not in_boundary:
+        walk.close()
+        return
+    already_skipped = 0 if report is None else report.deep_directories_skipped
+    with closing(walk):
+        try:
+            for directory_descriptor, relative, files in walk:
+                if report is not None:
+                    report.deep_directories_skipped = (
+                        already_skipped + walk.deep_directories_skipped
+                    )
+                directory = root / relative
+                real_directory = real_root / relative
+                batch: list[_WalkedFile] = []
+                for leaf, device, inode, hidden_or_ignored in files:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    candidate = directory / leaf
+                    if hidden_or_ignored and not (
+                        ignore_override_matcher is not None and ignore_override_matcher(candidate)
+                    ):
+                        continue
+                    if _is_protected_walked_file(candidate, real_directory / leaf, context):
+                        continue
+                    batch.append(
+                        _WalkedFile(
+                            path=candidate,
+                            parent_descriptor=directory_descriptor,
+                            leaf=leaf,
+                            expected_identity=(device, inode),
+                        )
+                    )
+                if batch:
+                    yield (directory_descriptor, batch)
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+        except native.NativeWalkError as exc:
+            raise _native_walk_error(root, exc) from exc
+        finally:
+            if report is not None:
+                report.deep_directories_skipped = already_skipped + walk.deep_directories_skipped
 
 
 def _iter_walked_files(

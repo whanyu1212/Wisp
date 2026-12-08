@@ -82,9 +82,9 @@ cargo test --workspace --all-features
 ## Native Python extension (`wisp._native`)
 
 `uv sync` uses `uv_build`, so a normal development checkout installs pure Python and falls back to
-the Python implementations of literal grep, directory walking, and managed-process output
-retention. Build and install the optional PyO3 extension (`wisp-python`) into `src/wisp` with one
-command:
+the Python implementations of grep, directory walking, project-file indexing, and managed-process
+output retention. Build and install the optional PyO3 extension (`wisp-python`) into `src/wisp`
+with one command:
 
 ```bash
 uv run python scripts/build_native_extension.py
@@ -97,12 +97,13 @@ shared library (`lib_native.dylib` on macOS, `lib_native.so` on Linux, `_native.
 or bundled into pure wheels by accident. Pass `--release` when running benchmarks, or `--clean` to
 remove the local binary and return to pure-Python fallback behavior.
 
-Verify the extension against the Python fallbacks on Linux and macOS (on Windows, native literal
-grep and directory walking are unavailable and only `test_pending_text_conformance.py` exercises
-the native backend):
+Verify the extension against the Python fallbacks on Linux and macOS (on Windows, native grep and
+directory walking are unavailable and only `test_pending_text_conformance.py` exercises the native
+backend):
 
 ```bash
 REQUIRE_NATIVE_EXTENSION=1 uv run pytest -rs \
+  tests/test_native_project_files_conformance.py \
   tests/tools/search/test_native_grep_conformance.py \
   tests/tools/search/test_native_walk_conformance.py \
   tests/tools/shell/test_pending_text_conformance.py
