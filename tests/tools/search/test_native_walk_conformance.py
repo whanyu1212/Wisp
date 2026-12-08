@@ -19,16 +19,23 @@ import pytest
 from pytest import MonkeyPatch
 from typing_extensions import TypeAliasType
 
+from tests.support.native_extension import (
+    require_native_extension,
+    skip_or_fail_native_extension,
+)
 from wisp.tools.context import ToolContext
 from wisp.tools.files.secure_fs import secure_tool_path
 from wisp.tools.result import ToolError
 from wisp.tools.search import tools as search_tools_module
 
-native = pytest.importorskip("wisp._native")
-if not hasattr(native, "NativeWalk"):
-    pytest.skip("installed native extension does not include the walk", allow_module_level=True)
+if os.name == "nt":
+    pytest.skip("the native walk is POSIX only", allow_module_level=True)
+
+native = require_native_extension(attribute="NativeWalk", feature="the walk")
 
 _NATIVE_WALK = search_tools_module._load_native_walk()
+if _NATIVE_WALK is None:
+    skip_or_fail_native_extension("native walk is unavailable on this platform/filesystem encoding")
 _Backend = TypeAliasType("_Backend", Literal["python", "native"])
 _Walked = TypeAliasType("_Walked", list[tuple[str, tuple[int, int] | None]] | str)
 

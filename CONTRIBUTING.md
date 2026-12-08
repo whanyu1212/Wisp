@@ -34,6 +34,16 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
+Native Python extension (`wisp._native`, built from `wisp-python`) and its Python-fallback conformance tests:
+
+```bash
+uv run python scripts/build_native_extension.py
+REQUIRE_NATIVE_EXTENSION=1 uv run pytest -rs \
+  tests/tools/search/test_native_grep_conformance.py \
+  tests/tools/search/test_native_walk_conformance.py \
+  tests/tools/shell/test_pending_text_conformance.py
+```
+
 Docs-only changes: run `uv run pytest tests/docs` and the Astro checks in [`site/README.md`](site/README.md).
 
 Please report security issues privately via [SECURITY.md](SECURITY.md), not in public issues.

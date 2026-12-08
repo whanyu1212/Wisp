@@ -5,6 +5,8 @@
 # Python
 __pycache__/
 *.py[cod]
+/src/wisp/_native*.so
+/src/wisp/_native*.pyd
 *.egg-info/
 .pytest_cache/
 .ruff_cache/

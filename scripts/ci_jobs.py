@@ -33,6 +33,13 @@ MACOS_SMOKE_TEST_PREFIXES = (
     "tests/tools/test_seatbelt.py",
     "tests/tools/test_shell_auto_workflows.py",
 )
+NATIVE_CONFORMANCE_TESTS = frozenset(
+    {
+        "tests/tools/search/test_native_grep_conformance.py",
+        "tests/tools/search/test_native_walk_conformance.py",
+        "tests/tools/shell/test_pending_text_conformance.py",
+    }
+)
 RUST_MACOS_PATHS = frozenset(
     {
         "Cargo.lock",
@@ -78,6 +85,8 @@ def select_groups(paths: list[str], *, event_name: str = "push") -> set[str]:
                 selected.add("macos_smoke")
         elif path.startswith(("tests/", "examples/")) and path != "tests/conftest.py":
             selected.update(PYTHON_PR)
+            if path in NATIVE_CONFORMANCE_TESTS:
+                selected.add("handoff")
             if event_name == "pull_request" and path.startswith(MACOS_SMOKE_TEST_PREFIXES):
                 selected.add("macos_smoke")
         elif path == "README.md":

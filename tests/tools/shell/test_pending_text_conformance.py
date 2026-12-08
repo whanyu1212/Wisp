@@ -8,17 +8,34 @@ from typing import Any
 import pytest
 
 import wisp.tools.shell.supervisor as supervisor_module
+from tests.support.native_extension import (
+    missing_native_extension_message,
+    native_extension_required,
+)
 from tests.support.paths import FIXTURES_DIR
 from wisp.tools.shell.supervisor import _pending_text_backends
 
 _FIXTURE_PATH = FIXTURES_DIR / "pending_text_conformance.json"
 
 
-@pytest.mark.parametrize(
-    ("backend_name", "pending_text_type"),
-    _pending_text_backends(),
-    ids=lambda value: value if isinstance(value, str) else None,
-)
+def _pending_text_conformance_backends() -> list[Any]:
+    available = _pending_text_backends()
+    backends: list[Any] = [pytest.param(name, factory, id=name) for name, factory in available]
+    if any(name == "native" for name, _factory in available):
+        return backends
+    reason = missing_native_extension_message()
+    if native_extension_required():
+        pytest.fail(reason, pytrace=False)
+    backends.append(
+        pytest.param("native", None, id="native", marks=pytest.mark.skip(reason=reason))
+    )
+    return backends
+
+
+_BACKENDS = _pending_text_conformance_backends()
+
+
+@pytest.mark.parametrize(("backend_name", "pending_text_type"), _BACKENDS)
 def test_pending_text_matches_shared_conformance_fixture(
     backend_name: str,
     pending_text_type: type[Any],
@@ -48,11 +65,7 @@ def test_pending_text_matches_shared_conformance_fixture(
             ), f"{backend_name}: {case['name']} action {action_index}"
 
 
-@pytest.mark.parametrize(
-    ("backend_name", "pending_text_type"),
-    _pending_text_backends(),
-    ids=lambda value: value if isinstance(value, str) else None,
-)
+@pytest.mark.parametrize(("backend_name", "pending_text_type"), _BACKENDS)
 def test_pending_text_exposes_incremental_api(
     backend_name: str,
     pending_text_type: type[Any],
@@ -73,11 +86,7 @@ def test_pending_text_exposes_incremental_api(
     assert pending.has_text is True, backend_name
 
 
-@pytest.mark.parametrize(
-    ("backend_name", "pending_text_type"),
-    _pending_text_backends(),
-    ids=lambda value: value if isinstance(value, str) else None,
-)
+@pytest.mark.parametrize(("backend_name", "pending_text_type"), _BACKENDS)
 def test_pending_text_negative_limits_drop_all(
     backend_name: str,
     pending_text_type: type[Any],
@@ -89,11 +98,7 @@ def test_pending_text_negative_limits_drop_all(
     assert pending.drain() == ("", 7, 0, ()), backend_name
 
 
-@pytest.mark.parametrize(
-    ("backend_name", "pending_text_type"),
-    _pending_text_backends(),
-    ids=lambda value: value if isinstance(value, str) else None,
-)
+@pytest.mark.parametrize(("backend_name", "pending_text_type"), _BACKENDS)
 def test_pending_text_preserves_unbounded_python_integer_limits(
     backend_name: str,
     pending_text_type: type[Any],

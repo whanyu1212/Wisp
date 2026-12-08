@@ -258,6 +258,29 @@ jobs:
           --timeout=90 --timeout-method=signal
           --junitxml=test-results/rust-smoke/benchmarks.xml
 
+      - name: Build native Python extension
+        run: uv run python scripts/build_native_extension.py --locked
+
+      - name: Test native extension conformance
+        env:
+          REQUIRE_NATIVE_EXTENSION: "1"
+        run: |
+          uv run pytest -rs \
+            tests/tools/search/test_native_grep_conformance.py \
+            tests/tools/search/test_native_walk_conformance.py \
+            tests/tools/shell/test_pending_text_conformance.py \
+            --durations=20 \
+            --timeout=90 --timeout-method=signal \
+            --junitxml=test-results/rust-smoke/native-conformance.xml
+          uv run python -c '
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse("test-results/rust-smoke/native-conformance.xml").getroot()
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in root.iter("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in root.iter("testsuite"))
+          if tests == 0 or skipped != 0:
+              sys.exit(f"expected native conformance tests to run without skips (tests={tests}, skipped={skipped})")
+          '
+
       - name: Upload Rust handoff test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -152,6 +152,35 @@ def test_handoff_runs_tui_benchmarks() -> None:
     assert "tests/benchmarks/test_tui_*.py" in bench_step["run"]
 
 
+def test_handoff_runs_native_extension_conformance_without_skips() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["tui-handoff"]["steps"]
+    build_idx = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Build native Python extension"
+    )
+    test_idx = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Test native extension conformance"
+    )
+    assert build_idx < test_idx
+    assert steps[build_idx]["run"] == "uv run python scripts/build_native_extension.py --locked"
+    conformance = steps[test_idx]
+    assert conformance["env"]["REQUIRE_NATIVE_EXTENSION"] == "1"
+    for path in (
+        "tests/tools/search/test_native_grep_conformance.py",
+        "tests/tools/search/test_native_walk_conformance.py",
+        "tests/tools/shell/test_pending_text_conformance.py",
+    ):
+        assert path in conformance["run"]
+    assert "skipped != 0" in conformance["run"]
+
+    wheels = yaml.safe_load((REPO_ROOT / ".github/workflows/rust-tui-wheels.yml").read_text())
+    wheels_triggers = wheels.get("on") or wheels[True]
+    assert "tests/support/native_extension.py" in wheels_triggers["pull_request"]["paths"]
+    for job_name in ("linux-x86-64", "linux-x86-64-installed-tests", "macos"):
+        commands = "\n".join(step.get("run", "") for step in wheels["jobs"][job_name]["steps"])
+        assert "REQUIRE_NATIVE_EXTENSION=1" in commands
+
+
 def test_macos_smoke_covers_platform_paths() -> None:
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["macos-smoke"]["steps"]
