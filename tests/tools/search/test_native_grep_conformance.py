@@ -9,14 +9,13 @@ from typing import Literal
 import anyio
 import pytest
 
+from tests.support.native_extension import require_native_extension
 from wisp.tools.context import ToolContext
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.search import tools as search_tools_module
 from wisp.tools.search.tools import GrepTool
 
-native = pytest.importorskip("wisp._native")
-if not hasattr(native, "scan_literal_fd"):
-    pytest.skip("installed native extension does not include grep", allow_module_level=True)
+native = require_native_extension(attribute="scan_literal_fd", feature="grep")
 
 
 def _run_grep(

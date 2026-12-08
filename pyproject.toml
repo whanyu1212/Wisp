@@ -70,6 +70,10 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "wisp"
+source-exclude = [
+    "/src/wisp/_native*.so",
+    "/src/wisp/_native*.pyd",
+]
 
 # Native wheels are built explicitly with Hatchling by rust-tui-wheels.yml.
 # Ordinary PEP 517 builds retain uv_build for the pure fallback wheel and sdist.

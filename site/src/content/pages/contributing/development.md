@@ -79,6 +79,35 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
+## Native Python extension (`wisp._native`)
+
+`uv sync` uses `uv_build`, so a normal development checkout installs pure Python and falls back to
+the Python implementations of literal grep, directory walking, and managed-process output
+retention. Build and install the optional PyO3 extension (`wisp-python`) into `src/wisp` with one
+command:
+
+```bash
+uv run python scripts/build_native_extension.py
+```
+
+The script runs `cargo build -p wisp-python` (honoring `CARGO_TARGET_DIR`) and copies the resulting
+shared library (`lib_native.dylib` on macOS, `lib_native.so` on Linux, `_native.dll` on Windows) to
+`src/wisp/_native.abi3.so` (or `src/wisp/_native.pyd` on Windows). Those paths are listed in
+`.gitignore` and excluded from `uv_build` in `pyproject.toml`, so the local binary cannot be staged
+or bundled into pure wheels by accident. Pass `--release` when running benchmarks, or `--clean` to
+remove the local binary and return to pure-Python fallback behavior.
+
+Verify the extension against the Python fallbacks on Linux and macOS (on Windows, native literal
+grep and directory walking are unavailable and only `test_pending_text_conformance.py` exercises
+the native backend):
+
+```bash
+REQUIRE_NATIVE_EXTENSION=1 uv run pytest -rs \
+  tests/tools/search/test_native_grep_conformance.py \
+  tests/tools/search/test_native_walk_conformance.py \
+  tests/tools/shell/test_pending_text_conformance.py
+```
+
 ## Working on these docs
 
 Documentation is a static Astro site with Pagefind search. Use Node 22.22.1 and npm 10.9.4:

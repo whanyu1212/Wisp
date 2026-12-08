@@ -39,6 +39,7 @@ on:
       - "src/wisp/tools/search/**"
       - "src/wisp/tools/shell/**"
       - "tests/fixtures/pending_text_conformance.json"
+      - "tests/support/native_extension.py"
       - "tests/tools/shell/test_pending_text_conformance.py"
       - "tests/tools/search/test_native_grep_conformance.py"
       - "tests/tools/search/test_grep.py"
@@ -118,7 +119,7 @@ jobs:
             /tmp/wisp-wheel/bin/python -m pip install --quiet "${wheel[0]}"
           PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
             /tmp/wisp-wheel/bin/python -m pip install --quiet pytest==9.1.1 pytest-asyncio==1.4.0
-          (cd /tmp && PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
+          (cd /tmp && REQUIRE_NATIVE_EXTENSION=1 PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
             /tmp/wisp-wheel/bin/python -m pytest -q \
               "$GITHUB_WORKSPACE/tests/tools/shell/test_pending_text_conformance.py" \
               "$GITHUB_WORKSPACE/tests/tools/search/test_native_grep_conformance.py" \
@@ -187,7 +188,7 @@ jobs:
           test "${#wheel[@]}" -eq 1
           "$python" -m pip install --quiet "${wheel[0]}"
           "$python" -m pip install --quiet pytest==9.1.1 pytest-asyncio==1.4.0
-          (cd "$RUNNER_TEMP" && "$python" -m pytest -q \
+          (cd "$RUNNER_TEMP" && REQUIRE_NATIVE_EXTENSION=1 "$python" -m pytest -q \
             "$GITHUB_WORKSPACE/tests/tools/search/test_native_grep_conformance.py" \
             "$GITHUB_WORKSPACE/tests/tools/search/test_grep.py" \
             "$GITHUB_WORKSPACE/tests/tools/search/test_native_walk_conformance.py" \
@@ -280,7 +281,7 @@ jobs:
           PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
             "$uv_bin" pip install --python /tmp/wisp-wheel/bin/python \
               pytest==9.1.1 pytest-asyncio==1.4.0
-          (cd /tmp && PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
+          (cd /tmp && REQUIRE_NATIVE_EXTENSION=1 PATH=/tmp/wisp-wheel/bin:/usr/bin:/bin \
             /tmp/wisp-wheel/bin/python -m pytest -q \
               "$GITHUB_WORKSPACE/tests/tools/search/test_native_grep_conformance.py" \
               "$GITHUB_WORKSPACE/tests/tools/search/test_grep.py" \

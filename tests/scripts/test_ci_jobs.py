@@ -139,6 +139,21 @@ class CheckSelectionTests(unittest.TestCase):
             {"quality", "rust", "handoff", "contracts"},
         )
 
+    def test_native_conformance_tests_select_handoff_job(self) -> None:
+        for path in (
+            "tests/tools/search/test_native_grep_conformance.py",
+            "tests/tools/search/test_native_walk_conformance.py",
+            "tests/tools/shell/test_pending_text_conformance.py",
+        ):
+            with self.subTest(path=path):
+                expected = {"quality", "python", "package", "handoff"}
+                self.assertEqual(select_groups([path], event_name="pull_request"), expected)
+                self.assertEqual(select_groups([path], event_name="push"), expected)
+        for path in ("src/wisp/tools/search/tools.py", "src/wisp/tools/shell/supervisor.py"):
+            with self.subTest(path=path):
+                self.assertIn("handoff", select_groups([path], event_name="pull_request"))
+                self.assertIn("handoff", select_groups([path], event_name="push"))
+
     def test_git_diff_keeps_deleted_and_renamed_paths_and_uses_merge_base(self) -> None:
         # No GitHub API pagination/300-file limit; filenames are NUL-separated.
         with tempfile.TemporaryDirectory() as directory:

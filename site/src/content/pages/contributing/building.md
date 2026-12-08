@@ -44,7 +44,7 @@ which the conformance fixtures hold to the same results.
 `uv_build` is the `[build-system]` in `pyproject.toml`, so `uv sync`, `uv build` and every install
 from the source distribution use it. It only builds pure-Python packages, so a source checkout or
 an sdist install never contains `wisp-tui` or `wisp._native` (see
-[Development setup](development.md) for using a locally built binary).
+[Development setup](development.md) for building `wisp-tui` and `wisp._native` locally).
 
 A native wheel has to run locked Cargo builds, add an executable to the wheel's scripts, add the
 extension module, mark the wheel as platform-specific and apply an exact platform tag. Hatchling
