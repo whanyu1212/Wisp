@@ -57,7 +57,9 @@ def _capture_stop_event(monkeypatch: MonkeyPatch, worker: str) -> list[threading
 @pytest.mark.parametrize(
     ("tool", "arguments", "first"),
     [
-        pytest.param(GrepTool(), {"pattern": "needle"}, "a.txt:1:needle", id="grep"),
+        pytest.param(
+            GrepTool(_scanner_backend="python"), {"pattern": "needle"}, "a.txt:1:needle", id="grep"
+        ),
         pytest.param(FindTool(), {}, "a.txt", id="find"),
     ],
 )
@@ -103,7 +105,9 @@ def test_keeps_matches_in_current_file(
     monkeypatch.setattr(search_module, "_iter_utf8_line_blocks", two_blocks)
 
     result = run_tool(
-        GrepTool(), {"pattern": "needle", "path": "log.txt"}, ToolContext(cwd=tmp_path)
+        GrepTool(_scanner_backend="python"),
+        {"pattern": "needle", "path": "log.txt"},
+        ToolContext(cwd=tmp_path),
     )
 
     assert result.text == f"log.txt:1:needle one\n{_DEADLINE_MARKER}"
@@ -212,4 +216,79 @@ def test_keeps_native_matches_in_current_file(
     )
 
     assert result.text == f"log.txt:1:needle one\n{_DEADLINE_MARKER}"
+    assert result.data["count"] == 1
+
+
+def test_keeps_native_batch_matches_at_deadline(
+    tmp_path: Path, monkeypatch: MonkeyPatch, reached: threading.Event
+) -> None:
+    (tmp_path / "a.txt").write_text("needle one\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("needle two\n", encoding="utf-8")
+
+    class Cancellation:
+        def __init__(self) -> None:
+            self.cancelled = threading.Event()
+
+        def cancel(self) -> None:
+            self.cancelled.set()
+
+    class StoppedBatch:
+        lines = ["a.txt:1:needle one"]
+        byte_count = len(lines[0])
+        match_count = 1
+        had_extra_match = False
+        exhausted = False
+        oversized_files: list[str] = []
+        unreadable_files: list[tuple[str, int]] = []
+        fallback_index = None
+        cancelled = True
+
+    class Native:
+        def GrepCancellation(self) -> Cancellation:
+            return Cancellation()
+
+        def compile_grep(self, *_args: object, **_kwargs: object) -> object:
+            return object()
+
+        def scan_pattern_fd(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("expected directory batch scan")
+
+        def scan_batch_at(
+            self, *_args: object, cancellation: Cancellation, **_kwargs: object
+        ) -> StoppedBatch:
+            reached.set()
+            assert cancellation.cancelled.wait(5)
+            return StoppedBatch()
+
+    def fake_batches(
+        *_args: object, **_kwargs: object
+    ) -> Iterator[tuple[int | None, list[search_module._WalkedFile]]]:
+        yield (
+            99,
+            [
+                search_module._WalkedFile(
+                    path=tmp_path / "a.txt",
+                    parent_descriptor=99,
+                    leaf="a.txt",
+                    expected_identity=(1, 1),
+                ),
+                search_module._WalkedFile(
+                    path=tmp_path / "b.txt",
+                    parent_descriptor=99,
+                    leaf="b.txt",
+                    expected_identity=(1, 2),
+                ),
+            ],
+        )
+
+    monkeypatch.setattr(search_module, "_NATIVE_GREP", Native())
+    monkeypatch.setattr(search_module, "_iter_walked_batches", fake_batches)
+
+    result = run_tool(
+        GrepTool(_scanner_backend="native"),
+        {"pattern": r"needle\s+\w+"},
+        ToolContext(cwd=tmp_path),
+    )
+
+    assert result.text == f"a.txt:1:needle one\n{_DEADLINE_MARKER}"
     assert result.data["count"] == 1

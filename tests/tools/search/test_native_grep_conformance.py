@@ -295,3 +295,161 @@ def test_native_clips_long_lines(tmp_path: Path) -> None:
     result = _assert_backends_agree(tmp_path, {"pattern": "needle", "literal": True, "context": 1})
 
     assert result.data["matches"][0] == "min.js:1:" + "β" * 500 + "... [107 more characters]"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "ignore_case", "literal"),
+    [
+        (r"\d+", False, False),
+        ("^foo", False, False),
+        ("foo$", False, False),
+        ("^$", False, False),
+        (r"\bneedle\b", False, False),
+        ("(?:foo|bar)", False, False),
+        ("(?P<tag>a)b", False, False),
+        ("(?i)needle", False, False),
+        ("(?s)foo.*bar", False, False),
+        ("(?-m)^foo$", False, False),
+        (r"\Afoo\z", False, False),
+        ("a*", False, False),
+        ("[^x]+", False, False),
+        (r"\w+", False, False),
+        ("needle", True, False),
+        ("é", True, False),
+        ("π", True, False),
+        ("k", True, False),
+        ("s", True, False),
+        ("needle", True, True),
+        ("ss", True, True),
+        ("fi", True, True),
+        ("é", True, True),
+        # Python-only constructs must fall back cleanly and still agree.
+        ("(?=b)b", False, False),
+        (r"(a)\1", False, False),
+        ("[a-z--c]", False, False),
+        ("(?x) [a b]", False, False),
+        (r"(?-u)\w+", False, False),
+        (r"\<foo\>", False, False),
+        (r"\<", False, False),
+        ("a(?R)b|c", False, False),
+        ("I", True, False),
+        ("i", True, False),
+        ("\u0130", True, False),
+        ("\u0131", True, False),
+        (r"(?i)i", False, False),
+        (r"foo\Z", False, False),
+    ],
+)
+def test_native_regex_and_case_insensitive_parity(
+    tmp_path: Path,
+    pattern: str,
+    ignore_case: bool,
+    literal: bool,
+) -> None:
+    (tmp_path / "ascii.txt").write_text(
+        "foo\nbar\r\nNEEDLE\r\nfoo bar\n\naa\nab\n123\nx\n<\nfoo\rbar\u2028needle\n",
+        encoding="utf-8",
+        newline="",
+    )
+    (tmp_path / "unicode.txt").write_text(
+        "straße\nﬁle\nÉ\nΠ needle\n\u212a\n\u017f\n\u0130\n\u0131\na b\nc\n-\n",
+        encoding="utf-8",
+        newline="",
+    )
+    (tmp_path / "tail.txt").write_text("Needle again\nfoo\n", encoding="utf-8")
+
+    _assert_backends_agree(
+        tmp_path,
+        {
+            "pattern": pattern,
+            "ignore_case": ignore_case,
+            "literal": literal,
+            "context": 1,
+        },
+    )
+
+
+def test_native_regex_handles_backtracking_pattern_in_linear_time(tmp_path: Path) -> None:
+    (tmp_path / "long.txt").write_text("a" * 35 + "\n" + "a" * 35 + "b\n", encoding="utf-8")
+
+    result = _run_grep(tmp_path, {"pattern": "(a|aa)+b"}, backend="native")
+
+    assert result.data["count"] == 1
+    assert result.data["matches"] == [f"long.txt:2:{'a' * 35}b"]
+
+
+@pytest.mark.parametrize("pattern", ["[unclosed", r"\x{41}", r"\Qfoo\E", "(?U)a+"])
+def test_native_regex_rejects_invalid_and_rust_only_patterns_like_python(
+    tmp_path: Path, pattern: str
+) -> None:
+    (tmp_path / "a.txt").write_text("A foo\n", encoding="utf-8")
+
+    errors: list[tuple[str, str | None]] = []
+    for backend in ("python", "native"):
+        with pytest.raises(ToolError) as caught:
+            _run_grep(tmp_path, {"pattern": pattern}, backend=backend)
+        errors.append((str(caught.value), caught.value.failure_code))
+
+    assert errors[0] == errors[1]
+    assert errors[0][1] == "invalid_pattern"
+
+
+def test_native_batch_matches_python_across_mixed_files_and_bounds(tmp_path: Path) -> None:
+    (tmp_path / "01_ascii.txt").write_text("before\nNEEDLE one\nafter\n", encoding="utf-8")
+    (tmp_path / "02_unicode.txt").write_text("straße\nneedle two\n", encoding="utf-8")
+    (tmp_path / "03_binary.txt").write_bytes(b"needle\0binary\n")
+    (tmp_path / "04_oversized.txt").write_text("x" * 1_000_001 + "\n", encoding="utf-8")
+    (tmp_path / "05_tail.txt").write_text("keep\nNeedle three\nend\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=needle\n", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "06_nested.txt").write_text("needle four\n", encoding="utf-8")
+
+    for arguments, max_bytes, max_lines in [
+        ({"pattern": "needle", "literal": True, "ignore_case": True, "context": 1}, 50_000, 2_000),
+        (
+            {"pattern": "needle", "literal": True, "ignore_case": True, "max_results": 2},
+            50_000,
+            2_000,
+        ),
+        ({"pattern": r"needle\s+\w+", "ignore_case": True, "context": 1}, 80, 2_000),
+        ({"pattern": r"needle\s+\w+", "ignore_case": True, "context": 1}, 50_000, 5),
+        ({"pattern": "ss", "literal": True, "ignore_case": True}, 50_000, 2_000),
+    ]:
+        _assert_backends_agree(
+            tmp_path,
+            arguments,
+            max_output_bytes=max_bytes,
+            max_output_lines=max_lines,
+        )
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_native_batch_reports_unreadable_files_like_python(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("needle\n", encoding="utf-8")
+    unreadable = tmp_path / "b.txt"
+    unreadable.write_text("needle\n", encoding="utf-8")
+    unreadable.chmod(0o000)
+    try:
+        result = _assert_backends_agree(tmp_path, {"pattern": r"need\w+"})
+    finally:
+        unreadable.chmod(0o600)
+
+    assert "could not be read: b.txt" in result.text
+
+
+def test_single_file_native_fallback_rewinds_descriptor_on_non_ascii(tmp_path: Path) -> None:
+    (tmp_path / "unicode.txt").write_text("straße\nneedle\n", encoding="utf-8")
+
+    result = _assert_backends_agree(
+        tmp_path,
+        {"path": "unicode.txt", "pattern": "needle", "literal": True, "ignore_case": True},
+    )
+
+    assert result.data["matches"] == ["unicode.txt:2:needle"]
+
+    (tmp_path / "turkish.txt").write_text("start\n\u0130\n\u0131\n", encoding="utf-8")
+    turkish = _assert_backends_agree(
+        tmp_path,
+        {"path": "turkish.txt", "pattern": "i", "ignore_case": True},
+    )
+    assert turkish.data["matches"] == ["turkish.txt:2:\u0130"]

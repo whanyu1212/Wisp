@@ -138,14 +138,16 @@ RUST_TUI_BINARY_UNDER_TEST="$(pwd)/target/debug/wisp-tui" \
 must not be documented as a normal way to run Wisp; source launches use the absolute
 `WISP_RUST_TUI_BINARY` override instead. Without the test-only variable, these tests skip.
 
-The three `wisp._native` conformance suites (`test_native_grep_conformance.py`,
-`test_native_walk_conformance.py`, and `test_pending_text_conformance.py`) compare the Rust
-extension against the Python fallbacks. In a pure-Python checkout they skip the native checks with
-a one-line build hint. Build the local extension and require all native checks to run:
+The four `wisp._native` conformance suites (`test_native_project_files_conformance.py`,
+`test_native_grep_conformance.py`, `test_native_walk_conformance.py`, and
+`test_pending_text_conformance.py`) compare the Rust extension against the Python fallbacks. In a
+pure-Python checkout they skip the native checks with a one-line build hint. Build the local
+extension and require all native checks to run:
 
 ```bash
 uv run python scripts/build_native_extension.py
 REQUIRE_NATIVE_EXTENSION=1 uv run pytest -rs \
+  tests/test_native_project_files_conformance.py \
   tests/tools/search/test_native_grep_conformance.py \
   tests/tools/search/test_native_walk_conformance.py \
   tests/tools/shell/test_pending_text_conformance.py
@@ -198,9 +200,9 @@ Rust formatting runs on Linux; Clippy and workspace tests run on Linux on every 
 macOS when `rust/wisp-search/`, Cargo manifests/lockfiles, or CI definitions change, as well as on
 nightly and manual runs. The TUI handoff job runs on Linux for relevant PRs and
 pushes (and on macOS for nightly and manual runs); alongside the TUI PTY and benchmark harnesses,
-it builds `wisp._native` and runs all three native conformance files with
+it builds `wisp._native` and runs all four native conformance files with
 `REQUIRE_NATIVE_EXTENSION=1`, failing if any test skips. Changes to Python fallbacks or any of the
-three conformance files select this job automatically.
+conformance files select this job automatically.
 
 The `CI passed` job is the only required status check. It always runs and requires successful check
 selection, every selected job to succeed, and every unselected job to be explicitly skipped. A

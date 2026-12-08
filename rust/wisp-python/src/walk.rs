@@ -1,5 +1,6 @@
 //! Python binding for the native directory walk.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::Mutex;
@@ -8,6 +9,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use wisp_search::gitignore::{GitIgnore, wtf8_from_raw};
+use wisp_search::project_walk::{ProjectWalk, ProjectWalkStep};
 use wisp_search::walk::{AncestorIgnore, Batch, Walk, WalkConfig, WalkError};
 
 pyo3::create_exception!(
@@ -133,6 +135,81 @@ fn python_batch(batch: Batch) -> PythonBatch {
         })
         .collect();
     (batch.descriptor, OsString::from_vec(batch.directory), files)
+}
+
+/// `(budget_exhausted, relative_dir, depth, examined_count, entries)` where each entry
+/// is `(name, is_dir, st_dev, st_ino)`.
+type PythonProjectStep = (bool, String, usize, usize, Vec<(String, bool, u64, u64)>);
+
+/// Descriptor-relative directory stepper for `wisp.project_files`.
+#[pyclass(module = "wisp._native", frozen)]
+pub(crate) struct NativeProjectWalk {
+    walk: Mutex<Option<ProjectWalk>>,
+}
+
+#[pymethods]
+impl NativeProjectWalk {
+    #[new]
+    #[pyo3(signature = (descriptor, *, ignored_dirs))]
+    fn new(descriptor: i32, ignored_dirs: Vec<String>) -> PyResult<Self> {
+        let ignored: HashSet<String> = ignored_dirs
+            .into_iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let walk = ProjectWalk::new(descriptor, ignored)?;
+        Ok(Self {
+            walk: Mutex::new(Some(walk)),
+        })
+    }
+
+    fn next_directory(
+        &self,
+        py: Python<'_>,
+        max_examined: usize,
+    ) -> PyResult<Option<PythonProjectStep>> {
+        let step = py.detach(|| match self.lock().as_mut() {
+            Some(walk) => walk.next_directory(max_examined),
+            None => Ok(None),
+        })?;
+        Ok(step.map(|step| match step {
+            ProjectWalkStep::BudgetExhausted => (true, String::new(), 0, 0, Vec::new()),
+            ProjectWalkStep::Directory {
+                relative,
+                depth,
+                examined,
+                entries,
+            } => {
+                let entries = entries
+                    .into_iter()
+                    .map(|entry| (entry.name, entry.is_dir, entry.device, entry.inode))
+                    .collect();
+                (false, relative, depth, examined, entries)
+            }
+        }))
+    }
+
+    fn descend(&self, children: Vec<(String, u64, u64)>) {
+        if let Some(walk) = self.lock().as_mut() {
+            walk.descend(children);
+        }
+    }
+
+    #[getter]
+    fn has_pending(&self) -> bool {
+        self.lock().as_ref().is_some_and(ProjectWalk::has_pending)
+    }
+
+    fn close(&self) {
+        *self.lock() = None;
+    }
+}
+
+impl NativeProjectWalk {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<ProjectWalk>> {
+        self.walk
+            .lock()
+            .expect("the project walk lock is poisoned only by an earlier panic")
+    }
 }
 
 fn walk_error_to_python(error: WalkError) -> PyErr {

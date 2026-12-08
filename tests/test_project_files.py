@@ -120,7 +120,7 @@ def test_ancestor_swap_cannot_enumerate_replacement(
         with pytest.raises(ToolError):
             collect_project_directory(config(root), "parent/child")
     else:
-        snapshot = collect_project_snapshot(config(root))
+        snapshot = collect_project_snapshot(config(root), _backend="python")
         assert not any("outside" in path for path in _display_paths(snapshot))
         assert "parent/child/safe" not in _display_paths(snapshot)
     assert swapped

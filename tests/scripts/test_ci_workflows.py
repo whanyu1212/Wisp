@@ -166,6 +166,7 @@ def test_handoff_runs_native_extension_conformance_without_skips() -> None:
     conformance = steps[test_idx]
     assert conformance["env"]["REQUIRE_NATIVE_EXTENSION"] == "1"
     for path in (
+        "tests/test_native_project_files_conformance.py",
         "tests/tools/search/test_native_grep_conformance.py",
         "tests/tools/search/test_native_walk_conformance.py",
         "tests/tools/shell/test_pending_text_conformance.py",
@@ -176,6 +177,10 @@ def test_handoff_runs_native_extension_conformance_without_skips() -> None:
     wheels = yaml.safe_load((REPO_ROOT / ".github/workflows/rust-tui-wheels.yml").read_text())
     wheels_triggers = wheels.get("on") or wheels[True]
     assert "tests/support/native_extension.py" in wheels_triggers["pull_request"]["paths"]
+    assert (
+        "tests/test_native_project_files_conformance.py" in wheels_triggers["pull_request"]["paths"]
+    )
+    assert "src/wisp/project_files.py" in wheels_triggers["pull_request"]["paths"]
     for job_name in ("linux-x86-64", "linux-x86-64-installed-tests", "macos"):
         commands = "\n".join(step.get("run", "") for step in wheels["jobs"][job_name]["steps"])
         assert "REQUIRE_NATIVE_EXTENSION=1" in commands

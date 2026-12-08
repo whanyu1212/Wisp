@@ -222,7 +222,9 @@ def test_block_timeout_falls_back_to_lines(tmp_path: Path, monkeypatch: MonkeyPa
     )
     (tmp_path / "notes.txt").write_text("other\nmatch 1\nother\nmatch 2\n" * 4, "utf-8")
 
-    result = run_tool(GrepTool(), {"pattern": "match"}, ToolContext(cwd=tmp_path))
+    result = run_tool(
+        GrepTool(_scanner_backend="python"), {"pattern": "match"}, ToolContext(cwd=tmp_path)
+    )
 
     assert result.data is not None
     assert result.data["count"] == 8

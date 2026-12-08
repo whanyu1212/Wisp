@@ -141,6 +141,7 @@ class CheckSelectionTests(unittest.TestCase):
 
     def test_native_conformance_tests_select_handoff_job(self) -> None:
         for path in (
+            "tests/test_native_project_files_conformance.py",
             "tests/tools/search/test_native_grep_conformance.py",
             "tests/tools/search/test_native_walk_conformance.py",
             "tests/tools/shell/test_pending_text_conformance.py",
@@ -149,7 +150,11 @@ class CheckSelectionTests(unittest.TestCase):
                 expected = {"quality", "python", "package", "handoff"}
                 self.assertEqual(select_groups([path], event_name="pull_request"), expected)
                 self.assertEqual(select_groups([path], event_name="push"), expected)
-        for path in ("src/wisp/tools/search/tools.py", "src/wisp/tools/shell/supervisor.py"):
+        for path in (
+            "src/wisp/project_files.py",
+            "src/wisp/tools/search/tools.py",
+            "src/wisp/tools/shell/supervisor.py",
+        ):
             with self.subTest(path=path):
                 self.assertIn("handoff", select_groups([path], event_name="pull_request"))
                 self.assertIn("handoff", select_groups([path], event_name="push"))

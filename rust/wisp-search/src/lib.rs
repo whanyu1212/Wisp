@@ -1,9 +1,13 @@
-//! Bounded literal scanning for securely opened files, gitignore matching, and a
-//! descriptor-relative directory walk.
+//! Bounded literal and regex scanning for securely opened files, gitignore matching,
+//! and descriptor-relative directory walks.
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+pub mod batch;
 pub mod gitignore;
+#[cfg(unix)]
+pub mod project_walk;
 #[cfg(unix)]
 pub mod walk;
 
@@ -12,7 +16,159 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use regex::{Regex, RegexBuilder};
+
 const READ_BUFFER_BYTES: usize = 64 * 1024;
+
+/// A precompiled pattern reused across files in one grep call.
+#[derive(Clone, Debug)]
+pub struct CompiledPattern {
+    kind: PatternKind,
+}
+
+#[derive(Clone, Debug)]
+enum PatternKind {
+    /// Case-sensitive literal substring (`str::find`).
+    Literal(String),
+    /// Case-insensitive ASCII literal. Non-ASCII chunks trigger [`ScanStatus::Fallback`]
+    /// so Python's `str.casefold()` handles full Unicode case folding without divergence.
+    AsciiCaseInsensitiveLiteral { regex: Regex },
+    /// Linear-time Rust regex matched per line, with an optional multiline prefilter.
+    Regex {
+        line: Regex,
+        chunk: Option<Regex>,
+        /// True when the pattern contains unescaped `^` or `$`, so the multiline chunk
+        /// prefilter is valid only on chunks whose line breaks are `\n` or `\r\n`.
+        uses_line_anchors: bool,
+        /// True when case-insensitive matching may be active (`ignore_case` or inline `(?i)`).
+        case_insensitive: bool,
+    },
+}
+
+impl CompiledPattern {
+    /// Compiles a literal or regex pattern for native scanning.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScanError::InvalidConfig`] if `pattern` is empty, if `literal && ignore_case`
+    /// receives a non-ASCII pattern, or if Rust `regex` cannot compile the expression.
+    pub fn compile(pattern: &str, literal: bool, ignore_case: bool) -> Result<Self, ScanError> {
+        if pattern.is_empty() {
+            return Err(ScanError::InvalidConfig(
+                "grep pattern must not be empty".to_owned(),
+            ));
+        }
+        if literal {
+            if !ignore_case {
+                return Ok(Self {
+                    kind: PatternKind::Literal(pattern.to_owned()),
+                });
+            }
+            if !pattern.is_ascii() {
+                return Err(ScanError::InvalidConfig(
+                    "case-insensitive non-ASCII literal grep uses Python casefold".to_owned(),
+                ));
+            }
+            let escaped = regex::escape(pattern);
+            let regex = RegexBuilder::new(&escaped)
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .map_err(|error| ScanError::InvalidConfig(error.to_string()))?;
+            return Ok(Self {
+                kind: PatternKind::AsciiCaseInsensitiveLiteral { regex },
+            });
+        }
+
+        let line = RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .build()
+            .map_err(|error| ScanError::InvalidConfig(error.to_string()))?;
+        let (prefilter_safe, uses_line_anchors, has_inline_i) = analyze_pattern(pattern);
+        let case_insensitive = ignore_case || has_inline_i;
+        let chunk = if prefilter_safe {
+            RegexBuilder::new(pattern)
+                .case_insensitive(ignore_case)
+                .multi_line(true)
+                .crlf(true)
+                .build()
+                .ok()
+        } else {
+            None
+        };
+        Ok(Self {
+            kind: PatternKind::Regex {
+                line,
+                chunk,
+                uses_line_anchors,
+                case_insensitive,
+            },
+        })
+    }
+
+    fn is_match_line(&self, line: &str) -> bool {
+        match &self.kind {
+            PatternKind::Literal(needle) => line.contains(needle),
+            PatternKind::AsciiCaseInsensitiveLiteral { regex } => regex.is_match(line),
+            PatternKind::Regex { line: regex, .. } => regex.is_match(line),
+        }
+    }
+
+    fn requires_ascii_chunks(&self) -> bool {
+        matches!(self.kind, PatternKind::AsciiCaseInsensitiveLiteral { .. })
+    }
+
+    fn needs_turkish_i_fallback(&self) -> bool {
+        matches!(
+            self.kind,
+            PatternKind::Regex {
+                case_insensitive: true,
+                ..
+            }
+        )
+    }
+}
+
+/// Per-file bounds and display metadata for scanning with a [`CompiledPattern`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScanOptions {
+    /// Display path used in emitted records.
+    pub display_path: String,
+    /// Number of lines retained before and after a match.
+    pub context_lines: usize,
+    /// Number of matches that may still be retained across the whole search.
+    pub remaining_matches: usize,
+    /// Lines already retained for earlier files.
+    pub prior_lines: usize,
+    /// UTF-8 bytes already retained for earlier files, including their separators.
+    pub prior_bytes: usize,
+    /// Whether a `--` context-group separator precedes this file's first record.
+    pub prefix_separator: bool,
+    /// Maximum retained lines across the whole search.
+    pub max_output_lines: usize,
+    /// Maximum retained UTF-8 bytes across the whole search.
+    pub max_output_bytes: usize,
+    /// Maximum Unicode scalar values accepted in one source line.
+    pub max_line_chars: usize,
+    /// Unicode scalar values of a line shown in a record before it is clipped.
+    pub max_display_chars: usize,
+}
+
+impl ScanOptions {
+    fn validate(&self) -> Result<(), ScanError> {
+        if self.max_line_chars == 0 {
+            return Err(ScanError::InvalidConfig(
+                "max_line_chars must be greater than zero".to_owned(),
+            ));
+        }
+        if self.max_display_chars == 0 {
+            return Err(ScanError::InvalidConfig(
+                "max_display_chars must be greater than zero".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Configuration for scanning one file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,23 +198,19 @@ pub struct ScanConfig {
 }
 
 impl ScanConfig {
-    fn validate(&self) -> Result<(), ScanError> {
-        if self.pattern.is_empty() {
-            return Err(ScanError::InvalidConfig(
-                "literal grep pattern must not be empty".to_owned(),
-            ));
+    fn to_options(&self) -> ScanOptions {
+        ScanOptions {
+            display_path: self.display_path.clone(),
+            context_lines: self.context_lines,
+            remaining_matches: self.remaining_matches,
+            prior_lines: self.prior_lines,
+            prior_bytes: self.prior_bytes,
+            prefix_separator: self.prefix_separator,
+            max_output_lines: self.max_output_lines,
+            max_output_bytes: self.max_output_bytes,
+            max_line_chars: self.max_line_chars,
+            max_display_chars: self.max_display_chars,
         }
-        if self.max_line_chars == 0 {
-            return Err(ScanError::InvalidConfig(
-                "max_line_chars must be greater than zero".to_owned(),
-            ));
-        }
-        if self.max_display_chars == 0 {
-            return Err(ScanError::InvalidConfig(
-                "max_display_chars must be greater than zero".to_owned(),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -73,6 +225,9 @@ pub enum ScanStatus {
     Cancelled,
     /// A line exceeded `max_line_chars`; all results were discarded.
     LineTooLong,
+    /// The file requires Python-side matching (for example, non-ASCII text under
+    /// case-insensitive literal search); all results were discarded.
+    Fallback,
 }
 
 impl ScanStatus {
@@ -84,6 +239,7 @@ impl ScanStatus {
             Self::Binary => "binary",
             Self::Cancelled => "cancelled",
             Self::LineTooLong => "line_too_long",
+            Self::Fallback => "fallback",
         }
     }
 }
@@ -172,8 +328,22 @@ pub fn scan_literal_fd(
     config: &ScanConfig,
     cancellation: &AtomicBool,
 ) -> Result<ScanResult, ScanError> {
+    let pattern = CompiledPattern::compile(&config.pattern, true, false)?;
+    let options = config.to_options();
+    scan_pattern_fd(descriptor, &pattern, &options, cancellation)
+}
+
+/// Duplicates an already authorized descriptor and scans it with a [`CompiledPattern`].
+///
+/// The filesystem pathname originally used to authorize and open the file is never reopened.
+pub fn scan_pattern_fd(
+    descriptor: i64,
+    pattern: &CompiledPattern,
+    options: &ScanOptions,
+    cancellation: &AtomicBool,
+) -> Result<ScanResult, ScanError> {
     let mut file = open_descriptor(descriptor)?;
-    scan_literal(&mut file, config, cancellation)
+    scan_pattern(&mut file, pattern, options, cancellation)
 }
 
 /// Scans valid UTF-8 from `reader` for a bounded, case-sensitive literal.
@@ -185,19 +355,35 @@ pub fn scan_literal(
     config: &ScanConfig,
     cancellation: &AtomicBool,
 ) -> Result<ScanResult, ScanError> {
-    match scan_literal_lines(reader, config, cancellation) {
+    let pattern = CompiledPattern::compile(&config.pattern, true, false)?;
+    let options = config.to_options();
+    scan_pattern(reader, &pattern, &options, cancellation)
+}
+
+/// Scans valid UTF-8 from `reader` with a precompiled literal or regex pattern.
+///
+/// A file with a line longer than `max_line_chars` is discarded like a binary one,
+/// so a directory search can skip it and keep its other results.
+pub fn scan_pattern(
+    reader: &mut impl Read,
+    pattern: &CompiledPattern,
+    options: &ScanOptions,
+    cancellation: &AtomicBool,
+) -> Result<ScanResult, ScanError> {
+    match scan_pattern_lines(reader, pattern, options, cancellation) {
         Err(ScanError::LineTooLong { .. }) => Ok(ScanResult::discarded(ScanStatus::LineTooLong)),
         outcome => outcome,
     }
 }
 
-fn scan_literal_lines(
+fn scan_pattern_lines(
     reader: &mut impl Read,
-    config: &ScanConfig,
+    pattern: &CompiledPattern,
+    options: &ScanOptions,
     cancellation: &AtomicBool,
 ) -> Result<ScanResult, ScanError> {
-    config.validate()?;
-    let mut scanner = Scanner::new(config, cancellation);
+    options.validate()?;
+    let mut scanner = Scanner::new(pattern, options, cancellation);
     let mut buffer = [0_u8; READ_BUFFER_BYTES];
     let mut pending_utf8 = Vec::with_capacity(4);
 
@@ -220,6 +406,9 @@ fn scan_literal_lines(
                 ChunkOutcome::Binary => {
                     return Ok(ScanResult::discarded(ScanStatus::Binary));
                 }
+                ChunkOutcome::Fallback => {
+                    return Ok(ScanResult::discarded(ScanStatus::Fallback));
+                }
                 ChunkOutcome::Stopped => return Ok(scanner.finish()),
             }
         } else {
@@ -230,6 +419,9 @@ fn scan_literal_lines(
                 ChunkOutcome::Incomplete(suffix) => pending_utf8.extend_from_slice(suffix),
                 ChunkOutcome::Binary => {
                     return Ok(ScanResult::discarded(ScanStatus::Binary));
+                }
+                ChunkOutcome::Fallback => {
+                    return Ok(ScanResult::discarded(ScanStatus::Fallback));
                 }
                 ChunkOutcome::Stopped => return Ok(scanner.finish()),
             }
@@ -269,6 +461,7 @@ enum ChunkOutcome<'a> {
     Continue,
     Incomplete(&'a [u8]),
     Binary,
+    Fallback,
     Stopped,
 }
 
@@ -278,6 +471,15 @@ fn process_utf8_chunk<'a>(
 ) -> Result<ChunkOutcome<'a>, ScanError> {
     match std::str::from_utf8(bytes) {
         Ok(text) => {
+            if scanner.pattern.requires_ascii_chunks() && !text.is_ascii() {
+                return Ok(ChunkOutcome::Fallback);
+            }
+            if scanner.pattern.needs_turkish_i_fallback()
+                && !text.is_ascii()
+                && text.contains(['\u{0130}', '\u{0131}'])
+            {
+                return Ok(ChunkOutcome::Fallback);
+            }
             if scanner.push_text(text)? {
                 Ok(ChunkOutcome::Stopped)
             } else {
@@ -293,6 +495,16 @@ fn process_utf8_chunk<'a>(
             let valid = std::str::from_utf8(valid).map_err(|_| {
                 ScanError::InvalidConfig("UTF-8 validator returned an invalid prefix".to_owned())
             })?;
+            if scanner.pattern.requires_ascii_chunks() {
+                // An incomplete UTF-8 sequence at the chunk tail is always non-ASCII.
+                return Ok(ChunkOutcome::Fallback);
+            }
+            if scanner.pattern.needs_turkish_i_fallback()
+                && !valid.is_ascii()
+                && valid.contains(['\u{0130}', '\u{0131}'])
+            {
+                return Ok(ChunkOutcome::Fallback);
+            }
             if scanner.push_text(valid)? {
                 return Ok(ChunkOutcome::Stopped);
             }
@@ -302,7 +514,8 @@ fn process_utf8_chunk<'a>(
 }
 
 struct Scanner<'a> {
-    config: &'a ScanConfig,
+    pattern: &'a CompiledPattern,
+    options: &'a ScanOptions,
     cancellation: &'a AtomicBool,
     output: BoundedOutput,
     preceding: VecDeque<(usize, String)>,
@@ -317,11 +530,16 @@ struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(config: &'a ScanConfig, cancellation: &'a AtomicBool) -> Self {
+    fn new(
+        pattern: &'a CompiledPattern,
+        options: &'a ScanOptions,
+        cancellation: &'a AtomicBool,
+    ) -> Self {
         Self {
-            config,
+            pattern,
+            options,
             cancellation,
-            output: BoundedOutput::new(config),
+            output: BoundedOutput::new(options),
             preceding: VecDeque::new(),
             current_line: String::new(),
             current_line_chars: 0,
@@ -360,9 +578,7 @@ impl<'a> Scanner<'a> {
                 start = 1;
             }
         }
-        // The first pattern occurrence at or after the current line start. One search
-        // over the chunk replaces a search per line.
-        let mut next_hit = find_from(text, &self.config.pattern, start);
+        let mut chunk_cursor = ChunkMatchCursor::new(self.pattern, text, start);
         while let Some((end, width)) = next_line_boundary(bytes, start) {
             let segment = &text[start..end];
             self.check_line_length(segment)?;
@@ -375,10 +591,7 @@ impl<'a> Scanner<'a> {
                 return Ok(false);
             }
             let stop = if self.current_line.is_empty() {
-                if next_hit.is_some_and(|hit| hit < start) {
-                    next_hit = find_from(text, &self.config.pattern, start);
-                }
-                let is_match = next_hit.is_some_and(|hit| hit + self.config.pattern.len() <= end);
+                let is_match = chunk_cursor.matches_line(self.pattern, text, start, end);
                 self.emit_line(segment, is_match)
             } else {
                 self.current_line.push_str(segment);
@@ -401,7 +614,7 @@ impl<'a> Scanner<'a> {
 
     /// Fails when `segment` would take the current line past the character limit.
     fn check_line_length(&self, segment: &str) -> Result<(), ScanError> {
-        let max_chars = self.config.max_line_chars;
+        let max_chars = self.options.max_line_chars;
         // A line has at most as many characters as bytes, so count only long ones.
         if self.current_line.len().saturating_add(segment.len()) > max_chars
             && self
@@ -425,7 +638,7 @@ impl<'a> Scanner<'a> {
     fn emit_current_line(&mut self) -> Result<bool, ScanError> {
         let line = std::mem::take(&mut self.current_line);
         self.current_line_chars = 0;
-        let is_match = line.contains(&self.config.pattern);
+        let is_match = self.pattern.is_match_line(&line);
         self.emit_line(&line, is_match)
     }
 
@@ -437,7 +650,7 @@ impl<'a> Scanner<'a> {
         self.line_number = self.line_number.saturating_add(1);
 
         if is_match {
-            if self.match_count >= self.config.remaining_matches {
+            if self.match_count >= self.options.remaining_matches {
                 self.had_extra_match = true;
             } else {
                 self.match_count += 1;
@@ -445,7 +658,7 @@ impl<'a> Scanner<'a> {
                     for (number, text) in &self.preceding {
                         if *number > self.last_emitted_line {
                             self.output
-                                .append(format_record(self.config, *number, text, false), false);
+                                .append(format_record(self.options, *number, text, false), false);
                             self.last_emitted_line = *number;
                             if self.output.exhausted {
                                 break;
@@ -454,24 +667,24 @@ impl<'a> Scanner<'a> {
                     }
                 }
                 self.output.append(
-                    format_record(self.config, self.line_number, line, true),
+                    format_record(self.options, self.line_number, line, true),
                     true,
                 );
                 self.last_emitted_line = self.line_number;
                 self.group_end = self
                     .group_end
-                    .max(self.line_number.saturating_add(self.config.context_lines));
+                    .max(self.line_number.saturating_add(self.options.context_lines));
             }
         } else if self.line_number <= self.group_end {
             self.output.append(
-                format_record(self.config, self.line_number, line, false),
+                format_record(self.options, self.line_number, line, false),
                 false,
             );
             self.last_emitted_line = self.line_number;
         }
 
-        if self.config.context_lines > 0 {
-            if self.preceding.len() == self.config.context_lines {
+        if self.options.context_lines > 0 {
+            if self.preceding.len() == self.options.context_lines {
                 self.preceding.pop_front();
             }
             self.preceding
@@ -496,6 +709,179 @@ impl<'a> Scanner<'a> {
             status,
         }
     }
+}
+
+enum ChunkMatchCursor {
+    /// Next literal hit byte offset at or after the current line start.
+    Literal(Option<usize>),
+    /// Next `(start, end)` match span for an ASCII case-insensitive literal.
+    AsciiLiteral(Option<(usize, usize)>),
+    /// Next candidate match start byte offset from the multiline chunk prefilter.
+    RegexPrefilter(Option<usize>),
+    /// Check each line directly with `CompiledPattern::is_match_line`.
+    PerLine,
+}
+
+impl ChunkMatchCursor {
+    fn new(pattern: &CompiledPattern, text: &str, start: usize) -> Self {
+        match &pattern.kind {
+            PatternKind::Literal(needle) => Self::Literal(find_from(text, needle, start)),
+            PatternKind::AsciiCaseInsensitiveLiteral { regex } => {
+                Self::AsciiLiteral(regex.find_at(text, start).map(|m| (m.start(), m.end())))
+            }
+            PatternKind::Regex {
+                chunk: Some(chunk_re),
+                uses_line_anchors,
+                ..
+            } if !uses_line_anchors || has_only_lf_or_crlf(&text.as_bytes()[start..]) => {
+                Self::RegexPrefilter(chunk_re.find_at(text, start).map(|m| m.start()))
+            }
+            PatternKind::Regex { .. } => Self::PerLine,
+        }
+    }
+
+    fn matches_line(
+        &mut self,
+        pattern: &CompiledPattern,
+        text: &str,
+        start: usize,
+        end: usize,
+    ) -> bool {
+        match (self, &pattern.kind) {
+            (Self::Literal(next_hit), PatternKind::Literal(needle)) => {
+                if next_hit.is_some_and(|hit| hit < start) {
+                    *next_hit = find_from(text, needle, start);
+                }
+                next_hit.is_some_and(|hit| hit + needle.len() <= end)
+            }
+            (Self::AsciiLiteral(next_hit), PatternKind::AsciiCaseInsensitiveLiteral { regex }) => {
+                if next_hit.is_some_and(|(hit_start, _)| hit_start < start) {
+                    *next_hit = regex.find_at(text, start).map(|m| (m.start(), m.end()));
+                }
+                next_hit.is_some_and(|(_, hit_end)| hit_end <= end)
+            }
+            (
+                Self::RegexPrefilter(next_hit),
+                PatternKind::Regex {
+                    line,
+                    chunk: Some(chunk_re),
+                    ..
+                },
+            ) => {
+                if next_hit.is_some_and(|hit_start| hit_start < start) {
+                    *next_hit = chunk_re.find_at(text, start).map(|m| m.start());
+                }
+                if next_hit.is_none_or(|hit_start| hit_start > end) {
+                    return false;
+                }
+                line.is_match(&text[start..end])
+            }
+            _ => pattern.is_match_line(&text[start..end]),
+        }
+    }
+}
+
+/// Analyzes whether a pattern can safely use a `multi_line + crlf` chunk prefilter,
+/// whether it contains unescaped `^`/`$` line anchors, and whether it enables inline `(?i)`.
+///
+/// String-wide anchors (`\A`, `\z`) and inline flag clears (`(?-m)`, `(?-R)`) depend on
+/// the exact single-line string boundary rather than `\n`/`\r\n`, so those patterns are
+/// matched line by line instead.
+fn analyze_pattern(pattern: &str) -> (bool, bool, bool) {
+    let bytes = pattern.as_bytes();
+    let mut index = 0;
+    let mut in_class = false;
+    let mut prefilter_safe = true;
+    let mut uses_line_anchors = false;
+    let mut has_inline_i = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            if !in_class && matches!(bytes.get(index + 1), Some(b'A' | b'z')) {
+                prefilter_safe = false;
+                uses_line_anchors = true;
+            }
+            index += 2;
+            continue;
+        }
+        if !in_class && byte == b'[' {
+            in_class = true;
+            index += 1;
+            if bytes.get(index) == Some(&b'^') {
+                index += 1;
+            }
+            if bytes.get(index) == Some(&b']') {
+                index += 1;
+            }
+            continue;
+        }
+        if in_class && byte == b']' {
+            in_class = false;
+            index += 1;
+            continue;
+        }
+        if !in_class && matches!(byte, b'^' | b'$') {
+            uses_line_anchors = true;
+        }
+        if !in_class && byte == b'(' && bytes.get(index + 1) == Some(&b'?') {
+            // Check inline flag directives `(?flags)` or `(?flags:...)`.
+            let mut cursor = index + 2;
+            let mut negated = false;
+            while let Some(&flag) = bytes.get(cursor) {
+                match flag {
+                    b'-' => negated = true,
+                    b'i' if !negated => has_inline_i = true,
+                    b'm' | b'R' if negated => {
+                        prefilter_safe = false;
+                        uses_line_anchors = true;
+                    }
+                    b'x' => {
+                        prefilter_safe = false;
+                        uses_line_anchors = true;
+                    }
+                    b'i' | b'm' | b's' | b'u' | b'U' | b'R' => {}
+                    b':' | b')' => break,
+                    _ => break,
+                }
+                cursor += 1;
+            }
+        }
+        index += 1;
+    }
+    (prefilter_safe, uses_line_anchors, has_inline_i)
+}
+
+/// Returns whether every line boundary in `bytes` is `\n` or `\r\n` (no lone `\r` or
+/// non-ASCII/vertical line separators).
+fn has_only_lf_or_crlf(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if LINE_BOUNDARY_BYTES[usize::from(byte)] && byte != b'\n' {
+            match byte {
+                b'\r' => {
+                    if bytes.get(index + 1) != Some(&b'\n') {
+                        return false;
+                    }
+                    index += 2;
+                    continue;
+                }
+                0x85 => {
+                    if index > 0 && bytes[index - 1] == 0xc2 {
+                        return false;
+                    }
+                }
+                0xa8 | 0xa9 => {
+                    if index > 1 && bytes[index - 2..index] == [0xe2, 0x80] {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        index += 1;
+    }
+    true
 }
 
 fn find_from(text: &str, pattern: &str, start: usize) -> Option<usize> {
@@ -551,13 +937,13 @@ struct BoundedOutput {
 }
 
 impl BoundedOutput {
-    fn new(config: &ScanConfig) -> Self {
+    fn new(options: &ScanOptions) -> Self {
         Self {
-            prior_lines: config.prior_lines,
-            prior_bytes: config.prior_bytes,
-            prefix_separator: config.prefix_separator,
-            max_lines: config.max_output_lines,
-            max_bytes: config.max_output_bytes,
+            prior_lines: options.prior_lines,
+            prior_bytes: options.prior_bytes,
+            prefix_separator: options.prefix_separator,
+            max_lines: options.max_output_lines,
+            max_bytes: options.max_output_bytes,
             lines: Vec::new(),
             byte_count: 0,
             exhausted: false,
@@ -594,10 +980,10 @@ impl BoundedOutput {
     }
 }
 
-fn format_record(config: &ScanConfig, line_number: usize, line: &str, is_match: bool) -> String {
-    let display_path = &config.display_path;
+fn format_record(options: &ScanOptions, line_number: usize, line: &str, is_match: bool) -> String {
+    let display_path = &options.display_path;
     let separator = if is_match { ':' } else { '-' };
-    match line.char_indices().nth(config.max_display_chars) {
+    match line.char_indices().nth(options.max_display_chars) {
         None => format!("{display_path}{separator}{line_number}{separator}{line}"),
         Some((cut, _)) => {
             let omitted = line[cut..].chars().count();
@@ -980,5 +1366,187 @@ mod tests {
         std::fs::remove_file(path).unwrap();
 
         assert_eq!(result.lines, ["src/data.txt:2:hit"]);
+    }
+
+    fn options() -> ScanOptions {
+        ScanOptions {
+            display_path: "src/data.txt".to_owned(),
+            context_lines: 0,
+            remaining_matches: 100,
+            prior_lines: 0,
+            prior_bytes: 0,
+            prefix_separator: false,
+            max_output_lines: 2_000,
+            max_output_bytes: 50_000,
+            max_line_chars: 1_000_000,
+            max_display_chars: 500,
+        }
+    }
+
+    #[test]
+    fn regex_matches_anchors_and_unusual_line_boundaries_at_any_chunking() {
+        let text = "foo\rbar\r\nfoo\u{2028}bar\n\nfoo\n";
+        for (pattern, ignore_case, expected_lines) in [
+            (
+                "^foo$",
+                false,
+                vec![
+                    "src/data.txt:1:foo",
+                    "src/data.txt:3:foo",
+                    "src/data.txt:6:foo",
+                ],
+            ),
+            ("^$", false, vec!["src/data.txt:5:"]),
+            (
+                "(?-m)^BAR$",
+                true,
+                vec!["src/data.txt:2:bar", "src/data.txt:4:bar"],
+            ),
+            (
+                "(?-R)^foo$",
+                false,
+                vec![
+                    "src/data.txt:1:foo",
+                    "src/data.txt:3:foo",
+                    "src/data.txt:6:foo",
+                ],
+            ),
+            (
+                r"\Afoo\z",
+                false,
+                vec![
+                    "src/data.txt:1:foo",
+                    "src/data.txt:3:foo",
+                    "src/data.txt:6:foo",
+                ],
+            ),
+            ("(?s)foo.*bar", false, vec![]),
+        ] {
+            let compiled = CompiledPattern::compile(pattern, false, ignore_case).unwrap();
+            for chunk_size in [1, 2, 3, 7, READ_BUFFER_BYTES] {
+                let mut reader = ChunkedReader {
+                    bytes: Cursor::new(text.as_bytes().to_vec()),
+                    chunk_size,
+                };
+                let result =
+                    scan_pattern(&mut reader, &compiled, &options(), &AtomicBool::new(false))
+                        .unwrap();
+                assert_eq!(
+                    result.lines, expected_lines,
+                    "pattern={pattern:?}, chunk_size={chunk_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_case_insensitive_literal_falls_back_on_non_ascii_chunks() {
+        let compiled = CompiledPattern::compile("needle", true, true).unwrap();
+        let ascii = scan_pattern(
+            &mut Cursor::new(b"before\nNEEDLE\nafter\n"),
+            &compiled,
+            &options(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(ascii.status, ScanStatus::Complete);
+        assert_eq!(ascii.lines, ["src/data.txt:2:NEEDLE"]);
+
+        let non_ascii = scan_pattern(
+            &mut Cursor::new("NEEDLE\nstraße\n".as_bytes()),
+            &compiled,
+            &options(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(non_ascii, ScanResult::discarded(ScanStatus::Fallback));
+
+        assert!(matches!(
+            CompiledPattern::compile("é", true, true).unwrap_err(),
+            ScanError::InvalidConfig(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_scan_tracks_separators_fallback_and_missing_files() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("wisp-search-batch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x\nNEEDLE\ny\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "straße\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "needle\n").unwrap();
+
+        let dir_file = File::open(&dir).unwrap();
+        let make_entry = |name: &str| {
+            let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+            batch::BatchFile {
+                leaf: name.as_bytes().to_vec(),
+                display_path: name.to_owned(),
+                device: meta.dev(),
+                inode: meta.ino(),
+            }
+        };
+        let mut files = vec![
+            make_entry("a.txt"),
+            batch::BatchFile {
+                leaf: b"missing.txt".to_vec(),
+                display_path: "missing.txt".to_owned(),
+                device: 0,
+                inode: 0,
+            },
+            make_entry("b.txt"),
+            make_entry("c.txt"),
+        ];
+        // Tamper with nothing on a.txt; b.txt is non-ASCII and should trigger fallback_index=2.
+        let pattern = CompiledPattern::compile("needle", true, true).unwrap();
+        let batch_config = batch::BatchScanConfig {
+            context_lines: 1,
+            remaining_matches: 10,
+            prior_lines: 0,
+            prior_bytes: 0,
+            max_output_lines: 100,
+            max_output_bytes: 10_000,
+            max_line_chars: 1_000_000,
+            max_display_chars: 500,
+        };
+        let result = batch::scan_batch_at(
+            dir_file.as_raw_fd(),
+            &files,
+            &pattern,
+            &batch_config,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.lines, ["a.txt-1-x", "a.txt:2:NEEDLE", "a.txt-3-y"]);
+        assert_eq!(result.match_count, 1);
+        assert_eq!(result.fallback_index, Some(2));
+        assert!(result.unreadable_files.is_empty());
+
+        // Swapping identity skips the file silently.
+        files[3].inode = files[3].inode.wrapping_add(1);
+        let skipped = batch::scan_batch_at(
+            dir_file.as_raw_fd(),
+            &files[3..],
+            &pattern,
+            &batch_config,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(skipped.lines.is_empty());
+        assert_eq!(skipped.fallback_index, None);
+
+        // Negative directory descriptors (including AT_FDCWD) must be rejected.
+        assert!(matches!(
+            batch::scan_batch_at(-1, &[], &pattern, &batch_config, &AtomicBool::new(false))
+                .unwrap_err(),
+            ScanError::InvalidConfig(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

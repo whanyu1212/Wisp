@@ -39,6 +39,7 @@ Native Python extension (`wisp._native`, built from `wisp-python`) and its Pytho
 ```bash
 uv run python scripts/build_native_extension.py
 REQUIRE_NATIVE_EXTENSION=1 uv run pytest -rs \
+  tests/test_native_project_files_conformance.py \
   tests/tools/search/test_native_grep_conformance.py \
   tests/tools/search/test_native_walk_conformance.py \
   tests/tools/shell/test_pending_text_conformance.py
