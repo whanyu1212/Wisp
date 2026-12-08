@@ -336,6 +336,14 @@ def test_native_clips_long_lines(tmp_path: Path) -> None:
         ("i", True, False),
         ("\u0130", True, False),
         ("\u0131", True, False),
+        (r"\u0130", True, False),
+        (r"\u0131", True, False),
+        (r"\U00000130", True, False),
+        (r"\U00000131", True, False),
+        (r"(?i)\u0130", False, False),
+        (r"[\u012f-\u0132]", True, False),
+        ("[į-Ĳ]", True, False),
+        (r"\u0130", False, False),
         (r"(?i)i", False, False),
         (r"foo\Z", False, False),
     ],
@@ -347,7 +355,7 @@ def test_native_regex_and_case_insensitive_parity(
     literal: bool,
 ) -> None:
     (tmp_path / "ascii.txt").write_text(
-        "foo\nbar\r\nNEEDLE\r\nfoo bar\n\naa\nab\n123\nx\n<\nfoo\rbar\u2028needle\n",
+        "foo\nbar\r\nNEEDLE\r\nfoo bar\n\naa\nab\n123\nx\n<\ni\nI\nfoo\rbar\u2028needle\n",
         encoding="utf-8",
         newline="",
     )

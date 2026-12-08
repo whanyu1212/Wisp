@@ -480,7 +480,7 @@ pub(crate) fn file_flags() -> OFlag {
     OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC
 }
 
-pub(crate) fn open_child_directory(parent: RawFd, name: &[u8]) -> Result<Dir, Errno> {
+fn open_child_directory(parent: RawFd, name: &[u8]) -> Result<Dir, Errno> {
     Dir::openat(Some(parent), name, directory_flags(), Mode::empty())
 }
 

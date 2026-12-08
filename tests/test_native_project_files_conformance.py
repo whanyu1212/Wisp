@@ -193,6 +193,93 @@ def test_native_walk_skips_mid_walk_directory_swap(tmp_path: Path) -> None:
     assert "b/inside.py" not in paths
 
 
+def test_native_walk_blocks_open_ancestor_moved_to_protected_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "project"
+    (root / "parent" / "a").mkdir(parents=True)
+    (root / "parent" / "a" / "first.py").touch()
+    (root / "parent" / "child").mkdir(parents=True)
+    (root / "parent" / "child" / "secret.py").touch()
+    (root / "private").mkdir()
+
+    # Drive monotonic() forward enough that progress fires after each directory step.
+    tick = 0.0
+
+    def advancing_clock() -> float:
+        nonlocal tick
+        tick += 0.01
+        return tick
+
+    monkeypatch.setattr(project_files, "monotonic", advancing_clock)
+    monkeypatch.setattr(project_files, "_FIRST_PROGRESS_INTERVAL_SECONDS", 0.0)
+
+    swapped = False
+
+    def move_open_ancestor(snapshot: ProjectSnapshot) -> None:
+        nonlocal swapped
+        paths = {entry.display_path for entry in snapshot.entries}
+        if not swapped and "parent/a/first.py" in paths:
+            moved = root / "private" / "parent"
+            (root / "parent").rename(moved)
+            (root / "parent").symlink_to(moved, target_is_directory=True)
+            swapped = True
+
+    context = ToolContext(cwd=root, protected_paths=("private",))
+    snapshot = collect_project_snapshot(
+        FileIndexConfig(root=root, context=context, timeout_seconds=10.0),
+        on_progress=move_open_ancestor,
+        _backend="native",
+    )
+
+    assert swapped
+    paths = [entry.display_path for entry in snapshot.entries]
+    assert "parent/a/first.py" in paths
+    assert "parent/child/secret.py" not in paths
+
+
+def test_native_walk_blocks_root_swap_mid_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "project"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "first.py").touch()
+    (root / "b").mkdir()
+    (root / "b" / "second.py").touch()
+
+    tick = 0.0
+
+    def advancing_clock() -> float:
+        nonlocal tick
+        tick += 0.01
+        return tick
+
+    monkeypatch.setattr(project_files, "monotonic", advancing_clock)
+    monkeypatch.setattr(project_files, "_FIRST_PROGRESS_INTERVAL_SECONDS", 0.0)
+
+    swapped = False
+
+    def swap_root(snapshot: ProjectSnapshot) -> None:
+        nonlocal swapped
+        paths = {entry.display_path for entry in snapshot.entries}
+        if not swapped and "a/first.py" in paths:
+            moved = tmp_path / "moved_root"
+            root.rename(moved)
+            root.symlink_to(moved, target_is_directory=True)
+            swapped = True
+
+    snapshot = collect_project_snapshot(
+        _config(root, timeout_seconds=10.0),
+        on_progress=swap_root,
+        _backend="native",
+    )
+
+    assert swapped
+    paths = [entry.display_path for entry in snapshot.entries]
+    assert "a/first.py" in paths
+    assert "b/second.py" not in paths
+
+
 def test_importing_project_files_keeps_native_extension_lazy() -> None:
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
     result = subprocess.run(

@@ -150,13 +150,17 @@ pub(crate) struct NativeProjectWalk {
 #[pymethods]
 impl NativeProjectWalk {
     #[new]
-    #[pyo3(signature = (descriptor, *, ignored_dirs))]
-    fn new(descriptor: i32, ignored_dirs: Vec<String>) -> PyResult<Self> {
+    #[pyo3(signature = (descriptor, root_path, *, ignored_dirs))]
+    fn new(
+        descriptor: i32,
+        root_path: std::path::PathBuf,
+        ignored_dirs: Vec<String>,
+    ) -> PyResult<Self> {
         let ignored: HashSet<String> = ignored_dirs
             .into_iter()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let walk = ProjectWalk::new(descriptor, ignored)?;
+        let walk = ProjectWalk::new(descriptor, root_path, ignored)?;
         Ok(Self {
             walk: Mutex::new(Some(walk)),
         })

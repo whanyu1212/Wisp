@@ -643,6 +643,41 @@ def _select_native_grep(
     return None
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_TURKISH_I_CODEPOINTS = frozenset({0x0130, 0x0131})
+_REGEX_SINGLE_CHAR_ESCAPES = {
+    "a": 0x07,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+}
+
+
+def _decode_regex_atom(pattern: str, index: int) -> tuple[int | None, int]:
+    """Decode one regex literal or character escape starting at ``index``."""
+
+    length = len(pattern)
+    char = pattern[index]
+    if char != "\\":
+        return ord(char), index + 1
+    if index + 1 >= length:
+        return None, index + 1
+    esc = pattern[index + 1]
+    if esc in {"u", "U", "x"}:
+        width = 4 if esc == "u" else (8 if esc == "U" else 2)
+        if index + 2 + width <= length:
+            digits = pattern[index + 2 : index + 2 + width]
+            if all(digit in _HEX_DIGITS for digit in digits):
+                return int(digits, 16), index + 2 + width
+    if esc in _REGEX_SINGLE_CHAR_ESCAPES:
+        return _REGEX_SINGLE_CHAR_ESCAPES[esc], index + 2
+    if not esc.isalnum() and esc != "_":
+        return ord(esc), index + 2
+    return None, index + 2
+
+
 def _can_use_native_regex(pattern: str, *, ignore_case: bool = False) -> bool:
     """Return whether Python ``regex`` and Rust ``regex`` interpret ``pattern`` identically.
 
@@ -651,38 +686,65 @@ def _can_use_native_regex(pattern: str, *, ignore_case: bool = False) -> bool:
     - ``\\<`` and ``\\>`` outside ``[...]`` (literal in Python ``regex``, word bounds in Rust)
     - inline ``(?x)`` (verbose inside ``[...]``), ``(?-u)`` (ASCII mode in Rust only), and
       ``(?R)`` (recursion in Python ``regex``, CRLF flag in Rust)
-    - Turkish ``İ``/``ı`` inside a case-insensitive pattern (folded with ``i``/``I`` in Python)
+    - Turkish ``İ``/``ı`` (literal, ``\\u``/``\\U`` escape, or character range) inside a
+      case-insensitive pattern (folded with ``i``/``I`` in Python)
     """
 
     index = 0
     length = len(pattern)
     in_class = False
+    prev_class_cp: int | None = None
     case_insensitive = ignore_case
+    references_turkish_i = False
     while index < length:
         char = pattern[index]
-        if char == "\\":
-            if not in_class and index + 1 < length and pattern[index + 1] in "<>":
+        if not in_class and char == "\\":
+            if index + 1 < length and pattern[index + 1] in "<>":
                 return False
-            index += 2
+            codepoint, index = _decode_regex_atom(pattern, index)
+            if codepoint in _TURKISH_I_CODEPOINTS:
+                references_turkish_i = True
             continue
         if not in_class and char == "[":
             in_class = True
+            prev_class_cp = None
             index += 1
             if index < length and pattern[index] == "^":
                 index += 1
             if index < length and pattern[index] == "]":
+                prev_class_cp = ord("]")
                 index += 1
             continue
         if in_class:
             if char == "]":
                 in_class = False
+                prev_class_cp = None
                 index += 1
                 continue
             if char == "[":
                 return False
             if char in "-&~" and index + 1 < length and pattern[index + 1] == char:
                 return False
-            index += 1
+            if (
+                char == "-"
+                and prev_class_cp is not None
+                and index + 1 < length
+                and pattern[index + 1] != "]"
+            ):
+                if pattern[index + 1] == "[":
+                    return False
+                end_cp, index = _decode_regex_atom(pattern, index + 1)
+                if end_cp is not None and (
+                    end_cp in _TURKISH_I_CODEPOINTS
+                    or (prev_class_cp <= 0x0131 and end_cp >= 0x0130)
+                ):
+                    references_turkish_i = True
+                prev_class_cp = None
+                continue
+            codepoint, index = _decode_regex_atom(pattern, index)
+            if codepoint in _TURKISH_I_CODEPOINTS:
+                references_turkish_i = True
+            prev_class_cp = codepoint
             continue
         if char == "(" and index + 1 < length and pattern[index + 1] == "?":
             cursor = index + 2
@@ -696,8 +758,10 @@ def _can_use_native_regex(pattern: str, *, ignore_case: bool = False) -> bool:
                 elif flag in {"x", "R"} or (flag == "u" and negated):
                     return False
                 cursor += 1
+        elif ord(char) in _TURKISH_I_CODEPOINTS:
+            references_turkish_i = True
         index += 1
-    return not (case_insensitive and ("\u0130" in pattern or "\u0131" in pattern))
+    return not (case_insensitive and references_turkish_i)
 
 
 def _compile_native_pattern(

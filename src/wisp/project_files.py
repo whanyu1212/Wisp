@@ -47,6 +47,7 @@ class _NativeProjectWalkFactory(Protocol):
     def __call__(
         self,
         descriptor: int,
+        root_path: Path,
         *,
         ignored_dirs: list[str],
     ) -> _NativeProjectWalk: ...
@@ -433,7 +434,11 @@ def _collect_project_snapshot_native(
             if not isinstance(root_descriptor, int):
                 return None
             try:
-                walk = walk_factory(root_descriptor, ignored_dirs=list(IGNORED_DIRS))
+                walk = walk_factory(
+                    root_descriptor,
+                    secured.path,
+                    ignored_dirs=list(IGNORED_DIRS),
+                )
             except OSError:
                 return None
 
