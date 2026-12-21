@@ -423,12 +423,31 @@ def test_direct_alias_to_selected_skill_is_quiet(
     assert catalog.diagnostics == ()
 
 
-@pytest.mark.parametrize("broken", [False, True])
-def test_same_name_link_elsewhere_still_reported(tmp_path: Path, broken: bool) -> None:
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [
+        ("broken", "entry-symlink"),
+        ("different-body", "shadowed"),
+        ("extra-resource", "shadowed"),
+        ("oversized", "shadowed"),
+    ],
+)
+def test_conflicting_or_broken_same_name_link_is_reported(
+    tmp_path: Path, kind: str, code: str
+) -> None:
     skill = _write_skill(tmp_path / ".wisp" / "skills", "shared")
     other = tmp_path / "external" / "shared"
-    if not broken:
+    if kind != "broken":
         _write_skill(other.parent, other.name)
+        if kind == "different-body":
+            with (other / "SKILL.md").open("ab") as stream:
+                stream.write(b"Different instructions")
+        elif kind == "extra-resource":
+            (other / "notes.md").write_text("Resource")
+        elif kind == "oversized":
+            for root in (skill, other):
+                with (root / "SKILL.md").open("ab") as stream:
+                    stream.write(b"x" * 65536)
     alias = tmp_path / ".agents" / "skills" / "shared"
     alias.parent.mkdir(parents=True)
     alias.symlink_to(other, target_is_directory=True)
@@ -436,7 +455,7 @@ def test_same_name_link_elsewhere_still_reported(tmp_path: Path, broken: bool) -
     catalog = _discover(tmp_path)
 
     assert [entry.root for entry in catalog.entries] == [skill]
-    assert [(d.code, d.path) for d in catalog.diagnostics] == [("entry-symlink", alias)]
+    assert [(d.code, d.path) for d in catalog.diagnostics] == [(code, alias)]
 
 
 def test_rejects_symlinked_roots_directories_and_files(tmp_path: Path) -> None:

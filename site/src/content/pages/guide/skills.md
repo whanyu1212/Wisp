@@ -31,13 +31,31 @@ wisp skills [project-path]
 | 6 (lowest) | Wisp package-owned skills |
 
 Each `SKILL.md` must begin with bounded YAML frontmatter containing a specification-valid `name` and
-`description`; the declared name must match its parent directory. Invalid skills are skipped
-individually and reported without hiding valid entries. Symlinked, protected, out-of-root, and
-oversized metadata is rejected. A same-name directory symlink pointing directly to the selected
-skill directory is skipped without a diagnostic. Wisp never loads a skill through that link.
+`description`. The declared name must match its parent directory. Wisp keeps string pairs from the
+optional `metadata` mapping and ignores nested mappings and lists used by other clients. These
+extensions cannot grant permissions. Invalid skills are reported individually.
 
-Project locations are not scanned until project trust is granted; user locations remain available in
-untrusted projects.
+Wisp scans project locations only after project trust is granted. User locations remain available
+in untrusted projects.
+
+### Installer-managed directory links
+
+On macOS and Linux, a single directory symlink directly under `~/.agents/skills` or
+`~/.wisp/skills` can point to an installed skill of the same name. For example,
+`~/.agents/skills/demo` can point to `~/.my-installer/skills/demo`. Only link directories you trust.
+
+Wisp checks the target one directory at a time and rejects additional links in the path.
+The catalog remembers the target directory. Refresh skills after an installer changes the link
+or replaces that directory. Protected paths apply to both the link name and the target.
+Skill source roots, `SKILL.md` files and supporting resources must still be free of links.
+Project, plugin and bundled sources cannot load skills through links. Platforms without secure
+descriptor traversal, including Windows, keep this restriction for user sources too.
+
+A direct alias to the selected skill is quiet. When a linked user install duplicates another user
+install, Wisp also suppresses the warning if both contain only a byte-identical `SKILL.md` of at
+most 64 KiB. Otherwise the higher-priority copy wins and Wisp reports the conflict.
+
+### Bundled skills
 
 Wisp ships one read-only package skill:
 

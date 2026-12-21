@@ -7,7 +7,7 @@ import os
 import re
 import stat
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
@@ -36,13 +36,16 @@ from wisp.skills.models import (
     SkillDiagnostic,
     SkillDiagnosticCode,
     SkillDiagnosticSeverity,
+    SkillDirectoryLink,
     SkillEntry,
     SkillSource,
 )
 from wisp.tools.context import ToolContext
-from wisp.tools.files.paths import is_protected_path
+from wisp.tools.files.paths import is_protected_path, matches_protected_pattern
 
 MAX_FRONTMATTER_BYTES = 16 * 1024
+_MAX_DUPLICATE_BYTES = 64 * 1024
+_USER_SOURCES = frozenset({"user:wisp", "user:agents"})
 MAX_ROOT_ENTRIES = 256
 MAX_ROOT_FRONTMATTER_BYTES = 256 * 1024
 MAX_CATALOG_SKILLS = 256
@@ -159,6 +162,7 @@ def discover_skills(
         protected_paths=protected_paths,
     )
     selected: dict[str, SkillEntry] = {}
+    catalog_roots = tuple(root.path for root in (*project_roots, *user_roots, *package_roots))
     directory_links: dict[Path, Path] = {}
     catalog_limit_reported = False
 
@@ -166,7 +170,7 @@ def discover_skills(
         root: _SkillRoot, *, shadowed_plugin_names: frozenset[str] = frozenset()
     ) -> None:
         nonlocal catalog_limit_reported
-        scan = _scan_root(root, context=context)
+        scan = _scan_root(root, context=context, catalog_roots=catalog_roots)
         directory_links.update(scan.directory_links)
         diagnostics.extend(scan.diagnostics)
         for entry in scan.entries:
@@ -331,8 +335,8 @@ def discover_skills(
     for root in package_roots:
         _consume_root(root, shadowed_plugin_names=shadowed_plugin_names)
 
-    # Compare link text only, after precedence and limits have selected the catalog.
-    # Never resolve an alias or open metadata through it, even for this comparison.
+    # Direct aliases to an existing selection are redundant even in sources
+    # where we never follow links. Compare their text only.
     redundant = set()
     for path, target in directory_links.items():
         winner = selected.get(path.name)
@@ -373,6 +377,8 @@ def _record_selected_entry(
     if winner is None and entry.name in aliases:
         winner = selected.get(aliases[entry.name])
     if winner is not None:
+        if _same_user_install(winner, entry):
+            return catalog_limit_reported
         diagnostics.append(
             _diagnostic(
                 "shadowed",
@@ -382,7 +388,7 @@ def _record_selected_entry(
                     f"the higher-precedence {winner.source} skill"
                 ),
                 source,
-                entry.root,
+                entry.directory_link.path if entry.directory_link else entry.root,
             )
         )
         return catalog_limit_reported
@@ -1445,7 +1451,145 @@ def _resolve_source_base(
         )
 
 
-def _scan_root(root: _SkillRoot, *, context: ToolContext) -> _RootScan:
+def _same_user_install(winner: SkillEntry, other: SkillEntry) -> bool:
+    if winner.source not in _USER_SOURCES or other.source not in _USER_SOURCES:
+        return False
+    if winner.directory_link is None and other.directory_link is None:
+        return False
+    if winner.root == other.root:
+        return True
+    # Matching descriptions alone don't establish that the instructions or
+    # supporting resources agree. Only compare small, single-file installs.
+    try:
+        original = _single_skill_file(winner)
+        return original is not None and original == _single_skill_file(other)
+    except OSError:
+        return False
+
+
+def _single_skill_file(entry: SkillEntry) -> bytes | None:
+    directory = _open_canonical_base(entry.root)
+    try:
+        if entry.directory_link is not None:
+            opened = os.fstat(directory)
+            if not entry.directory_link.matches(opened.st_dev, opened.st_ino):
+                return None
+        with os.scandir(directory) as files:
+            first = next(files, None)
+            if first is None or first.name != "SKILL.md" or next(files, None) is not None:
+                return None
+        fd = os.open("SKILL.md", _FILE_FLAGS, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_DUPLICATE_BYTES:
+                return None
+            data = os.read(fd, info.st_size + 1)
+            return data if len(data) == info.st_size else None
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def _direct_link_target(path: Path, target: Path) -> Path | None:
+    # Allow leading ../ segments relative to the already verified source root.
+    # Collapsing an interior "dir/.." could hide a link in the target path.
+    base = path.parent
+    parts = target.parts
+    while parts and parts[0] == "..":
+        base = base.parent
+        parts = parts[1:]
+    if ".." in parts or target.name != path.name:
+        return None
+    return base.joinpath(*parts)
+
+
+def _matching_catalog_root(parent_fd: int, catalog_roots: tuple[Path, ...]) -> Path | None:
+    # Different spellings can name the same directory, especially on macOS.
+    # Check opened directories without following links in either path.
+    parent = os.fstat(parent_fd)
+    for path in catalog_roots:
+        try:
+            fd = _open_canonical_base(path)
+        except OSError:
+            continue
+        try:
+            if os.path.samestat(parent, os.fstat(fd)):
+                return path
+        finally:
+            os.close(fd)
+    return None
+
+
+def _read_directory_link(
+    root: _SkillRoot,
+    root_fd: int | None,
+    path: Path,
+    context: ToolContext,
+    directory_links: list[tuple[Path, Path]],
+    catalog_roots: tuple[Path, ...],
+) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
+    def reject(message: str, consumed: int = 0) -> tuple[None, int, tuple[SkillDiagnostic, ...]]:
+        return None, consumed, (_diagnostic("entry-symlink", "error", message, root.source, path),)
+
+    try:
+        raw = os.readlink(path.name, dir_fd=root_fd) if root_fd is not None else os.readlink(path)
+    except OSError:
+        return reject("cannot read skill directory link")
+    target = Path(raw)
+    # Only skipped aliases participate in the final alias filter. A link we
+    # actually inspected may have changed after this first read.
+    if root.source not in _USER_SOURCES or root_fd is None:
+        directory_links.append((path, target))
+        return reject("skill directory links are not supported in this source")
+    destination = _direct_link_target(path, target)
+    if destination is None:
+        return reject("link must point directly to a same-name skill directory")
+    if matches_protected_pattern(path / "SKILL.md", context.protected_paths):
+        return (
+            None,
+            0,
+            (
+                _diagnostic(
+                    "protected-path", "error", "skill metadata path is protected", root.source, path
+                ),
+            ),
+        )
+    try:
+        parent_fd = _open_canonical_base(destination.parent)
+    except OSError:
+        return reject("skill link target is missing, inaccessible or traverses another link")
+    try:
+        catalog_root = _matching_catalog_root(parent_fd, catalog_roots)
+        if catalog_root is not None:
+            # Let the actual source supply the entry, including its own limits and
+            # protections. The final catalog suppresses only confirmed aliases.
+            directory_links.append((path, catalog_root / path.name))
+            return reject("link does not point to a selected skill directory")
+        entry, consumed, diagnostics = _read_skill_entry(
+            _SkillRoot(root.source, destination.parent, ()),
+            root_fd=parent_fd,
+            resolved_root=destination.parent,
+            directory_name=path.name,
+            context=context,
+            link_path=path,
+        )
+    finally:
+        os.close(parent_fd)
+    try:
+        unchanged = os.readlink(path.name, dir_fd=root_fd) == raw
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        return reject("skill link changed while metadata was read", consumed)
+    if entry is None and not consumed and all(d.code == "file-unreadable" for d in diagnostics):
+        return reject("skill link target is inaccessible or missing SKILL.md")
+    return entry, consumed, diagnostics
+
+
+def _scan_root(
+    root: _SkillRoot, *, context: ToolContext, catalog_roots: tuple[Path, ...] = ()
+) -> _RootScan:
     path = root.path
     opened_root, open_diagnostic = _open_skill_root(root)
     if opened_root is None:
@@ -1491,37 +1635,21 @@ def _scan_root(root: _SkillRoot, *, context: ToolContext) -> _RootScan:
         frontmatter_bytes = 0
         for name, is_directory, is_symlink in root_names:
             candidate = path / name
-            if is_symlink:
-                try:
-                    target = (
-                        os.readlink(name, dir_fd=root_fd)
-                        if root_fd is not None
-                        else os.readlink(candidate)
-                    )
-                except OSError:
-                    pass  # An unreadable or replaced link keeps its diagnostic.
-                else:
-                    directory_links.append((candidate, Path(target)))
-                diagnostics.append(
-                    _diagnostic(
-                        "entry-symlink",
-                        "error",
-                        "skill directory must not be a symlink",
-                        root.source,
-                        candidate,
-                    )
-                )
-                continue
-            if not is_directory:
+            if not is_directory and not is_symlink:
                 continue
             try:
-                result, consumed, entry_diagnostics = _read_skill_entry(
-                    root,
-                    root_fd=root_fd,
-                    resolved_root=resolved_root,
-                    directory_name=name,
-                    context=context,
-                )
+                if is_symlink:
+                    result, consumed, entry_diagnostics = _read_directory_link(
+                        root, root_fd, candidate, context, directory_links, catalog_roots
+                    )
+                else:
+                    result, consumed, entry_diagnostics = _read_skill_entry(
+                        root,
+                        root_fd=root_fd,
+                        resolved_root=resolved_root,
+                        directory_name=name,
+                        context=context,
+                    )
             except (OSError, RuntimeError) as exc:
                 diagnostics.append(
                     _diagnostic(
@@ -1871,6 +1999,7 @@ def _read_skill_entry(
     resolved_root: Path,
     directory_name: str,
     context: ToolContext,
+    link_path: Path | None = None,
 ) -> tuple[SkillEntry | None, int, tuple[SkillDiagnostic, ...]]:
     skill_root = root.path / directory_name
     skill_file = skill_root / "SKILL.md"
@@ -2031,6 +2160,12 @@ def _read_skill_entry(
             )
             if identity_error is not None:
                 return None, consumed, (*diagnostics, identity_error)
+            if entry is not None and link_path is not None:
+                opened = os.fstat(skill_fd)
+                entry = replace(
+                    entry,
+                    directory_link=SkillDirectoryLink(link_path, opened.st_dev, opened.st_ino),
+                )
             return entry, consumed, diagnostics
         finally:
             os.close(metadata_fd)

@@ -517,6 +517,10 @@ def _metadata_items(value: object) -> tuple[tuple[str, str], ...]:
         raise SkillMetadataError("invalid-metadata", "metadata must be a string mapping")
     items: list[tuple[str, str]] = []
     for key, item in value.items():
+        # Other clients put structured configuration under their own keys.
+        # Keep those extensions inert, including any tool or environment requests.
+        if type(key) is str and isinstance(item, dict | list):
+            continue
         if type(key) is not str or type(item) is not str:
             raise SkillMetadataError("invalid-metadata", "metadata must map strings to strings")
         items.append((key, item))
