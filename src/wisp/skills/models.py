@@ -73,6 +73,18 @@ class SkillInvocationEvidence(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class SkillDirectoryLink:
+    """Original user entry for path policy and identity of its opened directory."""
+
+    path: Path
+    device: int
+    inode: int
+
+    def matches(self, device: int, inode: int) -> bool:
+        return (device, inode) == (self.device, self.inode)
+
+
+@dataclass(frozen=True, slots=True)
 class SkillEntry:
     """Validated metadata and the internal root for one discoverable skill."""
 
@@ -86,6 +98,7 @@ class SkillEntry:
     allowed_tools: str | None = None
     plugin_root: Path | None = None
     plugin_data: Path | None = None
+    directory_link: SkillDirectoryLink | None = None
 
 
 @dataclass(frozen=True, slots=True)

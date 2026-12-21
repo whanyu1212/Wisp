@@ -22,10 +22,10 @@ from wisp.skills.filesystem import (
     open_relative,
     resolved_open_file,
 )
-from wisp.skills.models import PluginCommandEntry, SkillEntry
+from wisp.skills.models import PluginCommandEntry, SkillDirectoryLink, SkillEntry
 from wisp.tools.common import _truncate_text
 from wisp.tools.context import ToolContext
-from wisp.tools.files.paths import is_protected_path
+from wisp.tools.files.paths import is_protected_path, matches_protected_pattern
 from wisp.tools.result import ToolError
 
 
@@ -56,6 +56,7 @@ def load_skill_resource(
         context=context,
         frontmatter_mode=frontmatter_mode,
         label="Skill resource",
+        directory_link=entry.directory_link,
     )
 
 
@@ -83,17 +84,22 @@ def _load_bounded_file(
     context: ToolContext,
     frontmatter_mode: Literal["none", "required", "optional"],
     label: str,
+    directory_link: SkillDirectoryLink | None = None,
 ) -> SkillResource:
     candidate = root.joinpath(*PurePosixPath(normalized).parts)
     try:
+        if directory_link is not None and matches_protected_pattern(
+            directory_link.path / normalized, context.protected_paths
+        ):
+            raise ToolError(f"{label} is protected: {normalized}")
         if is_protected_path(candidate, context):
             raise ToolError(f"{label} is protected: {normalized}")
 
         if USE_DESCRIPTOR_TRAVERSAL:
-            file_fd = _open_resource_by_descriptor(root, normalized)
+            file_fd = _open_resource_by_descriptor(root, normalized, directory_link)
             resolved = candidate
             guards: tuple[int, ...] = ()
-        elif PATH_FALLBACK_SUPPORTED:
+        elif PATH_FALLBACK_SUPPORTED and directory_link is None:
             file_fd, resolved, guards = _open_resource_by_path(root, normalized)
         else:
             raise ToolError("Secure skill resource loading is unavailable on this platform")
@@ -148,11 +154,19 @@ def _normalize_resource(resource: str | None) -> str:
     return path.as_posix()
 
 
-def _open_resource_by_descriptor(root: Path, resource: str) -> int:
+def _open_resource_by_descriptor(
+    root: Path, resource: str, directory_link: SkillDirectoryLink | None
+) -> int:
     current_fd = _open_canonical_directory(root)
     current_path = root
     parts = PurePosixPath(resource).parts
     try:
+        if directory_link is not None:
+            opened = os.fstat(current_fd)
+            if not directory_link.matches(opened.st_dev, opened.st_ino):
+                raise ToolError(
+                    "Skill directory changed since discovery. Refresh the skill catalog."
+                )
         for component in parts[:-1]:
             next_fd = open_relative(
                 component,
