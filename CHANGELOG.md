@@ -10,7 +10,33 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.19.1 — Unreleased
+## 0.19.2 — Unreleased
+
+- **MCP startup.** Each server now has 30 seconds per attempt to connect, initialize and list
+  tools. Set `startup_timeout_seconds` per server for slower launches. Wisp retries a timeout
+  or transient network error once, except for connections using saved OAuth credentials.
+  `/mcp` identifies the failing phase. Startup retries never repeat a tool call
+  ([#1219](https://github.com/whanyu1212/Wisp/pull/1219)).
+- **Installer-managed skills.** On macOS and Linux, a user skill in `~/.agents/skills` or
+  `~/.wisp/skills` can be a direct link to a directory of the same name. Wisp ignores nested
+  optional metadata and suppresses redundant warnings for equivalent linked installs.
+  Refresh the catalog after an installer replaces a target. Project and plugin skills still
+  require real directories ([#1220](https://github.com/whanyu1212/Wisp/pull/1220)).
+- **GPT-6.3 Astra.** Select `gpt-6.3-astra` in `/model` with an OpenAI API key or a ChatGPT
+  subscription. Wisp applies separate context limits and estimates costs for API requests.
+  Existing model defaults stay the same ([#1221](https://github.com/whanyu1212/Wisp/pull/1221)).
+- **Native search.** Native builds accelerate supported regular expressions, case-insensitive
+  searches, batch file scans and project file discovery. Python handles unsupported patterns
+  and platforms. Contributors can build the extension locally and run the same conformance
+  tests as CI ([#1217](https://github.com/whanyu1212/Wisp/pull/1217),
+  [#1218](https://github.com/whanyu1212/Wisp/pull/1218)).
+- **Compatibility.** The live RPC schema, saved-session schema (6) and event envelope (1) are
+  unchanged. Upgrade the backend and frontends together to `0.19.2`.
+
+<!-- Keeps links to the pre-release "0.19.1 — Unreleased" heading working. -->
+<a id="0191--unreleased"></a>
+
+## 0.19.1 — 2026-12-05
 
 - **Session side-panel `Speed` & `Cache` telemetry and persisted docked width.** Adds turn-level
   `Speed` (`tok/s` sparkline, average, peak) and per-provider-normalized `Cache` hit-rate/token
