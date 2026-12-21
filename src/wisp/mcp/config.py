@@ -26,6 +26,7 @@ from wisp.tool_types import ToolSafety
 from wisp.validation import redact_validation_error_inputs
 
 MAX_MCP_SERVERS = 16
+DEFAULT_STARTUP_TIMEOUT_SECONDS = 30.0
 
 # How MCP tools reach the model: each tool's schema on every request ("direct"),
 # found and called through mcp_search, mcp_describe and mcp_call ("on_demand"), or
@@ -112,6 +113,13 @@ class McpServerConfig(BaseModel):
     name: ServerName
     command: Command | None = None
     url: ServerUrl | None = None
+    startup_timeout_seconds: float = Field(
+        default=DEFAULT_STARTUP_TIMEOUT_SECONDS,
+        strict=True,
+        gt=0,
+        le=300,
+        exclude_if=lambda value: value == DEFAULT_STARTUP_TIMEOUT_SECONDS,
+    )
     args: tuple[Argument, ...] = Field(default=(), max_length=MAX_MCP_ARGS)
     env: tuple[tuple[EnvironmentName, EnvironmentValue], ...] = Field(
         default=(), max_length=MAX_MCP_ENV_VARS, repr=False

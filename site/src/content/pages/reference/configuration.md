@@ -139,7 +139,8 @@ Exact operational caps, timeouts, and storage limits referenced from [Tools & sa
 
 | Surface | Limit or contract |
 |---|---|
-| Configured catalog caps | Max `16` servers, `64` discovery pages/server, `256` MCP tools overall, `1 MiB` definitions/server, `4 MiB` overall, `2 MiB` per protocol frame before parsing; `10 s` per-server connection/discovery deadline; atomic per-server registration |
+| Configured catalog caps | Max `16` servers, `64` discovery pages/server, `256` MCP tools overall, `1 MiB` definitions/server, `4 MiB` overall, `2 MiB` per protocol frame before parsing. Each server registers its catalog atomically. |
+| Startup | `mcp_servers.<name>.startup_timeout_seconds` covers connection and discovery together per attempt. Default `30` seconds, greater than `0` and at most `300`. Wisp retries once after `250 ms` on timeouts and transient network errors unless the connection uses saved OAuth credentials. |
 | Transport & HTTP rules | Exactly one transport per server (`command` stdio or `url` Streamable HTTP). Remote URLs require HTTPS (HTTP allowed only on loopback) with no credentials, query string, or fragment; redirects are not followed; responses must be uncompressed |
 | Headers & stdio env | `headers_from` allows only `"${VAR}"` or `"<Scheme> ${VAR}"`; headers go only to the configured URL origin and cannot override transport-managed headers (`Host`, `Accept-Encoding`, `Mcp-Session-Id`). Stdio servers run from `$HOME` with the MCP SDK's minimal safe baseline env plus `env`/`env_from` and suppressed stderr |
 | OAuth sign-in | `5 min` wait for one-time `http://127.0.0.1` PKCE callback; tokens stored in private `~/.wisp/mcp-auth.json`, bound to the server URL/origin, auto-refreshed; pre-registered OAuth clients are not supported |

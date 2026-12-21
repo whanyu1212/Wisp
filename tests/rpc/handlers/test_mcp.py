@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import cast
 
 import anyio
+import httpx2
 import pytest
 from anyio.abc import TaskGroup
 from anyio.streams.memory import MemoryObjectSendStream
 
+from tests.mcp.test_http_transport import _mock_http
 from tests.support.paths import FIXTURES_DIR
 from wisp.coding.session import CodingSession
 from wisp.config.mcp_servers import validated_mcp_server
@@ -277,7 +279,18 @@ def test_preview_command_never_shows_the_snippet() -> None:
     assert "snippet" in parsed.provided_fields
 
 
-def test_a_restart_after_the_run_waits_for_an_idle_session(tmp_path: Path) -> None:
+def test_a_restart_after_the_run_waits_for_an_idle_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = 0
+
+    def refuse_connection(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx2.ConnectError(SECRET)
+
+    _mock_http(monkeypatch, refuse_connection)
+
     async def scenario() -> None:
         runtime = await build_runtime()
         try:
@@ -292,17 +305,19 @@ def test_a_restart_after_the_run_waits_for_an_idle_session(tmp_path: Path) -> No
             )
             assert (
                 servers.confirm_proposal(
-                    "propose_mcp_server", {"name": "docs", "url": "http://127.0.0.1:9/mcp"}
+                    "propose_mcp_server", {"name": "docs", "url": "https://docs.example/mcp"}
                 )
                 is None
             )
             agent._operation_active = True
             assert "after the next reply" in (await servers.restart_after_run() or "")
+            assert attempts == 0
             agent._operation_active = False
             # The restart ran, and the server that could not start is reported.
             assert await servers.restart_after_run() == (
-                "MCP server docs is unavailable: the server could not be started or initialized"
+                "MCP server docs is unavailable: connection failed (retried once)"
             )
+            assert attempts == 2
             assert runtime.mcp_server_configs[0].name == "docs"
             assert await servers.restart_after_run() is None
         finally:

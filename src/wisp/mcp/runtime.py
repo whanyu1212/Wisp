@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import ssl
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeVar, cast
 
 import anyio
+import httpx2
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.types import Tool as McpToolDefinition
@@ -31,7 +33,7 @@ from wisp.tools.base import Tool
 
 E = TypeVar("E", bound=BaseException)
 
-MCP_STARTUP_TIMEOUT_SECONDS = 10.0
+_STARTUP_RETRY_DELAY_SECONDS = 0.25
 MAX_MCP_DISCOVERY_PAGES = 64
 MAX_MCP_TOOL_DEFINITION_BYTES_PER_SERVER = 1_048_576
 MAX_MCP_TOOLS = 256
@@ -43,8 +45,13 @@ McpDiagnosticCode = TypeAliasType(
         "missing-environment",
         "invalid-header",
         "login-required",
+        "missing-executable",
         "unavailable",
         "timeout",
+        "discovery-timeout",
+        "connection-error",
+        "discovery-connection-error",
+        "discovery-failed",
         "invalid-discovery",
         "invalid-tool",
         "resource-limit",
@@ -59,6 +66,7 @@ class McpStartupDiagnostic:
 
     server_name: str
     code: McpDiagnosticCode
+    retried: bool = False
 
     @property
     def message(self) -> str:
@@ -66,14 +74,20 @@ class McpStartupDiagnostic:
             "missing-environment": "a configured environment variable is unavailable",
             "invalid-header": "a header value is empty or has invalid characters or spacing",
             "login-required": (f"sign in with `wisp mcp login {self.server_name}` or /mcp"),
-            "unavailable": "the server could not be started or initialized",
-            "timeout": "startup or tool discovery timed out",
+            "missing-executable": "executable not found, check command and PATH",
+            "unavailable": "connection or initialization failed",
+            "timeout": "connection or initialization timed out",
+            "discovery-timeout": "tool discovery timed out",
+            "connection-error": "connection failed",
+            "discovery-connection-error": "connection failed during tool discovery",
+            "discovery-failed": "tool discovery failed",
             "invalid-discovery": "the server returned an invalid tool catalog",
             "invalid-tool": "the server returned an invalid tool definition",
             "resource-limit": "the discovered tool catalog exceeded Wisp's limits",
             "name-collision": "a discovered tool name conflicts with another tool",
         }
-        return f"MCP server {self.server_name} is unavailable: {reasons[self.code]}"
+        suffix = " (retried once)" if self.retried else ""
+        return f"MCP server {self.server_name} is unavailable: {reasons[self.code]}{suffix}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,13 +288,45 @@ class McpRuntime:
         server: McpServerConfig,
         send: anyio.abc.ObjectSendStream[_ServerResult],
     ) -> None:
+        async with send:
+            failure = await self._run_attempt(server, send)
+            # A lost OAuth refresh response can leave a single-use token consumed.
+            # The SDK owns that exchange, so don't replay a signed-in startup.
+            retry = server.name not in self._signed_in_server_names and failure in {
+                "timeout",
+                "discovery-timeout",
+                "connection-error",
+                "discovery-connection-error",
+            }
+            if retry:
+                # The previous client and its transport have exited. Their disconnect
+                # callback must not mark the new connection as already closed.
+                await asyncio.sleep(_STARTUP_RETRY_DELAY_SECONDS)
+                self._disconnected_server_names.discard(server.name)
+                failure = await self._run_attempt(server, send)
+            if failure is not None:
+                diagnostic = McpStartupDiagnostic(server.name, failure, retried=retry)
+                await send.send(_FailedServer(diagnostic))
+
+    async def _run_attempt(
+        self,
+        server: McpServerConfig,
+        send: anyio.abc.ObjectSendStream[_ServerResult],
+    ) -> McpDiagnosticCode | None:
+        """Own a single client until shutdown, returning only pre-publication failures.
+
+        Args:
+            server (McpServerConfig): Server to connect and discover.
+            send (ObjectSendStream): Receives the live client once discovery succeeds.
+
+        Returns:
+            McpDiagnosticCode | None: Startup failure, or None once the client was published.
+        """
         try:
             environment = _server_environment(server)
             headers = _server_headers(server)
         except _DiscoveryRejected as exc:
-            await send.send(_FailedServer(McpStartupDiagnostic(server.name, exc.code)))
-            await send.aclose()
-            return
+            return exc.code
 
         release = anyio.Event()
         reported = False
@@ -329,7 +375,7 @@ class McpRuntime:
                         errlog=errlog,
                         on_disconnect=lambda: self._disconnected_server_names.add(server.name),
                     )
-                async with asyncio.timeout(MCP_STARTUP_TIMEOUT_SECONDS):
+                async with asyncio.timeout(server.startup_timeout_seconds):
                     client = await stack.enter_async_context(Client(transport, cache=None))
                     stage = "discover"
                     definitions, definition_bytes = await _discover_tools(client)
@@ -343,7 +389,6 @@ class McpRuntime:
                     )
                 )
                 reported = True
-                await send.aclose()
                 await release.wait()
         except Exception as exc:  # noqa: BLE001 - transport and server details are untrusted
             if reported:
@@ -355,22 +400,13 @@ class McpRuntime:
                     self._sign_in_required_server_names.add(server.name)
                 elif release.is_set():
                     self._close_error = exc
+            elif unauthorized or _found(exc, McpLoginRequired) is not None:
+                return "login-required"
             else:
-                code: McpDiagnosticCode
-                # The MCP client's task group can wrap what discovery raised.
-                rejected = _found(exc, _DiscoveryRejected)
-                if unauthorized or _found(exc, McpLoginRequired) is not None:
-                    code = "login-required"
-                elif rejected is not None:
-                    code = rejected.code
-                elif _found(exc, TimeoutError) is not None:
-                    code = "timeout"
-                else:
-                    code = "unavailable" if stage == "connect" else "invalid-discovery"
-                await send.send(_FailedServer(McpStartupDiagnostic(server.name, code)))
+                return _startup_failure(exc, server, stage)
         finally:
             self._disconnected_server_names.add(server.name)
-            await send.aclose()
+        return None
 
     def _register_results(
         self,
@@ -478,6 +514,23 @@ async def _discover_tools(client: Client) -> tuple[tuple[McpToolDefinition, ...]
         seen_cursors.add(next_cursor)
         cursor = next_cursor
     raise _DiscoveryRejected("resource-limit")
+
+
+def _startup_failure(
+    exc: Exception, server: McpServerConfig, stage: Literal["connect", "discover"]
+) -> McpDiagnosticCode:
+    # The SDK can wrap transport errors in task groups. Never expose their text.
+    if rejected := _found(exc, _DiscoveryRejected):
+        return rejected.code
+    if server.command and stage == "connect" and _found(exc, FileNotFoundError):
+        return "missing-executable"
+    if _found(exc, TimeoutError) or _found(exc, httpx2.TimeoutException):
+        return "timeout" if stage == "connect" else "discovery-timeout"
+    if not _found(exc, ssl.SSLError) and (
+        _found(exc, ConnectionError) or _found(exc, httpx2.NetworkError)
+    ):
+        return "connection-error" if stage == "connect" else "discovery-connection-error"
+    return "unavailable" if stage == "connect" else "discovery-failed"
 
 
 def _server_environment(server: McpServerConfig) -> dict[str, str]:

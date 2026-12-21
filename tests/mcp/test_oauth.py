@@ -367,9 +367,7 @@ def test_a_server_with_its_own_authorization_header_is_not_told_to_sign_in(
 
     _, messages = _connect(_server(headers={"Authorization": "Bearer expired"}), store, tmp_path)
 
-    assert messages == (
-        "MCP server linear is unavailable: the server could not be started or initialized",
-    )
+    assert messages == ("MCP server linear is unavailable: connection or initialization failed",)
 
 
 def test_a_session_picks_up_a_sign_in_another_session_refreshed(
@@ -453,3 +451,30 @@ def test_a_refused_sign_in_with_the_right_state_reports_it(
     with pytest.raises(McpLoginError, match="refused the sign-in"):
         _login(_server(), store, refuse)
     assert not store.path.exists()
+
+
+def test_startup_does_not_replay_a_refresh_after_a_lost_response(
+    monkeypatch: MonkeyPatch, store: McpTokenStore, tmp_path: Path
+) -> None:
+    server = _AuthorizationServer()
+    refreshes = 0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal refreshes
+        response = server.handle(request)
+        if str(request.url) == f"{ISSUER}/token" and b"grant_type=refresh_token" in request.content:
+            refreshes += 1
+            raise httpx2.ReadTimeout("private")
+        return response
+
+    _mock_http(monkeypatch, handle)
+    _login(_server(), store)
+    credential = store.load("linear", MCP_URL)
+    assert credential is not None
+    store.save("linear", replace(credential, expires_at=0.0))
+
+    text, messages = _connect(_server(), store, tmp_path)
+
+    assert refreshes == 1
+    assert text is None
+    assert messages == ("MCP server linear is unavailable: connection or initialization timed out",)

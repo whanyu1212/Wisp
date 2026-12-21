@@ -426,3 +426,13 @@ def test_a_snippet_with_malformed_headers_is_rejected(headers: object) -> None:
         parse_mcp_snippet(
             json.dumps({"mcpServers": {"x": {"url": "https://e.test/mcp", "headers": headers}}})
         )
+
+
+def test_startup_timeout_round_trips_per_server(tmp_path: Path) -> None:
+    add_user_mcp_servers(
+        (_stdio("slow", startup_timeout_seconds=45), _stdio("default")), home_dir=tmp_path
+    )
+    assert {
+        server.name: server.startup_timeout_seconds
+        for server in load_user_mcp_servers(home_dir=tmp_path)
+    } == {"slow": 45, "default": 30}
