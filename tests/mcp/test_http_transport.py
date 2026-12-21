@@ -286,13 +286,16 @@ def test_http_startup_timeout_isolated_from_healthy_server(monkeypatch: MonkeyPa
         return _reply(request)
 
     _mock_http(monkeypatch, handle)
-    monkeypatch.setattr(mcp_runtime, "MCP_STARTUP_TIMEOUT_SECONDS", 1.0)
 
     async def scenario() -> None:
         with anyio.fail_after(5):
             runtime = await build_runtime(
                 mcp_servers=(
-                    McpServerConfig(name="stalled", url="https://stalled.example/mcp"),
+                    McpServerConfig(
+                        name="stalled",
+                        url="https://stalled.example/mcp",
+                        startup_timeout_seconds=1.0,
+                    ),
                     _server(),
                 )
             )
@@ -462,3 +465,41 @@ def test_a_catalog_over_wisps_limit_says_so_through_the_real_client(
     assert anyio.run(scenario) == (
         "MCP server fixture is unavailable: the discovered tool catalog exceeded Wisp's limits",
     )
+
+
+@pytest.mark.parametrize("fault", ["timeout", "reset"])
+def test_retry_starts_fresh_after_failed_discovery(monkeypatch: MonkeyPatch, fault: str) -> None:
+    attempts = 0
+    closed = 0
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts, closed
+        if request.method == "DELETE":
+            closed += 1
+        if request.method == "POST" and json.loads(request.content)["method"] == "tools/list":
+            attempts += 1
+            if attempts == 1:
+                if fault == "reset":
+                    raise httpx2.ReadError("private endpoint")
+                await anyio.sleep_forever()
+            assert closed == 1
+        return _reply(request)
+
+    _mock_http(monkeypatch, handle)
+
+    async def scenario() -> None:
+        with anyio.fail_after(5):
+            server = McpServerConfig(
+                name="fixture", url="https://example.com/mcp", startup_timeout_seconds=0.5
+            )
+            runtime = await build_runtime(mcp_servers=(server,))
+            try:
+                assert runtime.mcp_runtime is not None
+                assert runtime.mcp_runtime.diagnostics == ()
+                assert runtime.mcp_runtime.is_connected("fixture")
+                assert runtime.mcp_runtime.tool_names_for("fixture") == ("mcp__fixture__echo",)
+            finally:
+                await runtime.aclose()
+
+    anyio.run(scenario)
+    assert attempts == closed == 2

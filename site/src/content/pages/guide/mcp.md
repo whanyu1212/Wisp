@@ -49,6 +49,7 @@ You can also edit `~/.wisp/settings.json` directly:
     "github": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-github"],
+      "startup_timeout_seconds": 45,
       "env": {"READ_ONLY": "1"},
       "env_from": ["GITHUB_TOKEN"],
       "tool_safety": {"search_repositories": "read"}
@@ -97,10 +98,21 @@ refreshed automatically). Wisp never opens a browser on its own.
 
 ## Connection limits
 
-Startup is failure-isolated: one broken server reports a sanitized error while healthy servers and
-built-in tools stay available, and each server's catalog registers atomically. Set `"enabled": false`
-or run `wisp mcp disable NAME` to keep a server's configuration without starting it. For exact
-server, tool, definition-size, frame, and timeout caps (16 servers, 256 tools, 10 s deadline), see
+Wisp starts servers concurrently. Each attempt has **30 seconds** by default to connect, initialize,
+and list all tools. For a slow server, such as one that downloads packages on launch, set
+`startup_timeout_seconds` in its entry in `~/.wisp/settings.json` to a number above 0 and at most
+300. Press `c` in `/mcp` to reload settings and reconnect.
+
+On a timeout or transient network failure, Wisp closes the failed connection, waits 250 ms, and
+tries once more with a fresh deadline. Wisp skips this retry when using saved OAuth credentials
+because the first attempt may have consumed a single-use refresh token.
+A local command may run twice. A stalled server can delay
+the first prompt by about a minute at the default, plus cleanup time. Wisp never retries a tool
+call as part of startup. Check `/mcp` for connection or tool discovery errors.
+
+Healthy servers and built-in tools stay available if a server fails. Wisp registers each server's
+catalog atomically. Set `"enabled": false` or run `wisp mcp disable NAME` to keep a server's
+configuration without starting it. For server, tool, definition-size, frame, and timeout limits, see
 [Configuration: MCP servers, OAuth, and discovery](../reference/configuration.md#mcp-servers-oauth-and-discovery).
 
 > [!TIP]

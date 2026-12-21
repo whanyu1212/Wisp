@@ -110,7 +110,7 @@ def test_unavailable_server_is_isolated_and_diagnostic_is_redacted(tmp_path: Pat
 
     assert "mcp__healthy__echo" in names
     assert messages == (
-        "MCP server broken is unavailable: the server could not be started or initialized",
+        "MCP server broken is unavailable: executable not found, check command and PATH",
     )
     assert secret not in "\n".join(messages)
 
@@ -138,9 +138,7 @@ def test_invalid_protocol_frame_is_rejected_without_logging_payload(
     messages = anyio.run(scenario)
     captured = capfd.readouterr()
 
-    assert messages == (
-        "MCP server fixture is unavailable: the server could not be started or initialized",
-    )
+    assert messages == ("MCP server fixture is unavailable: connection or initialization failed",)
     assert secret not in caplog.text
     assert secret not in captured.out
     assert secret not in captured.err
@@ -163,6 +161,35 @@ def test_oversized_protocol_frame_is_rejected_before_sdk_parsing(tmp_path: Path)
 
     messages = anyio.run(scenario)
 
-    assert messages == (
-        "MCP server fixture is unavailable: the server could not be started or initialized",
+    assert messages == ("MCP server fixture is unavailable: connection or initialization failed",)
+
+
+def test_stalled_stdio_process_closes_before_retry(tmp_path: Path) -> None:
+    log = tmp_path / "attempts"
+    script = """
+import sys
+with open(sys.argv[1], "a", encoding="utf-8") as log:
+    print("started", file=log, flush=True)
+    sys.stdin.read()
+    print("closed", file=log)
+"""
+    server = McpServerConfig(
+        name="slow",
+        command=sys.executable,
+        args=("-c", script, str(log)),
+        startup_timeout_seconds=1,
     )
+
+    async def scenario() -> None:
+        with anyio.fail_after(8):
+            runtime = await build_runtime(mcp_servers=(server,))
+            try:
+                assert tuple(event.message for event in runtime.startup_events) == (
+                    "MCP server slow is unavailable: connection or initialization timed out "
+                    "(retried once)",
+                )
+                assert log.read_text().splitlines() == ["started", "closed"] * 2
+            finally:
+                await runtime.aclose()
+
+    anyio.run(scenario)

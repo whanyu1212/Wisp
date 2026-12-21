@@ -325,3 +325,11 @@ def test_tool_safety_name_limits(name: str, valid: bool) -> None:
     else:
         with pytest.raises(ValidationError):
             McpServerConfig(name="s", command="x", tool_safety={name: "read"})
+
+
+@pytest.mark.parametrize("timeout", [True, "45", 0, -1, 301, float("nan"), float("inf")])
+def test_invalid_startup_timeout_is_rejected(timeout: object) -> None:
+    with pytest.raises(ValidationError):
+        McpServerConfig.model_validate(
+            {"name": "slow", "command": "fixture", "startup_timeout_seconds": timeout}
+        )

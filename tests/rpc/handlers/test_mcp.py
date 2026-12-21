@@ -301,7 +301,7 @@ def test_a_restart_after_the_run_waits_for_an_idle_session(tmp_path: Path) -> No
             agent._operation_active = False
             # The restart ran, and the server that could not start is reported.
             assert await servers.restart_after_run() == (
-                "MCP server docs is unavailable: the server could not be started or initialized"
+                "MCP server docs is unavailable: connection or initialization failed"
             )
             assert runtime.mcp_server_configs[0].name == "docs"
             assert await servers.restart_after_run() is None

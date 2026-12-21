@@ -342,14 +342,13 @@ def test_timed_out_server_is_isolated_from_concurrent_healthy_server(
         "bounded_stdio_client",
         lambda parameters, **_kwargs: parameters,
     )
-    monkeypatch.setattr(mcp_runtime_module, "MCP_STARTUP_TIMEOUT_SECONDS", 0.01)
     api, tools = _api()
 
     async def scenario() -> tuple[str, ...]:
         runtime = await McpRuntime.start(
             (
                 McpServerConfig(name="healthy", command="healthy"),
-                McpServerConfig(name="slow", command="hanging"),
+                McpServerConfig(name="slow", command="hanging", startup_timeout_seconds=0.01),
             ),
             api=api,
             existing_tool_names=(),
@@ -424,7 +423,7 @@ def test_rpc_host_receives_nonfatal_startup_diagnostic(tmp_path: Path) -> None:
     event = anyio.run(scenario)
 
     assert event.message == (
-        "MCP server broken is unavailable: the server could not be started or initialized"
+        "MCP server broken is unavailable: executable not found, check command and PATH"
     )
 
 
@@ -733,3 +732,74 @@ def test_tui_preflight_accepts_configured_mcp_tool_without_starting_server(
     anyio.run(_preflight_tui_options, options)
 
     assert not (tmp_path / "must-not-start").exists()
+
+
+def test_startup_cancellation_during_backoff_does_not_relaunch(monkeypatch: MonkeyPatch) -> None:
+    closed = anyio.Event()
+
+    class FailedDiscovery(_RecordingClient):
+        async def list_tools(self, *, cursor: str | None = None) -> ListToolsResult:
+            raise TimeoutError
+
+        async def __aexit__(self, *_args: object) -> None:
+            await super().__aexit__(*_args)
+            closed.set()
+
+    FailedDiscovery.instances.clear()
+    monkeypatch.setattr(mcp_runtime_module, "Client", FailedDiscovery)
+    monkeypatch.setattr(mcp_runtime_module, "_STARTUP_RETRY_DELAY_SECONDS", 60)
+    api, tools = _api()
+
+    async def scenario() -> None:
+        with anyio.fail_after(3):
+            task = asyncio.create_task(
+                McpRuntime.start(
+                    (McpServerConfig(name="slow", command="fixture"),),
+                    api=api,
+                    existing_tool_names=(),
+                )
+            )
+            await closed.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    anyio.run(scenario)
+    assert len(FailedDiscovery.instances) == 1
+    assert tools.names() == ()
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "attempts"),
+    [
+        (TimeoutError("private"), "discovery-timeout", 2),
+        (ValueError("private"), "discovery-failed", 1),
+        (mcp_runtime_module._DiscoveryRejected("invalid-discovery"), "invalid-discovery", 1),
+    ],
+)
+def test_discovery_failure_is_reported_once(
+    monkeypatch: MonkeyPatch, error: Exception, code: str, attempts: int
+) -> None:
+    class FailedDiscovery(_RecordingClient):
+        async def list_tools(self, *, cursor: str | None = None) -> ListToolsResult:
+            raise ExceptionGroup("private", [error])
+
+    FailedDiscovery.instances.clear()
+    monkeypatch.setattr(mcp_runtime_module, "Client", FailedDiscovery)
+    monkeypatch.setattr(mcp_runtime_module, "_STARTUP_RETRY_DELAY_SECONDS", 0)
+    api, tools = _api()
+
+    async def scenario() -> None:
+        runtime = await McpRuntime.start(
+            (McpServerConfig(name="fixture", command="fixture"),), api=api, existing_tool_names=()
+        )
+        try:
+            (diagnostic,) = runtime.diagnostics
+            assert diagnostic.code == code
+            assert "private" not in diagnostic.message
+        finally:
+            await runtime.aclose()
+
+    anyio.run(scenario)
+    assert len(FailedDiscovery.instances) == attempts
+    assert tools.names() == ()
