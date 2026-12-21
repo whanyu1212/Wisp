@@ -263,6 +263,7 @@ def test_builtin_catalog_is_a_complete_checked_in_agent_model_matrix() -> None:
 
     assert {name: entry.models for name, entry in providers.items()} == {
         "openai": (
+            "gpt-6.3-astra",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
             "gpt-6-astra",
@@ -278,6 +279,7 @@ def test_builtin_catalog_is_a_complete_checked_in_agent_model_matrix() -> None:
             "gpt-5.4-mini",
         ),
         "openai-codex": (
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-sol",
@@ -350,10 +352,12 @@ def test_builtin_catalog_is_a_complete_checked_in_agent_model_matrix() -> None:
     }
     assert providers["openai"].context_windows["gpt-6.1-sol"] == 1_050_000
     assert providers["openai"].auto_compact_token_limits == {
+        "gpt-6.3-astra": 922_000,
         "gpt-6.2-astra": 922_000,
         "gpt-6.2-sol": 922_000,
     }
     assert providers["openai-codex"].context_windows == {
+        "gpt-6.3-astra": 272_000,
         "gpt-6.2-sol": 500_000,
         "gpt-6.2-astra": 272_000,
         "gpt-6.1-sol": 500_000,
@@ -365,6 +369,7 @@ def test_builtin_catalog_is_a_complete_checked_in_agent_model_matrix() -> None:
         "gpt-5.6-luna": 272_000,
     }
     assert providers["openai-codex"].auto_compact_token_limits == {
+        "gpt-6.3-astra": 244_800,
         "gpt-6.2-sol": 450_000,
         "gpt-6.2-astra": 244_800,
         "gpt-6.1-sol": 475_000,
@@ -380,6 +385,7 @@ def test_builtin_catalog_is_a_complete_checked_in_agent_model_matrix() -> None:
 @pytest.mark.parametrize(
     ("model", "codex_window", "compact_limit", "effective_reserve", "api_limit", "api_reserve"),
     [
+        ("gpt-6.3-astra", 272_000, 244_800, 27_200, 922_000, 128_000),
         ("gpt-6.2-sol", 500_000, 450_000, 50_000, 922_000, 128_000),
         ("gpt-6.2-astra", 272_000, 244_800, 27_200, 922_000, 128_000),
         ("gpt-6.1-sol", 500_000, 475_000, 25_000, None, 16_384),
@@ -439,8 +445,8 @@ def test_builtin_openai_surfaces_keep_distinct_context_and_compaction_policy(
 
 
 @pytest.mark.parametrize("provider", ["openai", "openai-codex"])
-@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])
-def test_builtin_gpt_6_2_models_expose_verified_capabilities(provider: str, model: str) -> None:
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
+def test_builtin_openai_models_expose_verified_capabilities(provider: str, model: str) -> None:
     registry = ModelRegistry(builtin_catalog())
     entry = next(entry for entry in registry.providers() if entry.name == provider)
 
@@ -449,7 +455,7 @@ def test_builtin_gpt_6_2_models_expose_verified_capabilities(provider: str, mode
     assert registry.model_lifecycle(provider, model) == "stable"
     assert registry.supports_image_input(provider, model)
     assert entry.effort_levels[model] == ("low", "medium", "high", "xhigh", "max")
-    for effort in ("none", "minimal", "ultra"):
+    for effort in ("none", "minimal", "ultra", "persistent"):
         assert not registry.supports_effort(provider, model, effort)
     # The upstream Codex client's selected default is not a backend omission default.
     assert model not in entry.default_effort

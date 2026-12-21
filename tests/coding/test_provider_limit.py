@@ -578,12 +578,12 @@ def test_suffix_match_ignores_persistence_only_metadata() -> None:
     )
 
 
-@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
 @pytest.mark.parametrize(
     ("input_tokens", "must_compact"),
     [(921_999, False), (922_000, False), (922_001, True), (1_030_000, True)],
 )
-def test_gpt_6_2_api_budget_respects_separate_input_ceiling(
+def test_openai_api_budget_respects_separate_input_ceiling(
     model: str, input_tokens: int, must_compact: bool
 ) -> None:
     registry = ModelRegistry(builtin_catalog())
