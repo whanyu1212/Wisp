@@ -184,6 +184,18 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.19.2 compatibility
+
+Upgrade the backend, `wisp-tui`, `wisp-desktop` and external RPC clients together to `0.19.2`.
+The live RPC schema, saved-session `schema_version` (6) and event envelope (1) are unchanged
+from `0.19.1`. Existing sessions need no migration.
+
+The optional [MCP startup timeout](../guide/mcp.md#connection-limits) applies per attempt.
+Local launch commands can run twice on transient failures. Review any
+[linked user skills](../guide/skills.md#installer-managed-directory-links) before upgrading,
+since Wisp can now discover installations it previously skipped. For rollback steps, see the
+[0.19.2 release checklist](../maintainers/releases/0.19.2-release.md).
+
 ## Wisp 0.19.1 compatibility
 
 Use matching `0.19.1` backend and frontend versions. Saved-session `schema_version` (`6`) and
