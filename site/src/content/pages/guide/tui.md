@@ -8,7 +8,7 @@ layout: docs
 listed: true
 searchable: true
 navGroup: Terminal UI
-capture: working
+capture: welcome
 ---
 
 # TUI basics {#tui}
@@ -185,8 +185,10 @@ are never written into session history.
 - `/theme [name]` previews and applies curated themes (`Vapor`, `Glass`, `Orchid`, `Ember`, `Storm`,
   `Grove`, `Wave`, and light themes `Paper` and `Dawn`); `theme.toggle` can be bound in
   `tui_keybindings`.
-- `/logo [name]` chooses the startup welcome logo (`Random`, `Classic WISP`, `Wisp Braille`,
-  `Adal Braille`, or `Adal Mark Braille`).
+- `/logo [name]` previews or selects a startup logo. The default, Wisp Braille, shows a
+  pearl lighting up as a flame forms around it over two seconds. Start typing to skip the
+  animation. Wisp remembers your choice of Wisp Braille, Classic WISP, Adal Braille,
+  Adal Mark Braille, or Random. Use `/logo wisp-braille` to restore the default.
 - `/verbosity [low|medium|high]` switches transcript detail live without touching saved history:
   `low` hides completed thoughts and inline diffs and collapses consecutive successful tools;
   `medium` (default) groups exploration calls with compact diff previews; `high` expands thoughts,

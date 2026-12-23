@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "site/**"
+      - "rust/wisp-tui/src/startup_logo/pearl_full.txt"
       - "CHANGELOG.md"
       - "examples/crafting_agents/**"
       - "tests/docs/**"
@@ -20,6 +21,7 @@ on:
       - main
     paths:
       - "site/**"
+      - "rust/wisp-tui/src/startup_logo/pearl_full.txt"
       - "CHANGELOG.md"
       - "examples/crafting_agents/**"
       - "tests/docs/**"

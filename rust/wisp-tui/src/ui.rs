@@ -240,10 +240,7 @@ pub fn render(
         0,
         Palette::default(),
         &Bindings::default(),
-        Welcome {
-            logo: LogoChoice::AdalBraille,
-            ..Welcome::default()
-        },
+        Welcome::default(),
         None,
         Motion::default(),
         StatusTimers::default(),

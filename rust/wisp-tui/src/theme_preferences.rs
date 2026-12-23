@@ -100,7 +100,7 @@ impl ThemePreferences {
                     .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
             })
             .and_then(|name| LogoChoice::resolve(&name))
-            .unwrap_or(LogoChoice::Random)
+            .unwrap_or_default()
     }
 
     pub fn load_verbosity(&self) -> Verbosity {

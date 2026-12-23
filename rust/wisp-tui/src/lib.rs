@@ -681,8 +681,8 @@ impl Default for LiveUi {
             theme_preferences: None,
             theme_picker: None,
             side_panel: side_panel::SidePanel::default(),
-            logo_choice: LogoChoice::Random,
-            startup_logo: LogoChoice::AdalBraille,
+            logo_choice: LogoChoice::default(),
+            startup_logo: LogoChoice::default(),
             logo_picker: None,
             no_color: false,
             color_depth: ColorDepth::default(),
@@ -2718,9 +2718,8 @@ impl LiveUi {
                     || !self.finished_cards.is_empty()))
     }
 
-    /// Whether the welcome logo's entrance shows its sheen as well as its gather, since
-    /// the sheen blends colours. None when the logo appears finished: motion is off or
-    /// the terminal is in the background. Without colour the dots still gather.
+    /// Whether to add the optional colour sweep to gathering logos. None
+    /// skips the whole entrance, including Wisp Braille's moving particles.
     fn logo_entrance_sheen(&self) -> Option<bool> {
         (self.motion_allowed && !self.attention.focus_lost())
             .then(|| self.motion_mode() == MotionMode::Smooth)
@@ -2746,7 +2745,7 @@ impl LiveUi {
             }
             _ => return startup_logo::Entrance::Finished,
         };
-        if frame >= startup_logo::Entrance::length(sheen) {
+        if frame >= startup_logo::Entrance::length(self.startup_logo, sheen) {
             return startup_logo::Entrance::Finished;
         }
         startup_logo::Entrance::Playing { frame, sheen }
@@ -8515,8 +8514,11 @@ mod tests {
 
     #[test]
     fn logo_entrance_plays_once() {
-        let mut ui = welcome_ui();
-        let length = startup_logo::Entrance::length(true);
+        let mut ui = LiveUi {
+            startup_logo: LogoChoice::AdalBraille,
+            ..welcome_ui()
+        };
+        let length = startup_logo::Entrance::length(ui.startup_logo, true);
         let mut frames = vec![ui.logo_entrance()];
         // It ticks only while it plays, gather then sheen, one frame per tick.
         while ui.advance_activity_animation() {
@@ -8533,6 +8535,30 @@ mod tests {
         ui.state.transcript.append_prompt("hello".into());
         ui.state.transcript = Default::default();
         assert_eq!(ui.logo_entrance(), startup_logo::Entrance::Finished);
+    }
+
+    #[test]
+    fn pearl_plays_for_sixteen_ticks_even_in_monochrome() {
+        for no_color in [false, true] {
+            let mut ui = LiveUi {
+                no_color,
+                ..welcome_ui()
+            };
+            assert_eq!(ui.startup_logo, LogoChoice::WispBraille);
+            assert_eq!(ui.logo_choice, ui.startup_logo);
+            for frame in 0..16 {
+                assert_eq!(
+                    ui.logo_entrance(),
+                    startup_logo::Entrance::Playing {
+                        frame,
+                        sheen: !no_color
+                    }
+                );
+                assert!(ui.advance_activity_animation());
+            }
+            assert_eq!(ui.logo_entrance(), startup_logo::Entrance::Finished);
+            assert!(!ui.activity_animation_active());
+        }
     }
 
     #[test]

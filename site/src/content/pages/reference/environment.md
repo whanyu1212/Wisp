@@ -96,8 +96,9 @@ from the active Python environment's scripts directory; Wisp never searches `PAT
 
 The Rust TUI stores local presentation preferences (`theme`, `last_dark_theme`, `startup_logo`, and
 `verbosity`) atomically in `~/.wisp/tui.json`, preserving unrelated keys. Missing or invalid
-preferences fall back to `Vapor`, `Random`, and `medium`; unreadable, non-UTF-8, non-regular, or
-over-64-KiB files are left untouched with a warning. Presentation preferences never enter
+preferences fall back to the Vapor theme, Wisp Braille logo (`wisp-braille`), and `medium`
+verbosity. Unreadable, non-UTF-8, non-regular, or over-64-KiB files are left untouched
+with a warning. Presentation preferences never enter
 `settings.json`, RPC, or session history.
 
 ### Layout, paste, and transport thresholds
@@ -131,10 +132,11 @@ over-64-KiB files are left untouched with a warning. Presentation preferences ne
   and autonomous background-process exits. In `tmux`, enable `focus-events` and allow OSC 9
   passthrough, or set `WISP_TUI_NOTIFY=bell` (also useful for macOS Terminal.app). Terminals
   without a title stack (including `tmux`) retain Wisp's last title until a shell prompt resets it.
-- **Motion, links, and cursors:** Breathing indicators, finished-card glows, and the ~2 s startup
-  logo animation pause automatically in the background, under `NO_COLOR`, or with
-  `WISP_TUI_MOTION=off` (at 256/16 colors or transparent themes, indicators step between bold and
-  dim without glow). Clickable `http`/`https` links and file paths use OSC 8 hyperlinks and turn
+- **Motion** — Set `WISP_TUI_MOTION=off` to skip the startup animation, keep live
+  indicators still, and disable finished-card glows. Wisp Braille still animates in monochrome
+  under `NO_COLOR`. Typing or leaving the terminal window finishes the animation. Live indicators
+  pause in the background and under `NO_COLOR`. At 256 or 16 colors they step between bold and dim.
+- **Links and cursors** — Clickable `http`/`https` links and file paths use OSC 8 hyperlinks and turn
   off under `TERM=dumb` or `linux`. The side-panel border shows a resize pointer in kitty, Ghostty,
   foot, and Rex (not inside `tmux`).
 

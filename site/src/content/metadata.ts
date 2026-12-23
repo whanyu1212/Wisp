@@ -45,7 +45,9 @@ export const pageSchema = z
     searchable: z.boolean(),
     navTitle: z.string().trim().min(1).optional(),
     navGroup: z.string().trim().min(1).optional(),
-    capture: z.enum(["diffs", "approval", "mcp", "working"]).optional(),
+    capture: z
+      .enum(["diffs", "approval", "mcp", "working", "welcome"])
+      .optional(),
     parent: z.string().optional(),
     chapter: z.number().int().positive().optional(),
     checkpoint: z.string().optional(),
