@@ -130,8 +130,8 @@ is synchronous mutation-plus-`Terminal::draw` wall time. `detail_open_ms` includ
 the retained rows and the first detail draw. Neither metric is event-loop, PTY, terminal-write, or
 perceptual latency. Compare absolute timings only from release builds on the same machine.
 Machine-independent checks assert source completeness, anchor/follow state, cache reuse, bounded
-incremental parsing/highlighting, and identical visible work across transcript lengths; CI must not
-assert machine-specific timing thresholds.
+incremental parsing/highlighting, and identical visible work across transcript lengths. The release
+profile measurements above are for local comparisons.
 
 For a macOS sampling profile, build once and repeat the unchanged 100k workload long enough for
 `sample` to observe it:
@@ -152,6 +152,38 @@ comparison is available. Use Linux
 `perf record -g -- target/release/examples/transcript_benchmark ...` for equivalent native sampling. Raw JSON and profiles stay under ignored `profiles/`; commit only compact numeric
 evidence and factual profiler conclusions. See
 [`evidence/rust_tui_transcript_evidence.md`](evidence/rust_tui_transcript_evidence.md).
+
+### Linux responsiveness budgets
+
+The Linux Rust job runs this test in a separate process after the workspace suite.
+Use the same Cargo test profile to reproduce it locally.
+
+```bash
+cargo test --workspace --all-features --lib -- --ignored --nocapture --exact \
+  transcript_benchmark::responsiveness::responsiveness_budgets
+```
+
+Each of three runs starts with a fresh 10,000-entry transcript at 100×24. The test
+reports the median of the three per-run p95s, with 40 samples per workload. This
+keeps an isolated slow frame or a noisy run from failing CI.
+
+| Measurement | Timed work | Limit |
+| --- | --- | ---: |
+| Streaming key-to-paint | Capture a key, dispatch a queued Markdown delta, apply the key and draw | 25 ms |
+| Heavy tool output | Dispatch a shell progress update with 4 KiB each of stdout and stderr and draw | 25 ms |
+| Scrolling | Move a page and draw, 20 pages up then 20 down | 25 ms |
+| Peak resident memory | Linux process high-water mark across all three runs, including setup and caches | 128 MiB |
+
+Three isolated invocations on a four-CPU Linux x86_64 VM (Rust 1.88.0, test
+profile with debug symbols disabled, based on `b714e59b`) measured 2.8–5.7 ms
+for typing, 3.8–8.0 ms for tools, 3.2–5.1 ms for scrolling and 53.9–54.6 MiB
+peak RSS. The limits leave room for shared runners. Run this check after builds
+finish. A competing Clippy build pushed the tool p95 to 47 ms on the same VM.
+
+Timing ends when Ratatui finishes drawing to its in-memory backend. Checks for the
+typed text, reply, tool output and viewport movement run outside the timers.
+The test excludes terminal I/O, frame scheduling, and Python backend memory.
+Use the process-tree benchmark above for end-to-end memory measurements.
 
 ## Managed Process Output
 
