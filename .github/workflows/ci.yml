@@ -175,6 +175,15 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --workspace --all-features
 
+      - name: Check TUI responsiveness budgets
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # A test filter that matches nothing also exits successfully.
+          cargo test --workspace --all-features --lib -- --ignored --nocapture --exact \
+            transcript_benchmark::responsiveness::responsiveness_budgets | tee "$RUNNER_TEMP/tui-budgets.log"
+          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/tui-budgets.log"
+
   # The PTY handoff tests run beside lint and unit tests rather than after them.
   # macOS runs them on nightly schedule and manual runs, so pull requests and
   # routine main pushes skip its slower runners; a macOS failure there still
