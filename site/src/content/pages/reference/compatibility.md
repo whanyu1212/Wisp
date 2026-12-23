@@ -184,6 +184,18 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.20.0 compatibility
+
+Upgrade the backend, `wisp-tui`, `wisp-desktop` and external RPC clients together to `0.20.0`.
+The live RPC schema, saved-session `schema_version` (6) and event envelope (1) are unchanged
+from `0.19.2`. Existing sessions need no migration.
+
+Wisp uses Ember Dark when no valid theme is saved. The saved IDs `wisp` and `wisp-light`
+still select Vapor Dark and Paper Light. To keep the previous default, run `/theme vapor dark`.
+See [themes and appearance](../guide/tui.md#themes-verbosity-and-appearance) for the new
+controls and the [0.20.0 release checklist](../maintainers/releases/0.20.0-release.md)
+for rollback steps.
+
 ## Wisp 0.19.2 compatibility
 
 Upgrade the backend, `wisp-tui`, `wisp-desktop` and external RPC clients together to `0.19.2`.

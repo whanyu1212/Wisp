@@ -10,7 +10,25 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.19.2 — Unreleased
+## 0.20.0 — Unreleased
+
+- **Pearl + Mist.** The default Wisp Braille logo lights a pearl inside a rising flame.
+  Start typing to skip the two-second animation, or use `/logo` to pick another design.
+  The GitHub banner and the light and dark documentation homepages share the new artwork
+  ([#1223](https://github.com/whanyu1212/Wisp/pull/1223)).
+- **Ember Dark by default.** Wisp keeps your saved theme. All 14 families now offer light
+  and dark modes, including five new families named GitHub, Solarized, Dali, Gruvbox and
+  Babbage. In `/theme`, browse families with ↑ and ↓, preview light with ← or dark with →,
+  then press Enter to save or Esc to cancel. Choose a pair directly with `/theme ember light`
+  or bind `theme.toggle` to switch modes within a family
+  ([#1224](https://github.com/whanyu1212/Wisp/pull/1224)).
+- **Compatibility.** The live RPC schema, saved-session schema (6) and event envelope (1)
+  are unchanged. Upgrade the backend and frontends together to `0.20.0`.
+
+<!-- Keeps links to the pre-release "0.19.2 — Unreleased" heading working. -->
+<a id="0192--unreleased"></a>
+
+## 0.19.2 — 2026-12-21
 
 - **MCP startup.** Each server now has 30 seconds per attempt to connect, initialize and list
   tools. Set `startup_timeout_seconds` per server for slower launches. Wisp retries a timeout
