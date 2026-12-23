@@ -226,7 +226,7 @@ prompt commands invoke as `/<plugin>:<command> [args]`. See the [Plugins guide](
 /codemode [automatic|always|never|presentation direct_and_codemode|codemode_only]  inspect or save availability and presentation
 /subagents [on|off|model <name>|model -]  inspect or save the subagents settings
 /history                                  search prompts submitted in this TUI run
-/theme [name]                             preview or select a curated color theme
+/theme [name] [light|dark]                preview or select a theme and mode
 /logo [name]                              preview or select a startup logo
 /verbosity [low|medium|high]              set transcript verbosity (low, medium, or high)
 /update [check|install]                   show instructions for updating outside the TUI

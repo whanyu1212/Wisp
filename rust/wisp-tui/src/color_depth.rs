@@ -186,6 +186,28 @@ impl ColorDepth {
         separated
     }
 
+    /// Pastel and near-black diff bands can land on the gray ramp.
+    /// Only replace fills that lose their red or green lead.
+    pub(crate) fn diff_band_256(fill: Color, deletion: bool) -> Color {
+        let Some((r, g, b)) = shown_rgb(Self::Ansi256.downconvert(fill)) else {
+            return fill;
+        };
+        let (lead, other) = if deletion { (r, g) } else { (g, r) };
+        if lead > other.max(b) {
+            return fill;
+        }
+        let (high, low) = if gray_level((r, g, b)) > 127 {
+            (255, 215)
+        } else {
+            (95, 0)
+        };
+        if deletion {
+            Color::Rgb(high, low, low)
+        } else {
+            Color::Rgb(low, high, low)
+        }
+    }
+
     /// Returns the nearest colour this depth can show. Named colours and `Reset` pass through.
     pub(crate) fn downconvert(self, color: Color) -> Color {
         match (self, color) {
@@ -777,8 +799,16 @@ mod tests {
                         "{} {depth:?} {band:?} shows as ({r}, {g}, {b})",
                         theme.name
                     );
-                    let (text, fill) = depth.downconvert_pair(text, band);
-                    assert!(ratio(text, fill) >= 4.5, "{} {depth:?}", theme.name);
+                    let marker = if red { palette.error } else { palette.success };
+                    let sign = palette.syntax(style.fg(marker), crate::syntax::SyntaxClass::Plain);
+                    for ink in [text, sign.fg.unwrap()] {
+                        let (shown, fill) = depth.downconvert_pair(ink, band);
+                        assert!(
+                            ratio(shown, fill) >= 4.5,
+                            "{} {depth:?} {shown:?} on {fill:?}",
+                            theme.name
+                        );
+                    }
                 }
             }
         }

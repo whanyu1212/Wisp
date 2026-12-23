@@ -95,16 +95,30 @@ fn text(buffer: &Buffer) -> String {
 
 #[test]
 fn catalog_is_ordered_resolvable_and_monochrome_keeps_all_roles_achromatic() {
-    assert_eq!(
-        theme::themes()
-            .iter()
-            .map(|theme| theme.slug.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "vapor", "glass", "orchid", "ember", "storm", "grove", "wave", "paper", "dawn"
-        ]
-    );
-    assert_eq!(theme::default_theme().name, "wisp");
+    for dark in [true, false] {
+        assert_eq!(
+            theme::variants(dark)
+                .map(|theme| theme.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Ember",
+                "Vapor",
+                "Glass",
+                "Orchid",
+                "Storm",
+                "Grove",
+                "Wave",
+                "Paper",
+                "Dawn",
+                "GitHub",
+                "Solarized",
+                "Dali",
+                "Gruvbox",
+                "Babbage",
+            ]
+        );
+    }
+    assert_eq!(theme::default_theme().name, "wisp-ember");
     assert_eq!(theme::paper_theme().name, "wisp-light");
     for theme in theme::themes() {
         assert_eq!(
@@ -112,6 +126,20 @@ fn catalog_is_ordered_resolvable_and_monochrome_keeps_all_roles_achromatic() {
             theme.name
         );
         assert_eq!(theme::named(&theme.name).unwrap().slug, theme.slug);
+        let other = theme.in_mode(!theme.dark);
+        assert_eq!(other.in_mode(theme.dark).name, theme.name);
+        assert_eq!(other.label, theme.label);
+        assert_ne!(
+            other.palette(false).background,
+            theme.palette(false).background
+        );
+        let mode = if theme.dark { "dark" } else { "light" };
+        assert_eq!(
+            theme::resolve(&format!("{}-{mode}", theme.label))
+                .unwrap()
+                .name,
+            theme.name
+        );
         let color = theme.palette(false);
         let gray = theme.palette(true);
         let channels = |palette: Palette| {
@@ -284,7 +312,7 @@ fn theme_picker_uses_bands_without_moving_labels_or_mouse_targets() {
                 let buffer = terminal.backend().buffer();
                 assert_eq!(target, Some(0));
                 assert_eq!(buffer[(1, 2)].symbol(), " ");
-                assert_eq!(buffer[(2, 2)].symbol(), "V");
+                assert_eq!(buffer[(2, 2)].symbol(), "E");
                 for x in 1..59 {
                     let cell = &buffer[(x, 2)];
                     if x < 7 {
@@ -316,6 +344,40 @@ fn theme_picker_uses_bands_without_moving_labels_or_mouse_targets() {
                     crate::theme_picker::ThemePickerAction::Apply(_)
                 ));
             }
+        }
+    }
+}
+
+#[test]
+fn panel_text_and_diff_markers_keep_their_contrast() {
+    for theme in theme::themes() {
+        let palette = theme.palette(false);
+        for ink in [
+            palette.foreground,
+            palette.muted,
+            palette.primary,
+            palette.secondary,
+            palette.accent,
+            palette.success,
+            palette.warning,
+            palette.error,
+            palette.code,
+        ] {
+            assert!(
+                theme::contrast_ratio(ink, palette.panel) >= 4.5,
+                "{} panel {ink:?}",
+                theme.slug
+            );
+        }
+        for (marker, fill) in [
+            (palette.success, palette.addition_background),
+            (palette.error, palette.deletion_background),
+        ] {
+            assert!(
+                theme::contrast_ratio(marker, fill) >= 4.5,
+                "{} diff {marker:?} on {fill:?}",
+                theme.slug
+            );
         }
     }
 }
@@ -408,12 +470,12 @@ fn plan_border_stays_apart() {
         ] {
             let palette = theme.palette(false).for_depth(depth);
             let shown = |color| depth.downconvert(color);
-            if shown(palette.warning) == shown(palette.muted) {
+            if shown(palette.warning) == shown(palette.composer_border()) {
                 continue;
             }
             assert_ne!(
                 shown(palette.plan_border()),
-                shown(palette.muted),
+                shown(palette.composer_border()),
                 "{} at {depth:?}",
                 theme.slug
             );
@@ -506,7 +568,7 @@ fn inline_code_reads_apart() {
         // At 16 colours code must not turn the red that marks errors, after the same
         // contrast repair a drawn frame gets.
         // Replies draw on the background and the composer on the surface.
-        let palette = theme.palette(false);
+        let palette = theme.palette(false).for_depth(ColorDepth::Ansi16);
         for fill in [palette.background, palette.surface] {
             let mut cell = Buffer::empty(ratatui::layout::Rect::new(0, 0, 1, 1));
             cell[(0, 0)].set_fg(palette.code).set_bg(fill);
@@ -630,10 +692,22 @@ fn action_verb_uses_tool_hues_errors_and_monochrome() {
 }
 
 #[test]
+fn saved_vapor_toggles_within_its_family() {
+    let home = TestHome::new();
+    home.write(br#"{"theme":"wisp"}"#);
+    let mut selection = home.store().load();
+    assert_eq!(selection.active.slug, "vapor");
+    selection.toggle();
+    assert_eq!(selection.active.slug, "vapor-light");
+    selection.toggle();
+    assert_eq!(selection.active.slug, "vapor");
+}
+
+#[test]
 fn preferences_round_trip_dark_history_and_preserve_unrelated_fields() {
     let home = TestHome::new();
     let store = home.store();
-    assert_eq!(store.load().active.name, "wisp");
+    assert_eq!(store.load().active.name, "wisp-ember");
     home.write(
         br#"{"unrelated":{"keep":[1,2,3]},"theme":"wisp-wave","last_dark_theme":"wisp-wave"}"#,
     );
@@ -645,9 +719,9 @@ fn preferences_round_trip_dark_history_and_preserve_unrelated_fields() {
     assert_eq!(home.document()["last_dark_theme"], "wisp-wave");
     let mut reloaded = store.load();
     reloaded.toggle();
-    assert_eq!(reloaded.active.slug, "wave");
+    assert_eq!(reloaded.active.slug, "dawn-dark");
     reloaded.toggle();
-    assert_eq!(reloaded.active.slug, "paper");
+    assert_eq!(reloaded.active.slug, "dawn");
     assert_eq!(
         fs::read_dir(home.path().parent().unwrap()).unwrap().count(),
         1,
@@ -743,7 +817,7 @@ fn theme_changes_preserve_unrelated_numeric_tokens_losslessly() {
             2,
             "rewrote {number}: {saved}"
         );
-        assert_eq!(store.load().active.slug, "paper");
+        assert_eq!(store.load().active.slug, "wave-light");
     }
 }
 
@@ -758,20 +832,20 @@ fn unusable_preferences_fall_back_and_unreadable_bytes_are_not_overwritten() {
         "",
     ] {
         home.write(contents.as_bytes());
-        assert_eq!(home.store().load().active.slug, "vapor");
+        assert_eq!(home.store().load().active.slug, "ember");
         home.store().save(ThemeSelection::default()).unwrap();
-        assert_eq!(home.document()["theme"], "wisp");
+        assert_eq!(home.document()["theme"], "wisp-ember");
     }
     for contents in [vec![0xff, 0xfe], vec![b' '; 70 * 1024]] {
         home.write(&contents);
-        assert_eq!(home.store().load().active.slug, "vapor");
+        assert_eq!(home.store().load().active.slug, "ember");
         assert!(home.store().save(ThemeSelection::default()).is_err());
         assert_eq!(fs::read(home.path()).unwrap(), contents);
     }
     home.write(br#"{"theme":"wisp-orchid","last_dark_theme":"wisp-light"}"#);
     assert_eq!(home.store().load().last_dark.slug, "orchid");
     home.write(br#"{"theme":"wisp-dawn","last_dark_theme":"invalid"}"#);
-    assert_eq!(home.store().load().last_dark.slug, "vapor");
+    assert_eq!(home.store().load().last_dark.slug, "ember");
 }
 
 #[test]
@@ -785,7 +859,7 @@ fn nonregular_preference_files_fail_without_waiting_for_a_writer() {
             .unwrap()
             .success()
     );
-    assert_eq!(home.store().load().active.slug, "vapor");
+    assert_eq!(home.store().load().active.slug, "ember");
     assert!(home.store().save(ThemeSelection::default()).is_err());
     use std::os::unix::fs::FileTypeExt;
     assert!(
@@ -823,10 +897,10 @@ async fn preview_cancel_and_toggle_do_not_commit_or_disturb_draft_or_viewport() 
     assert_ne!(preview, before);
     assert_eq!(
         ui.palette(),
-        theme::resolve("glass").unwrap().palette(false)
+        theme::resolve("vapor").unwrap().palette(false)
     );
     ui.handle_input(ctrl('t'), &writer, 8192).await.unwrap();
-    assert_eq!(ui.theme.active.slug, "vapor");
+    assert_eq!(ui.theme.active.slug, "ember");
     assert!(!home.path().exists(), "preview and Ctrl-T must not persist");
     ui.handle_input(key(KeyCode::Esc), &writer, 8192)
         .await
@@ -851,7 +925,7 @@ async fn command_and_picker_commit_without_rpc_and_selection_survives_reload() {
     assert_eq!(home.document()["theme"], "wisp-wave");
     assert!(ui.editor.text().is_empty());
     ui.handle_input(ctrl('t'), &writer, 8192).await.unwrap();
-    assert_eq!(ui.theme.active.slug, "paper");
+    assert_eq!(ui.theme.active.slug, "wave-light");
     ui.handle_input(ctrl('t'), &writer, 8192).await.unwrap();
     assert_eq!(ui.theme.active.slug, "wave");
     ui.editor.insert_paste("/theme");
@@ -866,11 +940,19 @@ async fn command_and_picker_commit_without_rpc_and_selection_survives_reload() {
         .await
         .unwrap();
     assert_eq!(ui.theme.active.slug, "wave", "unpainted selection");
-    assert!(text(&draw(&mut ui, 30, 9)).contains("Dawn"));
+    assert!(text(&draw(&mut ui, 30, 9)).contains("Babbage"));
+    ui.handle_input(key(KeyCode::Left), &writer, 8192)
+        .await
+        .unwrap();
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
-    assert_eq!(home.store().load().active.slug, "dawn");
+    assert_eq!(ui.theme.active.slug, "wave", "unpainted mode");
+    assert!(text(&draw(&mut ui, 30, 9)).contains("Light"));
+    ui.handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(home.store().load().active.slug, "babbage-light");
     assert_eq!(home.store().load().last_dark.slug, "wave");
     assert!(ui.theme_picker.is_none());
     assert!(receiver.try_recv().is_err());
@@ -888,7 +970,7 @@ async fn invalid_commands_stay_local_but_multiline_theme_text_remains_a_prompt()
             .await
             .unwrap();
         assert_eq!(ui.editor.text(), command);
-        assert_eq!(ui.theme.active.slug, "vapor");
+        assert_eq!(ui.theme.active.slug, "ember");
         assert!(receiver.try_recv().is_err());
     }
     ui.editor.clear();
@@ -944,7 +1026,10 @@ async fn trust_and_new_workflow_displacement_roll_back_uncommitted_preview() {
         ui.handle_input(key(KeyCode::End), &writer, 8192)
             .await
             .unwrap();
-        assert_eq!(ui.palette(), theme::resolve("dawn").unwrap().palette(false));
+        assert_eq!(
+            ui.palette(),
+            theme::resolve("babbage").unwrap().palette(false)
+        );
         if trust {
             ui.dispatch(
                 UiAction::BackendEvent(BackendEvent::TrustRequested {
@@ -972,7 +1057,7 @@ async fn trust_and_new_workflow_displacement_roll_back_uncommitted_preview() {
         ui.handle_input(key(KeyCode::Enter), &writer, 8192)
             .await
             .unwrap();
-        assert_eq!(ui.theme.active.slug, "vapor");
+        assert_eq!(ui.theme.active.slug, "ember");
         assert_eq!(ui.editor.text(), "draft");
         assert!(!home.path().exists());
         assert!(receiver.try_recv().is_err());
@@ -1020,7 +1105,7 @@ async fn theme_toggles_preserve_unsendable_approval_trust_and_cancellation_notic
         let notice = ui.notice.clone();
         assert!(notice.as_ref().unwrap().contains("Esc/Ctrl-C"));
         ui.handle_input(ctrl('t'), &writer, 1).await.unwrap();
-        assert_eq!(ui.theme.active.slug, "paper");
+        assert_eq!(ui.theme.active.slug, "ember-light");
         assert_eq!(ui.notice, notice, "{kind}");
         assert!(ui.unsendable_current_response());
         assert!(text(&draw(&mut ui, 100, 24)).contains("Esc/Ctrl-C"));
@@ -1091,7 +1176,7 @@ async fn buffered_workflow_displaces_theme_before_enter_can_commit() {
         .await
         .unwrap();
     assert!(ui.theme_picker.is_none());
-    assert_eq!(ui.theme.active.slug, "vapor");
+    assert_eq!(ui.theme.active.slug, "ember");
     assert_eq!(ui.editor.text(), "keep this draft");
     assert!(!home.path().exists());
     assert!(
@@ -1275,6 +1360,7 @@ fn every_theme_keeps_diff_text_and_changed_words_readable() {
                         theme.name
                     );
                     let emphasized = palette.diff_change(style);
+                    assert_eq!(emphasized.fg, style.fg, "{} {class:?}", theme.name);
                     assert!(
                         theme::contrast_ratio(emphasized.fg.unwrap(), emphasized.bg.unwrap())
                             >= 4.5,

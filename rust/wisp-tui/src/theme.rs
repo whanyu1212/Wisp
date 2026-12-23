@@ -95,31 +95,33 @@ impl Palette {
     /// red/green pairs. All colours stay RGB until the frame is downconverted.
     pub fn for_depth(mut self, depth: ColorDepth) -> Self {
         self.depth = depth;
-        let [
-            background,
-            surface,
-            panel,
-            hover,
-            selected,
-            addition_background,
-            deletion_background,
-        ] = depth.separate_tiers([
+        if depth == ColorDepth::Ansi256 && !self.monochrome {
+            self.addition_background = ColorDepth::diff_band_256(self.addition_background, false);
+            self.deletion_background = ColorDepth::diff_band_256(self.deletion_background, true);
+        }
+        // Reserve diff hues before moving any colliding neutral tiers to the gray ramp.
+        [
             self.background,
+            self.addition_background,
+            self.deletion_background,
             self.surface,
             self.panel,
             self.hover,
             self.selected,
+        ] = depth.separate_tiers([
+            self.background,
             self.addition_background,
             self.deletion_background,
+            self.surface,
+            self.panel,
+            self.hover,
+            self.selected,
         ]);
-        self.background = background;
-        self.surface = surface;
-        self.panel = panel;
-        self.hover = hover;
-        self.selected = selected;
-        self.addition_background = addition_background;
-        self.deletion_background = deletion_background;
         if depth == ColorDepth::Ansi16 && !self.monochrome {
+            // Keep amber inline code distinct from red errors on basic terminals.
+            if matches!(depth.downconvert(self.code), Color::Red | Color::LightRed) {
+                self.code = Color::Rgb(0, 0, 238);
+            }
             // Dark and pastel diff fills otherwise quantize to black or gray. Use RGB
             // equivalents of ANSI red/green, with readable text even in light themes.
             self.addition_background = Color::Rgb(0, 205, 0);
@@ -131,7 +133,7 @@ impl Palette {
     /// The welcome card's frame: the muted grey blended a little into the background,
     /// so the card reads as an outline that holds its menu's selection band.
     pub fn card_border(self) -> Color {
-        mix(self.muted, self.background, 0.7)
+        mix(self.muted, self.background, 0.43)
     }
 
     /// Whether gradients and small coloured fills can use the theme palette.
@@ -218,7 +220,7 @@ impl Palette {
             "Process" => Color::Rgb(215, 191, 109),
             _ => self.muted,
         };
-        let accent = mix(accent, self.secondary, 0.85);
+        let accent = mix(accent, self.secondary, 0.15);
         let text = (0..=20)
             .map(|step| mix(self.foreground, accent, f64::from(step) / 20.0))
             .find(|text| contrast_ratio(*text, self.background) >= 4.5)
@@ -287,41 +289,48 @@ impl Palette {
         Style::default().fg(text).bg(fill)
     }
 
-    /// Emphasize only changed words, preserving readable syntax foreground colours when
-    /// they meet 4.5:1 contrast on the emphasized fill and keeping non-color cues.
+    /// Underline changed words. Syntax colours keep their original, readable band.
+    /// Plain text gets an additional tint where the terminal can display it.
     pub fn diff_change(self, base: Style) -> Style {
+        let emphasis = base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         if self.monochrome || self.depth == ColorDepth::Ansi16 {
-            return base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            return emphasis;
+        }
+        let background = base.bg.unwrap_or(self.background);
+        if let Some(ink) = base.fg
+            && ink != self.foreground
+            && contrast_ratio(ink, background) >= 4.5
+        {
+            return emphasis;
         }
         let tint = if base.bg == Some(self.deletion_background) {
             self.error
         } else {
             self.success
         };
-        let background = base.bg.unwrap_or(self.background);
         // Keep normal text legible even for the light palettes.
         let fill = (0..=8)
             .map(|step| mix(tint, background, 0.24 - f64::from(step) * 0.03))
             .find(|fill| contrast_ratio(self.foreground, *fill) >= 4.5)
             .unwrap_or(background);
-        let fg = base
-            .fg
-            .filter(|fg| {
-                *fg != self.addition && *fg != self.deletion && contrast_ratio(*fg, fill) >= 4.5
-            })
-            .unwrap_or(self.foreground);
-        base.fg(fg)
-            .bg(fill)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        emphasis.fg(self.foreground).bg(fill)
     }
 
     pub fn syntax(self, base: Style, class: crate::syntax::SyntaxClass) -> Style {
         use crate::syntax::SyntaxClass;
-        // At 16 colours, syntax hues must not undo a diff's explicit readable pair.
-        if self.depth == ColorDepth::Ansi16
-            && matches!(base.bg, Some(bg) if bg == self.addition_background || bg == self.deletion_background)
+        if let Some(fill) = base.bg
+            && (fill == self.addition_background || fill == self.deletion_background)
         {
-            return base.patch(self.diff_line(base.bg == Some(self.deletion_background)));
+            // At 16 colours, syntax hues must not undo a diff's explicit readable pair.
+            if self.depth == ColorDepth::Ansi16 {
+                return base.patch(self.diff_line(fill == self.deletion_background));
+            }
+            // Gutter signs and continuations use plain syntax on the adjusted band.
+            if class == SyntaxClass::Plain
+                && let Some(ink) = base.fg
+            {
+                return base.fg(self.readable_on(ink, fill));
+            }
         }
         let color = match class {
             SyntaxClass::Plain => return base,
@@ -329,8 +338,7 @@ impl Palette {
             SyntaxClass::Keyword => self.accent,
             SyntaxClass::String => self.success,
             SyntaxClass::Number | SyntaxClass::Constant | SyntaxClass::Operator => self.warning,
-            SyntaxClass::Type => self.secondary,
-            SyntaxClass::Function => self.primary,
+            SyntaxClass::Type | SyntaxClass::Function => self.secondary,
             SyntaxClass::Variable | SyntaxClass::Punctuation => self.foreground,
         };
         let color = if base.bg.is_some_and(|bg| contrast_ratio(color, bg) < 4.5) {
@@ -513,6 +521,15 @@ impl Palette {
             return style;
         }
         style.fg(self.foreground)
+    }
+
+    /// Idle composer frame. Keep full muted ink on inherited or reduced backgrounds.
+    pub fn composer_border(self) -> Color {
+        if self.depth == ColorDepth::TrueColor && self.shows_bands() {
+            mix(self.muted, self.background, 0.66)
+        } else {
+            self.muted
+        }
     }
 
     /// The composer's border in plan mode: the warning colour blended 70% into the
@@ -758,6 +775,14 @@ pub(crate) struct Theme {
 }
 
 impl Theme {
+    /// Both variants share a family label. Names and slugs stay stable for saved
+    /// preferences and commands, including Vapor ("wisp") and Paper ("wisp-light").
+    pub fn in_mode(&self, dark: bool) -> &'static Theme {
+        variants(dark)
+            .find(|theme| theme.label == self.label)
+            .expect("each checked-in family has a light and a dark palette")
+    }
+
     pub fn palette(&self, no_color: bool) -> Palette {
         let mut palette = if no_color {
             self.colors.without_color()
@@ -772,7 +797,6 @@ impl Theme {
 #[derive(Deserialize)]
 struct Catalog {
     default: String,
-    paper: String,
     command: wisp_protocol::events::CommandDescriptor,
     themes: Vec<Theme>,
 }
@@ -789,6 +813,11 @@ pub(crate) fn themes() -> &'static [Theme] {
     &catalog().themes
 }
 
+/// In picker order, one row per family in either mode.
+pub(crate) fn variants(dark: bool) -> impl Iterator<Item = &'static Theme> {
+    themes().iter().filter(move |theme| theme.dark == dark)
+}
+
 pub(crate) fn command() -> &'static wisp_protocol::events::CommandDescriptor {
     &catalog().command
 }
@@ -798,11 +827,23 @@ pub(crate) fn named(name: &str) -> Option<&'static Theme> {
 }
 
 pub(crate) fn resolve(query: &str) -> Option<&'static Theme> {
-    themes().iter().find(|theme| {
-        theme.slug.eq_ignore_ascii_case(query)
-            || theme.name.eq_ignore_ascii_case(query)
-            || theme.label.eq_ignore_ascii_case(query)
-    })
+    // Exact IDs take precedence over suffixes, particularly "wisp-light".
+    if let Some(theme) = themes().iter().find(|theme| {
+        theme.slug.eq_ignore_ascii_case(query) || theme.name.eq_ignore_ascii_case(query)
+    }) {
+        return Some(theme);
+    }
+    let (family, mode) = query.rsplit_once('-')?;
+    resolve_mode(family, mode)
+}
+
+pub(crate) fn resolve_mode(family: &str, mode: &str) -> Option<&'static Theme> {
+    let dark = match mode.to_ascii_lowercase().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => return None,
+    };
+    variants(dark).find(|theme| theme.label.eq_ignore_ascii_case(family))
 }
 
 pub(crate) fn default_theme() -> &'static Theme {
@@ -837,6 +878,7 @@ fn tool_hue_category(label: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn paper_theme() -> &'static Theme {
-    named(&catalog().paper).expect("catalog paper theme exists")
+    named("wisp-light").unwrap()
 }

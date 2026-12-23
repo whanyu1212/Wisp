@@ -97,7 +97,7 @@ fn tui_local_commands() -> [LocalCommandSpec<'static>; 3] {
     [
         LocalCommandSpec {
             descriptor: theme::command(),
-            usage: "/theme [name]",
+            usage: "/theme [name] [light|dark]",
             replace_backend: true,
         },
         LocalCommandSpec {
@@ -167,13 +167,15 @@ pub(crate) fn classify(text: &str, catalog: Option<&[CommandDescriptor]>) -> Opt
 }
 
 fn parse_theme(tail: &str) -> Command {
-    match tail.split_whitespace().collect::<Vec<_>>().as_slice() {
-        [] => Command::Theme(None),
-        [name] => match theme::resolve(name) {
-            Some(theme) => Command::Theme(Some(theme)),
-            None => Command::Invalid("Unknown theme. Use /theme to browse Wisp themes.".into()),
-        },
-        _ => Command::Invalid("Usage: /theme [name]".into()),
+    let choice = match tail.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [] => return Command::Theme(None),
+        [name] => theme::resolve(name),
+        [family, mode] => theme::resolve_mode(family, mode),
+        _ => return Command::Invalid("Usage: /theme [name] [light|dark]".into()),
+    };
+    match choice {
+        Some(theme) => Command::Theme(Some(theme)),
+        None => Command::Invalid("Unknown theme or mode. Use /theme to browse Wisp themes.".into()),
     }
 }
 
@@ -505,11 +507,11 @@ pub(crate) fn help_rows(
             Line::raw(
                 match bindings.label(crate::keybindings::Action::ToggleTheme).as_str() {
                     "Unbound" => {
-                        "/theme previews; Enter applies, Esc restores. Bind theme.toggle to switch Paper / last dark theme."
+                        "/theme previews families. ← light, → dark. Enter applies, Esc restores. Bind theme.toggle to switch modes."
                             .to_owned()
                     }
                     key => format!(
-                        "{key} toggles Paper / last dark theme. /theme previews; Enter applies, Esc restores."
+                        "{key} toggles light and dark. /theme previews families. Enter applies, Esc restores."
                     ),
                 },
             ),
@@ -982,6 +984,28 @@ pub(crate) mod tests {
             "clone", "tree", "unrevert", "logo",
         ] {
             assert!(classify(&format!("/{name}"), None).is_some());
+        }
+    }
+
+    #[test]
+    fn theme_command_resolves_modes_and_preserves_legacy_names() {
+        for (query, name) in [
+            ("wisp", "wisp"),
+            ("wisp-light", "wisp-light"),
+            ("paper", "wisp-light"),
+            ("paper dark", "wisp-paper-dark"),
+            ("vapor light", "wisp-vapor-light"),
+            ("GitHub LIGHT", "wisp-github-light"),
+            ("ember-dark", "wisp-ember"),
+            ("dali light", "wisp-dali-light"),
+        ] {
+            assert!(
+                matches!(
+                    classify(&format!("/theme {query}"), None),
+                    Some(Command::Theme(Some(theme))) if theme.name == name
+                ),
+                "{query}"
+            );
         }
     }
 

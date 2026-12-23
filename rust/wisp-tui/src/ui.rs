@@ -2611,8 +2611,7 @@ fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Pale
             .fg(palette.warning)
             .bg(palette.surface)
             .remove_modifier(Modifier::BOLD),
-        // Modifiers, not colour, so the changed words stay visible in monochrome.
-        InlineStyle::DiffChange => palette.diff_change(style),
+        InlineStyle::DiffChange => style,
         InlineStyle::DiffGutter => style.fg(palette.muted),
         // Coloured by its name where the row is drawn.
         InlineStyle::RunMode => style,
@@ -2625,6 +2624,9 @@ fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Pale
         }),
     };
     style = palette.syntax(style, semantic.syntax);
+    if semantic.inline == InlineStyle::DiffChange {
+        style = palette.diff_change(style);
+    }
     if semantic.syntax == SyntaxClass::Comment {
         style = style.add_modifier(Modifier::ITALIC);
     }
@@ -2790,7 +2792,7 @@ fn render_composer(
     } else if state.mode_confirmed && state.mode == AgentMode::Plan {
         palette.plan_border()
     } else {
-        palette.muted
+        palette.composer_border()
     };
     let framed_input = composer_framed(state, padded, area);
     let block = if framed_input {
@@ -2842,7 +2844,7 @@ fn render_composer(
         };
         if prefix_area.width > 0 && prefix_area.y < inner.bottom() {
             frame.render_widget(
-                Paragraph::new(COMPOSER_PREFIX).style(Style::default().fg(palette.primary)),
+                Paragraph::new(COMPOSER_PREFIX).style(Style::default().fg(palette.accent)),
                 prefix_area,
             );
         }
@@ -3563,9 +3565,8 @@ fn centered_in(line: Line<'static>, width: usize) -> Vec<Span<'static>> {
     spans
 }
 
-/// A menu row `width` columns wide: its label and, right-aligned, its shortcut. While the
-/// menu takes keys the labels are bold and the selected row carries the selection band
-/// and a `▸`; while it steps back, for a draft, the labels are muted.
+/// A menu row with a right-aligned shortcut. The selected row is bold with a band
+/// and a `▸`. Labels dim while the composer holds a draft.
 fn welcome_menu_row(
     action: WelcomeAction,
     selected: bool,
@@ -3573,12 +3574,11 @@ fn welcome_menu_row(
     width: usize,
     palette: Palette,
 ) -> Vec<Span<'static>> {
-    let label = Style::default().fg(palette.foreground);
-    let label = if live {
-        label.add_modifier(Modifier::BOLD)
+    let label = Style::default().fg(if live {
+        palette.foreground
     } else {
-        label.fg(palette.muted)
-    };
+        palette.muted
+    });
     let marker = if selected { "▸ " } else { "  " };
     let gap = width
         .saturating_sub(6 + action.label().width() + action.shortcut().width())
@@ -3598,7 +3598,7 @@ fn welcome_menu_row(
         .into_iter()
         .map(|(text, style)| {
             let style = if selected {
-                palette.selected_row(style)
+                palette.selected_row(palette.speaker_label())
             } else {
                 style
             };
@@ -3657,10 +3657,7 @@ fn welcome_card(
         .selected
         .map(|index| index.min(actions.len().saturating_sub(1)));
     let muted = Style::default().fg(palette.muted);
-    let tagline = Line::styled(
-        EMPTY_TRANSCRIPT_TAGLINE,
-        Style::default().fg(palette.foreground),
-    );
+    let tagline = Line::from(Span::styled(EMPTY_TRANSCRIPT_TAGLINE, muted));
 
     // The card's rows, each `inner` columns wide, and which are menu rows.
     let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
@@ -3780,7 +3777,6 @@ fn welcome_panel(
     }
 
     let version = sanitize_for_terminal(&connection.backend_version);
-    // The name takes the logo's tip colour, so it reads as part of the mark above it.
     let name_color = startup_logo::name_color(welcome.logo, palette, palette.is_monochrome());
     let name = Line::from(vec![
         Span::styled(
@@ -3812,10 +3808,7 @@ fn welcome_panel(
     let mut panel = vec![centered_welcome_line(name, width)];
     if height >= 3 && EMPTY_TRANSCRIPT_TAGLINE.width() <= width {
         panel.push(centered_welcome_line(
-            Line::styled(
-                EMPTY_TRANSCRIPT_TAGLINE,
-                Style::default().fg(palette.foreground),
-            ),
+            Line::styled(EMPTY_TRANSCRIPT_TAGLINE, muted),
             width,
         ));
     }
@@ -5771,6 +5764,13 @@ mod tests {
             .count();
         assert!(above.abs_diff(30 - text.len()) <= 1, "{text:#?}");
         assert!(text.iter().any(|line| line.contains('╭')), "{text:#?}");
+        let tagline = tall
+            .lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content == EMPTY_TRANSCRIPT_TAGLINE)
+            .unwrap();
+        assert_eq!(tagline.style.fg, Some(palette.muted));
         assert!(
             text.last()
                 .unwrap()
@@ -5794,6 +5794,7 @@ mod tests {
             .find(|span| span.content == "Browse commands")
             .unwrap();
         assert_eq!(label.style.bg, Some(palette.selected));
+        assert_eq!(label.style.fg, Some(palette.primary));
         assert!(label.style.add_modifier.contains(Modifier::BOLD));
         assert!(!text[tall.menu[0].0].contains('▸'));
         // Stepped back for a draft: no marker, and muted labels.
@@ -7569,7 +7570,8 @@ mod tests {
         });
         let idle = border(&state);
         // The border dims at idle while the accent bar and effort stay lit.
-        assert_eq!(color(&idle, "╮"), palette.muted);
+        assert_eq!(color(&idle, "╮"), palette.composer_border());
+        assert_eq!(color(&idle, "›"), palette.accent);
         // The accent runs the composer's full height, corners included.
         assert_eq!(color(&idle, "╭"), palette.accent);
         assert_eq!(color(&idle, "╰"), palette.accent);
@@ -7586,7 +7588,7 @@ mod tests {
         state.mode = AgentMode::Plan;
         state.mode_confirmed = true;
         let plan = border(&state);
-        assert_ne!(palette.plan_border(), palette.muted);
+        assert_ne!(palette.plan_border(), palette.composer_border());
         assert_eq!(color(&plan, "╮"), palette.plan_border());
         assert_eq!(color(&plan, "─╯"), palette.plan_border());
         assert!(
@@ -7597,7 +7599,7 @@ mod tests {
         );
         state.mode = AgentMode::Build;
         let build = border(&state);
-        assert_eq!(color(&build, "╮"), palette.muted);
+        assert_eq!(color(&build, "╮"), palette.composer_border());
         assert!(
             style_at_text(&build, "build")
                 .unwrap()
@@ -7613,7 +7615,7 @@ mod tests {
         assert!(state.editor_editable());
         // A run keeps the border quiet and shows its colour on the accent bar.
         let running = border(&state);
-        assert_eq!(color(&running, "╮"), palette.muted);
+        assert_eq!(color(&running, "╮"), palette.composer_border());
         assert_eq!(color(&running, "╭"), palette.secondary);
 
         state.view_status = ViewStatus::Idle;
@@ -9302,6 +9304,32 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains('↪'), "{rendered}");
+    }
+
+    #[test]
+    fn transcript_changed_numbers_keep_their_syntax_on_both_diff_bands() {
+        for theme in crate::theme::themes() {
+            let palette = theme.palette(false);
+            for deletion in [false, true] {
+                let line = palette.diff_line(deletion);
+                let style = markdown_span_style(
+                    line,
+                    TranscriptSpanStyle {
+                        inline: InlineStyle::DiffChange,
+                        syntax: SyntaxClass::Number,
+                        ..TranscriptSpanStyle::default()
+                    },
+                    palette,
+                );
+                assert_eq!(style.fg, Some(palette.warning), "{}", theme.slug);
+                assert_eq!(style.bg, line.bg, "{}", theme.slug);
+                assert!(
+                    style
+                        .add_modifier
+                        .contains(Modifier::BOLD | Modifier::UNDERLINED)
+                );
+            }
+        }
     }
 
     #[test]

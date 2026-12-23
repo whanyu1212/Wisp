@@ -127,7 +127,7 @@ impl Action {
             }
             Self::History => "Open prompt history",
             Self::Find => "Find in transcript",
-            Self::ToggleTheme => "Toggle the theme",
+            Self::ToggleTheme => "Switch between light and dark",
             Self::Browse => "Browse and copy transcript items",
             Self::CopyLastResponse => "Copy the last assistant response",
             Self::TurnDiff => "Open /diff filtered to the latest editing turn",

@@ -45,7 +45,7 @@ the entire default keymap; other valid user settings still apply.
 | `history.open` | Ctrl+R | Search submitted prompts |
 | `transcript.find` | Ctrl+F | Find a literal phrase in session messages and retained tool output, including older history. Type or paste to search, ↑/↓ to change match, Enter to jump, Esc to close without moving. |
 | `prompt.external_editor` | Ctrl+O | Edit the draft, or open a browsed card's file, in `$VISUAL` or `$EDITOR` |
-| `theme.toggle` | Unbound (`/theme`) | Toggle Paper / last dark theme |
+| `theme.toggle` | Unbound (`/theme`) | Switch between light and dark in the current family |
 | `panel.toggle` | Ctrl+P | Show or hide the side panel |
 | `run.background` | Ctrl+B | Move the running shell command to the background |
 | `panel.focus` | F8 | Focus the side panel (`Session`, `Files`, `Shortcuts`; `[` / `]` tabs, `t` turn timeline, `/` file filter); Esc returns to the composer |
