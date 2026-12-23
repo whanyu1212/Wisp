@@ -1941,11 +1941,109 @@ fn showcase_capture_docks_panel() {
 }
 
 #[test]
-fn welcome_capture_shows_mascot() {
+fn welcome_capture_shows_pearl() {
     let text = screen_text(&draw(&mut fixture("welcome"), 150, 34));
     assert!(text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)));
     assert!(text.contains("A coding agent that stays in sync"));
     assert!(!text.contains("No changes"));
+}
+
+#[test]
+fn pearl_grows_from_a_spark_and_settles_on_the_still_logo() {
+    let mut ui = fixture("welcome-entrance");
+    ui.color_depth = ColorDepth::TrueColor;
+    let opening = screen_text(&draw(&mut ui, 100, 30));
+    assert!(opening.contains("⠀⠀⢀⡀⠀⠀"), "{opening}");
+    ui.activity_frame = 8;
+    let halfway = screen_text(&draw(&mut ui, 100, 30));
+    assert!(halfway.contains("⣃⢠⣿⣿⡇⠀⢀⣾⣿⣿⣷⡀"), "{halfway}");
+    ui.activity_frame = 16;
+    let finished = draw(&mut ui, 100, 30);
+    assert!(screen_text(&finished).contains("⠰⣀⠴⣠⣴⣿⣿⣿⣿⣿⠿⠋"));
+
+    ui.activity_frame = 0;
+    ui.motion_allowed = false;
+    assert_eq!(draw(&mut ui, 100, 30), finished);
+}
+
+fn write_capture(ui: &mut LiveUi, width: u16, height: u16, path: PathBuf) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    ui.draw(
+        &mut terminal,
+        &ConnectionInfo {
+            backend_version: env!("CARGO_PKG_VERSION").into(),
+        },
+    )
+    .unwrap();
+    let cells = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| {
+            let underline = match cell.underline_color {
+                Color::Rgb(..) => Some(rgb(cell.underline_color)),
+                _ => None,
+            };
+            json!({
+                "text": cell.symbol(),
+                "fg": rgb(cell.fg),
+                "bg": rgb(cell.bg),
+                "bold": cell.modifier.contains(Modifier::BOLD),
+                "dim": cell.modifier.contains(Modifier::DIM),
+                "italic": cell.modifier.contains(Modifier::ITALIC),
+                "underline": cell.modifier.contains(Modifier::UNDERLINED),
+                "underline_color": underline,
+                "reverse": cell.modifier.contains(Modifier::REVERSED),
+                "strike": cell.modifier.contains(Modifier::CROSSED_OUT)
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        path,
+        serde_json::to_vec(&json!({"width": width, "height": height, "cells": cells})).unwrap(),
+    )
+    .unwrap();
+}
+
+// Keep the homepage Files tab on the same welcome card as a first launch.
+fn welcome_with_files() -> LiveUi {
+    use wisp_protocol::events::{ProjectFileEntry, ProjectFileKind, ProjectFileSnapshot};
+
+    let mut ui = fixture("welcome");
+    let mut entries = Vec::new();
+    for directory in ["docs", "examples", "scripts", "src", "tests"] {
+        entries.push(ProjectFileEntry {
+            path: directory.into(),
+            kind: ProjectFileKind::Directory,
+        });
+    }
+    for file in [
+        ".gitignore",
+        "AGENTS.md",
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "LICENSE",
+        "README.md",
+        "pyproject.toml",
+        "uv.lock",
+    ] {
+        entries.push(ProjectFileEntry {
+            path: file.into(),
+            kind: ProjectFileKind::File,
+        });
+    }
+    ui.state.project_files.set_directory_for_test(
+        "",
+        ProjectFileSnapshot {
+            generation: 1,
+            entries,
+            truncated: false,
+        },
+    );
+    ui.side_panel.show(side_panel::PanelMode::Files);
+    ui
 }
 
 #[test]
@@ -1954,6 +2052,20 @@ fn capture_conversation_screens() {
     let output =
         PathBuf::from(std::env::var_os("WISP_VISUAL_OUTPUT").expect("set WISP_VISUAL_OUTPUT"));
     fs::create_dir_all(&output).unwrap();
+    let mut permissions = fixture("welcome");
+    permissions.discovery_view = Some(DiscoveryView::permissions());
+    for (tab, mut ui) in [
+        ("files", welcome_with_files()),
+        ("permissions", permissions),
+    ] {
+        ui.theme.active = theme::resolve("vapor").unwrap();
+        write_capture(
+            &mut ui,
+            170,
+            48,
+            output.join(format!("rust-welcome-{tab}-vapor-170x48.json")),
+        );
+    }
     for (width, height) in [
         (100, 30),
         (80, 24),
@@ -2002,7 +2114,7 @@ fn capture_conversation_screens() {
                 let frames = match scenario {
                     "tool-running" if variant == "dark" && width == 100 && height == 30 => 8,
                     "welcome-entrance" if width == 100 && height == 30 => {
-                        crate::startup_logo::Entrance::length(true) + 1
+                        crate::startup_logo::Entrance::length(ui.startup_logo, true) + 1
                     }
                     "welcome-entrance" => 0,
                     _ => 1,
@@ -2011,22 +2123,6 @@ fn capture_conversation_screens() {
                     if frames > 1 {
                         ui.activity_frame = tick;
                     }
-                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-                    ui.draw(
-                        &mut terminal,
-                        &ConnectionInfo {
-                            backend_version: env!("CARGO_PKG_VERSION").into(),
-                        },
-                    )
-                    .unwrap();
-                    let cells = terminal.backend().buffer().content.iter().map(|cell| json!({
-                    "text": cell.symbol(), "fg": rgb(cell.fg), "bg": rgb(cell.bg),
-                    "bold": cell.modifier.contains(Modifier::BOLD), "dim": cell.modifier.contains(Modifier::DIM), "italic": cell.modifier.contains(Modifier::ITALIC),
-                    "underline": cell.modifier.contains(Modifier::UNDERLINED),
-                    "underline_color": match cell.underline_color { Color::Rgb(..) => Some(rgb(cell.underline_color)), _ => None },
-                    "reverse": cell.modifier.contains(Modifier::REVERSED),
-                    "strike": cell.modifier.contains(Modifier::CROSSED_OUT)
-                })).collect::<Vec<_>>();
                     let suffix = if tick == 0 {
                         String::new()
                     } else {
@@ -2035,14 +2131,7 @@ fn capture_conversation_screens() {
                     let path = output.join(format!(
                         "rust-{scenario}-{variant}-{width}x{height}{suffix}.json"
                     ));
-                    fs::write(
-                        path,
-                        serde_json::to_vec(
-                            &json!({"width": width, "height": height, "cells": cells}),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
+                    write_capture(&mut ui, width, height, path);
                 }
             }
         }

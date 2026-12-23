@@ -5,17 +5,26 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { chromium } from "@playwright/test";
 import { repoRoot } from "../src/content/paths.ts";
+import { brailleDots, welcomeFrame } from "./braille.ts";
 
 const captures = [
   { output: "tui-showcase", frame: "rust-showcase-ember-150x34" },
-  { output: "tui-welcome", frame: "rust-welcome-ember-150x34" },
+  { output: "tui-welcome", frame: welcomeFrame },
+  {
+    output: "tui-session-files",
+    frame: "rust-welcome-files-vapor-170x48",
+    homepage: true,
+  },
+  {
+    output: "tui-session-permissions",
+    frame: "rust-welcome-permissions-vapor-170x48",
+    homepage: true,
+  },
   { output: "tui-diff-previews", frame: "rust-diff-previews-ember-100x30" },
   { output: "tui-approval", frame: "rust-approval-ember-100x30" },
   { output: "tui-mcp", frame: "rust-mcp-ember-100x30" },
   { output: "tui-new-turn", frame: "rust-new-turn-ember-100x30" },
 ];
-// Masters are drawn at twice the cell size so the 1200px+ variants stay sharp.
-const scale = 2;
 
 // The bundled face draws text the same way on every OS; symbols outside its Latin
 // subsets fall back to the local monospace font, and Braille is drawn as dots.
@@ -45,7 +54,9 @@ if (!input)
   throw new Error("Pass the directory from capture_conversation_screens");
 const output = join(repoRoot, "assets/docs");
 mkdirSync(output, { recursive: true });
-const browser = await chromium.launch();
+const browser = await chromium.launch({
+  channel: process.env.PLAYWRIGHT_CHANNEL,
+});
 try {
   const page = await browser.newPage();
   await page.setContent('<canvas aria-label="TUI capture"></canvas>');
@@ -60,13 +71,19 @@ try {
     }
   }, fonts);
   for (const capture of captures) {
+    if (
+      process.argv.includes("--welcome-only") &&
+      !capture.frame.startsWith("rust-welcome-")
+    )
+      continue;
     const buffer = JSON.parse(
       readFileSync(join(input, `${capture.frame}.json`), "utf8"),
     );
     const image = await page.evaluate(
       ({
         capture,
-        scale,
+        homepage,
+        braille,
       }: {
         capture: {
           width: number;
@@ -84,14 +101,25 @@ try {
             strike: boolean;
           }[];
         };
-        scale: number;
+        homepage: boolean;
+        braille: typeof brailleDots;
       }) => {
         const canvas = document.querySelector("canvas")!;
         const width = 12,
           height = 24;
-        canvas.width = capture.width * width * scale;
-        canvas.height = capture.height * height * scale;
+        // Match the original Editing tab without stretching or clipping cells.
+        const scale = homepage ? 20 / width : 2;
+        const gridWidth = capture.width * width * scale;
+        const gridHeight = capture.height * height * scale;
+        canvas.width = homepage ? 3404 : gridWidth;
+        canvas.height = homepage ? 1946 : gridHeight;
         const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = capture.cells[0].bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.translate(
+          (canvas.width - gridWidth) / 2,
+          (canvas.height - gridHeight) / 2,
+        );
         ctx.scale(scale, scale);
         // Paint backgrounds first so wide glyphs are not erased by their next cell.
         for (const [index, cell] of capture.cells.entries()) {
@@ -103,17 +131,6 @@ try {
             height,
           );
         }
-        // Braille dots fill a 2 × 4 grid; bit order follows the Unicode pattern.
-        const braille = [
-          [0, 0],
-          [0, 1],
-          [0, 2],
-          [1, 0],
-          [1, 1],
-          [1, 2],
-          [0, 3],
-          [1, 3],
-        ];
         // Box-drawing glyphs are stroked from the cell centre so borders join across
         // cells; fallback fonts rarely fill the full 12 × 24 cell. Arms: up, right,
         // down, left; corners marked round curve instead of meeting square.
@@ -159,6 +176,25 @@ try {
               );
               ctx.fill();
             }
+          } else if (code === 0xe0b0) {
+            // The footer uses Powerline separators outside the bundled font.
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + width, y + height / 2);
+            ctx.lineTo(x, y + height);
+            ctx.fill();
+          } else if (code === 0xe0b4 || code === 0xe0b6) {
+            const left = code === 0xe0b6;
+            const start = left ? Math.PI / 2 : -Math.PI / 2;
+            ctx.beginPath();
+            ctx.arc(
+              left ? x + width : x,
+              y + height / 2,
+              width,
+              start,
+              start + Math.PI,
+            );
+            ctx.fill();
           } else if (box) {
             const centreX = x + width / 2,
               centreY = y + height / 2;
@@ -187,7 +223,7 @@ try {
             }
             ctx.stroke();
           } else {
-            ctx.font = `${cell.italic ? "italic " : ""}${cell.bold ? "bold " : ""}20px "Capture Mono", monospace`;
+            ctx.font = `${cell.italic ? "italic " : ""}${cell.bold ? "bold " : ""}20px "Capture Mono", "JetBrainsMono Nerd Font Mono", monospace`;
             ctx.fillText(cell.text, x, y + 18);
           }
           if (cell.strike) ctx.fillRect(x, y + 12, width, 1);
@@ -198,7 +234,11 @@ try {
         }
         return canvas.toDataURL("image/png").split(",")[1]!;
       },
-      { capture: buffer, scale },
+      {
+        capture: buffer,
+        homepage: capture.homepage ?? false,
+        braille: brailleDots,
+      },
     );
     writeFileSync(
       join(output, `${capture.output}.png`),

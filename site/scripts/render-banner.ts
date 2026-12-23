@@ -1,42 +1,50 @@
-// Compose the README banner from the synthetic TUI captures, overwriting it in place.
+// Render the README banner and site icons from the same full-size TUI frame.
 // Usage: node --import tsx scripts/render-banner.ts /tmp/wisp-docs-captures
-// Run scripts/render-tui-captures.ts on the same directory first.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { chromium } from "@playwright/test";
 import { repoRoot } from "../src/content/paths.ts";
+import { brailleDots, welcomeFrame } from "./braille.ts";
 
 const input = process.argv[2];
 if (!input)
   throw new Error("Pass the directory from capture_conversation_screens");
 
-// The welcome master is drawn at 12 × 24 pixels per cell, doubled.
-const cellWidth = 24,
-  cellHeight = 48;
 const welcome = JSON.parse(
-  readFileSync(join(input, "rust-welcome-ember-150x34.json"), "utf8"),
-) as { width: number; cells: { text: string }[] };
-const mascotCells = welcome.cells.flatMap((cell, index) => {
-  const code = cell.text.codePointAt(0) ?? 0;
-  return code > 0x2800 && code <= 0x28ff
-    ? [
-        {
-          column: index % welcome.width,
-          row: Math.floor(index / welcome.width),
-        },
-      ]
-    : [];
+  readFileSync(join(input, `${welcomeFrame}.json`), "utf8"),
+) as { width: number; cells: { text: string; fg: string; bg: string }[] };
+
+// Work in dot coordinates so a tiny icon can use heavier dots than the banner.
+const dots = welcome.cells.flatMap((cell, index) => {
+  const mask = (cell.text.codePointAt(0) ?? 0) - 0x2800;
+  if (mask <= 0 || mask > 255) return [];
+  return brailleDots.flatMap(([column, row], bit) =>
+    mask & (1 << bit)
+      ? [
+          {
+            x: (index % welcome.width) * 2 + column,
+            y: Math.floor(index / welcome.width) * 4 + row,
+            color: cell.fg,
+          },
+        ]
+      : [],
+  );
 });
-if (mascotCells.length === 0)
-  throw new Error("The welcome capture has no Braille mascot");
-const columns = mascotCells.map((cell) => cell.column);
-const rows = mascotCells.map((cell) => cell.row);
-const mascot = {
-  x: Math.min(...columns) * cellWidth,
-  y: Math.min(...rows) * cellHeight,
-  width: (Math.max(...columns) - Math.min(...columns) + 1) * cellWidth,
-  height: (Math.max(...rows) - Math.min(...rows) + 1) * cellHeight,
+if (!dots.length) throw new Error("The welcome capture has no Braille logo");
+const xs = dots.map((dot) => dot.x);
+const ys = dots.map((dot) => dot.y);
+const left = Math.min(...xs);
+const top = Math.min(...ys);
+const mark = {
+  width: Math.max(...xs) - left + 1,
+  height: Math.max(...ys) - top + 1,
+  dots: dots.map(({ x, y, color }) => ({
+    x: x - left + 0.5,
+    y: y - top + 0.5,
+    color,
+  })),
+  background: welcome.cells[0].bg,
 };
 
 const dataUrl = (path: string, type: string) =>
@@ -53,12 +61,8 @@ const wordmarkMono = dataUrl(
   join(fontFiles, "jetbrains-mono-latin-600-normal.woff2"),
   "font/woff2",
 );
-const mascotRightEdge = 76 + Math.round(220 * (mascot.width / mascot.height));
+const logoRightEdge = 76 + Math.round(220 * (mark.width / mark.height));
 const windowLeftEdge = 758 + 14;
-const welcomeImage = dataUrl(
-  join(repoRoot, "assets/docs/tui-welcome.png"),
-  "image/png",
-);
 // A real session screenshot.
 const screenshotImage = dataUrl(
   join(repoRoot, "assets/tui-ember-session-reference.png"),
@@ -86,13 +90,11 @@ const html = `<!doctype html>
       #100f0f;
     color: #eeeeee;
   }
-  /* Lighten drops the capture's dark cell background into the gradient. */
-  .mascot {
+  .logo {
     position: absolute; left: 76px; top: 40px; height: 220px;
-    mix-blend-mode: lighten;
   }
   .copy {
-    position: absolute; left: ${mascotRightEdge}px; width: ${windowLeftEdge - mascotRightEdge}px;
+    position: absolute; left: ${logoRightEdge}px; width: ${windowLeftEdge - logoRightEdge}px;
     top: 0; height: 300px; display: flex; align-items: center; justify-content: center;
   }
   h1 {
@@ -139,7 +141,7 @@ const html = `<!doctype html>
     background: linear-gradient(115deg, #ffffff0d, transparent 40%);
   }
 </style>
-<canvas class="mascot"></canvas>
+<canvas class="logo"></canvas>
 <div class="copy">
   <h1>wisp</h1>
 </div>
@@ -154,38 +156,61 @@ const html = `<!doctype html>
   </div>
 </div>`;
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({
+  channel: process.env.PLAYWRIGHT_CHANNEL,
+});
 try {
   const page = await browser.newPage({
     viewport: { width: 1200, height: 300 },
     deviceScaleFactor: 2,
   });
   await page.setContent(html, { waitUntil: "load" });
-  await page.evaluate(
-    async ({ source, crop }) => {
-      const image = new Image();
-      image.src = source;
-      await image.decode();
-      const canvas = document.querySelector("canvas")!;
-      canvas.width = crop.width;
-      canvas.height = crop.height;
-      canvas
-        .getContext("2d")!
-        .drawImage(
-          image,
-          crop.x,
-          crop.y,
-          crop.width,
-          crop.height,
-          0,
-          0,
-          crop.width,
-          crop.height,
+  // Keep the icon strokes legible even at browser-tab size. The larger
+  // banner has enough room to leave daylight between the Braille dots.
+  for (const target of [
+    { file: "favicon.png", size: 256, inset: 12 },
+    { file: "apple-touch-icon.png", size: 180, inset: 15 },
+    { file: null, size: 0, inset: 0 },
+  ]) {
+    const png = await page.evaluate(
+      ({ mark, target }) => {
+        const canvas = target.file
+          ? document.createElement("canvas")
+          : document.querySelector("canvas")!;
+        const { size, inset } = target;
+        canvas.width = size || mark.width * 12;
+        canvas.height = size || mark.height * 12;
+        const ctx = canvas.getContext("2d")!;
+        if (size) {
+          ctx.fillStyle = mark.background;
+          ctx.fillRect(0, 0, size, size);
+        }
+        const pitch = size
+          ? (size - 2 * inset) / Math.max(mark.width, mark.height)
+          : 12;
+        ctx.translate(
+          (canvas.width - mark.width * pitch) / 2,
+          (canvas.height - mark.height * pitch) / 2,
         );
-      await document.fonts.ready;
-    },
-    { source: welcomeImage, crop: mascot },
-  );
+        ctx.scale(pitch, pitch);
+        for (const { x, y, color } of mark.dots) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(x, y, size ? 0.54 : 0.34, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+        return size ? canvas.toDataURL("image/png").split(",")[1] : null;
+      },
+      { mark, target },
+    );
+    if (target.file && png) {
+      writeFileSync(
+        join(repoRoot, "assets", target.file),
+        Buffer.from(png, "base64"),
+      );
+    }
+  }
+  await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: join(repoRoot, "assets/wisp-banner-v2.png") });
 } finally {
   await browser.close();

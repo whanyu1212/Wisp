@@ -2,22 +2,11 @@
 
 ## Real-session screenshots
 
-The landing page uses three user-supplied screenshots captured on the **`v0.16.12`** release baseline
-(macOS, Vapor theme, window chrome removed, `3404 × 1946` full workspace frames) inside the tabbed
-workspace stage, plus an updated `v0.16.12` welcome master:
-
-| Master | Release / Theme | Size | Role on site |
-| --- | --- | --- | --- |
-| `tui-session-editing.png` | `v0.16.12` · Vapor | 3404 × 1946 | Default homepage workspace view — live editing turn with inline diffs, codemode, inline browser thumbnail, `Session` sparkline + `Timeline`, and two-row telemetry deck |
-| `tui-session-files.png` | `v0.16.12` · Vapor | 3404 × 1946 | Homepage `Files` tab — docked project tree with Nerd Font Material Design icons and `/ filter files...` |
-| `tui-session-permissions.png` | `v0.16.12` · Vapor | 3404 × 1946 | Homepage `Permissions` tab — docked `/permissions` panel (Ask, Auto edits, macOS sandboxed Auto commands, YOLO) above the composer and two-row telemetry deck |
-| `tui-session-welcome.png` | `v0.16.12` · Vapor | 3404 × 1946 | Updated `v0.16.12` welcome screen master (not shown on the landing page) |
-
-These are actual session pixels captured on November 28, 2026 (`v0.16.12`), not synthetic fixtures.
-Site captions identify their real-session provenance. The synthetic regeneration command below does
-not overwrite them. Keep all masters uncropped at full resolution (`3404 × 1946`) so Astro can
-generate responsive WebP variants (`480`–`2400px`) and full-size links remain sharp. Review any
-replacement for private content before publishing.
+The homepage Editing tab uses `tui-session-editing.png`, a real Vapor session from
+`v0.16.12` on November 28, 2026. It shows an editing turn with inline diffs, codemode, a browser
+thumbnail, the Session timeline, and telemetry. Keep the full 3404 × 1946 workspace without
+window chrome and review any replacement for private content. The capture scripts leave this
+user-supplied image untouched.
 
 ## Synthetic captures
 
@@ -34,16 +23,22 @@ Refresh them after a visible TUI interaction or rendering change.
 
 | Master | Fixture | What it shows |
 | --- | --- | --- |
+| `tui-session-files.png` | `welcome-files` | Homepage Files tab with the project tree beside the welcome card |
+| `tui-session-permissions.png` | `welcome-permissions` | Homepage Permissions tab with the project permission choices open |
 | `tui-showcase.png` | `showcase` | A finished turn with tool rows and an inline diff beside the docked side panel; retained synthetic showcase |
-| `tui-welcome.png` | `welcome` | The welcome screen and its Braille mascot; source for the README banner, not shown on the site |
+| `tui-welcome.png` | `welcome` | TUI basics guide, with the default Pearl + Mist logo and session shortcuts |
 | `tui-diff-previews.png` | `diff-previews` | Inline edit/write cards, added/removed lines, bounded previews |
 | `tui-approval.png` | `approval` | A command approval gate with no default selection |
 | `tui-mcp.png` | `mcp` | A synthetic connected server and its two tool names in `/mcp` |
 | `tui-new-turn.png` | `new-turn` | Working status before reply text, with the composer still available |
 
-All masters use the Ember TUI theme, the palette the site and banner share. `tui-showcase.png` and
-`tui-welcome.png` are 150 × 34 cells, wide enough for the side panel to dock (3600 × 1632 pixels);
-the others are 100 × 30 cells (2400 × 1440 pixels). Each cell is 12 × 24 pixels, drawn at twice that
+The two synthetic homepage tabs use Vapor at 170 × 48 cells, drawn at 20 × 40 pixels per cell
+with a small margin to match the Editing tab at 3404 × 1946 pixels. Install JetBrainsMono Nerd
+Font Mono locally to reproduce the file icons.
+
+The other masters use Ember. The welcome capture uses 150 × 40 cells (3600 × 1920
+pixels) to fit the full flame and its outer particles. The showcase uses 150 × 34 cells (3600 × 1632
+pixels). The others use 100 × 30 cells (2400 × 1440 pixels). Each cell is 12 × 24 pixels, drawn at twice that
 size so large displays stay sharp. Text uses JetBrains Mono at 20px (SIL OFL 1.1, bundled through
 the `@fontsource/jetbrains-mono` dev dependency); symbols outside its Latin subsets fall back to the
 local monospace font. Box-drawing borders and Braille dots are drawn geometrically so they join
@@ -57,18 +52,18 @@ From the repository root, with the Rust toolchain and `site/` npm dependencies i
 
 ```bash
 WISP_VISUAL_OUTPUT=/tmp/wisp-docs-captures \
-  cargo test -p wisp-tui capture_conversation_screens -- --ignored
+  timeout 300 cargo test -p wisp-tui --lib capture_conversation_screens -- --ignored
 cd site
 # If Chromium is not already installed: npm exec playwright install chromium
-node --import tsx scripts/render-tui-captures.ts /tmp/wisp-docs-captures
-node --import tsx scripts/render-banner.ts /tmp/wisp-docs-captures
-npm run build
-npm run test:browser -- tests/browser/entry-pages.spec.ts
+timeout 120 node --import tsx scripts/render-tui-captures.ts /tmp/wisp-docs-captures --welcome-only
+timeout 120 node --import tsx scripts/render-banner.ts /tmp/wisp-docs-captures
+timeout 600 npm run verify:browser -- tests/browser/entry-pages.spec.ts
 ```
 
-The capture test emits a larger review matrix outside the repository. The rasterizer selects only
-the six documented frames, and the banner script rebuilds `assets/wisp-banner-v2.png` from two of
-them. Inspect the selected buffer text and resulting images before publishing; never substitute a
+The capture test writes a review matrix outside the repository. Omit `--welcome-only` to refresh
+all eight synthetic captures. The banner script reads the same 150 × 40 welcome buffer to regenerate
+the banner, favicon, and Apple touch icon. For the two rendering scripts, set `PLAYWRIGHT_CHANNEL=chrome`
+to use an installed Chrome. Inspect the selected buffer text and resulting images before publishing. Never substitute a
 personal session dump. Keep each master here once. Astro generates 480/800/1200/1600/2400px
 WebP variants during the build; do not commit those derived files or copies in Markdown source directories or
 `site/public/`. Full-size image links, descriptive alt text, captions, pure-CSS tabs, and

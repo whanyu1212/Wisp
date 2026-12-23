@@ -3,18 +3,17 @@ import approval from "../../../assets/docs/tui-approval.png";
 import mcp from "../../../assets/docs/tui-mcp.png";
 import working from "../../../assets/docs/tui-new-turn.png";
 import showcase from "../../../assets/docs/tui-showcase.png";
-import sessionWelcome from "../../../assets/docs/tui-session-welcome.png";
+import welcome from "../../../assets/docs/tui-welcome.png";
 import sessionEditing from "../../../assets/docs/tui-session-editing.png";
 import sessionFiles from "../../../assets/docs/tui-session-files.png";
 import sessionPermissions from "../../../assets/docs/tui-session-permissions.png";
 
 export const tuiCaptures = {
-  sessionWelcome: {
-    image: sessionWelcome,
-    alt: "Wisp 0.16.12 welcome screen with the Braille mascot, session shortcuts, prompt composer, two-row telemetry deck, and Session | Files side panel.",
+  welcome: {
+    image: welcome,
+    alt: "Wisp welcome screen in Ember with a Braille flame curling around a pearl above the session shortcuts and prompt.",
     caption:
       "Start a task in your terminal, resume a session, or browse available commands.",
-    provenance: "Real session screenshot (v0.16.12) · full interface.",
   },
   sessionEditing: {
     image: sessionEditing,
@@ -25,17 +24,15 @@ export const tuiCaptures = {
   },
   sessionFiles: {
     image: sessionFiles,
-    alt: "Wisp 0.16.12 workspace with the Files side panel open, showing a project file tree with Nerd Font Material Design file and folder icons and an inline filter bar.",
+    alt: "Wisp welcome screen with the pearl and flame beside the Files side panel, project tree, and file filter.",
     caption:
       "Browse and filter the project tree with Nerd Font icons, inline file previews, and quick editor handoff (e).",
-    provenance: "Real session screenshot (v0.16.12) · full workspace.",
   },
   sessionPermissions: {
     image: sessionPermissions,
-    alt: "Wisp 0.16.12 workspace with the docked Project permissions panel above the composer and two-row telemetry deck, offering Ask before changes, Auto edits, macOS sandboxed Auto commands, and YOLO.",
+    alt: "Wisp welcome screen with the Project permissions panel above the composer and the Session side panel on the right.",
     caption:
       "Switch between Ask, Auto edits, macOS sandboxed Auto commands, and YOLO from the docked /permissions panel.",
-    provenance: "Real session screenshot (v0.16.12) · full workspace.",
   },
   showcase: {
     image: showcase,

@@ -1,3 +1,5 @@
+mod pearl;
+
 use crate::theme::{Palette, mix, ramp};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -8,11 +10,11 @@ const ADAL_BACKGROUND: Color = Color::Rgb(255, 88, 152);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum LogoChoice {
-    #[default]
     Random,
     Classic,
     AdalBraille,
     AdalMarkBraille,
+    #[default]
     WispBraille,
 }
 
@@ -73,21 +75,6 @@ impl LogoChoice {
 struct LogoSize {
     rows: &'static [&'static str],
     width: usize,
-}
-
-#[derive(Clone, Copy)]
-struct LogoArt {
-    mini: LogoSize,
-    normal: LogoSize,
-    full: LogoSize,
-    treatment: ColorTreatment,
-}
-
-#[derive(Clone, Copy)]
-enum ColorTreatment {
-    WispGradient,
-    ThemeForeground,
-    AdalForeground,
 }
 
 const CLASSIC: [&str; 5] = [
@@ -177,120 +164,6 @@ const ADAL_MARK_BRAILLE_FULL: [&str; 16] = [
     "⣼⣿⣿⣿⣿⣿⣿⣿⣿⠿⠋⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠿⣿⣿⣿⣿⣿⣿⣿⣿⣧",
 ];
 
-// Keep the face hollow and the eyes distinct at every size. Glass reflections
-// and background glow are omitted so the mark also reads in monochrome.
-#[rustfmt::skip]
-const WISP_BRAILLE_MINI: [&str; 5] = [
-    "⠀⠀⠀⠀⢸⣭⡀",
-    "⠀⢀⠤⠶⠶⣿⣿⡄",
-    "⢀⡖⠋⠉⠛⢮⠛",
-    "⢸⢸⡇⢸⡇⢸⠆",
-    "⠈⠳⢤⣬⠵⠋",
-];
-
-const WISP_BRAILLE_NORMAL: [&str; 10] = [
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣞⠁",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣷⣄",
-    "⠀⠀⠀⠀⣀⣀⣀⣀⠀⢀⣠⣴⣴⣿⣿⠿⣧",
-    "⠀⣄⢿⡿⠉⢙⣿⣿⣿⣿⣿⣿⣿⣿⣁⣠⡿",
-    "⣾⠃⠀⠀⢀⣼⠟⠋⠉⠀⠀⠉⠙⢿⣿⣿⠱⣦⡀",
-    "⢻⡇⠀⠀⣼⠇⣠⡀⠀⠀⠀⠀⠀⠀⢹⣿⣦⠈⠻⣆",
-    "⠀⠙⢦⡀⣿⠀⣿⠇⠀⢀⣾⡇⠀⠀⢸⡿⠈⠀⠀⢹",
-    "⠀⠀⠀⠙⠻⣧⠀⠀⠀⠀⠉⠀⠀⢀⣾⠇⠀⠀⢀⣼",
-    "⠀⠀⠀⠀⠀⠙⠿⣦⣄⣀⣀⣤⡶⠿⠥⠄⣶⣶⡝⠁",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠁⠀⠀⠀⠀⠉⠉",
-];
-
-const WISP_BRAILLE_FULL: [&str; 16] = [
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣴⠖⠁",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣆",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠹⣿⣿⣷⣄",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⣿⣿⣷⣄",
-    "⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⠀⠀⢀⣀⣤⢞⣡⣼⣿⣿⣿⠟⠻⣿⡆",
-    "⠀⠀⠀⢰⣿⣿⡆⠙⠛⠩⠭⣭⣥⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⡿⠋⠀⠀⣾⡇",
-    "⠀⣠⡷⠘⠻⠟⠃⠀⠀⢠⣾⣿⣿⣿⣿⠿⠿⠿⢿⣿⣿⣿⣿⣦⣄⣤⣾⡿⠁",
-    "⢰⣿⠁⠀⠀⠀⠀⠀⠀⣼⣿⠟⠋⠁⠀⠀⠀⠀⠀⠀⠉⠛⢿⣿⣿⣿⣿⠡⣶⣄",
-    "⢸⣧⠀⠀⠀⠀⠀⢀⣾⡟⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠹⣿⣿⣿⡀⠀⠙⢿⣦",
-    "⠈⣿⡄⠀⠀⠀⠀⣼⡿⠀⠀⣠⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣿⣷⡄⠀⠀⠙⣷⡄",
-    "⠀⠈⢿⣆⠀⠀⠀⣿⡇⠀⣾⣿⡿⠀⠀⠀⠀⣠⣴⡄⠀⠀⠀⠀⠀⣿⣿⠉⠃⠀⠀⠀⠘⣿",
-    "⠀⠀⠀⠙⢷⣄⡀⣿⡇⠀⠻⠟⠁⠀⠀⠀⢠⣿⣿⠇⠀⠀⠀⠀⠀⣿⡏⠀⠀⠀⠀⠀⠀⢸",
-    "⠀⠀⠀⠀⠀⠙⠧⠹⣿⡄⠀⠀⠀⠀⠀⠀⠀⠙⠉⠀⠀⠀⠀⠀⣼⣿⠁⠀⠀⠀⠀⠀⠀⣼",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠹⣿⣆⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣾⡿⠁⠀⠀⠀⠀⠀⣠⣾⠟",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠻⢿⣦⣤⣀⣀⣀⣀⣀⣠⣴⣾⣿⣯⣤⣴⠀⢰⣿⣿⣷⠈⠁",
-    "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠛⠛⠿⠟⠛⠋⠉⠀⠀⠀⠀⠀⠀⠘⠿⠿⠟",
-];
-
-fn art(choice: LogoChoice) -> LogoArt {
-    match choice {
-        LogoChoice::Random | LogoChoice::Classic => LogoArt {
-            mini: LogoSize {
-                rows: &CLASSIC,
-                width: 22,
-            },
-            normal: LogoSize {
-                rows: &CLASSIC,
-                width: 22,
-            },
-            full: LogoSize {
-                rows: &CLASSIC,
-                width: 22,
-            },
-            treatment: ColorTreatment::ThemeForeground,
-        },
-        LogoChoice::AdalBraille => LogoArt {
-            mini: LogoSize {
-                rows: &ADAL_BRAILLE_MINI,
-                width: 13,
-            },
-            normal: LogoSize {
-                rows: &ADAL_BRAILLE_NORMAL,
-                width: 19,
-            },
-            full: LogoSize {
-                rows: &ADAL_BRAILLE_FULL,
-                width: 37,
-            },
-            treatment: ColorTreatment::AdalForeground,
-        },
-        LogoChoice::AdalMarkBraille => LogoArt {
-            mini: LogoSize {
-                rows: &ADAL_MARK_BRAILLE_MINI,
-                width: 11,
-            },
-            normal: LogoSize {
-                rows: &ADAL_MARK_BRAILLE_NORMAL,
-                width: 17,
-            },
-            full: LogoSize {
-                rows: &ADAL_MARK_BRAILLE_FULL,
-                width: 36,
-            },
-            treatment: ColorTreatment::AdalForeground,
-        },
-        LogoChoice::WispBraille => LogoArt {
-            mini: LogoSize {
-                rows: &WISP_BRAILLE_MINI,
-                width: 8,
-            },
-            normal: LogoSize {
-                rows: &WISP_BRAILLE_NORMAL,
-                width: 20,
-            },
-            full: LogoSize {
-                rows: &WISP_BRAILLE_FULL,
-                width: 34,
-            },
-            treatment: ColorTreatment::WispGradient,
-        },
-    }
-}
-
-fn fitting_size(art: LogoArt, width: usize, height: usize) -> Option<LogoSize> {
-    [art.full, art.normal, art.mini]
-        .into_iter()
-        .find(|size| size.width <= width && size.rows.len() <= height)
-}
-
 /// How many colours a gradient logo steps through, so a row stays a few spans.
 const GRADIENT_STEPS: f64 = 12.0;
 
@@ -303,33 +176,32 @@ enum Paint {
 
 /// The logo's paint. Wisp Braille uses its curated theme stops, Classic uses heading
 /// colours, and the Adal marks keep their pink. Without gradients, each stays flat.
-fn paint(art: LogoArt, palette: Palette, no_color: bool) -> Paint {
+fn paint(choice: LogoChoice, palette: Palette, no_color: bool) -> Paint {
     let monochrome = no_color || palette.is_monochrome();
     let gradient = !monochrome && palette.supports_extended_color();
-    match art.treatment {
-        ColorTreatment::WispGradient if gradient => {
+    match choice {
+        LogoChoice::WispBraille if gradient => {
             Paint::Gradient([palette.logo_tip, palette.logo_middle, palette.logo_base])
         }
-        ColorTreatment::ThemeForeground if gradient => {
+        LogoChoice::Random | LogoChoice::Classic if gradient => {
             Paint::Gradient([palette.heading_1, palette.heading_3, palette.heading_2])
         }
-        ColorTreatment::WispGradient | ColorTreatment::ThemeForeground => {
-            Paint::Flat(palette.primary)
-        }
-        ColorTreatment::AdalForeground if monochrome => Paint::Flat(palette.primary),
-        ColorTreatment::AdalForeground if gradient => Paint::Gradient([
+        LogoChoice::AdalBraille | LogoChoice::AdalMarkBraille if gradient => Paint::Gradient([
             mix(ADAL_BACKGROUND, palette.foreground, 0.65),
             ADAL_BACKGROUND,
             mix(ADAL_BACKGROUND, palette.background, 0.7),
         ]),
-        ColorTreatment::AdalForeground => Paint::Flat(ADAL_BACKGROUND),
+        LogoChoice::AdalBraille | LogoChoice::AdalMarkBraille if !monochrome => {
+            Paint::Flat(ADAL_BACKGROUND)
+        }
+        _ => Paint::Flat(palette.primary),
     }
 }
 
 /// The colour of the `Wisp` name under the logo: the gradient's tip colour, or the
 /// theme's primary where the logo is flat.
 pub(crate) fn name_color(choice: LogoChoice, palette: Palette, no_color: bool) -> Color {
-    match paint(art(choice), palette, no_color) {
+    match paint(choice, palette, no_color) {
         Paint::Gradient([tip, ..]) => tip,
         Paint::Flat(_) => palette.primary,
     }
@@ -353,23 +225,24 @@ pub(crate) enum Entrance {
     /// The finished logo.
     #[default]
     Finished,
-    /// The entrance at `frame`, counted from 0. The logo's dots gather over the first
-    /// [`GATHER_FRAMES`]; then, with `sheen`, a light band crosses it once from the tip
-    /// over [`SHEEN_FRAMES`].
+    /// Frame 0 starts the entrance. Wisp Braille has its own animation. The
+    /// other marks gather their dots, then optionally show a moving sheen.
     Playing { frame: u8, sheen: bool },
 }
 
 impl Entrance {
-    /// How many frames an entrance plays, with or without its sheen.
-    pub(crate) const fn length(sheen: bool) -> u8 {
-        if sheen {
+    /// The pearl still moves in monochrome, even without a colour sweep.
+    pub(crate) const fn length(choice: LogoChoice, sheen: bool) -> u8 {
+        if matches!(choice, LogoChoice::WispBraille) {
+            pearl::FRAMES
+        } else if sheen {
             GATHER_FRAMES + SHEEN_FRAMES
         } else {
             GATHER_FRAMES
         }
     }
 
-    /// The share of dots this frame shows, from a sixth on the first frame to all.
+    /// The share of dots this frame shows, from one tick's worth to all.
     fn gathered(self) -> f64 {
         match self {
             Self::Finished => 1.0,
@@ -456,10 +329,59 @@ pub(crate) fn preview_lines(
     entrance: Entrance,
 ) -> Vec<Line<'static>> {
     let width = usize::from(width);
-    let art = art(choice);
-    let Some(size) = fitting_size(art, width, usize::from(height)) else {
+    let height = usize::from(height);
+    let paint = paint(choice, palette, no_color);
+    let sizes: &[LogoSize] = match choice {
+        LogoChoice::WispBraille => return pearl::lines(width, height, palette, paint, entrance),
+        LogoChoice::Classic | LogoChoice::Random => &[LogoSize {
+            rows: &CLASSIC,
+            width: 22,
+        }],
+        LogoChoice::AdalBraille => &[
+            LogoSize {
+                rows: &ADAL_BRAILLE_FULL,
+                width: 37,
+            },
+            LogoSize {
+                rows: &ADAL_BRAILLE_NORMAL,
+                width: 19,
+            },
+            LogoSize {
+                rows: &ADAL_BRAILLE_MINI,
+                width: 13,
+            },
+        ],
+        LogoChoice::AdalMarkBraille => &[
+            LogoSize {
+                rows: &ADAL_MARK_BRAILLE_FULL,
+                width: 36,
+            },
+            LogoSize {
+                rows: &ADAL_MARK_BRAILLE_NORMAL,
+                width: 17,
+            },
+            LogoSize {
+                rows: &ADAL_MARK_BRAILLE_MINI,
+                width: 11,
+            },
+        ],
+    };
+    let Some(size) = sizes
+        .iter()
+        .find(|size| size.width <= width && size.rows.len() <= height)
+    else {
         return Vec::new();
     };
+    text_lines(*size, width, palette, paint, entrance)
+}
+
+fn text_lines(
+    size: LogoSize,
+    width: usize,
+    palette: Palette,
+    paint: Paint,
+    entrance: Entrance,
+) -> Vec<Line<'static>> {
     let rows = size
         .rows
         .iter()
@@ -475,7 +397,7 @@ pub(crate) fn preview_lines(
         })
     };
     let left = width.saturating_sub(size.width) / 2;
-    // The gradient starts at the top row's last ink, the Wisp flame's tip, and reaches
+    // The gradient starts at the top row's last ink, and reaches
     // its last stop at the farthest ink. A cell is about twice as tall as it is wide.
     let tip = ink().next().map_or((0, 0), |(top, _)| {
         let column = rows[top].iter().rposition(|cell| is_ink(*cell));
@@ -488,7 +410,6 @@ pub(crate) fn preview_lines(
         .map(|(row, column)| distance(row, column))
         .fold(0.0, f64::max)
         .max(1.0);
-    let paint = paint(art, palette, no_color);
     let progress = entrance.gathered();
     let sheen = entrance
         .sheen_centre()
@@ -511,32 +432,49 @@ pub(crate) fn preview_lines(
     rows.iter()
         .enumerate()
         .map(|(row, cells)| {
-            let mut spans = vec![Span::raw(" ".repeat(left))];
-            // Runs of one colour make one span; blank cells join whichever run they are in.
-            let mut run = String::new();
-            let mut run_color = None;
-            for (column, cell) in cells.iter().enumerate() {
-                let shown = gathered_cell(*cell, row, column, progress);
-                let cell_color = is_ink(shown).then(|| color(row, column));
-                if let (Some(current), Some(next)) = (run_color, cell_color) {
-                    if current != next {
-                        let text = std::mem::take(&mut run);
-                        spans.push(Span::styled(text, Style::default().fg(current)));
-                    }
-                }
-                run_color = cell_color.or(run_color);
-                run.push(shown);
-            }
-            if !run.is_empty() {
-                let color = run_color.unwrap_or(match paint {
-                    Paint::Flat(color) => color,
-                    Paint::Gradient([tip, ..]) => tip,
-                });
-                spans.push(Span::styled(run, Style::default().fg(color)));
-            }
-            Line::from(spans)
+            let cells = cells.iter().enumerate().map(|(column, cell)| {
+                (
+                    gathered_cell(*cell, row, column, progress),
+                    color(row, column),
+                )
+            });
+            logo_line(left, paint, cells)
         })
         .collect()
+}
+
+/// Group runs of one colour, letting blanks join the surrounding run.
+/// Keep the initial padding span even when a logo fits exactly.
+fn logo_line(
+    left: usize,
+    paint: Paint,
+    cells: impl Iterator<Item = (char, Color)>,
+) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ".repeat(left))];
+    let mut run = String::new();
+    let mut color = None;
+    for (cell, next) in cells {
+        if is_ink(cell) {
+            if let Some(current) = color
+                && current != next
+            {
+                spans.push(Span::styled(
+                    std::mem::take(&mut run),
+                    Style::default().fg(current),
+                ));
+            }
+            color = Some(next);
+        }
+        run.push(cell);
+    }
+    let fallback = match paint {
+        Paint::Flat(color) | Paint::Gradient([color, ..]) => color,
+    };
+    spans.push(Span::styled(
+        run,
+        Style::default().fg(color.unwrap_or(fallback)),
+    ));
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -606,24 +544,24 @@ mod tests {
     }
 
     #[test]
-    fn gradient_runs_tip_to_far_end() {
+    fn classic_gradient_runs_tip_to_far_end() {
         let palette = Palette::default();
         let lines = preview_lines(
-            LogoChoice::WispBraille,
+            LogoChoice::Classic,
             80,
             30,
             palette,
             false,
             Entrance::Finished,
         );
-        // The flame's tip, the top row's last ink, takes the first stop.
+        // The top row's last ink takes the first stop.
         assert_eq!(
             lines[0].spans.last().unwrap().style.fg,
-            Some(palette.logo_tip)
+            Some(palette.heading_1)
         );
         let colors = ink_colors(&lines);
-        assert!(colors.contains(&palette.logo_middle), "{colors:?}");
-        assert!(colors.contains(&palette.logo_base), "{colors:?}");
+        assert!(colors.contains(&palette.heading_3), "{colors:?}");
+        assert!(colors.contains(&palette.heading_2), "{colors:?}");
         // About a dozen steps, not one per cell.
         let mut distinct = colors.clone();
         distinct.dedup();
@@ -640,7 +578,9 @@ mod tests {
                 (LogoChoice::WispBraille, palette.logo_tip),
                 (LogoChoice::Classic, palette.heading_1),
             ] {
-                let lines = preview_lines(choice, 80, 30, palette, false, Entrance::Finished);
+                // The normal flame ends at the tip stop. The full flame
+                // adds a glint just beyond that stop.
+                let lines = preview_lines(choice, 80, 10, palette, false, Entrance::Finished);
                 assert_eq!(
                     lines[0].spans.last().unwrap().style.fg,
                     Some(tip),
@@ -665,7 +605,7 @@ mod tests {
                 theme.slug
             );
             gradients.push(stops);
-            // Check every rendered gradient step, including interpolated colours.
+            // Check the curated gradient. Mist deliberately fades into the background.
             for step in 0..=GRADIENT_STEPS as u8 {
                 let color = ramp(&stops, f64::from(step) / GRADIENT_STEPS);
                 assert!(
@@ -789,7 +729,11 @@ mod tests {
 
     #[test]
     fn gather_builds_up_dots() {
-        for choice in [LogoChoice::WispBraille, LogoChoice::Classic] {
+        for choice in [
+            LogoChoice::AdalBraille,
+            LogoChoice::AdalMarkBraille,
+            LogoChoice::Classic,
+        ] {
             let finished = dots(&frame(choice, Entrance::Finished));
             let total = finished.iter().map(|bits| bits.count_ones()).sum::<u32>();
             let mut shown = vec![0; finished.len()];
@@ -821,7 +765,8 @@ mod tests {
 
     #[test]
     fn sheen_crosses_from_tip() {
-        let finished = frame(LogoChoice::WispBraille, Entrance::Finished);
+        let choice = LogoChoice::AdalMarkBraille;
+        let finished = frame(choice, Entrance::Finished);
         let colors = |lines: &[Line<'static>]| -> Vec<Option<Color>> {
             lines
                 .iter()
@@ -843,7 +788,7 @@ mod tests {
                 frame: GATHER_FRAMES + step,
                 sheen: true,
             };
-            let lit = frame(LogoChoice::WispBraille, entrance);
+            let lit = frame(choice, entrance);
             assert_eq!(lit.len(), finished.len());
             let width = finished[0].width().max(1);
             let changed = colors(&lit)
@@ -866,7 +811,7 @@ mod tests {
             frame: GATHER_FRAMES,
             sheen: false,
         };
-        assert_eq!(frame(LogoChoice::WispBraille, plain), finished);
+        assert_eq!(frame(choice, plain), finished);
     }
 
     #[test]

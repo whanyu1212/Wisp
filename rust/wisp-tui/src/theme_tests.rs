@@ -664,10 +664,11 @@ fn preferences_round_trip_dark_history_and_preserve_unrelated_fields() {
 fn startup_logo_round_trips_without_changing_theme_or_unowned_values() {
     let home = TestHome::new();
     let store = home.store();
-    assert_eq!(store.load_logo().name(), "random");
+    assert_eq!(store.load_logo(), LogoChoice::WispBraille);
     home.write(
         br#"{"theme":"wisp-wave","last_dark_theme":"wisp-wave","unrelated":{"large":18446744073709551617}}"#,
     );
+    assert_eq!(store.load_logo(), LogoChoice::WispBraille);
     let choice = LogoChoice::resolve("adal-mark-braille").unwrap();
     store.save_logo(choice).unwrap();
     assert_eq!(store.load_logo().name(), "adal-mark-braille");
@@ -697,7 +698,7 @@ fn startup_logo_round_trips_without_changing_theme_or_unowned_values() {
 }
 
 #[test]
-fn invalid_logo_choices_default_to_random_and_unreadable_preferences_are_preserved() {
+fn invalid_logo_choices_default_to_wisp_and_unreadable_preferences_are_preserved() {
     let home = TestHome::new();
     for contents in [
         br#"{"startup_logo":"unknown"}"#.as_slice(),
@@ -706,11 +707,11 @@ fn invalid_logo_choices_default_to_random_and_unreadable_preferences_are_preserv
         br#"{bad json"#,
     ] {
         home.write(contents);
-        assert_eq!(home.store().load_logo().name(), "random");
+        assert_eq!(home.store().load_logo(), LogoChoice::WispBraille);
     }
     for contents in [vec![0xff, 0xfe], vec![b' '; 70 * 1024]] {
         home.write(&contents);
-        assert_eq!(home.store().load_logo().name(), "random");
+        assert_eq!(home.store().load_logo(), LogoChoice::WispBraille);
         assert!(home.store().save_logo(LogoChoice::Random).is_err());
         assert_eq!(fs::read(home.path()).unwrap(), contents);
     }

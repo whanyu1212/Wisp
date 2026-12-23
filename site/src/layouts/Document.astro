@@ -70,9 +70,14 @@ const hasToc = toc.length > 0 && page.layout !== "home";
       <meta name="robots" content="noindex" />
     )}
     <link rel="icon" href={href("assets/favicon.png")} />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href={href("assets/apple-touch-icon.png")}
+    />
     <Theme />
   </head>
-  <body>
+  <body class:list={{ ember: page.layout === "home" }}>
     <a class="skip" href="#main">
       Skip to content
     </a>

@@ -15,6 +15,25 @@
   if (select) {
     select.value = root.dataset.theme ?? "system";
     select.disabled = false;
+    const shortcuts =
+      document.querySelectorAll<HTMLButtonElement>("[data-appearance]");
+    const reflectTheme = () => {
+      const theme = root.dataset.theme ?? (system.matches ? "dark" : "light");
+      for (const button of shortcuts)
+        button.setAttribute(
+          "aria-pressed",
+          String(button.dataset.appearance === theme),
+        );
+    };
+    for (const button of shortcuts) {
+      button.disabled = false;
+      button.addEventListener("click", () => {
+        select.value = button.dataset.appearance!;
+        select.dispatchEvent(new Event("change"));
+      });
+    }
+    reflectTheme();
+    document.addEventListener("wisp-theme", reflectTheme);
     select.addEventListener("change", () => {
       const theme = select.value;
       if (theme === "system") delete root.dataset.theme;

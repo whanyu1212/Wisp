@@ -1,4 +1,8 @@
-![Wisp](https://raw.githubusercontent.com/whanyu1212/Wisp/main/assets/wisp-banner-v2.png)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" srcset="https://raw.githubusercontent.com/whanyu1212/Wisp/main/assets/wisp-banner-fusion.gif">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/whanyu1212/Wisp/main/assets/wisp-banner-fusion.png">
+  <img src="https://raw.githubusercontent.com/whanyu1212/Wisp/main/assets/wisp-banner-v2.png" alt="Wisp" width="100%">
+</picture>
 
 # Wisp
 

@@ -24,12 +24,19 @@
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "Copy code";
+      let dismiss: number | undefined;
       button.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(code.textContent ?? "");
           status.textContent = "Copied";
         } catch {
           status.textContent = "Could not copy. Select the code to copy it.";
+        }
+        if (pre.hasAttribute("data-copy-popover")) {
+          window.clearTimeout(dismiss);
+          dismiss = window.setTimeout(() => {
+            status.textContent = "";
+          }, 2200);
         }
       });
       tools.append(status, button);

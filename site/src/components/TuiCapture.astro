@@ -4,7 +4,7 @@ import { tuiCaptures, type TuiCapture } from "../content/tui-captures";
 interface Props {
   capture: TuiCapture;
   eager?: boolean;
-  /** Omit the long description when surrounding copy already explains the frame. */
+  /** Show provenance alongside the homepage's guide link. */
   compact?: boolean;
   /** How wide the figure renders, for choosing among the generated widths. */
   sizes?: string;
@@ -38,7 +38,7 @@ const provenance =
   <figcaption>
     {compact ? (
       <span class="capture-provenance capture-provenance-only">
-        {provenance} Open the image for full size.
+        {provenance}
       </span>
     ) : (
       <>
@@ -48,5 +48,6 @@ const provenance =
         </span>
       </>
     )}
+    <slot />
   </figcaption>
 </figure>
