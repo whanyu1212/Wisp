@@ -96,7 +96,7 @@ from the active Python environment's scripts directory; Wisp never searches `PAT
 
 The Rust TUI stores local presentation preferences (`theme`, `last_dark_theme`, `startup_logo`, and
 `verbosity`) atomically in `~/.wisp/tui.json`, preserving unrelated keys. Missing or invalid
-preferences fall back to the Vapor theme, Wisp Braille logo (`wisp-braille`), and `medium`
+preferences fall back to Ember Dark, the Wisp Braille logo (`wisp-braille`), and `medium`
 verbosity. Unreadable, non-UTF-8, non-regular, or over-64-KiB files are left untouched
 with a warning. Presentation preferences never enter
 `settings.json`, RPC, or session history.

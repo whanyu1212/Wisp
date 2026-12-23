@@ -2048,6 +2048,37 @@ fn welcome_with_files() -> LiveUi {
 
 #[test]
 #[ignore = "writes review artifacts only when explicitly requested"]
+fn capture_theme_families() {
+    let output =
+        PathBuf::from(std::env::var_os("WISP_VISUAL_OUTPUT").expect("set WISP_VISUAL_OUTPUT"));
+    fs::create_dir_all(&output).unwrap();
+    for variant in theme::themes() {
+        // Glass inherits its background from the terminal, which a static RGB capture lacks.
+        if variant.palette(false).base().bg.is_none() {
+            continue;
+        }
+        for (scene, width, height) in [
+            ("welcome", 80, 40),
+            ("diff-previews", 100, 30),
+            ("picker", 40, 16),
+        ] {
+            let mut ui = fixture(if scene == "picker" { "welcome" } else { scene });
+            ui.theme.select(variant);
+            if scene == "picker" {
+                ui.theme_picker = Some(ThemePicker::new(variant));
+            }
+            write_capture(
+                &mut ui,
+                width,
+                height,
+                output.join(format!("{}-{scene}.json", variant.slug)),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes review artifacts only when explicitly requested"]
 fn capture_conversation_screens() {
     let output =
         PathBuf::from(std::env::var_os("WISP_VISUAL_OUTPUT").expect("set WISP_VISUAL_OUTPUT"));
@@ -2077,7 +2108,7 @@ fn capture_conversation_screens() {
         (200, 40),
     ] {
         for (variant, selected, no_color) in [
-            ("dark", theme::default_theme(), false),
+            ("dark", theme::resolve("vapor").unwrap(), false),
             ("ember", theme::resolve("ember").unwrap(), false),
             ("grove", theme::resolve("grove").unwrap(), false),
             ("light", theme::paper_theme(), false),

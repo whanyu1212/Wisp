@@ -6421,15 +6421,17 @@ impl LiveUi {
             .as_ref()
             .is_some_and(|store| store.save(self.theme).is_ok());
         if !self.unsendable_current_response() {
-            self.notice = Some(format!(
-                "Theme: {}{}",
-                self.theme.active.label,
-                if saved {
-                    ""
-                } else {
-                    " (could not save; active for this run)"
-                }
-            ));
+            let family = &self.theme.active.label;
+            let mode = if self.theme.active.dark {
+                "Dark"
+            } else {
+                "Light"
+            };
+            self.notice = Some(if saved {
+                format!("Theme: {family} {mode}")
+            } else {
+                format!("Wisp could not save {family} {mode}. Active for this run.")
+            });
         }
         self.invalidate_theme_presentation();
     }

@@ -198,12 +198,11 @@ fn paint(choice: LogoChoice, palette: Palette, no_color: bool) -> Paint {
     }
 }
 
-/// The colour of the `Wisp` name under the logo: the gradient's tip colour, or the
-/// theme's primary where the logo is flat.
+/// The Pearl wordmark uses the primary ink. Other gradients keep their tip colour.
 pub(crate) fn name_color(choice: LogoChoice, palette: Palette, no_color: bool) -> Color {
     match paint(choice, palette, no_color) {
-        Paint::Gradient([tip, ..]) => tip,
-        Paint::Flat(_) => palette.primary,
+        Paint::Gradient([tip, ..]) if choice != LogoChoice::WispBraille => tip,
+        _ => palette.primary,
     }
 }
 
@@ -588,7 +587,12 @@ mod tests {
                     choice.name(),
                     theme.slug
                 );
-                assert_eq!(name_color(choice, palette, false), tip);
+                let wordmark = if choice == LogoChoice::WispBraille {
+                    palette.primary
+                } else {
+                    tip
+                };
+                assert_eq!(name_color(choice, palette, false), wordmark);
             }
         }
     }

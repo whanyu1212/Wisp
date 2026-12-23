@@ -57,7 +57,7 @@ struct ActivationTarget {
     rendered_model: bool,
     rendered_file: Option<usize>,
     rendered_completion: Option<String>,
-    rendered_theme: Option<usize>,
+    rendered_theme: Option<&'static str>,
     rendered_logo: Option<usize>,
     rendered_history: Option<u64>,
     rendered_skill: Option<String>,

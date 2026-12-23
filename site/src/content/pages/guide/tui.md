@@ -182,9 +182,15 @@ are never written into session history.
 
 ## Themes, verbosity, and appearance
 
-- `/theme [name]` previews and applies curated themes (`Vapor`, `Glass`, `Orchid`, `Ember`, `Storm`,
-  `Grove`, `Wave`, and light themes `Paper` and `Dawn`); `theme.toggle` can be bound in
-  `tui_keybindings`.
+- `/theme` opens a live preview. Use ↑ and ↓ to browse families, ← for light and → for dark.
+  Enter saves the preview and Esc restores your previous choice. Wisp starts in Ember Dark
+  unless you have a saved theme.
+- Every family has both modes. Choose Ember, Vapor, Glass, Orchid, Storm, Grove, Wave, Paper,
+  Dawn, GitHub, Solarized, Dali, Gruvbox, or Babbage. Glass keeps your terminal background,
+  so choose the mode that matches it.
+- Select a pair directly with `/theme ember light` or `/theme github dark`. Without a mode,
+  Paper and Dawn open in light and the other families open in dark. Bind `theme.toggle` in
+  `tui_keybindings` to switch modes within your current family.
 - `/logo [name]` previews or selects a startup logo. The default, Wisp Braille, shows a
   pearl lighting up as a flame forms around it over two seconds. Start typing to skip the
   animation. Wisp remembers your choice of Wisp Braille, Classic WISP, Adal Braille,

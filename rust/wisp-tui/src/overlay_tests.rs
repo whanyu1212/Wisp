@@ -2072,7 +2072,7 @@ async fn moved_overlays_render_shared_frame_and_clickable_close_hint() {
         (
             "theme",
             Target::Kind(OverlayKind::Theme),
-            "─ Themes ─",
+            "─ Themes · Dark ─",
             "Esc cancel",
         ),
         (

@@ -46,7 +46,8 @@ def _contrast_ratio(foreground: str, background: str) -> float:
 def test_native_theme_catalog_is_current() -> None:
     catalog = json.loads(CATALOG.read_text())
     assert catalog["default"] in {entry["name"] for entry in catalog["themes"]}
-    assert catalog["paper"] in {entry["name"] for entry in catalog["themes"]}
+    assert "wisp-light" in {entry["name"] for entry in catalog["themes"]}
+    assert len({entry["name"] for entry in catalog["themes"]}) == len(catalog["themes"])
     assert len({entry["slug"] for entry in catalog["themes"]}) == len(catalog["themes"])
     assert catalog["command"]["slash_command"] == "/theme"
     assert all(isinstance(entry["terminal_background"], bool) for entry in catalog["themes"])
@@ -120,8 +121,8 @@ def _run_theme_session(
         no_color (bool): Whether NO_COLOR is set before frontend startup.
         preview (bool): Test preview/cancel before toggling on the first launch.
     """
-    initial = "wisp-wave" if preview else "wisp-light"
-    toggled = "wisp-light" if preview else "wisp-wave"
+    initial = "wisp-wave" if preview else "wisp-wave-light"
+    toggled = "wisp-wave-light" if preview else "wisp-wave"
     environment = {
         **os.environ,
         "WISP_PROVIDER": "fake",
@@ -180,7 +181,7 @@ def _run_theme_session(
                 phase = "picker" if preview else "toggled"
                 output.clear()
             elif phase == "picker" and b"Themes" in output:
-                os.write(terminal_fd, b"\x1b[B")  # Wave -> Paper, preview only.
+                os.write(terminal_fd, b"\x1b[B\x1b[D")  # Wave Dark -> Paper Dark -> Paper Light.
                 phase = "preview"
                 output.clear()
             elif phase == "preview" and _background("wisp-light", no_color) in backgrounds:

@@ -111,8 +111,9 @@ impl KeyHelp {
                 "Enter applies, r refreshes, Esc/Ctrl+C closes.",
             ],
             Owner::Overlay(OverlayKind::Theme) => &[
-                "Themes: Up/Down/Page/Home/End preview; Enter applies.",
-                "Esc/Ctrl+C restores the committed theme; theme toggle is ignored during preview.",
+                "Themes: Up/Down browse families. Left previews light, Right previews dark.",
+                "Page Up/Down skips five families. Home/End jumps to the first or last family.",
+                "Enter applies. Esc or Ctrl+C cancels. The theme toggle is ignored during preview.",
             ],
             Owner::Overlay(OverlayKind::Logo) => &[
                 "Startup logos: Up/Down/Page/Home/End preview; Enter applies.",

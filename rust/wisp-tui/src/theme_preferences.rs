@@ -42,11 +42,7 @@ impl ThemeSelection {
     }
 
     pub fn toggle(&mut self) {
-        self.select(if self.active.dark {
-            theme::paper_theme()
-        } else {
-            self.last_dark
-        });
+        self.select(self.active.in_mode(!self.active.dark));
     }
 }
 

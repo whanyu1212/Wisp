@@ -15,19 +15,20 @@ pub(crate) enum ThemePickerAction {
 
 pub(crate) struct ThemePicker {
     selected: usize,
-    rendered: Option<usize>,
+    dark: bool,
+    rendered: Option<&'static str>,
 }
 
 impl ThemePicker {
     // The scheduler preserves this painted choice while draining a finite event prefix.
-    pub fn rendered_selection(&self) -> Option<usize> {
+    pub fn rendered_selection(&self) -> Option<&'static str> {
         self.rendered
     }
 
     pub fn new(current: &Theme) -> Self {
         Self {
-            selected: theme::themes()
-                .iter()
+            dark: current.dark,
+            selected: theme::variants(current.dark)
                 .position(|theme| theme.name == current.name)
                 .unwrap_or(0),
             rendered: None,
@@ -35,7 +36,9 @@ impl ThemePicker {
     }
 
     pub fn preview(&self) -> &'static Theme {
-        &theme::themes()[self.selected]
+        theme::variants(self.dark)
+            .nth(self.selected)
+            .expect("selected family exists in both modes")
     }
 
     pub fn invalidate(&mut self) {
@@ -43,7 +46,7 @@ impl ThemePicker {
     }
 
     pub fn select_mouse(&mut self, index: usize) -> bool {
-        if self.rendered.is_none() || index >= theme::themes().len() {
+        if self.rendered.is_none() || index >= theme::variants(self.dark).count() {
             return false;
         }
         self.selected = index;
@@ -60,15 +63,17 @@ impl ThemePicker {
         if key.modifiers != KeyModifiers::NONE {
             return ThemePickerAction::None;
         }
-        let last = theme::themes().len() - 1;
+        let last = theme::variants(self.dark).count() - 1;
         match key.code {
+            KeyCode::Left => self.dark = false,
+            KeyCode::Right => self.dark = true,
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(last),
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(5),
             KeyCode::PageDown => self.selected = (self.selected + 5).min(last),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = last,
-            KeyCode::Enter if self.rendered == Some(self.selected) => {
+            KeyCode::Enter if self.rendered == Some(&self.preview().slug) => {
                 return ThemePickerAction::Apply(self.preview());
             }
             _ => return ThemePickerAction::None,
@@ -98,6 +103,16 @@ impl ThemePicker {
                 key: key(KeyCode::Esc),
             },
             Hint {
+                label: "←",
+                description: "light",
+                key: key(KeyCode::Left),
+            },
+            Hint {
+                label: "→",
+                description: "dark",
+                key: key(KeyCode::Right),
+            },
+            Hint {
                 label: "↑",
                 description: "prev",
                 key: key(KeyCode::Up),
@@ -109,10 +124,14 @@ impl ThemePicker {
             },
         ];
         let layout = Dialog {
-            title: "Themes",
+            title: if self.dark {
+                "Themes · Dark"
+            } else {
+                "Themes · Light"
+            },
             tabs: &[],
             filter: None,
-            hints: &hints,
+            hints: if area.width < 42 { &hints[..4] } else { &hints },
         }
         .render(frame, area, palette);
         let inner = layout.body;
@@ -125,7 +144,7 @@ impl ThemePicker {
         let note = if no_color {
             "NO_COLOR: monochrome; Enter still applies."
         } else {
-            "Preview only until Enter."
+            "↑↓ browse families"
         };
         let note_area = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
         frame.render_widget(
@@ -140,8 +159,7 @@ impl ThemePicker {
         };
         let height = usize::from(rows_area.height);
         let offset = self.selected.saturating_sub(height.saturating_sub(1));
-        for (visible_index, (index, theme)) in theme::themes()
-            .iter()
+        for (visible_index, (index, theme)) in theme::variants(self.dark)
             .enumerate()
             .skip(offset)
             .take(height)
@@ -156,15 +174,17 @@ impl ThemePicker {
             PickerRow {
                 label: &theme.label,
                 description: None,
-                tag: Some(&theme.description),
+                // The family name takes priority over a long description in narrow panes.
+                tag: (theme.label.len() + theme.description.len() + 4 <= usize::from(row.width))
+                    .then_some(&theme.description),
                 selected: index == self.selected,
                 muted: false,
             }
             .render(frame, row, palette);
         }
-        self.rendered = Some(self.selected);
+        self.rendered = Some(&self.preview().slug);
         dialog::Rendered {
-            rows: Rows::new(rows_area, offset, theme::themes().len(), 1),
+            rows: Rows::new(rows_area, offset, theme::variants(self.dark).count(), 1),
             controls: layout.controls,
         }
     }
