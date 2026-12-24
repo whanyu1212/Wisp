@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from heapq import nlargest
+from dataclasses import dataclass, field, replace
+from heapq import heappush, heapreplace
+from operator import is_
 from typing import Literal
 
 from wisp.agent.context_budget import message_tokens, text_tokens, tool_schema_tokens
@@ -62,34 +63,42 @@ _CANCEL_CHECK_INTERVAL = 256
 _MAX_LABEL_CHARS = 60
 
 
-@dataclass(frozen=True, slots=True)
-class _HistoryRow:
-    """One active message and the estimate shared by all breakdown views."""
-
-    turn: int
-    message: Message
-    tokens: int
-    # A compaction's summary, which stands in for the runs it replaced.
-    summary: bool = False
-
-
-@dataclass(slots=True)
-class HistoryTokenCache:
-    """Raw measurements for the last active history of one saved session.
-
-    Only reuse this cache with read-only snapshots, including tool arguments.
-    The caller serializes refreshes for the session.
-    """
-
-    rows: dict[str, _HistoryRow] = field(default_factory=dict, repr=False)
-
-
 @dataclass(slots=True)
 class _Child:
     """Raw estimate for one part of a source, before apportioning."""
 
     tokens: int = 0
     count: int = 0
+
+
+@dataclass(slots=True)
+class _History:
+    """Unscaled measurements in replay order and run numbering in durable order."""
+
+    path: tuple[SessionEntry, ...]
+    rows: tuple[SessionContextRow, ...]
+    estimates: list[int] = field(default_factory=list)
+    roles: dict[str, _Child] = field(default_factory=dict)
+    turns: dict[int, int] = field(default_factory=dict)
+    # Min-heap of (tokens, replay index, turn). Later rows win ties.
+    largest: list[tuple[int, int, int]] = field(default_factory=list)
+    calls: dict[str, ToolCallSnapshot | None] = field(default_factory=dict)
+    last_turn: int = 0
+    operation: str | None = None
+
+
+@dataclass(slots=True)
+class HistoryTokenCache:
+    """Raw history totals and the last allocation for one saved session.
+
+    The caller serializes refreshes and supplies read-only snapshots, including
+    nested tool arguments. Only a completed breakdown replaces this cache.
+    """
+
+    _history: _History | None = field(default=None, repr=False)
+    _growth: tuple[ContextTurnGrowth, ...] = field(default=(), repr=False)
+    _fixed: int = 0
+    _total: int = 0
 
 
 def build_context_breakdown(
@@ -101,6 +110,7 @@ def build_context_breakdown(
     entries: Sequence[SessionEntry],
     effective_tokens: int,
     scaled: bool,
+    active_entries: tuple[SessionEntry, ...] | None = None,
     history_cache: HistoryTokenCache | None = None,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> ContextBreakdown:
@@ -121,6 +131,7 @@ def build_context_breakdown(
         entries (Sequence[SessionEntry]): Session entries the replay came from.
         effective_tokens (int): The budget total to apportion.
         scaled (bool): Whether that total is a provider observation.
+        active_entries (tuple[SessionEntry, ...] | None): Resolved path for this replay.
         history_cache (HistoryTokenCache | None): Measurements from a previous
             refresh of the same read-only session history.
         check_cancelled (Callable): Raise between passes and periodically while
@@ -135,7 +146,11 @@ def build_context_breakdown(
     # providers without native tool history fold each tool result into an
     # assistant envelope, which would hide tool output. Apportioning absorbs the
     # small size difference.
-    history = _history_rows(replay, entries, check_cancelled, history_cache)
+    if active_entries is None:
+        by_id = {entry.id: entry for entry in entries}
+        active_entries = tuple(by_id[key] for key in replay.path_entry_ids if key in by_id)
+    previous = history_cache._history if history_cache is not None else None
+    history = _measure_history(replay.rows, active_entries, check_cancelled, previous)
     check_cancelled()
     raw = _raw_source_children(prompt_messages, prompt_parts, history, tools)
     check_cancelled()
@@ -148,32 +163,51 @@ def build_context_breakdown(
     )
 
     # The prompt and tool schemas were all sent with the first reported turn.
-    fixed_raw = sum(source_raw) - source_raw[sources.index("messages")]
-    turns = _turn_growth(history, fixed_raw=fixed_raw, total=effective_tokens)
+    raw_total = sum(source_raw)
+    fixed_raw = raw_total - source_raw[sources.index("messages")]
+    if (
+        history_cache is not None
+        and history is previous
+        and history_cache._fixed == fixed_raw
+        and history_cache._total == effective_tokens
+    ):
+        turns = history_cache._growth
+    else:
+        turns = _turn_growth(
+            history,
+            fixed_raw=fixed_raw,
+            total=effective_tokens,
+            previous=history_cache._growth if history_cache else (),
+        )
     check_cancelled()
-    scale = effective_tokens / sum(source_raw) if sum(source_raw) else 0.0
-    return ContextBreakdown(
+    scale = effective_tokens / raw_total if raw_total else 0.0
+    breakdown = ContextBreakdown(
         sources=usages,
         scaled=scaled,
         turns=turns,
         largest=_largest_items(history, scale=scale),
     )
+    if history_cache is not None:
+        history_cache._history = history
+        history_cache._growth = turns
+        history_cache._fixed = fixed_raw
+        history_cache._total = effective_tokens
+    return breakdown
 
 
 def _raw_source_children(
     prompt_messages: Sequence[Message],
     prompt_parts: Sequence[Sequence[PromptPart]],
-    history: Sequence[_HistoryRow],
+    history: _History,
     tools: Sequence[ToolSpec],
 ) -> dict[ContextSource, dict[str, _Child]]:
     raw: dict[ContextSource, dict[str, _Child]] = {source: {} for source in _SOURCE_ORDER}
     for message, parts in zip(prompt_messages, prompt_parts, strict=True):
         _add_prompt_message(raw, message, parts)
-    for row in history:
-        role = row.message.role
+    for role, measured in history.roles.items():
         child = raw["messages"].setdefault(_MESSAGE_ROLE_LABELS.get(role, role), _Child())
-        child.tokens += row.tokens
-        child.count += 1
+        child.tokens += measured.tokens
+        child.count += measured.count
     for tool in tools:
         if tool.name.startswith(_MCP_PREFIX):
             server = tool.name[len(_MCP_PREFIX) :].split("__", 1)[0]
@@ -228,127 +262,268 @@ def _source_usage(
     return ContextSourceUsage(source=source, tokens=tokens, count=count, children=items)
 
 
-def _history_rows(
-    replay: SessionReplay,
-    entries: Sequence[SessionEntry],
-    check_cancelled: Callable[[], None],
-    cache: HistoryTokenCache | None,
-) -> list[_HistoryRow]:
-    """Reuse unchanged rows, assigning summaries to the first remaining run."""
+def _can_extend(
+    previous: _History, rows: tuple[SessionContextRow, ...], path: tuple[SessionEntry, ...]
+) -> bool:
+    """Check that both the durable path and the replay retain the measured prefix.
 
-    numbers = _turn_numbers(replay, entries)
-    rows = [row for row in replay.rows if row.message.role != "system"]
-    first_turn = next((numbers[row.entry_id] for row in rows if row.entry_id in numbers), 1)
-    history: list[_HistoryRow] = []
-    updated: dict[str, _HistoryRow] = {}
-    for index, row in enumerate(rows):
-        if index % _CANCEL_CHECK_INTERVAL == 0:
-            check_cancelled()
-        measured = _measure_row(row, numbers.get(row.entry_id, first_turn), cache)
-        history.append(measured)
-        if cache is not None:
-            updated[row.entry_id] = measured
-    if cache is not None:
-        # Drop inactive branches and compacted messages after a complete pass.
-        cache.rows = updated
+    Args:
+        previous (_History): Last complete measurement.
+        rows (tuple[SessionContextRow, ...]): Current replay in provider order.
+        path (tuple[SessionEntry, ...]): Current active branch in durable order.
+
+    Returns:
+        bool: Whether the previous aggregates can be extended without rebuilding.
+    """
+
+    # A changed operation can change the turn even for the same message.
+    if len(path) < len(previous.path) or len(rows) < len(previous.rows):
+        return False
+    if path is not previous.path and not all(map(is_, path, previous.path)):
+        return False
+    if rows is previous.rows:
+        return True
+    for new, old in zip(rows, previous.rows, strict=False):
+        if new.entry_id != old.entry_id or new.source_kind != old.source_kind:
+            return False
+        if new.message is old.message:
+            continue
+        # Replay recreates summaries and user messages with directory notes.
+        # Tool arguments require identity because equal dicts can differ in
+        # iteration order (labels) or numeric representation (token count).
+        if old.message.role != "user" or old.message.tool_calls or new.message != old.message:
+            return False
+    return True
+
+
+def _measure_history(
+    rows: tuple[SessionContextRow, ...],
+    path: tuple[SessionEntry, ...],
+    check_cancelled: Callable[[], None],
+    previous: _History | None,
+) -> _History:
+    """Measure new rows, rebuilding the aggregates if earlier history changed.
+
+    Args:
+        rows (tuple[SessionContextRow, ...]): Current active context.
+        path (tuple[SessionEntry, ...]): Active branch used to number runs.
+        check_cancelled (Callable): Checkpoint that can interrupt measurement.
+        previous (_History | None): Last complete measurement for this session.
+
+    Returns:
+        _History: Unscaled totals and ranking. Cancellation propagates without
+        mutating the preceding measurement.
+    """
+
+    if previous is not None and _can_extend(previous, rows, path):
+        start = len(previous.rows)
+        if len(rows) == start and len(path) == len(previous.path):
+            return previous
+        # Stage the append separately so cancellation never publishes partial totals.
+        history = replace(
+            previous,
+            path=path,
+            rows=rows,
+            estimates=previous.estimates.copy(),
+            roles={role: replace(child) for role, child in previous.roles.items()},
+            turns=previous.turns.copy(),
+            largest=previous.largest.copy(),
+        )
+        numbers = _turn_numbers(history, path[len(previous.path) :], start)
+    else:
+        history = _History(path, rows)
+        start = 0
+        numbers = _turn_numbers(history, path, start)
+    _add_rows(history, start, numbers, previous, check_cancelled)
+    history.calls = _largest_calls(history, start)
     return history
 
 
-def _measure_row(row: SessionContextRow, turn: int, cache: HistoryTokenCache | None) -> _HistoryRow:
-    # The entry index preserves read-only messages across local appends.
-    # Reloads and replay-derived content can change under the same entry ID.
-    summary = row.source_kind == "compaction"
-    previous = cache.rows.get(row.entry_id) if cache is not None else None
-    if (
-        previous is not None
-        and previous.message is row.message
-        and previous.turn == turn
-        and previous.summary == summary
-    ):
-        return previous
-    return _HistoryRow(turn, row.message, message_tokens(row.message), summary=summary)
+def _add_rows(
+    history: _History,
+    start: int,
+    numbers: list[int],
+    previous: _History | None,
+    check_cancelled: Callable[[], None],
+) -> None:
+    """Accumulate role totals, turn weights and the largest items together.
 
-
-def _turn_numbers(replay: SessionReplay, entries: Sequence[SessionEntry]) -> dict[str, int]:
-    """Number the runs along the active path, counting runs a compaction replaced.
-
-    A run is the messages one operation appended. Messages saved without an
-    operation start a new turn at each user message.
+    Args:
+        history (_History): Staged measurements to update in replay order.
+        start (int): First unmeasured replay row.
+        numbers (list[int]): Turn for each row starting at ``start``.
+        previous (_History | None): Source of reusable per-message estimates.
+        check_cancelled (Callable): Periodic checkpoint. Exceptions propagate.
     """
 
-    by_id = {entry.id: entry for entry in entries}
-    numbers: dict[str, int] = {}
-    turn = 0
-    current_operation: str | None = None
-    for entry_id in replay.path_entry_ids:
-        entry = by_id.get(entry_id)
+    # When replay order changes, earlier measurements can still be used by ID
+    # and message identity. Appends never need this index.
+    prior = (
+        {row.entry_id: index for index, row in enumerate(previous.rows)}
+        if previous is not None and not start
+        else {}
+    )
+    rows = history.rows
+    for index in range(start, len(rows)):
+        row = rows[index]
+        if (index - start) % _CANCEL_CHECK_INTERVAL == 0:
+            check_cancelled()
+        message = row.message
+        if message.role == "system":
+            history.estimates.append(0)
+            continue
+        old = prior.get(row.entry_id) if prior else None
+        if previous is not None and old is not None and previous.rows[old].message is message:
+            tokens = previous.estimates[old]
+        else:
+            tokens = message_tokens(message)
+        history.estimates.append(tokens)
+        turn = numbers[index - start]
+        child = history.roles.get(message.role)
+        if child is None:
+            child = history.roles[message.role] = _Child()
+        child.tokens += tokens
+        child.count += 1
+        history.turns[turn] = history.turns.get(turn, 0) + tokens
+        if len(history.largest) < _LARGEST_ITEM_COUNT:
+            heappush(history.largest, (tokens, index, turn))
+        elif tokens >= history.largest[0][0]:
+            heapreplace(history.largest, (tokens, index, turn))
+
+
+def _turn_numbers(history: _History, entries: Sequence[SessionEntry], start: int) -> list[int]:
+    """Advance run numbering in durable order, then align it with replay order.
+
+    Args:
+        history (_History): Staged totals carrying the last operation and turn.
+        entries (Sequence[SessionEntry]): Unmeasured part of the active path.
+        start (int): First unmeasured replay row.
+
+    Returns:
+        list[int]: One turn per new replay row. Summaries share the first
+        remaining turn, including the offset from compacted runs.
+    """
+
+    turns: list[int] = []
+    rows = history.rows
+    aligned = True
+    for entry in entries:
         if not isinstance(entry, MessageSessionEntry) or entry.message.role == "system":
             continue
         operation = entry.operation_id
-        if turn == 0:
-            starts_turn = True
-        elif operation is not None:
-            starts_turn = operation != current_operation
-        else:
-            starts_turn = entry.message.role == "user"
-        if starts_turn:
-            turn += 1
-        current_operation = operation
-        numbers[entry.id] = turn
-    return numbers
+        starts_turn = (
+            operation != history.operation
+            if operation is not None
+            else entry.message.role == "user"
+        )
+        if history.last_turn == 0 or starts_turn:
+            history.last_turn += 1
+        history.operation = operation
+        if aligned:
+            index = start + len(turns)
+            aligned = index < len(rows) and entry.id == rows[index].entry_id
+        turns.append(history.last_turn)
+    if aligned and len(turns) + start == len(rows):
+        return turns
+    # Only compaction or reordered results normally require an ID lookup.
+    ids = (
+        entry.id
+        for entry in entries
+        if isinstance(entry, MessageSessionEntry) and entry.message.role != "system"
+    )
+    numbers = dict(zip(ids, turns, strict=True))
+    first = next((numbers[row.entry_id] for row in rows[start:] if row.entry_id in numbers), 1)
+    return [numbers.get(row.entry_id, first) for row in rows[start:]]
 
 
 def _turn_growth(
-    history: Sequence[_HistoryRow],
+    history: _History,
     *,
     fixed_raw: int,
     total: int,
+    previous: tuple[ContextTurnGrowth, ...],
 ) -> tuple[ContextTurnGrowth, ...]:
-    """Apportion the total across turns; the first turn also carries the fixed context.
+    """Reapportion all turns, reusing unchanged frozen records.
 
-    A session with no messages yet has no turns, rather than one holding only the
-    prompt and tools.
+    Args:
+        history (_History): Raw token totals by run.
+        fixed_raw (int): Prompt and tool weight attributed to the first replayed run.
+        total (int): Current effective context tokens.
+        previous (tuple[ContextTurnGrowth, ...]): Last reported turn allocations.
+
+    Returns:
+        tuple[ContextTurnGrowth, ...]: Growth in run order, empty for no history.
     """
 
-    if not history:
+    if not history.turns:
         return ()
-    raw: dict[int, int] = {}
-    for row in history:
-        raw[row.turn] = raw.get(row.turn, 0) + row.tokens
-    raw[history[0].turn] += fixed_raw
-    turns = sorted(raw)
-    tokens = _apportion([raw[turn] for turn in turns], total)
+    turns = sorted(history.turns)
+    weights = [history.turns[turn] for turn in turns]
+    first = next(iter(history.turns))
+    weights[turns.index(first)] += fixed_raw
+    tokens = _apportion(weights, total)
     return tuple(
-        ContextTurnGrowth(turn=turn, tokens=count)
-        for turn, count in zip(turns, tokens, strict=True)
+        previous[index]
+        if index < len(previous)
+        and previous[index].turn == turn
+        and previous[index].tokens == count
+        else ContextTurnGrowth(turn=turn, tokens=count)
+        for index, (turn, count) in enumerate(zip(turns, tokens, strict=True))
     )
 
 
-def _largest_items(
-    history: Sequence[_HistoryRow],
-    *,
-    scale: float,
-) -> tuple[ContextItem, ...]:
-    calls = {call.call_id: call for row in history for call in row.message.tool_calls or ()}
-    # The index breaks ties in favor of later messages.
-    largest = nlargest(
-        _LARGEST_ITEM_COUNT, ((row.tokens, index) for index, row in enumerate(history))
-    )
+def _largest_calls(history: _History, start: int) -> dict[str, ToolCallSnapshot | None]:
+    """Find the last call for each tool result among the largest messages.
+
+    Args:
+        history (_History): Updated ranking with the preceding call matches.
+        start (int): First new row, or zero when rebuilding.
+
+    Returns:
+        dict[str, ToolCallSnapshot | None]: The matches, including absent calls
+        so an orphan result does not trigger repeated full scans.
+    """
+
+    needed = {
+        history.rows[index].message.tool_call_id or ""
+        for _, index, _ in history.largest
+        if history.rows[index].message.role == "tool"
+    }
+    if not needed:
+        return {}
+    # On append, old winners already have their previous matches. Later calls
+    # can reuse an ID, so the new rows must still be checked in reverse order.
+    stop = start if needed <= history.calls.keys() else 0
+    matches = {key: history.calls.get(key) for key in needed}
+    for index in range(len(history.rows) - 1, stop - 1, -1):
+        message = history.rows[index].message
+        if not message.tool_calls or message.role == "system":
+            continue
+        for call in reversed(message.tool_calls):
+            if call.call_id in needed:
+                matches[call.call_id] = call
+                needed.remove(call.call_id)
+        if not needed:
+            break
+    return matches
+
+
+def _largest_items(history: _History, *, scale: float) -> tuple[ContextItem, ...]:
     return tuple(
         ContextItem(
-            label=_item_label(history[index], calls),
+            label=_item_label(history.rows[index], history.calls),
             tokens=round(raw_tokens * scale),
-            turn=history[index].turn,
+            turn=turn,
         )
-        for raw_tokens, index in largest
+        for raw_tokens, index, turn in sorted(history.largest, reverse=True)
     )
 
 
-def _item_label(row: _HistoryRow, calls: Mapping[str, ToolCallSnapshot]) -> str:
+def _item_label(row: SessionContextRow, calls: Mapping[str, ToolCallSnapshot | None]) -> str:
     """Name a message by its tool and leading argument, or by its role."""
 
     message = row.message
-    if row.summary:
+    if row.source_kind == "compaction":
         return "compaction summary"
     if message.role != "tool":
         return "user prompt" if message.role == "user" else "assistant reply"
@@ -381,15 +556,18 @@ def _apportion(weights: Sequence[int], total: int) -> list[int]:
     if not weights:
         return []
     weight_sum = sum(weights)
-    effective = list(weights) if weight_sum > 0 else [1] * len(weights)
-    weight_sum = sum(effective)
-    shares = [total * weight // weight_sum for weight in effective]
-    remainders = sorted(
-        range(len(effective)),
-        key=lambda index: (-(total * effective[index] % weight_sum), index),
-    )
-    for index in remainders[: total - sum(shares)]:
-        shares[index] += 1
+    if weight_sum == 0:
+        share, extra = divmod(total, len(weights))
+        return [share + 1] * extra + [share] * (len(weights) - extra)
+    shares = [total * weight // weight_sum for weight in weights]
+    extra = total - sum(shares)
+    if extra:
+        # Python's stable sort keeps equal remainders in input order.
+        remainders = sorted(
+            range(len(weights)), key=lambda i: total * weights[i] % weight_sum, reverse=True
+        )
+        for index in remainders[:extra]:
+            shares[index] += 1
     return shares
 
 

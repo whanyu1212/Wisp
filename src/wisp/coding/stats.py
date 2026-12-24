@@ -234,6 +234,7 @@ def build_session_stats(
             tools=tools,
             replay=replay,
             entries=entries,
+            active_entries=active_entries,
             effective_tokens=context.effective_tokens or 0,
             scaled=context.accounting_method != "fully_estimated",
             history_cache=history_cache,

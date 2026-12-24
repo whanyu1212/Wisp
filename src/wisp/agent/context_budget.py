@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import groupby, islice
+from json.encoder import encode_basestring
 
 from wisp.events import (
     ContextAccountingMethod,
@@ -410,7 +411,43 @@ def message_tokens(message: Message) -> int:
         joint estimate, which rounds once.
     """
 
-    return _payload_tokens(_message_payload(message)) + _message_image_tokens(message)
+    if message.images:
+        return _payload_tokens(_message_payload(message)) + _message_image_tokens(message)
+
+    # The common flat payload needs no dict or encoder invocation. The role
+    # vocabulary is ASCII. Count all other fields with JSON's string escaping.
+    size = len(b'{"role":"","content":""}') + len(message.role) + _escaped_size(message.content)
+    if message.tool_call_id is not None:
+        size += len(b',"tool_call_id":""') + _escaped_size(message.tool_call_id)
+    if message.tool_name is not None:
+        size += len(b',"tool_name":""') + _escaped_size(message.tool_name)
+    if message.tool_calls:
+        # For flat string arguments the model's compact JSON has the same
+        # byte count in any key order. Numbers (especially floats), nested
+        # values and lone surrogates need the canonical encoder.
+        size += len(b',"tool_calls":[]') + len(message.tool_calls) - 1
+        for call in message.tool_calls:
+            if not all(type(value) is str for value in call.arguments.values()):
+                return _payload_tokens(_message_payload(message))
+            try:
+                size += len(call.model_dump_json(exclude_none=True).encode("utf-8"))
+            except ValueError:
+                return _payload_tokens(_message_payload(message))
+    return (size + 3) // 4
+
+
+def _escaped_size(text: str) -> int:
+    """Count UTF-8 bytes between the quotes of a JSON string.
+
+    Args:
+        text (str): Message text or a tool identifier.
+
+    Returns:
+        int: Escaped byte count excluding the surrounding quotes.
+    """
+
+    quoted = encode_basestring(text)
+    return (len(quoted) if quoted.isascii() else len(_utf8_bytes(quoted))) - 2
 
 
 def image_tokens(image: ImagePart) -> int:
@@ -494,14 +531,11 @@ def _payload_tokens(payload: object) -> int:
     return math.ceil(len(_json_bytes(payload)) / 4)
 
 
+_CONTEXT_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
 def _json_bytes(payload: object) -> bytes:
-    text = json.dumps(
-        payload,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return _utf8_bytes(text)
+    return _utf8_bytes(_CONTEXT_ENCODER.encode(payload))
 
 
 def _utf8_bytes(text: str) -> bytes:
