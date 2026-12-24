@@ -5071,8 +5071,9 @@ fn merge_hydration_page(
     if !hydration.report.truncated {
         let started = std::time::Instant::now();
         let message_count = hydration.pages.iter().map(|page| page.len()).sum();
-        let projected = crate::history::project_chronological_history(
+        let projected = crate::history::project_history_with_capacity(
             hydration.pages.iter().rev().flat_map(|page| page.iter()),
+            message_count,
         )
         .map_err(|error| error.to_string())?;
         crate::hydration_profile::record("rust.final_projection", started.elapsed(), message_count);

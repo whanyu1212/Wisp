@@ -719,7 +719,9 @@ pub struct Transcript {
     /// The folder the backend last said tools run in; each new tool card keeps it so
     /// its paths read against the folder its own run used.
     tool_cwd: Option<Arc<str>>,
-    entry_indexes: HashMap<TranscriptEntryId, usize>,
+    // Append-only transcripts have sequential IDs equal to their positions.
+    // Only reordered or sparse transcripts need an explicit index.
+    entry_indexes: Option<HashMap<TranscriptEntryId, usize>>,
     next_entry_id: u64,
     next_history_group: u64,
     generation: u64,
@@ -1433,7 +1435,7 @@ impl Transcript {
         entry_id: TranscriptEntryId,
         progress: &ToolProgressInput,
     ) -> bool {
-        if !self.entry_indexes.contains_key(&entry_id) {
+        if self.entry_index(entry_id).is_none() {
             return false;
         }
         let changed = {
@@ -1461,7 +1463,7 @@ impl Transcript {
         duration_ms: u64,
         error: Option<&str>,
     ) -> bool {
-        if !self.entry_indexes.contains_key(&entry_id) {
+        if self.entry_index(entry_id).is_none() {
             return false;
         }
         let changed = {
@@ -1486,7 +1488,7 @@ impl Transcript {
     }
 
     pub fn set_user_shell_attached(&mut self, entry_id: TranscriptEntryId, attached: bool) -> bool {
-        if !self.entry_indexes.contains_key(&entry_id) {
+        if self.entry_index(entry_id).is_none() {
             return false;
         }
         let changed = {
@@ -1635,9 +1637,13 @@ impl Transcript {
     }
 
     pub fn observe_tool_result(&mut self, input: ToolResultInput) -> TranscriptEntryId {
+        self.apply_tool_result(&input)
+    }
+
+    pub(crate) fn apply_tool_result(&mut self, input: &ToolResultInput) -> TranscriptEntryId {
         let Some(binding) = self.call_entries.get(&input.call_id).copied() else {
             self.prepare_non_message_entry();
-            let card = ToolCardSnapshot::result_without_request(&input);
+            let card = ToolCardSnapshot::result_without_request(input);
             let entry_id = self.push_card(TranscriptEntryKind::Tool(Box::new(card)));
             let binding = self.new_tool_binding(entry_id, ToolBindingKind::Tool, true);
             self.insert_tool_binding(input.call_id.clone(), binding);
@@ -1653,7 +1659,7 @@ impl Transcript {
                 let TranscriptEntryKind::Tool(card) = &mut entry.kind else {
                     unreachable!("tool binding must target a tool card")
                 };
-                card.apply_result(&input)
+                card.apply_result(input)
             }
             ToolBindingKind::Process(operation) => {
                 let entry = self.entry_mut(binding.entry_id);
@@ -1774,7 +1780,7 @@ impl Transcript {
                         binding.sequence,
                     )
                 } else {
-                    card.observe(operation, &input, binding.sequence)
+                    card.observe(operation, input, binding.sequence)
                 }
             }
         };
@@ -2275,7 +2281,9 @@ impl Transcript {
     }
 
     /// Keep all historical processes addressable while projecting the saved transcript.
-    pub(crate) fn begin_history_projection(&mut self) {
+    pub(crate) fn begin_history_projection(&mut self, count: usize) {
+        // Match normal Vec growth so a live reply after resume still has room.
+        self.entries.reserve(count.next_power_of_two());
         debug_assert!(self.entries.is_empty());
         self.history_projection_processes = Some(HashMap::new());
     }
@@ -2302,6 +2310,12 @@ impl Transcript {
         }
         self.settle_unresolved_tools(missing_result);
         self.complete_history_entries();
+        // Polls can collapse many pages into a few cards. Release excess storage
+        // while leaving space for the first live entry after resume.
+        if self.entries.len() < self.entries.capacity() / 2 {
+            self.entries
+                .shrink_to((self.entries.len() + 1).next_power_of_two());
+        }
         // All bindings are now resolved. Prune directly from the ordered queue rather
         // than repeatedly scanning an unbounded queue through live-cache eviction.
         while self.call_entries.len() > MAX_CALL_INDEX_ENTRIES
@@ -2340,6 +2354,14 @@ impl Transcript {
             .expect("history group identifiers exhausted");
         for entry in &mut self.entries[start..] {
             entry.history_group = Some(group);
+            if entry.durable_entry_ids.is_empty() {
+                let origins = if entry.role == TranscriptRole::Tool {
+                    2
+                } else {
+                    1
+                };
+                entry.durable_entry_ids.reserve_exact(origins);
+            }
             if !entry
                 .durable_entry_ids
                 .iter()
@@ -3161,9 +3183,8 @@ impl Transcript {
     }
 
     fn promote_history_entry_to_live(&mut self, entry_id: TranscriptEntryId) {
-        let index = *self
-            .entry_indexes
-            .get(&entry_id)
+        let index = self
+            .entry_index(entry_id)
             .expect("historical process entry must exist");
         let moves_to_suffix = index.saturating_add(1) < self.entries.len();
         if moves_to_suffix {
@@ -3188,15 +3209,32 @@ impl Transcript {
     }
 
     fn rebuild_entry_indexes(&mut self) {
-        self.entry_indexes.clear();
-        self.entry_indexes.extend(
-            self.entries
+        // Appending a page can leave the IDs dense. Keep the representation
+        // identical to constructing the same transcript one entry at a time.
+        if usize::try_from(self.next_entry_id) == Ok(self.entries.len())
+            && self
+                .entries
                 .iter()
                 .enumerate()
-                .map(|(index, entry)| (entry.id, index)),
-        );
+                .all(|(i, entry)| usize::try_from(entry.id.0) == Ok(i))
+        {
+            self.entry_indexes = None;
+        } else {
+            let indexes = self.entry_indexes.get_or_insert_default();
+            indexes.clear();
+            indexes.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| (entry.id, index)),
+            );
+        }
+        let contains = |id: &TranscriptEntryId| match &self.entry_indexes {
+            Some(indexes) => indexes.contains_key(id),
+            None => id.0 < self.next_entry_id,
+        };
         self.call_entries
-            .retain(|_, binding| self.entry_indexes.contains_key(&binding.entry_id));
+            .retain(|_, binding| contains(&binding.entry_id));
         self.call_index_bytes = self.call_entries.keys().map(String::len).sum();
         self.resolved_call_order.retain(|call_id| {
             self.call_entries
@@ -3204,24 +3242,20 @@ impl Transcript {
                 .is_some_and(|binding| binding.resolved)
         });
         self.process_entries
-            .retain(|_, entry_id| self.entry_indexes.contains_key(entry_id));
+            .retain(|_, entry_id| contains(entry_id));
         self.process_index_bytes = self.process_entries.keys().map(String::len).sum();
         self.process_order
             .retain(|process_id| self.process_entries.contains_key(process_id));
         self.pending_detail_sources
-            .retain(|entry_id, _| self.entry_indexes.contains_key(entry_id));
+            .retain(|entry_id, _| contains(entry_id));
         self.pending_detail_source_bytes = self.pending_detail_sources.values().sum();
         self.pending_detail_order
             .retain(|entry_id| self.pending_detail_sources.contains_key(entry_id));
-        self.pending_response = self
-            .pending_response
-            .filter(|entry_id| self.entry_indexes.contains_key(entry_id));
+        self.pending_response = self.pending_response.filter(contains);
         self.active_response = self
             .active_response
-            .filter(|(_, entry_id)| self.entry_indexes.contains_key(entry_id));
-        self.completed_response = self
-            .completed_response
-            .filter(|entry_id| self.entry_indexes.contains_key(entry_id));
+            .filter(|(_, entry_id)| contains(entry_id));
+        self.completed_response = self.completed_response.filter(contains);
         if self.active_response.is_none() {
             self.started_turn = None;
         }
@@ -3404,35 +3438,40 @@ impl Transcript {
             .expect("transcript entry identifiers exhausted");
         entry.id = id;
         self.entries.push(entry);
-        self.entry_indexes.insert(id, self.entries.len() - 1);
+        if let Some(indexes) = &mut self.entry_indexes {
+            indexes.insert(id, self.entries.len() - 1);
+        } else {
+            debug_assert_eq!(usize::try_from(id.0), Ok(self.entries.len() - 1));
+        }
         self.bump_generation();
         id
     }
 
     pub fn entry(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
-        self.entry_indexes
-            .get(&entry_id)
-            .and_then(|index| self.entries.get(*index))
+        self.entries.get(self.entry_index(entry_id)?)
     }
 
     pub fn entry_index(&self, entry_id: TranscriptEntryId) -> Option<usize> {
-        self.entry_indexes.get(&entry_id).copied()
+        if let Some(indexes) = &self.entry_indexes {
+            return indexes.get(&entry_id).copied();
+        }
+        let index = usize::try_from(entry_id.0).ok()?;
+        (index < self.entries.len()).then_some(index)
     }
 
     pub fn entry_before(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
-        let index = *self.entry_indexes.get(&entry_id)?;
+        let index = self.entry_index(entry_id)?;
         self.entries.get(index.checked_sub(1)?)
     }
 
     pub fn entry_after(&self, entry_id: TranscriptEntryId) -> Option<&TranscriptEntry> {
-        let index = *self.entry_indexes.get(&entry_id)?;
+        let index = self.entry_index(entry_id)?;
         self.entries.get(index.checked_add(1)?)
     }
 
     fn entry_mut(&mut self, entry_id: TranscriptEntryId) -> &mut TranscriptEntry {
-        let index = *self
-            .entry_indexes
-            .get(&entry_id)
+        let index = self
+            .entry_index(entry_id)
             .expect("active transcript entry must exist");
         self.entries
             .get_mut(index)
@@ -3992,13 +4031,19 @@ mod tests {
     fn prepending_and_evicting_history_keeps_surviving_ids_stable() {
         let mut transcript = Transcript::default();
         let retained = transcript.append_prompt("retained".into());
+        assert_eq!(transcript.entry_index(retained), Some(0));
+        assert_eq!(transcript.entry_index(TranscriptEntryId(u64::MAX)), None);
         let mut older = Transcript::default();
         older.append_prompt("older".into());
         older.mark_history_entries(0, "older-entry");
 
         assert!(transcript.prepend_history_page(&older));
         assert_eq!(transcript.entry(retained).unwrap().content, "retained");
-        assert_eq!(transcript.entry_before(retained).unwrap().content, "older");
+        let prepended = transcript.entry_before(retained).unwrap();
+        assert_eq!(prepended.content, "older");
+        let evicted = prepended.id;
+        assert_eq!(transcript.entry_index(retained), Some(1));
+        assert_eq!(transcript.entry_after(evicted).unwrap().id, retained);
 
         assert_eq!(
             transcript.retain_historical_entries(0, false),
@@ -4006,6 +4051,34 @@ mod tests {
         );
         assert_eq!(transcript.entry(retained).unwrap().content, "retained");
         assert!(transcript.entry_before(retained).is_none());
+        let newest = transcript.append_prompt("newest".into());
+        assert_eq!(transcript.entry_index(newest), Some(1));
+        assert!(transcript.entry(evicted).is_none());
+        assert_eq!(transcript.entry_after(retained).unwrap().id, newest);
+    }
+
+    #[test]
+    fn history_index_preserves_equality_after_appending_a_page() {
+        let mut page = Transcript::default();
+        page.append_prompt("message".into());
+        page.mark_history_entries(0, "origin");
+        let mut copy = Transcript::default();
+        assert!(copy.append_history_page(&page));
+        assert_eq!(copy, page);
+    }
+
+    #[test]
+    fn sparse_history_releases_speculative_row_storage() {
+        let mut transcript = Transcript::default();
+        transcript.begin_history_projection(50_000);
+        let id = transcript.append_prompt("visible".into());
+        transcript.mark_history_entries(0, "visible");
+        transcript.finish_history_projection("missing");
+        let capacity = transcript.entries.capacity();
+        assert!(capacity < 100);
+        transcript.append_prompt("live".into());
+        assert_eq!(transcript.entries.capacity(), capacity);
+        assert_eq!(transcript.entry(id).unwrap().content, "visible");
     }
 
     #[test]
