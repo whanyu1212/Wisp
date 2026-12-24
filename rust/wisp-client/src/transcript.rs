@@ -86,12 +86,12 @@ pub enum TranscriptEntryState {
     Complete,
 }
 
+/// Box both card types so ordinary messages don't reserve space for the larger card.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TranscriptEntryKind {
     Message,
-    /// Boxed so message entries, most of a transcript, don't reserve a tool card's size.
     Tool(Box<ToolCardSnapshot>),
-    Process(ProcessCardSnapshot),
+    Process(Box<ProcessCardSnapshot>),
 }
 
 /// A finished run's totals, as `agent.completed` reports them live and a page of history
@@ -439,8 +439,8 @@ pub struct TranscriptEntry {
     /// Display-only web searches the provider ran for this reply, at most 32.
     searches: Vec<crate::web_search::WebSearch>,
     cost: Option<crate::web_search::MessageCost>,
-    /// Display-only summary closing the last reply of a finished run.
-    run_summary: Option<RunSummary>,
+    /// Only the closing entry of a finished run needs storage for its summary.
+    run_summary: Option<Box<RunSummary>>,
     /// The folder the session moved to after this entry, drawn as a divider below it.
     moved_to: Option<String>,
     /// The folder the first of those moves left, when known.
@@ -984,12 +984,12 @@ impl Transcript {
             return false;
         }
         let entry = self.entry_mut(id);
-        entry.run_summary = Some(RunSummary {
+        entry.run_summary = Some(Box::new(RunSummary {
             totals,
             changes,
             with_settings: true,
             line,
-        });
+        }));
         // The entry's last row now leads to the summary row, so cached rows rebuild.
         Self::bump_revision(entry);
         self.refresh_run_summaries();
@@ -2161,6 +2161,12 @@ impl Transcript {
         })
     }
 
+    fn push_process_card(&mut self, process_id: &str) -> TranscriptEntryId {
+        let mut card = ProcessCardSnapshot::new(process_id.to_owned());
+        card.task_label = self.process_task_label(process_id);
+        self.push_card(TranscriptEntryKind::Process(Box::new(card)))
+    }
+
     fn process_entry_for(&mut self, process_id: &str) -> Option<TranscriptEntryId> {
         if let Some(processes) = &self.history_projection_processes {
             let entry_id = if let Some(entry_id) = processes.get(process_id) {
@@ -2169,11 +2175,7 @@ impl Transcript {
                 if identity_for_display(process_id).len() > MAX_TRACKED_PROCESS_ID_BYTES {
                     return None;
                 }
-                let entry_id = self.push_card(TranscriptEntryKind::Process({
-                    let mut card = ProcessCardSnapshot::new(process_id.to_owned());
-                    card.task_label = self.process_task_label(process_id);
-                    card
-                }));
+                let entry_id = self.push_process_card(process_id);
                 self.history_projection_processes
                     .as_mut()
                     .expect("history projection is active")
@@ -2207,9 +2209,7 @@ impl Transcript {
                 return None;
             }
         }
-        let mut card = ProcessCardSnapshot::new(process_id.to_owned());
-        card.task_label = self.process_task_label(process_id);
-        let entry_id = self.push_card(TranscriptEntryKind::Process(card));
+        let entry_id = self.push_process_card(process_id);
         self.process_entries.insert(process_id.to_owned(), entry_id);
         self.process_order.push_back(process_id.to_owned());
         self.process_index_bytes = self.process_index_bytes.saturating_add(process_id.len());
@@ -2814,12 +2814,14 @@ impl Transcript {
 
             let older = self.entries[older_index].clone();
             let newer = self.entries[newer_index].clone();
-            let mut merged_card = older
-                .process_card()
-                .expect("process entry checked above")
-                .clone();
-            let newer_sequence_offset = merged_card
-                .merge_historical_newer(newer.process_card().expect("process entry checked above"));
+            let (
+                TranscriptEntryKind::Process(mut merged_card),
+                TranscriptEntryKind::Process(newer_card),
+            ) = (older.kind, newer.kind)
+            else {
+                unreachable!("only process cards are paired above");
+            };
+            let newer_sequence_offset = merged_card.merge_historical_newer(&newer_card);
 
             let keep_newer = inserted_ids.contains(&older.id) && !inserted_ids.contains(&newer.id);
             let survivor_index = if keep_newer { newer_index } else { older_index };
@@ -3487,6 +3489,13 @@ impl Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_entry_stays_compact() {
+        // A 50k-message resume reserves 65,536 slots. Keep the vector itself within 34 MiB.
+        let bytes = std::mem::size_of::<TranscriptEntry>();
+        assert!(bytes <= 544, "each transcript slot takes {bytes} bytes");
+    }
 
     #[test]
     fn throughput_keeps_a_digit() {

@@ -1,5 +1,44 @@
 # Rust TUI saved-transcript memory
 
+## Smaller transcript entries
+
+Boxing process cards and run summaries reduced `TranscriptEntry` from 912 to
+520 bytes on macOS arm64 (Rust 1.88.0, release). At 50k messages this saved
+**24.50 MiB** in the shared Rust transcript. The table counts live allocation
+requests, including vector capacity and heap payloads. It excludes the Python
+processes, raw pages, history window and rendering caches.
+
+| Saved messages | Entry slots | Before (#1227) | After | Reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 16,384 | 20.89 MiB | 14.77 MiB | 29.3% |
+| 50,000 | 65,536 | 89.61 MiB | 65.11 MiB | 27.3% |
+
+For each size, a local probe seeded the HY-290 fixture below and read
+`JsonlSession.read_message_page(limit=200)` back to the oldest cursor. It
+fed the same snapshots in chronological order to [`project_chronological_history`](../../rust/wisp-client/src/history.rs)
+in both builds. After dropping the input, it measured requested bytes released
+by dropping the transcript, accounting separately for an eight-byte prompt
+appended first. The append reused the vector in both builds. The original
+counts matched the HY-290 measurements byte for byte.
+
+The fixture has read tools but no process cards or run summaries. Each slot
+therefore saves the full 392 bytes. A populated process card or summary now
+requires its own 208-byte allocation. To check that trade-off, the same
+counter measured live transcripts built with `append_prompt`, `complete_message`,
+`observe_process_ended` and `attach_run_summary` as applicable. The table
+shows the range across six runs per build, rounded to the nearest KiB.
+
+| Contents | Before | After |
+| --- | ---: | ---: |
+| 512 prompts, each followed by a reply with a summary | 969 KiB | 681 KiB |
+| 512 prompts, each followed by a completed process with a summary | 987–995 KiB | 803–811 KiB |
+| 1,024 completed processes | 985 KiB | 801 KiB |
+| 128 completed processes, each with a summary and no prompt | 137 KiB | 140 KiB |
+
+The last case deliberately puts both allocations on every entry. At full
+capacity this costs 24 extra bytes per entry before allocator overhead.
+These measurements do not predict RSS or frame time.
+
 ## Retained memory after loading saved history (HY-290)
 
 At 50k messages the Python session index and the objects reachable from it
