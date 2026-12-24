@@ -431,8 +431,7 @@ def test_folded_history_keeps_tool_output(tmp_path: Path) -> None:
     ]
 
 
-def test_turns_after_compaction(tmp_path: Path) -> None:
-    messages, parts = _prompt(tmp_path)
+def _compacted_history() -> tuple[SessionEntry, ...]:
     history = _history()
     compaction = CompactionSessionEntry(
         session_id="s",
@@ -444,7 +443,12 @@ def test_turns_after_compaction(tmp_path: Path) -> None:
             provider="test",
         ),
     )
-    entries = linked_entries((*history, compaction))
+    return linked_entries((*history, compaction))
+
+
+def test_turns_after_compaction(tmp_path: Path) -> None:
+    messages, parts = _prompt(tmp_path)
+    entries = _compacted_history()
 
     stats = _stats(entries, messages, parts)
 
@@ -454,6 +458,19 @@ def test_turns_after_compaction(tmp_path: Path) -> None:
     assert [turn.turn for turn in breakdown.turns] == [2]
     labels = {item.label: item.turn for item in breakdown.largest}
     assert labels["compaction summary"] == 2
+
+
+def test_append_reuses_replayed_summary(measured_messages: list[Message]) -> None:
+    question = Message(role="user", content="next question")
+    entries = linked_entries((*_compacted_history(), _entry(question, "run-3")))
+    cache = context_breakdown.HistoryTokenCache()
+    _stats(entries[:-1], (), (), history_cache=cache)
+    measured_messages.clear()
+
+    stats = _stats(entries, (), (), history_cache=cache)
+
+    assert measured_messages == [question]
+    assert stats == _stats(entries, (), ())
 
 
 def test_empty_session_turns(tmp_path: Path) -> None:
@@ -502,3 +519,96 @@ def test_session_reports_breakdown(tmp_path: Path) -> None:
     _assert_sums(stats)
     sources = [usage.source for usage in _breakdown(stats).sources]
     assert "custom_prompt" in sources
+
+
+def test_cached_turns_extend_the_same_operation_and_rescale() -> None:
+    entries = linked_entries(
+        [
+            _entry(Message(role="user", content="question"), "a"),
+            _entry(Message(role="assistant", content="answer"), "a"),
+            _entry(Message(role="user", content="steer"), "a"),
+            _entry(Message(role="assistant", content="continued"), "b"),
+            _entry(Message(role="user", content="new question"), None),
+            _entry(Message(role="assistant", content="done"), None),
+        ]
+    )
+    cache = context_breakdown.HistoryTokenCache()
+    for end in range(1, len(entries) + 1):
+        current = entries[:end]
+        stats = _stats(current, (), (), history_cache=cache)
+        assert stats == _stats(current, (), ())
+        _assert_sums(stats)
+    assert [turn.turn for turn in _breakdown(stats).turns] == [1, 2, 3]
+
+    # Keep the messages and IDs but change a run boundary.
+    changed = (*entries[:2], entries[2].model_copy(update={"operation_id": "c"}), *entries[3:])
+    assert _stats(changed, (), (), history_cache=cache) == _stats(changed, (), ())
+
+
+def test_cached_largest_tool_label_follows_reused_ids() -> None:
+    def call(path: str) -> Message:
+        tool = ToolCallSnapshot(call_id="read", name="read", arguments={"path": path})
+        return Message(role="assistant", content="", tool_calls=(tool,))
+
+    result = Message(role="tool", content="large" * 500, tool_call_id="read", tool_name="read")
+    entries = linked_entries(
+        [
+            _entry(call("first"), "a"),
+            _entry(result, "a"),
+            _entry(Message(role="assistant", content="done"), "a"),
+            _entry(call("second"), "b"),
+        ]
+    )
+    cache = context_breakdown.HistoryTokenCache()
+    for length, path in [(2, "first"), (3, "first"), (4, "second"), (2, "first")]:
+        current = entries[:length]
+        stats = _stats(current, (), (), history_cache=cache)
+        assert _breakdown(stats).largest[0].label == f"read {path} output"
+        assert stats == _stats(current, (), ())
+
+
+def test_late_result_keeps_its_durable_turn_after_replay_reorders_it(
+    measured_messages: list[Message],
+) -> None:
+    call = ToolCallSnapshot(call_id="late", name="read", arguments={"path": "late.py"})
+    result = Message(role="tool", content="x" * 500, tool_call_id="late", tool_name="read")
+    entries = linked_entries(
+        [
+            _entry(Message(role="assistant", content="", tool_calls=(call,)), "a"),
+            _entry(Message(role="user", content="continue"), "b"),
+            _entry(result, "b"),
+        ]
+    )
+    cache = context_breakdown.HistoryTokenCache()
+    _stats(entries[:2], (), (), history_cache=cache)
+    measured_messages.clear()
+    stats = _stats(entries, (), (), history_cache=cache)
+    assert measured_messages == [result]
+    assert _breakdown(stats).largest[0].turn == 2
+    assert stats == _stats(entries, (), ())
+
+
+def test_unchanged_history_reapportions_when_prompt_weight_changes() -> None:
+    entries = _history()
+    replay = replay_session_entries(entries)
+    cache = context_breakdown.HistoryTokenCache()
+
+    def breakdown(
+        text: str, history_cache: context_breakdown.HistoryTokenCache | None
+    ) -> ContextBreakdown:
+        return context_breakdown.build_context_breakdown(
+            entries=entries,
+            replay=replay,
+            prompt_messages=(Message(role="system", content=text),),
+            prompt_parts=((PromptPart("system_prompt", "policy", text),),),
+            tools=(),
+            effective_tokens=5000,
+            scaled=True,
+            history_cache=history_cache,
+        )
+
+    first = breakdown("short", cache)
+    assert breakdown("short", cache) == first
+    updated = breakdown("long" * 1000, cache)
+    assert updated.turns != first.turns
+    assert updated == breakdown("long" * 1000, None)

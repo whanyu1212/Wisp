@@ -420,3 +420,33 @@ def test_images_count_toward_budget() -> None:
     )
     assert context_fingerprint([with_image]) != context_fingerprint([other_image])
     assert context_fingerprint([with_image]) != context_fingerprint([text_only])
+
+
+@pytest.mark.parametrize("padding", range(4))
+def test_single_message_sizes_match_canonical_json(padding: int) -> None:
+    text = '雪🌍\n"\\\t\x00\x1f' + "x" * padding
+    simple = ToolCallSnapshot(
+        call_id=text, name="read", arguments={"path": text}, provider_call_id="excluded"
+    )
+    nested = ToolCallSnapshot(
+        call_id="2", name="shell", arguments={"values": [1e-7, None, True]}, parse_error=text
+    )
+    legacy = ToolCallSnapshot(call_id="3", name="read", arguments={"path": "\ud800"})
+    messages = (
+        Message(role="user", content=text),
+        Message(role="system", content="bad \ud800" + text),
+        Message(role="tool", content=text, tool_name="", tool_call_id=""),
+        Message(role="tool", content=text, tool_name=text, tool_call_id=text),
+        Message(role="assistant", content=text, tool_calls=(simple, simple)),
+        Message(role="assistant", content=text, tool_calls=(simple, nested)),
+        Message(role="assistant", content=text, tool_calls=(legacy,)),
+    )
+    for message in messages:
+        payload = message.model_dump(
+            mode="json",
+            include={"role", "content", "tool_call_id", "tool_name", "tool_calls"},
+            exclude_none=True,
+        )
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        size = len(canonical.encode("utf-8", errors="backslashreplace"))
+        assert message_tokens(message) == math.ceil(size / 4)
