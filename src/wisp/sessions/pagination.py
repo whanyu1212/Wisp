@@ -177,66 +177,55 @@ def message_page_index_from_entries(
     # Searches precede their assistant completion on the active branch. Never
     # carry evidence from an interrupted response into a later run or message.
     for entry in resolved_tree.active_path:
-        if isinstance(entry, MessageSessionEntry) and entry.message.role == "user":
-            pending.clear()
-            pending_auto.clear()
-            pending_notes.clear()
-        if isinstance(entry, EventSessionEntry) and entry.event.payload.get("type") in {
-            "message.started",
-            "turn.started",
-        }:
-            pending.clear()
         if entry.operation_id != operation_id:
             pending_auto.clear()
             pending_notes.clear()
             pending.clear()
             run_last_message = None
             operation_id = entry.operation_id
-        if (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "tool.approval.reviewed"
-        ):
+        if isinstance(entry, MessageSessionEntry):
+            message = entry.message
+            if message.role == "user":
+                pending.clear()
+                pending_auto.clear()
+                pending_notes.clear()
+            elif message.role == "assistant":
+                searches[entry.id] = tuple(pending)
+                pending.clear()
+            elif message.role == "tool" and message.tool_call_id is not None:
+                if message.tool_call_id in pending_notes:
+                    approval_notes[entry.id] = pending_notes.pop(message.tool_call_id)
+                if message.tool_call_id in pending_auto:
+                    auto_approved.add(entry.id)
+                    pending_auto.discard(message.tool_call_id)
+            run_last_message = entry.id
+            last_message = entry.id
+            continue
+        if not isinstance(entry, EventSessionEntry):
+            continue
+        event_type = entry.event.payload.get("type")
+        if event_type in {"message.started", "turn.started"}:
+            pending.clear()
+        elif event_type == "tool.approval.reviewed":
             review = ToolApprovalReviewed.model_validate(entry.event.payload)
             pending_notes[review.call_id] = f"Command review ({review.verdict}): {review.reason}"[
                 :500
             ]
-        if (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "tool.approval.resolved"
-        ):
+        elif event_type == "tool.approval.resolved":
             decision = ToolApprovalResolved.model_validate(entry.event.payload)
             if decision.source == "auto" and decision.approved:
                 pending_auto.add(decision.call_id)
                 if decision.reason is not None:
                     pending_notes[decision.call_id] = decision.reason[:500]
-        if isinstance(entry, MessageSessionEntry):
-            if entry.message.role == "tool" and entry.message.tool_call_id in pending_notes:
-                approval_notes[entry.id] = pending_notes.pop(entry.message.tool_call_id)
-            if entry.message.role == "tool" and entry.message.tool_call_id in pending_auto:
-                auto_approved.add(entry.id)
-                pending_auto.discard(entry.message.tool_call_id)
-            run_last_message = entry.id
-            last_message = entry.id
-        if (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "session.directory_changed"
-            and last_message is not None
-        ):
+        elif event_type == "session.directory_changed" and last_message is not None:
             move = _directory_move(entry.event.payload)
             if move is not None:
                 started, _ = move_spans.get(last_message, move)
                 move_spans[last_message] = (started, move[1])
-        if isinstance(entry, EventSessionEntry) and entry.event.payload.get("type") == "web.search":
+        elif event_type == "web.search":
             if len(pending) < 32:
                 pending.append(WebSearchPerformed.model_validate(entry.event.payload))
-        elif isinstance(entry, MessageSessionEntry) and entry.message.role == "assistant":
-            searches[entry.id] = tuple(pending)
-            pending.clear()
-        elif (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "agent.completed"
-            and run_last_message is not None
-        ):
+        elif event_type == "agent.completed" and run_last_message is not None:
             try:
                 run_totals[run_last_message] = AgentCompleted.model_validate(entry.event.payload)
             except ValidationError:
@@ -307,26 +296,26 @@ def message_page_from_index(
         missing = tuple(entry_id for entry_id in entry_ids if entry_id not in index.positions)
         if missing:
             raise SessionError(f"Session message entry not found on active path: {missing[0]}")
-        requested = frozenset(entry_ids)
-        selected = tuple(entry for entry in active_messages if entry.id in requested)
+        positions = sorted(index.positions[entry_id] for entry_id in entry_ids)
+        selected = tuple(active_messages[position] for position in positions)
         truncated = False
     elif after_entry_id is not None:
         cursor_index = index.positions.get(after_entry_id)
         if cursor_index is None:
             raise SessionError(f"Session message cursor not found: {after_entry_id}")
-        candidates = active_messages[cursor_index + 1 :]
-        truncated = len(candidates) > limit
-        selected = candidates[:limit]
+        start = cursor_index + 1
+        truncated = start + limit < len(active_messages)
+        selected = active_messages[start : start + limit]
     else:
         if before_entry_id is None:
-            candidates = active_messages
+            end = len(active_messages)
         else:
             cursor_index = index.positions.get(before_entry_id)
             if cursor_index is None:
                 raise SessionError(f"Session message cursor not found: {before_entry_id}")
-            candidates = active_messages[:cursor_index]
-        truncated = len(candidates) > limit
-        selected = candidates[-limit:]
+            end = cursor_index
+        truncated = end > limit
+        selected = active_messages[max(0, end - limit) : end]
     text_budget = (
         None
         if full_content or complete_structure

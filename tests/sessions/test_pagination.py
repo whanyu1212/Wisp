@@ -107,6 +107,10 @@ def test_reads_active_path_messages_and_pages(
     assert older.truncated is False
     assert older.next_before_entry_id is None
 
+    exact = session.read_message_page(entry_ids=(branch_id, root_id, answer_id))
+    assert [message.entry_id for message in exact.messages] == [root_id, answer_id, branch_id]
+    assert not exact.truncated
+
 
 def test_reads_forward_after_cursor(tmp_path: Path) -> None:
     session = JsonlSessionStore(tmp_path).create()
@@ -133,6 +137,10 @@ def test_reads_forward_after_cursor(tmp_path: Path) -> None:
     assert first.next_after_entry_id == entry_ids[3]
     assert [message.content for message in second.messages] == ["message-4", "message-5"]
     assert second.next_after_entry_id == entry_ids[5]
+    last = session.read_message_page(limit=2, after_entry_id=entry_ids[5])
+    assert [message.content for message in last.messages] == ["message-6"]
+    assert not last.truncated
+    assert last.next_after_entry_id is None
 
     with pytest.raises(ValueError, match="mutually exclusive"):
         session.read_message_page(
@@ -157,7 +165,7 @@ def test_pages_reuse_validated_entry_index(
     original_read_entries = jsonl_module._read_entries_unlocked
     read_count = 0
 
-    def count_reads(path: Path, *, limit: int | None = None) -> list[SessionEntry]:
+    def count_reads(path: Path, *, limit: int | None = None) -> jsonl_module._ValidatedEntries:
         nonlocal read_count
         read_count += 1
         return original_read_entries(path, limit=limit)
@@ -202,9 +210,9 @@ def test_pages_reuse_active_path_index(
 
     assert [message.content for message in newest.messages] == ["message-3", "message-4"]
     assert [message.content for message in older.messages] == ["message-1", "message-2"]
-    # The initial read validates JSONL once and builds the active-path cache once.
-    # Cursor reads use the cache without another tree traversal.
-    assert resolve_count == 2
+    # Validation, pagination and replay share a single resolved tree.
+    assert reader.read_run_snapshot().entry_count == 5
+    assert resolve_count == 1
 
 
 def test_cache_reloads_after_external_append(
@@ -224,7 +232,7 @@ def test_cache_reloads_after_external_append(
     original_read_entries = jsonl_module._read_entries_unlocked
     read_count = 0
 
-    def count_reads(path: Path, *, limit: int | None = None) -> list[SessionEntry]:
+    def count_reads(path: Path, *, limit: int | None = None) -> jsonl_module._ValidatedEntries:
         nonlocal read_count
         read_count += 1
         return original_read_entries(path, limit=limit)

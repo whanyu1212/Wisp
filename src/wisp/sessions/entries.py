@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
@@ -48,12 +49,21 @@ MAX_SESSION_NAME_BYTES = 256
 _SESSION_NAME_NEWLINES_RE = re.compile(r"[\r\n]+")
 
 
+def _integer_version(value: object) -> int:
+    # Literal alone accepts equivalent floats and, for version 1, true.
+    if type(value) is not int:
+        raise ValueError("schema_version must be an integer")
+    return value
+
+
 class SessionEntryBase(BaseModel):
     """Fields shared by every current persisted session entry."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    schema_version: Literal[6] = SESSION_ENTRY_SCHEMA_VERSION
+    schema_version: Annotated[Literal[6], BeforeValidator(_integer_version)] = (
+        SESSION_ENTRY_SCHEMA_VERSION
+    )
     id: str = Field(default_factory=lambda: uuid4().hex, min_length=1)
     session_id: str = Field(min_length=1)
     operation_id: str | None = None
@@ -135,23 +145,15 @@ class MessageSessionEntry(SessionTreeEntryBase):
     codemode_state: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
-    def _validate_tool_result(self) -> Self:
+    def _validate_message_metadata(self) -> Self:
         if self.tool_result is not None and self.message.role != "tool":
             raise ValueError("tool-result presentation metadata is valid only on tool messages")
-        return self
-
-    @model_validator(mode="after")
-    def _validate_codemode_state(self) -> Self:
         if self.codemode_state is not None and (
             self.message.role != "tool"
             or self.message.tool_name != "codemode"
             or self.message.is_error
         ):
             raise ValueError("codemode state is valid only on successful codemode results")
-        return self
-
-    @model_validator(mode="after")
-    def _validate_repository_status(self) -> Self:
         if self.repository_status is not None and self.message.role != "system":
             raise ValueError("a repository status snapshot is valid only on system messages")
         return self
@@ -162,7 +164,9 @@ class PersistedEventEnvelope(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    schema_version: Literal[1] = PERSISTED_EVENT_ENVELOPE_SCHEMA_VERSION
+    schema_version: Annotated[Literal[1], BeforeValidator(_integer_version)] = (
+        PERSISTED_EVENT_ENVELOPE_SCHEMA_VERSION
+    )
     payload: JsonObject
 
 
@@ -276,6 +280,20 @@ def normalize_session_name(name: str) -> str | None:
     return normalized or None
 
 
+_PERSISTED_FIELDS = frozenset({"schema_version", "id", "session_id", "created_at"})
+_TREE_FIELDS = _PERSISTED_FIELDS | {"parent_id"}
+
+
+def _has_persisted_fields(entry: SessionEntry) -> bool:
+    # Constructors supply defaults that are not valid substitutes on disk.
+    fields = entry.model_fields_set
+    if isinstance(entry, SessionTreeEntryBase):
+        return fields >= _TREE_FIELDS and (
+            entry.kind != "event" or "schema_version" in entry.event.model_fields_set
+        )
+    return fields >= _PERSISTED_FIELDS and (entry.kind != "active_leaf" or "reason" in fields)
+
+
 def session_entry_from_json(line: str, *, source: str | None = None) -> SessionEntry:
     """Decode one current-schema JSONL entry without rewriting its source.
 
@@ -292,6 +310,16 @@ def session_entry_from_json(line: str, *, source: str | None = None) -> SessionE
         MalformedPersistedEventError: An event envelope has a non-integer version.
         UnsupportedPersistedEventVersionError: An event envelope uses another schema.
     """
+
+    # The writer emits explicit null references. Decode those records once,
+    # keeping the raw path for omitted references and precise error diagnostics.
+    try:
+        entry = SessionEntryAdapter.validate_json(line)
+    except (TypeError, ValidationError):
+        pass
+    else:
+        if _has_persisted_fields(entry):
+            return entry
 
     location = f" at {source}" if source is not None else ""
     try:

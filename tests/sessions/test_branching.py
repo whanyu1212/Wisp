@@ -401,7 +401,7 @@ def test_failed_destination_validation_removes_new_file(
     monkeypatch.setattr(store, "create", lambda: target)
     read_entries = jsonl_module._read_entries_unlocked  # noqa: SLF001
 
-    def fail_target_read(path: Path, *, limit: int | None = None) -> list[SessionEntry]:
+    def fail_target_read(path: Path, *, limit: int | None = None) -> jsonl_module._ValidatedEntries:
         if path != source.path:
             raise SessionError("simulated validation failure")
         return read_entries(path, limit=limit)
