@@ -14,7 +14,7 @@ use crate::tool_cards::{
 use crate::tool_detail::{
     DetailUnavailableReason, ToolDetailSource, parse_edit_locations, project_tool_detail_source,
 };
-use crate::transcript::{SharedTranscript, TranscriptEntryId};
+use crate::transcript::{SharedTranscript, Transcript, TranscriptEntryId};
 
 pub use wisp_protocol::commands::HISTORY_MESSAGE_LIMIT;
 pub const HISTORY_PAGE_LIMIT: usize = 75;
@@ -236,16 +236,28 @@ fn complete_tool_calls(message: &Value, index: usize) -> Result<&[Value], Histor
 pub fn project_chronological_history<'a>(
     messages: impl Iterator<Item = &'a Value>,
 ) -> Result<ProjectedHistoryPage, HistoryProjectionError> {
-    let mut transcript = SharedTranscript::default();
-    transcript.begin_history_projection();
-    let mut durable_entry_ids = Vec::new();
-    let mut seen = HashSet::new();
+    let capacity = messages.size_hint().0;
+    project_history_with_capacity(messages, capacity)
+}
+
+/// The newest-first page list knows its total size even when its flattened iterator does not.
+pub(crate) fn project_history_with_capacity<'a>(
+    messages: impl Iterator<Item = &'a Value>,
+    count: usize,
+) -> Result<ProjectedHistoryPage, HistoryProjectionError> {
+    // Limit speculation for unbounded iterators and histories full of invisible rows.
+    const MAX_PREALLOCATED_MESSAGES: usize = 65_536;
+    let count = count.min(MAX_PREALLOCATED_MESSAGES);
+    let mut shared = SharedTranscript::default();
+    let transcript: &mut Transcript = &mut shared;
+    transcript.begin_history_projection(count);
+    let mut durable_entry_ids = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
     let mut process_ids = HashMap::new();
     let mut proxied_calls = HashMap::new();
     for (index, message) in messages.enumerate() {
         let durable_entry_id = unique_entry_id(message, index, &mut seen)?;
         let start = transcript.entries().len();
-        let mut assistant_entries = Vec::new();
         let tool_result_entry = match string(message, index, "role")? {
             "system" => None,
             "user" => {
@@ -268,17 +280,18 @@ pub fn project_chronological_history<'a>(
                 None
             }
             "assistant" => {
-                assistant_entries = project_assistant(
-                    &mut transcript,
+                project_assistant(
+                    transcript,
                     &mut process_ids,
                     &mut proxied_calls,
+                    durable_entry_id,
                     message,
                     index,
                 )?;
                 None
             }
             "tool" => Some(project_tool_result(
-                &mut transcript,
+                transcript,
                 &mut process_ids,
                 &mut proxied_calls,
                 message,
@@ -292,9 +305,6 @@ pub fn project_chronological_history<'a>(
             }
         };
         transcript.mark_history_entries(start, durable_entry_id);
-        for entry_id in assistant_entries {
-            transcript.add_history_origin(entry_id, durable_entry_id);
-        }
         if let Some((entry_id, pending_result)) = tool_result_entry {
             transcript.add_history_origin(entry_id, durable_entry_id);
             transcript.mark_history_result_projection(
@@ -318,7 +328,7 @@ pub fn project_chronological_history<'a>(
     }
     transcript.finish_history_projection(MISSING_TOOL_RESULT);
     Ok(ProjectedHistoryPage {
-        transcript,
+        transcript: shared,
         durable_entry_ids,
     })
 }
@@ -344,32 +354,31 @@ pub fn project_rpc_exact_tool_result(
 /// Projects one assistant message and its tool calls. `proxied_calls` keeps each
 /// `mcp_call`'s arguments until its result names the tool it ran.
 fn project_assistant(
-    transcript: &mut SharedTranscript,
+    transcript: &mut Transcript,
     process_ids: &mut HashMap<String, String>,
     proxied_calls: &mut HashMap<String, Value>,
+    durable_entry_id: &str,
     message: &Value,
     index: usize,
-) -> Result<Vec<TranscriptEntryId>, HistoryProjectionError> {
+) -> Result<(), HistoryProjectionError> {
     let content = content_for_history(message, index)?;
     let tool_calls = complete_tool_calls(message, index)?;
-    if let Some(searches) = message.get("web_searches").and_then(Value::as_array) {
-        for search in searches.iter().take(32) {
-            transcript.observe_search(turn(index), crate::web_search::search(search));
-        }
-    }
-    let has_searches = message
+    let searches = message
         .get("web_searches")
         .and_then(Value::as_array)
-        .is_some_and(|searches| !searches.is_empty());
+        .map_or(&[][..], Vec::as_slice);
+    for search in searches.iter().take(32) {
+        transcript.observe_search(turn(index), crate::web_search::search(search));
+    }
     let cost = crate::web_search::message_cost(message);
-    if !content.is_empty() || has_searches || cost.is_some() {
+    if !content.is_empty() || !searches.is_empty() || cost.is_some() {
         // Display-only evidence can be the entire reply before local tool calls.
         // Keep its authoritative empty text identical to the live projection.
         transcript.complete_message_with_cost(turn(index), content, cost);
     } else if tool_calls.is_empty() {
         transcript.complete_message(turn(index), EMPTY_ASSISTANT_MESSAGE.into());
     }
-    let mut entries = Vec::with_capacity(tool_calls.len());
+    let first_new_card = transcript.entries().len();
     for raw_tool_call in tool_calls {
         let tool_call = tool_call_input(raw_tool_call, index)?;
         if let Some(process) = process_call_identity(&tool_call.name, &tool_call.arguments) {
@@ -381,9 +390,15 @@ fn project_assistant(
             }
         }
         let entry_id = transcript.observe_historical_tool_call(tool_call);
-        entries.push(entry_id);
+        // New rows get their origins together below. A poll can update a much older card.
+        if transcript
+            .entry_index(entry_id)
+            .is_some_and(|index| index < first_new_card)
+        {
+            transcript.add_history_origin(entry_id, durable_entry_id);
+        }
     }
-    Ok(entries)
+    Ok(())
 }
 
 /// The totals a message's `run_completed` carries; `None` for messages that closed no
@@ -502,7 +517,7 @@ fn tool_call_input(value: &Value, index: usize) -> Result<ToolCallInput, History
 }
 
 fn project_tool_result(
-    transcript: &mut SharedTranscript,
+    transcript: &mut Transcript,
     process_ids: &mut HashMap<String, String>,
     proxied_calls: &mut HashMap<String, Value>,
     message: &Value,
@@ -541,17 +556,15 @@ fn project_tool_result(
         }
         transcript.observe_approval_resolved(&result.call_id, false, Some("denied"));
     }
-    let pending_result = request_missing.then(|| result.clone());
-    let call_id = result.call_id.clone();
-    let entry_id = transcript.observe_tool_result(result);
+    let entry_id = transcript.apply_tool_result(&result);
     if message.get("auto_approved").and_then(Value::as_bool) == Some(true) {
-        transcript.observe_auto_approved(&call_id);
+        transcript.observe_auto_approved(&result.call_id);
     }
     transcript.observe_approval_note(
-        &call_id,
+        &result.call_id,
         message.get("approval_note").and_then(Value::as_str),
     );
-    Ok((entry_id, pending_result))
+    Ok((entry_id, request_missing.then_some(result)))
 }
 
 /// The MCP tool a saved proxied call ran; None for every other result and for
@@ -584,10 +597,10 @@ fn tool_result(message: &Value, index: usize) -> Result<ToolResultInput, History
         .and_then(Value::as_str);
     let persisted_is_error = optional_bool(message, index, "is_error")?.unwrap_or(false);
     let is_error = persisted_is_error || matches!(status, Some("error" | "denied"));
-    let (output, output_locally_truncated) = bounded_content(
-        string(message, index, "content")?,
-        bool(message, index, "content_truncated")?,
-    );
+    let content = string(message, index, "content")?;
+    let content_truncated = bool(message, index, "content_truncated")?;
+    let (output, output_locally_truncated, output_source_lines) =
+        bounded_content(content, content_truncated);
     let raw_before_text = result
         .and_then(|result| result.get("before_text"))
         .map(|value| optional_value_string(value, index, "tool_result.before_text"))
@@ -642,12 +655,7 @@ fn tool_result(message: &Value, index: usize) -> Result<ToolResultInput, History
         call_id,
         name: bounded_tool_name(name),
         output_source_bytes: source_count(message, "content_original_bytes", output.len()),
-        output_source_lines: BoundedText::head(
-            &output,
-            TOOL_OUTPUT_MAX_BYTES,
-            TOOL_OUTPUT_MAX_LINES,
-        )
-        .source_lines,
+        output_source_lines,
         output_projection_cut_mid_line: false,
         output,
         output_tail: None,
@@ -670,7 +678,7 @@ fn tool_result(message: &Value, index: usize) -> Result<ToolResultInput, History
             .and_then(|result| result.get("truncated"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
-            || bool(message, index, "content_truncated")?
+            || content_truncated
             || output_locally_truncated
             || before_text_locally_truncated,
         process_id: None,
@@ -786,11 +794,11 @@ fn content_for_history(message: &Value, index: usize) -> Result<String, HistoryP
     Ok(content)
 }
 
-fn bounded_content(source: &str, backend_truncated: bool) -> (String, bool) {
+fn bounded_content(source: &str, backend_truncated: bool) -> (String, bool, u64) {
     let retained = BoundedText::head(source, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES);
     let locally_truncated = retained.dropped_bytes > 0 || retained.dropped_lines > 0;
     if !backend_truncated && !locally_truncated {
-        return (retained.text, false);
+        return (retained.text, false, retained.source_lines);
     }
     let separator = if retained.text.is_empty() || retained.text.ends_with('\n') {
         ""
@@ -803,7 +811,8 @@ fn bounded_content(source: &str, backend_truncated: bool) -> (String, bool) {
         output.pop();
     }
     output.push_str(&suffix);
-    (output, locally_truncated)
+    let lines = crate::tool_cards::logical_line_count(&output);
+    (output, locally_truncated, lines)
 }
 
 fn source_count(message: &Value, field: &'static str, fallback: usize) -> u64 {
@@ -1340,6 +1349,7 @@ mod tests {
         let projected = project_rpc_exact_tool_result(&[result], &entry_id).unwrap();
 
         assert!(projected.output.contains(CONTENT_TRUNCATED_MARKER));
+        assert_eq!(projected.output_source_lines, 2);
         assert!(projected.truncated);
         let arguments = json!({"path": "large.txt"});
         let mut transcript = SharedTranscript::default();

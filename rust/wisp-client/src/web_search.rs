@@ -124,11 +124,12 @@ fn host(url: &str) -> &str {
 /// Live completions and restored messages use the same display policy; the underlying
 /// usage and unavailable reason remain untouched.
 pub fn message_cost(message: &Value) -> Option<MessageCost> {
+    let reported = message.get("cost")?;
     let tool_only = message["content"].as_str() == Some("")
         && message["tool_calls"]
             .as_array()
             .is_some_and(|calls| !calls.is_empty());
-    cost(&message["cost"], !tool_only)
+    cost(reported, !tool_only)
 }
 
 pub(crate) fn message_cost_from_wire(

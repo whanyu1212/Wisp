@@ -3,6 +3,7 @@
 mod action_label;
 pub use action_label::{ActionLabel, Verb};
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
@@ -609,19 +610,19 @@ impl ToolCardSnapshot {
             &input.output
         };
         let normalized_output = normalize_newlines(selected_output);
-        self.retained_output = if retain_tail {
-            BoundedText::tail(
-                &normalized_output,
-                TOOL_OUTPUT_MAX_BYTES,
-                TOOL_OUTPUT_MAX_LINES,
-            )
+        let retention = if retain_tail {
+            Retention::Tail
         } else {
-            BoundedText::head(
-                &normalized_output,
-                TOOL_OUTPUT_MAX_BYTES,
-                TOOL_OUTPUT_MAX_LINES,
-            )
+            Retention::Head
         };
+        self.retained_output = bounded_text(
+            &normalized_output,
+            TOOL_OUTPUT_MAX_BYTES,
+            TOOL_OUTPUT_MAX_LINES,
+            retention,
+        );
+        let normalized_lines = self.retained_output.source_lines;
+        let retained_lines = normalized_lines.saturating_sub(self.retained_output.dropped_lines);
         let raw_output_bytes = u64::try_from(selected_output.len()).unwrap_or(u64::MAX);
         let normalized_output_bytes = u64::try_from(normalized_output.len()).unwrap_or(u64::MAX);
         self.retained_output.source_bytes = normalized_output_bytes
@@ -639,16 +640,19 @@ impl ToolCardSnapshot {
         self.retained_output.dropped_lines = self
             .retained_output
             .source_lines
-            .saturating_sub(logical_line_count(&self.retained_output.text));
+            .saturating_sub(retained_lines);
         if retain_tail {
             self.retained_output.base_offset = self.retained_output.dropped_bytes;
         }
-        let preview = if retain_tail {
-            self.retained_output.preview_tail()
-        } else {
-            self.retained_output.preview_head()
-        };
-        self.detail = preferred_result_detail(input, &preview.text, self.status);
+        let (start, end) = text_bounds(
+            &self.retained_output.text,
+            retained_lines,
+            TOOL_PREVIEW_MAX_BYTES,
+            TOOL_PREVIEW_MAX_LINES,
+            retention,
+        );
+        self.detail =
+            preferred_result_detail(input, &self.retained_output.text[start..end], self.status);
         self.backend_truncated = input.truncated;
         self.images.clone_from(&input.images);
         self.image_parts.clone_from(&input.image_parts);
@@ -679,7 +683,7 @@ impl ToolCardSnapshot {
                         .saturating_sub(u64::try_from(normalized_output.len()).unwrap_or(u64::MAX)),
                     projection_omitted_rows: input
                         .output_source_lines
-                        .saturating_sub(logical_line_count(&normalized_output)),
+                        .saturating_sub(normalized_lines),
                     projection_cut_mid_line: input.output_projection_cut_mid_line,
                 },
             )
@@ -1857,7 +1861,11 @@ fn format_tool_arguments(name: &str, arguments: &Value) -> String {
         "edit" | "write" => path_value(arguments, "path", "<path>"),
         _ => unreachable!("unknown tools return before built-in formatting"),
     };
-    clip_chars(&formatted, BUILTIN_ACTION_MAX_CHARS)
+    if formatted.len() <= BUILTIN_ACTION_MAX_CHARS {
+        formatted
+    } else {
+        clip_chars(&formatted, BUILTIN_ACTION_MAX_CHARS)
+    }
 }
 
 fn format_read(arguments: &Map<String, Value>) -> String {
@@ -2132,10 +2140,14 @@ fn scalar_value(value: &Value) -> String {
 }
 
 fn path_value(arguments: &Map<String, Value>, key: &str, default: &str) -> String {
-    middle_clip_chars(
-        &one_line(&string_value(arguments, key, default)),
-        PATH_MAX_CHARS,
-    )
+    let path = arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or(default);
+    if path.len() <= PATH_MAX_CHARS && !path.contains(char::is_whitespace) {
+        return path.to_owned();
+    }
+    middle_clip_chars(&one_line(path), PATH_MAX_CHARS)
 }
 
 fn string_value(arguments: &Map<String, Value>, key: &str, default: &str) -> String {
@@ -2154,8 +2166,12 @@ fn bounded_reason(reason: &str) -> String {
     clip_utf8_bytes(&normalize_newlines(reason), REASON_MAX_BYTES)
 }
 
-fn normalize_newlines(source: &str) -> String {
-    source.replace("\r\n", "\n").replace('\r', "\n")
+fn normalize_newlines(source: &str) -> Cow<'_, str> {
+    if source.contains('\r') {
+        Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(source)
+    }
 }
 
 pub(crate) fn pad_chip_label(mut label: String) -> String {
@@ -2247,12 +2263,13 @@ fn bounded_text(
 ) -> BoundedText {
     let source_bytes = u64::try_from(source.len()).unwrap_or(u64::MAX);
     let source_lines = logical_line_count(source);
-    let (start, end) = match retention {
-        Retention::Head => head_bounds(source, max_bytes, max_lines),
-        Retention::Tail => tail_bounds(source, max_bytes, max_lines),
-    };
+    let (start, end) = text_bounds(source, source_lines, max_bytes, max_lines, retention);
     let text = source[start..end].to_owned();
-    let retained_lines = logical_line_count(&text);
+    let retained_lines = if text.len() == source.len() {
+        source_lines
+    } else {
+        logical_line_count(&text)
+    };
     BoundedText {
         text,
         source_bytes,
@@ -2263,12 +2280,25 @@ fn bounded_text(
     }
 }
 
+fn text_bounds(
+    source: &str,
+    lines: u64,
+    max_bytes: usize,
+    max_lines: usize,
+    retention: Retention,
+) -> (usize, usize) {
+    if source.len() <= max_bytes && lines <= max_lines as u64 {
+        return (0, source.len());
+    }
+    match retention {
+        Retention::Head => head_bounds(source, max_bytes, max_lines),
+        Retention::Tail => tail_bounds(source, max_bytes, max_lines),
+    }
+}
+
 fn head_bounds(source: &str, max_bytes: usize, max_lines: usize) -> (usize, usize) {
     if max_lines == 0 {
         return (0, 0);
-    }
-    if source.len() <= max_bytes && logical_line_count(source) <= max_lines as u64 {
-        return (0, source.len());
     }
     let mut end = source.len().min(max_bytes);
     while end > 0 && !source.is_char_boundary(end) {
@@ -2290,9 +2320,6 @@ fn head_bounds(source: &str, max_bytes: usize, max_lines: usize) -> (usize, usiz
 fn tail_bounds(source: &str, max_bytes: usize, max_lines: usize) -> (usize, usize) {
     if max_lines == 0 {
         return (source.len(), source.len());
-    }
-    if source.len() <= max_bytes && logical_line_count(source) <= max_lines as u64 {
-        return (0, source.len());
     }
     let mut start = source.len().saturating_sub(max_bytes);
     while start < source.len() && !source.is_char_boundary(start) {
@@ -3425,6 +3452,29 @@ mod tests {
         assert!(card.retained_output.text.len() <= TOOL_OUTPUT_MAX_BYTES);
         assert_eq!(card.detail, "Read 20,000 lines");
         assert!(!card.approval_resolved(false, Some("late")));
+    }
+
+    #[test]
+    fn tool_previews_count_retained_lines_separately_from_omitted_output() {
+        for name in ["read", "bash"] {
+            let input = ToolCallInput {
+                call_id: "call-1".into(),
+                name: name.into(),
+                detail_source: ToolDetailSource::None,
+                arguments: serde_json::json!({}),
+            };
+            let mut card = ToolCardSnapshot::requested(&input, ToolStatus::Requested);
+            let mut completed = result(&"界\r\n".repeat(TOOL_PREVIEW_MAX_LINES));
+            completed.name = name.into();
+            completed.output_source_lines += 12;
+            assert!(card.apply_result(&completed));
+            assert_eq!(card.detail, "界\n".repeat(TOOL_PREVIEW_MAX_LINES));
+            assert_eq!(card.retained_output.dropped_lines, 12);
+            assert_eq!(
+                card.retained_output.source_lines,
+                TOOL_PREVIEW_MAX_LINES as u64 + 12
+            );
+        }
     }
 
     #[test]
