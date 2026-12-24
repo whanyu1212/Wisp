@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from heapq import nlargest
 from typing import Literal
 
 from wisp.agent.context_budget import message_tokens, text_tokens, tool_schema_tokens
@@ -57,15 +58,17 @@ _SOURCE_COUNTS: dict[ContextSource, Literal["items", "children"]] = {
 _MCP_PREFIX = "mcp__"
 _DISCOVERY_LABEL = "on-demand discovery"
 _LARGEST_ITEM_COUNT = 3
+_CANCEL_CHECK_INTERVAL = 256
 _MAX_LABEL_CHARS = 60
 
 
 @dataclass(frozen=True, slots=True)
 class _HistoryRow:
-    """One active-context message with the turn it counts toward."""
+    """One active message and the estimate shared by all breakdown views."""
 
     turn: int
     message: Message
+    tokens: int
     # A compaction's summary, which stands in for the runs it replaced.
     summary: bool = False
 
@@ -106,7 +109,8 @@ def build_context_breakdown(
         entries (Sequence[SessionEntry]): Session entries the replay came from.
         effective_tokens (int): The budget total to apportion.
         scaled (bool): Whether that total is a provider observation.
-        check_cancelled (Callable): Raise between passes over the saved history.
+        check_cancelled (Callable): Raise between passes and periodically while
+            measuring saved messages.
 
     Returns:
         ContextBreakdown: Sources in display order, per-turn growth since the last
@@ -117,14 +121,9 @@ def build_context_breakdown(
     # providers without native tool history fold each tool result into an
     # assistant envelope, which would hide tool output. Apportioning absorbs the
     # small size difference.
-    history = _history_rows(replay, entries)
+    history = _history_rows(replay, entries, check_cancelled)
     check_cancelled()
-    raw = _raw_source_children(
-        prompt_messages,
-        prompt_parts,
-        [row.message for row in history],
-        tools,
-    )
+    raw = _raw_source_children(prompt_messages, prompt_parts, history, tools)
     check_cancelled()
     sources = [source for source in _SOURCE_ORDER if source in _STANDARD_SOURCES or raw[source]]
     source_raw = [sum(child.tokens for child in raw[source].values()) for source in sources]
@@ -150,17 +149,16 @@ def build_context_breakdown(
 def _raw_source_children(
     prompt_messages: Sequence[Message],
     prompt_parts: Sequence[Sequence[PromptPart]],
-    history: Sequence[Message],
+    history: Sequence[_HistoryRow],
     tools: Sequence[ToolSpec],
 ) -> dict[ContextSource, dict[str, _Child]]:
     raw: dict[ContextSource, dict[str, _Child]] = {source: {} for source in _SOURCE_ORDER}
     for message, parts in zip(prompt_messages, prompt_parts, strict=True):
         _add_prompt_message(raw, message, parts)
-    for message in history:
-        child = raw["messages"].setdefault(
-            _MESSAGE_ROLE_LABELS.get(message.role, message.role), _Child()
-        )
-        child.tokens += message_tokens(message)
+    for row in history:
+        role = row.message.role
+        child = raw["messages"].setdefault(_MESSAGE_ROLE_LABELS.get(role, role), _Child())
+        child.tokens += row.tokens
         child.count += 1
     for tool in tools:
         if tool.name.startswith(_MCP_PREFIX):
@@ -216,20 +214,27 @@ def _source_usage(
     return ContextSourceUsage(source=source, tokens=tokens, count=count, children=items)
 
 
-def _history_rows(replay: SessionReplay, entries: Sequence[SessionEntry]) -> list[_HistoryRow]:
-    """Number each active message's run; a compaction summary joins the first run left."""
+def _history_rows(
+    replay: SessionReplay, entries: Sequence[SessionEntry], check_cancelled: Callable[[], None]
+) -> list[_HistoryRow]:
+    """Measure each active message once, assigning summaries to the first remaining run."""
 
     numbers = _turn_numbers(replay, entries)
     rows = [row for row in replay.rows if row.message.role != "system"]
     first_turn = next((numbers[row.entry_id] for row in rows if row.entry_id in numbers), 1)
-    return [
-        _HistoryRow(
-            turn=numbers.get(row.entry_id, first_turn),
-            message=row.message,
-            summary=row.source_kind == "compaction",
+    history = []
+    for index, row in enumerate(rows):
+        if index % _CANCEL_CHECK_INTERVAL == 0:
+            check_cancelled()
+        history.append(
+            _HistoryRow(
+                turn=numbers.get(row.entry_id, first_turn),
+                message=row.message,
+                tokens=message_tokens(row.message),
+                summary=row.source_kind == "compaction",
+            )
         )
-        for row in rows
-    ]
+    return history
 
 
 def _turn_numbers(replay: SessionReplay, entries: Sequence[SessionEntry]) -> dict[str, int]:
@@ -277,7 +282,7 @@ def _turn_growth(
         return ()
     raw: dict[int, int] = {}
     for row in history:
-        raw[row.turn] = raw.get(row.turn, 0) + message_tokens(row.message)
+        raw[row.turn] = raw.get(row.turn, 0) + row.tokens
     raw[history[0].turn] += fixed_raw
     turns = sorted(raw)
     tokens = _apportion([raw[turn] for turn in turns], total)
@@ -293,9 +298,9 @@ def _largest_items(
     scale: float,
 ) -> tuple[ContextItem, ...]:
     calls = {call.call_id: call for row in history for call in row.message.tool_calls or ()}
-    sized = sorted(
-        ((message_tokens(row.message), index) for index, row in enumerate(history)),
-        reverse=True,
+    # The index breaks ties in favor of later messages.
+    largest = nlargest(
+        _LARGEST_ITEM_COUNT, ((row.tokens, index) for index, row in enumerate(history))
     )
     return tuple(
         ContextItem(
@@ -303,7 +308,7 @@ def _largest_items(
             tokens=round(raw_tokens * scale),
             turn=history[index].turn,
         )
-        for raw_tokens, index in sized[:_LARGEST_ITEM_COUNT]
+        for raw_tokens, index in largest
     )
 
 

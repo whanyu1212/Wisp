@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 
 import anyio
+import pytest
 
 from tests.support.paths import FIXTURES_DIR
 from tests.support.session_entries import linked_entries
-from wisp.agent.context_budget import observe_context
+from wisp.agent.context_budget import message_tokens, observe_context
+from wisp.coding import context_breakdown
 from wisp.coding.prompt import PromptPart, assemble_custom_prompt, assemble_prompt
 from wisp.coding.prompt.instructions import PLAN_MODE_SYSTEM_PROMPT, WEB_SEARCH_GUIDANCE
 from wisp.coding.session import CodingSession
@@ -142,6 +144,62 @@ def _prompt(tmp_path: Path, *, mode: str = "build") -> tuple[tuple[Message, ...]
         repository_status="git: unavailable",
     )
     return prompt.messages, prompt.parts
+
+
+@pytest.fixture
+def measured_messages(monkeypatch: pytest.MonkeyPatch) -> list[Message]:
+    measured: list[Message] = []
+
+    def measure(message: Message) -> int:
+        measured.append(message)
+        return message_tokens(message)
+
+    monkeypatch.setattr(context_breakdown, "message_tokens", measure)
+    return measured
+
+
+def test_breakdown_measures_each_message_once(measured_messages: list[Message]) -> None:
+    entries = _history()
+
+    stats = _stats(entries, (), ())
+
+    assert measured_messages == [
+        entry.message for entry in entries if isinstance(entry, MessageSessionEntry)
+    ]
+    _assert_sums(stats)
+
+
+def test_largest_items_favor_later_messages_on_ties() -> None:
+    entries = linked_entries(
+        [_entry(Message(role="user", content=str(index)), None) for index in range(5)]
+    )
+
+    breakdown = _breakdown(_stats(entries, (), ()))
+
+    assert [item.turn for item in breakdown.largest] == [5, 4, 3]
+
+
+def test_breakdown_can_cancel_during_measurement(measured_messages: list[Message]) -> None:
+    entries = linked_entries(
+        [_entry(Message(role="user", content="hello"), None) for _ in range(1024)]
+    )
+
+    def check_cancelled() -> None:
+        if measured_messages:
+            raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        context_breakdown.build_context_breakdown(
+            prompt_messages=(),
+            prompt_parts=(),
+            tools=(),
+            replay=replay_session_entries(entries),
+            entries=entries,
+            effective_tokens=1000,
+            scaled=False,
+            check_cancelled=check_cancelled,
+        )
+    assert 0 < len(measured_messages) < len(entries)
 
 
 def test_estimated_breakdown_sums(tmp_path: Path) -> None:
