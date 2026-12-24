@@ -10,6 +10,7 @@ import anyio
 from wisp.agent.context_budget import ContextPrefix
 from wisp.coding.configuration import CodingSessionConfiguration
 from wisp.coding.context_breakdown import HistoryTokenCache
+from wisp.coding.stats_accounting import SessionAccounting
 from wisp.events import ContextObservation
 from wisp.messages import Message
 from wisp.providers.base import HistoryReplayPolicy, Provider
@@ -87,6 +88,7 @@ class _MeasuredHistory:
 class StatsHistory:
     """Cache the latest read-only replay for one session, under its operation lock."""
 
+    accounting: SessionAccounting = field(default_factory=SessionAccounting)
     tokens: HistoryTokenCache = field(default_factory=HistoryTokenCache)
     _measured: _MeasuredHistory | None = field(default=None, repr=False)
 

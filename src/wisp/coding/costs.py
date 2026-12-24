@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 
 from wisp.events import (
@@ -87,21 +88,41 @@ class CostEstimator:
         )
 
 
+@dataclass(slots=True)
+class SessionCostTotals:
+    """Running list-price totals in persisted request order."""
+
+    known_usd: Decimal = Decimal()
+    priced: int = 0
+    unpriced: int = 0
+    searched: bool = False
+
+    def add(self, cost: UsageCost | None) -> None:
+        if cost is None or cost.estimated_usd is None:
+            self.unpriced += 1
+            return
+        self.known_usd += cost.estimated_usd
+        self.priced += 1
+        if cost.web_searches:
+            self.searched = True
+
+    def summary(self) -> SessionCostSummary:
+        # Search fees are not priced, so a total with searches is a lower bound.
+        return SessionCostSummary(
+            known_usd=self.known_usd,
+            complete=self.unpriced == 0 and not self.searched,
+            priced_record_count=self.priced,
+            unpriced_record_count=self.unpriced,
+        )
+
+
 def aggregate_session_cost(costs: Sequence[UsageCost | None]) -> SessionCostSummary:
     """Aggregate persisted request snapshots without repricing historical entries."""
 
-    priced = [
-        cost.estimated_usd for cost in costs if cost is not None and cost.estimated_usd is not None
-    ]
-    unpriced_count = sum(cost is None or cost.estimated_usd is None for cost in costs)
-    # Search fees are not priced, so a total that includes searches is a lower bound.
-    searched = any(cost is not None and cost.web_searches for cost in costs)
-    return SessionCostSummary(
-        known_usd=sum(priced, Decimal()),
-        complete=unpriced_count == 0 and not searched,
-        priced_record_count=len(priced),
-        unpriced_record_count=unpriced_count,
-    )
+    totals = SessionCostTotals()
+    for cost in costs:
+        totals.add(cost)
+    return totals.summary()
 
 
 def format_cost_summary(cost: SessionCostSummary | None) -> str:
@@ -139,29 +160,43 @@ def format_usd(amount: Decimal) -> str:
     return f"${amount:.2f}"
 
 
-def billable_usage(provider: str, usage: TokenUsage) -> BillableTokenUsage | None:
-    """Normalize provider-specific token counters into disjoint billable buckets."""
+def billable_input_tokens(provider: str, usage: TokenUsage) -> int | None:
+    """Exclude input tokens reported in separate billable cache buckets.
+
+    Args:
+        provider (str): Provider whose reporting convention applies.
+        usage (TokenUsage): Raw usage for one request.
+
+    Returns:
+        int | None: Ordinary input tokens, or None for unknown or inconsistent usage.
+    """
     cache_read = usage.cache_read_input_tokens or 0
     cache_write = usage.cache_write_input_tokens or 0
     if provider in {"deepseek", "openai", "openai-codex", "xai"}:
         if cache_read + cache_write > usage.input_tokens:
             return None
-        input_tokens = usage.input_tokens - cache_read - cache_write
-    elif provider == "google":
+        return usage.input_tokens - cache_read - cache_write
+    if provider == "google":
         if cache_read > usage.input_tokens:
             return None
-        input_tokens = usage.input_tokens - cache_read
-    elif provider == "anthropic":
-        input_tokens = usage.input_tokens
-    else:
+        return usage.input_tokens - cache_read
+    if provider == "anthropic":
+        return usage.input_tokens
+    return None
+
+
+def billable_usage(provider: str, usage: TokenUsage) -> BillableTokenUsage | None:
+    """Normalize provider-specific token counters into disjoint billable buckets."""
+    input_tokens = billable_input_tokens(provider, usage)
+    if input_tokens is None:
         return None
     output_tokens = usage.output_tokens
     if provider == "google":
         output_tokens += usage.reasoning_output_tokens or 0
     return BillableTokenUsage(
         input_tokens=input_tokens,
-        cache_read_input_tokens=cache_read,
-        cache_write_input_tokens=cache_write,
+        cache_read_input_tokens=usage.cache_read_input_tokens or 0,
+        cache_write_input_tokens=usage.cache_write_input_tokens or 0,
         output_tokens=output_tokens,
     )
 
