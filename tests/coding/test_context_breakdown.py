@@ -82,6 +82,7 @@ def _stats(
     prompt_parts: tuple[tuple[PromptPart, ...], ...],
     *,
     observe: bool = False,
+    history_cache: context_breakdown.HistoryTokenCache | None = None,
 ) -> SessionStats:
     replay = replay_session_entries(entries)
     provider_messages = (*prompt_messages, *replay.messages)
@@ -105,6 +106,7 @@ def _stats(
         provider="test",
         model="m",
         prompt_parts=prompt_parts,
+        history_cache=history_cache,
     )
 
 
@@ -169,6 +171,86 @@ def test_breakdown_measures_each_message_once(measured_messages: list[Message]) 
     _assert_sums(stats)
 
 
+def test_stats_measure_only_new_history(tmp_path: Path, measured_messages: list[Message]) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+
+    async def scenario() -> None:
+        for entry in _history():
+            assert isinstance(entry, MessageSessionEntry)
+            await session.append_message(entry.message)
+        first = await agent.get_session_stats(session)
+        assert len(measured_messages) == first.active_message_count
+        measured_messages.clear()
+        assert await agent.get_session_stats(session) == first
+        assert measured_messages == []
+
+        question = Message(role="user", content="next question")
+        answer = Message(role="assistant", content="new answer")
+        await session.append_message(question)
+        await session.append_message(answer)
+        updated = await agent.get_session_stats(session)
+        assert measured_messages == [question, answer]
+        fresh = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+        assert updated == await fresh.get_session_stats(session)
+
+    anyio.run(scenario)
+
+
+def test_stats_remeasure_replaced_message_with_same_id(
+    tmp_path: Path, measured_messages: list[Message]
+) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+
+    async def scenario() -> None:
+        await session.append_message(Message(role="user", content="original text"))
+        await session.append_message(Message(role="assistant", content="answer"))
+        await agent.get_session_stats(session)
+        measured_messages.clear()
+        # An external rewrite can preserve both the session ID and the entry IDs.
+        replacement = "different text " * 200
+        session.path.write_text(
+            session.path.read_text(encoding="utf-8").replace("original text", replacement),
+            encoding="utf-8",
+        )
+        updated = await agent.get_session_stats(session)
+        assert replacement in [message.content for message in measured_messages]
+        fresh = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+        assert updated == await fresh.get_session_stats(session)
+
+    anyio.run(scenario)
+
+
+def test_cached_estimates_rescale_with_provider_usage(measured_messages: list[Message]) -> None:
+    entries = _history()
+    cache = context_breakdown.HistoryTokenCache()
+    _stats(entries, (), (), history_cache=cache)
+    measured_messages.clear()
+
+    observed = _stats(entries, (), (), observe=True, history_cache=cache)
+
+    # Adding the observation replaces only the final message.
+    assert [message.content for message in measured_messages] == ["Pushed."]
+    assert _breakdown(observed).scaled
+    assert observed == _stats(entries, (), (), observe=True)
+
+
+def test_cache_drops_inactive_history(measured_messages: list[Message]) -> None:
+    entries = _history()
+    cache = context_breakdown.HistoryTokenCache()
+    before = _stats(entries, (), (), history_cache=cache)
+    _stats(entries[:3], (), (), history_cache=cache)
+    measured_messages.clear()
+
+    assert _stats(entries, (), (), history_cache=cache) == before
+    assert measured_messages == [
+        entry.message for entry in entries[3:] if isinstance(entry, MessageSessionEntry)
+    ]
+
+
 def test_largest_items_favor_later_messages_on_ties() -> None:
     entries = linked_entries(
         [_entry(Message(role="user", content=str(index)), None) for index in range(5)]
@@ -183,6 +265,9 @@ def test_breakdown_can_cancel_during_measurement(measured_messages: list[Message
     entries = linked_entries(
         [_entry(Message(role="user", content="hello"), None) for _ in range(1024)]
     )
+    cache = context_breakdown.HistoryTokenCache()
+    _stats(entries[:1], (), (), history_cache=cache)
+    measured_messages.clear()
 
     def check_cancelled() -> None:
         if measured_messages:
@@ -197,9 +282,14 @@ def test_breakdown_can_cancel_during_measurement(measured_messages: list[Message
             entries=entries,
             effective_tokens=1000,
             scaled=False,
+            history_cache=cache,
             check_cancelled=check_cancelled,
         )
     assert 0 < len(measured_messages) < len(entries)
+    measured_messages.clear()
+    _stats(entries, (), (), history_cache=cache)
+    # The interrupted refresh did not publish a partial cache.
+    assert len(measured_messages) == len(entries) - 1
 
 
 def test_estimated_breakdown_sums(tmp_path: Path) -> None:
