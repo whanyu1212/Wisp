@@ -358,6 +358,10 @@ pub mod commands {
 
     pub use generated::SessionTreeView;
 
+    /// Largest history page requested by this client. Larger batches saved a few
+    /// round trips but increased GC work before the first reply on a 50k resume.
+    pub const HISTORY_MESSAGE_LIMIT: usize = 300;
+
     #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
     #[serde(rename_all = "snake_case")]
     pub enum PermissionMode {
@@ -1702,7 +1706,12 @@ pub mod commands {
             session_id: Option<&str>,
             before_entry_id: &str,
         ) -> Result<Self, super::ProtocolDecodeError> {
-            Self::get_messages_before(id, session_id, before_entry_id, 200)
+            Self::get_messages_before(
+                id,
+                session_id,
+                before_entry_id,
+                HISTORY_MESSAGE_LIMIT as u64,
+            )
         }
 
         fn get_messages_before(
