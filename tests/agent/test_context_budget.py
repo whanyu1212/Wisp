@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+from hashlib import sha256
+from unittest.mock import Mock
 
 import pytest
 
+from wisp.agent import context_budget
 from wisp.agent.context_budget import (
     build_context_budget,
     context_fingerprint,
@@ -16,7 +19,7 @@ from wisp.agent.context_budget import (
     message_tokens,
     observe_context,
 )
-from wisp.events import ImagePart
+from wisp.events import ImagePart, ToolCallSnapshot
 from wisp.messages import Message, NativeOutput
 from wisp.providers.base import ToolSpec
 
@@ -87,6 +90,116 @@ def test_observed_prefix_plus_trailing_estimate() -> None:
     assert budget.remaining_tokens == 1_000 - 100 - 123 - trailing_tokens
 
 
+def test_observed_budget_encodes_each_payload_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages = (
+        Message(role="system", content="policy"),
+        Message(role="user", content="question"),
+        Message(role="assistant", content="answer"),
+    )
+    tools = (ToolSpec(name="read", description="Read", input_schema={"type": "object"}),)
+    observation = observe_context(messages[:2], tools, provider="p", model="m", input_tokens=41)
+    message_payload = Mock(wraps=context_budget._message_payload)
+    tool_payload = Mock(wraps=context_budget._tool_payload)
+    monkeypatch.setattr(context_budget, "_message_payload", message_payload)
+    monkeypatch.setattr(context_budget, "_tool_payload", tool_payload)
+
+    budget = estimate_context_budget(
+        messages,
+        tools,
+        context_window=None,
+        reserve_tokens=0,
+        observation=observation,
+        provider="p",
+        model="m",
+    )
+
+    assert budget.observed_is_current
+    assert message_payload.call_count == len(messages)
+    assert tool_payload.call_count == len(tools)
+
+
+@pytest.mark.parametrize("length", [0, 1, 2, 3, 5])
+def test_batch_boundaries_preserve_array_bytes(
+    length: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(context_budget, "_MESSAGE_BATCH_SIZE", 2)
+    message = Message(role="user", content='escaped " 🌏 \ud800')
+    messages = [message] * length
+    payload = [{"role": "user", "content": message.content}] * length
+    array = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    encoded = array.encode("utf-8", errors="backslashreplace")
+    canonical = b'{"messages":' + encoded + b',"tools":[]}'
+
+    assert context_fingerprint(messages) == sha256(canonical).hexdigest()
+    assert estimate_context(messages).total_tokens == (math.ceil(len(encoded) / 4) if length else 0)
+
+
+@pytest.mark.parametrize("prefix_size", [0, 1, 2, 3, 4, 5])
+def test_budget_matches_canonical_arrays_across_prefixes(prefix_size: int) -> None:
+    image = _image("a", 1000, 1000)
+    call = ToolCallSnapshot(call_id="1", name="read", arguments={"z": "🌏", "a": [1, 2]})
+    messages = (
+        Message(role="user", content="look", images=(image,)),
+        Message(role="system", content="policy"),
+        Message(role="assistant", content="", tool_calls=(call,)),
+        Message(role="tool", content="result", tool_call_id="1", tool_name="read"),
+        Message(role="system", content="more"),
+    )
+    tools = (ToolSpec(name="read", description="Read", input_schema={"type": "object"}),)
+    payloads = [
+        {"role": "user", "content": "look", "images": [image.sha256]},
+        {"role": "system", "content": "policy"},
+        {"role": "assistant", "content": "", "tool_calls": [call.model_dump(exclude_none=True)]},
+        {"role": "tool", "content": "result", "tool_call_id": "1", "tool_name": "read"},
+        {"role": "system", "content": "more"},
+    ]
+    schemas = [{"name": "read", "description": "Read", "input_schema": {"type": "object"}}]
+    canonical = json.dumps(
+        {"messages": payloads[:prefix_size], "tools": schemas},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    observation = observe_context(
+        messages[:prefix_size], tools, provider="p", model="m", input_tokens=41
+    )
+    assert observation.context_fingerprint == sha256(canonical.encode()).hexdigest()
+
+    budget = estimate_context_budget(
+        messages,
+        tools,
+        context_window=None,
+        reserve_tokens=0,
+        observation=observation,
+        provider="p",
+        model="m",
+    )
+
+    assert budget.estimate.system_tokens == _serialized_tokens([payloads[1], payloads[4]])
+    assert budget.estimate.message_tokens == _serialized_tokens(
+        [payloads[0], payloads[2], payloads[3]]
+    ) + image_tokens(image)
+    assert budget.estimate.tool_schema_tokens == _serialized_tokens(schemas)
+    assert budget.effective_tokens == 41 + estimate_context(messages[prefix_size:]).total_tokens
+
+
+def test_shorter_history_discards_observation() -> None:
+    messages = (Message(role="user", content="new"),)
+    observation = observe_context(messages * 2, provider="p", model="m", input_tokens=77)
+    budget = estimate_context_budget(
+        messages,
+        context_window=None,
+        reserve_tokens=0,
+        observation=observation,
+        provider="p",
+        model="m",
+    )
+
+    assert budget.estimate == estimate_context(messages)
+    assert budget.observed_is_current is False
+    assert budget.trailing_estimated_tokens is None
+
+
 @pytest.mark.parametrize("change", ["prefix", "tools", "provider", "model"])
 def test_stale_observation_uses_full_estimate(change: str) -> None:
     prefix = (Message(role="user", content="hello"),)
@@ -112,6 +225,8 @@ def test_stale_observation_uses_full_estimate(change: str) -> None:
     )
 
     assert budget.observed_is_current is False
+    assert budget.estimate == estimate_context(messages, active_tools)
+    assert budget.trailing_estimated_tokens is None
     assert budget.effective_tokens == budget.estimate.total_tokens
     assert budget.accounting_method == "fully_estimated"
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from hashlib import sha256
+from itertools import groupby, islice
 
 from wisp.events import (
     ContextAccountingMethod,
@@ -19,6 +21,65 @@ from wisp.providers.base import ToolSpec
 
 # Anthropic downscales images whose long edge exceeds this before counting tokens.
 _IMAGE_LONG_EDGE_PX = 1568
+# Limit temporary message payloads and JSON buffers on long histories.
+_MESSAGE_BATCH_SIZE = 256
+
+
+def _joined_size(left: int, right: int) -> int:
+    """Join two JSON array sizes, counting an empty array as zero bytes."""
+
+    # Adjacent nonempty arrays replace the two brackets between them with a comma.
+    return left + right - 1 if left and right else left + right
+
+
+@dataclass(slots=True)
+class _MessageSizes:
+    """Keep exact array sizes until the whole request or suffix can be rounded."""
+
+    system_bytes: int = 0
+    message_bytes: int = 0
+    image_tokens: int = 0
+
+    def add_batch(self, batch: list[Message], size: int) -> None:
+        if batch[0].role == "system":
+            self.system_bytes = _joined_size(self.system_bytes, size)
+        else:
+            self.message_bytes = _joined_size(self.message_bytes, size)
+            self.image_tokens += sum(
+                _message_image_tokens(message) for message in batch if message.images
+            )
+
+    def extend(self, other: _MessageSizes) -> None:
+        self.system_bytes = _joined_size(self.system_bytes, other.system_bytes)
+        self.message_bytes = _joined_size(self.message_bytes, other.message_bytes)
+        self.image_tokens += other.image_tokens
+
+    def estimate(self, schemas: bytes = b"[]") -> ContextEstimate:
+        system = math.ceil(self.system_bytes / 4)
+        conversation = math.ceil(self.message_bytes / 4) + self.image_tokens
+        tool_tokens = 0 if schemas == b"[]" else math.ceil(len(schemas) / 4)
+        return ContextEstimate(
+            method="utf8_bytes_div_4_v2",
+            system_tokens=system,
+            message_tokens=conversation,
+            tool_schema_tokens=tool_tokens,
+            total_tokens=system + conversation + tool_tokens,
+        )
+
+
+def _encoded_batches(messages: Iterable[Message]) -> Iterator[tuple[list[Message], bytes]]:
+    """Keep request order and split at system boundaries for separate byte counts."""
+
+    for _, group in groupby(messages, key=lambda message: message.role == "system"):
+        while batch := list(islice(group, _MESSAGE_BATCH_SIZE)):
+            yield batch, _json_bytes([_message_payload(message) for message in batch])
+
+
+def _measure_messages(messages: Iterable[Message]) -> _MessageSizes:
+    sizes = _MessageSizes()
+    for batch, encoded in _encoded_batches(messages):
+        sizes.add_batch(batch, len(encoded))
+    return sizes
 
 
 def estimate_context(
@@ -35,25 +96,8 @@ def estimate_context(
         ContextEstimate: System, message, and tool-schema tokens and their total.
     """
 
-    system_payloads = [
-        _message_payload(message) for message in messages if message.role == "system"
-    ]
-    message_payloads = [
-        _message_payload(message) for message in messages if message.role != "system"
-    ]
-    tool_payloads = [_tool_payload(tool) for tool in tools]
-    system_tokens = _payload_tokens(system_payloads)
-    message_tokens = _payload_tokens(message_payloads) + sum(
-        _message_image_tokens(message) for message in messages if message.role != "system"
-    )
-    tool_schema_tokens = _payload_tokens(tool_payloads)
-    return ContextEstimate(
-        method="utf8_bytes_div_4_v2",
-        system_tokens=system_tokens,
-        message_tokens=message_tokens,
-        tool_schema_tokens=tool_schema_tokens,
-        total_tokens=system_tokens + message_tokens + tool_schema_tokens,
-    )
+    sizes = _measure_messages(messages)
+    return sizes.estimate(_encoded_tools(tools))
 
 
 def observe_context(
@@ -144,14 +188,26 @@ def estimate_context_budget(
         ValueError: reserve_tokens is negative.
     """
 
-    estimate = estimate_context(messages, tools)
-    trailing = (
-        trailing_context_estimate(messages, tools, observation)
-        if observation is not None
+    trailing = None
+    if (
+        observation is not None
         and observation.provider == provider
         and observation.model == model
-        else None
-    )
+        and observation.message_count <= len(messages)
+    ):
+        # The full estimate is reported even if the observation is current.
+        # Consume the prefix and suffix once, sharing the prefix with the fingerprint.
+        history = iter(messages)
+        schemas = _encoded_tools(tools)
+        sizes = _MessageSizes()
+        fingerprint = _fingerprint(islice(history, observation.message_count), schemas, sizes)
+        suffix = _measure_messages(history)
+        if fingerprint == observation.context_fingerprint:
+            trailing = suffix.estimate()
+        sizes.extend(suffix)
+        estimate = sizes.estimate(schemas)
+    else:
+        estimate = estimate_context(messages, tools)
     return build_context_budget(
         estimate,
         context_window=context_window,
@@ -243,17 +299,26 @@ def context_fingerprint(
         str: SHA-256 hex digest of the canonical JSON payload.
     """
 
-    payload = {
-        "messages": [_message_payload(message) for message in messages],
-        "tools": [_tool_payload(tool) for tool in tools],
-    }
-    text = json.dumps(
-        payload,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return sha256(_utf8_bytes(text)).hexdigest()
+    return _fingerprint(messages, _encoded_tools(tools))
+
+
+def _fingerprint(
+    messages: Iterable[Message], schemas: bytes, sizes: _MessageSizes | None = None
+) -> str:
+    """Stream the canonical JSON envelope, optionally measuring the same bytes."""
+
+    digest = sha256(b'{"messages":[')
+    for index, (batch, encoded) in enumerate(_encoded_batches(messages)):
+        if sizes is not None:
+            sizes.add_batch(batch, len(encoded))
+        if index:
+            digest.update(b",")
+        # Each batch is an array. Only the outer envelope supplies the brackets.
+        digest.update(memoryview(encoded)[1:-1])
+    digest.update(b'],"tools":')
+    digest.update(schemas)
+    digest.update(b"}")
+    return digest.hexdigest()
 
 
 def message_tokens(message: Message) -> int:
@@ -314,6 +379,10 @@ def text_tokens(text: str) -> int:
     return math.ceil(len(_utf8_bytes(text)) / 4)
 
 
+def _encoded_tools(tools: Sequence[ToolSpec]) -> bytes:
+    return _json_bytes([_tool_payload(tool) for tool in tools]) if tools else b"[]"
+
+
 def _tool_payload(tool: ToolSpec) -> dict[str, object]:
     return {
         "name": tool.name,
@@ -344,15 +413,17 @@ def _message_payload(message: Message) -> dict[str, object]:
 
 
 def _payload_tokens(payload: object) -> int:
-    if payload == []:
-        return 0
+    return math.ceil(len(_json_bytes(payload)) / 4)
+
+
+def _json_bytes(payload: object) -> bytes:
     text = json.dumps(
         payload,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
     )
-    return math.ceil(len(_utf8_bytes(text)) / 4)
+    return _utf8_bytes(text)
 
 
 def _utf8_bytes(text: str) -> bytes:
