@@ -316,6 +316,34 @@ def test_clips_large_content_and_tool_arguments(
     assert len(str(tool_call.arguments["truncated_json_preview"]).encode("utf-8")) <= 64 * 1024
 
 
+def test_complete_page_keeps_wire_defaults_and_utf8_byte_counts(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    arguments = {"path": "界/é", "options": [None, False, 1e-7, "a\nb"]}
+    content = "look 🙂"
+    message = Message(
+        role="assistant",
+        content=content,
+        response_id="response",
+        finish_reason="tool_calls",
+        tool_calls=(ToolCallSnapshot(call_id="call", name="read", arguments=arguments),),
+    )
+    entry = anyio.run(session.append_message, message)
+    snapshot = session.read_message_page(complete_structure=True).messages[0]
+    assert (
+        snapshot == session.read_message_page(entry_ids=(entry.id,), full_content=True).messages[0]
+    )
+    assert snapshot == session.read_message_page().messages[0]
+    wire = json.loads(snapshot.model_dump_json())
+    assert wire["images"] == [] and wire["is_error"] is None
+    assert wire["response_id"] == "response" and wire["finish_reason"] == "tool_calls"
+    assert wire["content_original_bytes"] == len(content.encode())
+    call = wire["tool_calls"][0]
+    assert call["arguments"] == arguments
+    assert call["arguments_original_bytes"] == len(
+        json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
+    )
+
+
 def test_complete_structure_preserves_every_tool_call(
     tmp_path: Path,
 ) -> None:

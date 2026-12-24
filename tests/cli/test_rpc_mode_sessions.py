@@ -10,7 +10,7 @@ from tests.cli.rpc_mode_support import (
 from tests.support.cli import *
 from tests.support.rpc import guard_rpc_command_serialization
 from wisp.agent.transcript_repair import INTERRUPTED_TOOL_RESULT_TEXT
-from wisp.events import ToolCallSnapshot
+from wisp.events import RpcMessagesReported, ToolCallSnapshot
 from wisp.sessions.entries import (
     MessageSessionEntry,
 )
@@ -38,6 +38,43 @@ def test_rpc_mode_reports_sessions_catalog(tmp_path: Path) -> None:
     assert summary["session_path"] == str(session.path)
     assert summary["entry_count"] == 4
     assert summary["active_leaf_id"] == session.read_entries()[-1].id
+
+
+def test_rpc_mode_encodes_each_history_page_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = create_two_turn_session(tmp_path)
+    encoded: list[str] = []
+    dump = RpcMessagesReported.model_dump_json
+
+    def record(report: RpcMessagesReported) -> str:
+        encoded.append(report.command_id)
+        return dump(report)
+
+    monkeypatch.setattr(RpcMessagesReported, "model_dump_json", record)
+    result = CliRunner().invoke(
+        app,
+        ["--mode", "rpc", "--session-dir", str(tmp_path)],
+        input="".join(
+            json.dumps(
+                {
+                    "id": command,
+                    "type": "get_messages",
+                    "session_id": session.session_id,
+                    "complete_structure": True,
+                    "limit": limit,
+                }
+            )
+            + "\n"
+            for command, limit in [("latest", 1), ("both", 2)]
+        ),
+        env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
+    )
+
+    assert result.exit_code == 0, result.output
+    reports = [r for r in _jsonl_records(result.stdout) if r["type"] == "rpc.messages"]
+    assert [(r["command_id"], len(r["messages"])) for r in reports] == [("latest", 1), ("both", 2)]
+    assert encoded == ["latest", "both"]
 
 
 def test_rpc_mode_select_session_then_reads_messages(tmp_path: Path) -> None:

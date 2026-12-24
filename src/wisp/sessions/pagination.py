@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from typing_extensions import TypeAliasType
 
 from wisp.events import (
@@ -22,7 +22,6 @@ from wisp.events import (
     JsonObject,
     NestedToolCall,
     RpcMessageSnapshot,
-    RpcMessageToolCallSnapshot,
     RpcMessageToolResultSnapshot,
     RpcSkillInvocationSnapshot,
     SessionDirectoryChanged,
@@ -60,6 +59,8 @@ SCRIPT_TITLE_BYTE_LIMIT = 256
 # The codemode tool's name, as `wisp.tools.codemode.calls.CODEMODE` defines it; sessions sit
 # below the tools package, which imports them.
 _CODEMODE = "codemode"
+_MESSAGE_SNAPSHOTS = TypeAdapter(tuple[RpcMessageSnapshot, ...])
+_ARGUMENTS_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +190,7 @@ def message_page_index_from_entries(
                 pending.clear()
                 pending_auto.clear()
                 pending_notes.clear()
-            elif message.role == "assistant":
+            elif message.role == "assistant" and pending:
                 searches[entry.id] = tuple(pending)
                 pending.clear()
             elif message.role == "tool" and message.tool_call_id is not None:
@@ -321,25 +322,16 @@ def message_page_from_index(
         if full_content or complete_structure
         else _MessagePageTextBudget(remaining=MESSAGE_PAGE_TEXT_BYTE_LIMIT)
     )
-    newest_first_messages = tuple(
-        _rpc_message_snapshot(
-            entry,
-            text_budget=text_budget,
-            web_searches=index.web_searches.get(entry.id, ()),
-            run_completed=index.run_totals.get(entry.id),
-            moved_to=index.moves.get(entry.id),
-            auto_approved=entry.id in index.auto_approved,
-            approval_note=index.approval_notes.get(entry.id),
-            complete_structure=complete_structure or full_content,
-            conversation_only=conversation_only,
-        )
-        for entry in reversed(selected)
+    # Only clipped previews spend a shared budget, newest messages first.
+    ordered = selected if text_budget is None else reversed(selected)
+    messages = _MESSAGE_SNAPSHOTS.validate_python(
+        _message_snapshot_fields(entry, index, text_budget, conversation_only) for entry in ordered
     )
     return SessionMessagePage(
         session_id=session_id,
         path=path,
         active_leaf_id=index.active_leaf_id,
-        messages=tuple(reversed(newest_first_messages)),
+        messages=messages if text_budget is None else tuple(reversed(messages)),
         truncated=truncated,
         next_before_entry_id=(
             selected[0].id
@@ -354,98 +346,107 @@ def message_page_from_index(
     )
 
 
-def _rpc_message_snapshot(
+def _message_snapshot_fields(
     entry: MessageSessionEntry,
-    *,
+    index: MessagePageIndex,
     text_budget: _MessagePageTextBudget | None,
-    complete_structure: bool = False,
-    web_searches: tuple[WebSearchPerformed, ...] = (),
-    run_completed: AgentCompleted | None = None,
-    moved_to: Path | None = None,
-    auto_approved: bool = False,
-    approval_note: str | None = None,
-    conversation_only: bool = False,
-) -> RpcMessageSnapshot:
+    conversation_only: bool,
+) -> dict[str, object]:
+    # Let the page validator fill absent defaults. The wire still carries every
+    # field, but we need only construct and validate the fields this entry has.
     message = entry.message
+    fields: dict[str, object] = {
+        "entry_id": entry.id,
+        "created_at": entry.created_at,
+        "role": message.role,
+    }
     if conversation_only:
         assert text_budget is not None
-        content, original_bytes, truncated = _clip_text_with_budget(
-            message.user_visible_content, limit=MESSAGE_CONTENT_BYTE_LIMIT, text_budget=text_budget
-        )
-        return RpcMessageSnapshot(
-            entry_id=entry.id,
-            created_at=entry.created_at,
-            role=message.role,
-            content=content,
-            content_original_bytes=original_bytes,
-            content_truncated=truncated,
-        )
-    skill_invocation = _rpc_skill_invocation_snapshot(
-        message.skill_invocation,
-        text_budget=text_budget,
-    )
-    # Frontends show the prompt; process notices in front of it went to the model only.
-    if text_budget is None:
-        content = message.prompt_content
-        content_original_bytes = len(content.encode("utf-8"))
-        content_truncated = False
-    else:
-        content, content_original_bytes, content_truncated = _clip_text_with_budget(
-            message.prompt_content,
-            limit=MESSAGE_CONTENT_BYTE_LIMIT,
-            text_budget=text_budget,
-        )
-    tool_calls = message.tool_calls or ()
-    selected_tool_calls = tool_calls if complete_structure else tool_calls[:MESSAGE_TOOL_CALL_LIMIT]
-    tool_result, tool_result_projection_truncated = _rpc_tool_result_snapshot(
-        entry.tool_result,
-        text_budget=text_budget,
-    )
-    note_truncated = False
-    if approval_note is not None and text_budget is not None:
-        approval_note, _, note_truncated = _clip_text_with_budget(
-            approval_note,
-            limit=MESSAGE_CONTENT_BYTE_LIMIT,
-            text_budget=text_budget,
-        )
-        if note_truncated:
-            approval_note = None
-    return RpcMessageSnapshot(
-        entry_id=entry.id,
-        parent_id=entry.parent_id,
-        operation_id=entry.operation_id,
-        created_at=entry.created_at,
-        role=message.role,
-        content=content,
-        process_wake=message.is_process_wake,
-        content_original_bytes=content_original_bytes,
-        content_truncated=content_truncated or tool_result_projection_truncated or note_truncated,
-        images=message.images or (),
-        tool_call_id=message.tool_call_id,
-        auto_approved=auto_approved,
-        approval_note=approval_note,
-        tool_name=message.tool_name,
-        tool_calls=tuple(
-            _rpc_tool_call_snapshot(
-                tool_call,
+        fields["content"], fields["content_original_bytes"], fields["content_truncated"] = (
+            _clip_text_with_budget(
+                message.user_visible_content,
+                limit=MESSAGE_CONTENT_BYTE_LIMIT,
                 text_budget=text_budget,
-                preserve_process_identity=complete_structure,
             )
-            for tool_call in selected_tool_calls
-        ),
-        tool_calls_original_count=len(tool_calls),
-        tool_calls_truncated=not complete_structure and len(tool_calls) > MESSAGE_TOOL_CALL_LIMIT,
-        response_id=message.response_id,
-        finish_reason=message.finish_reason,
-        is_error=message.is_error,
-        usage=message.usage,
-        cost=message.cost,
-        web_searches=tuple(_bounded_search(search, text_budget) for search in web_searches),
-        run_completed=run_completed,
-        moved_to=moved_to,
-        tool_result=tool_result,
-        skill_invocation=skill_invocation,
-    )
+        )
+        return fields
+
+    # Budget order matters: skill evidence, prompt, result, approval, calls, then searches.
+    if message.skill_invocation is not None:
+        fields["skill_invocation"] = _rpc_skill_invocation_snapshot(
+            message.skill_invocation, text_budget=text_budget
+        )
+    content = message.prompt_content
+    if text_budget is None:
+        original_bytes = len(content) if content.isascii() else len(content.encode("utf-8"))
+        truncated = False
+    else:
+        content, original_bytes, truncated = _clip_text_with_budget(
+            content, limit=MESSAGE_CONTENT_BYTE_LIMIT, text_budget=text_budget
+        )
+    fields["content"] = content
+    fields["content_original_bytes"] = original_bytes
+
+    if entry.tool_result is not None:
+        fields["tool_result"], result_truncated = _rpc_tool_result_snapshot(
+            entry.tool_result, text_budget=text_budget
+        )
+        truncated |= result_truncated
+    if (note := index.approval_notes.get(entry.id)) is not None:
+        if text_budget is not None:
+            note, _, note_truncated = _clip_text_with_budget(
+                note, limit=MESSAGE_CONTENT_BYTE_LIMIT, text_budget=text_budget
+            )
+            if note_truncated:
+                note = None
+                truncated = True
+        fields["approval_note"] = note
+    if truncated:
+        fields["content_truncated"] = True
+    if calls := message.tool_calls:
+        selected = calls if text_budget is None else calls[:MESSAGE_TOOL_CALL_LIMIT]
+        fields["tool_calls"] = [_tool_call_fields(call, text_budget) for call in selected]
+        fields["tool_calls_original_count"] = len(calls)
+        fields["tool_calls_truncated"] = len(calls) > len(selected)
+    if searches := index.web_searches.get(entry.id):
+        fields["web_searches"] = tuple(_bounded_search(search, text_budget) for search in searches)
+
+    _add_message_metadata(fields, entry, index)
+    return fields
+
+
+def _add_message_metadata(
+    fields: dict[str, object], entry: MessageSessionEntry, index: MessagePageIndex
+) -> None:
+    message = entry.message
+    if entry.parent_id is not None:
+        fields["parent_id"] = entry.parent_id
+    if entry.operation_id is not None:
+        fields["operation_id"] = entry.operation_id
+    if message.images:
+        fields["images"] = message.images
+    if message.is_process_wake:
+        fields["process_wake"] = True
+    if entry.id in index.auto_approved:
+        fields["auto_approved"] = True
+    if message.tool_call_id is not None:
+        fields["tool_call_id"] = message.tool_call_id
+    if message.tool_name is not None:
+        fields["tool_name"] = message.tool_name
+    if message.response_id is not None:
+        fields["response_id"] = message.response_id
+    if message.finish_reason is not None:
+        fields["finish_reason"] = message.finish_reason
+    if message.is_error is not None:
+        fields["is_error"] = message.is_error
+    if message.usage is not None:
+        fields["usage"] = message.usage
+    if message.cost is not None:
+        fields["cost"] = message.cost
+    if (completed := index.run_totals.get(entry.id)) is not None:
+        fields["run_completed"] = completed
+    if (folder := index.moves.get(entry.id)) is not None:
+        fields["moved_to"] = folder
 
 
 def _bounded_search(
@@ -482,12 +483,10 @@ def _bounded_search(
 
 
 def _rpc_skill_invocation_snapshot(
-    invocation: SkillInvocationEvidence | None,
+    invocation: SkillInvocationEvidence,
     *,
     text_budget: _MessagePageTextBudget | None,
-) -> RpcSkillInvocationSnapshot | None:
-    if invocation is None:
-        return None
+) -> RpcSkillInvocationSnapshot:
     if text_budget is None:
         request = invocation.request
         request_bytes = len(request.encode("utf-8"))
@@ -520,12 +519,10 @@ def _rpc_skill_invocation_snapshot(
 
 
 def _rpc_tool_result_snapshot(
-    tool_result: ToolResultPresentationSnapshot | None,
+    tool_result: ToolResultPresentationSnapshot,
     *,
     text_budget: _MessagePageTextBudget | None,
-) -> tuple[RpcMessageToolResultSnapshot | None, bool]:
-    if tool_result is None:
-        return None, False
+) -> tuple[RpcMessageToolResultSnapshot, bool]:
     before_text = tool_result.before_text
     projection_truncated = False
     truncated = tool_result.truncated
@@ -605,38 +602,14 @@ def _rpc_nested_calls(
     return None, (omitted or 0) + len(calls)
 
 
-def _rpc_tool_call_snapshot(
+def _tool_call_fields(
     tool_call: ToolCallSnapshot,
-    *,
     text_budget: _MessagePageTextBudget | None,
-    preserve_process_identity: bool = False,
-) -> RpcMessageToolCallSnapshot:
-    process_identity = (
-        _process_tool_identity_arguments(tool_call) if preserve_process_identity else None
-    )
+) -> dict[str, object]:
     if text_budget is None:
         clipped_arguments = tool_call.arguments
-        original_bytes = len(
-            json.dumps(tool_call.arguments, ensure_ascii=False, separators=(",", ":")).encode(
-                "utf-8"
-            )
-        )
+        original_bytes = len(_ARGUMENTS_ENCODER.encode(clipped_arguments).encode("utf-8"))
         truncated = False
-    elif process_identity is not None:
-        original_bytes = _json_object_byte_count(tool_call.arguments)
-        preview_arguments = {
-            key: value for key, value in tool_call.arguments.items() if key not in process_identity
-        }
-        if preview_arguments:
-            clipped_preview, _preview_bytes, truncated = _clip_json_object(
-                preview_arguments,
-                limit=TOOL_ARGUMENTS_BYTE_LIMIT,
-                text_budget=text_budget,
-            )
-        else:
-            clipped_preview = {}
-            truncated = False
-        clipped_arguments = {**clipped_preview, **process_identity}
     else:
         clipped_arguments, original_bytes, truncated = _clip_json_object(
             tool_call.arguments,
@@ -650,28 +623,14 @@ def _rpc_tool_call_snapshot(
                 title, limit=SCRIPT_TITLE_BYTE_LIMIT, text_budget=text_budget
             )
             clipped_arguments = {**clipped_arguments, "title": kept}
-    return RpcMessageToolCallSnapshot(
-        call_id=tool_call.call_id,
-        name=tool_call.name,
-        arguments=clipped_arguments,
-        arguments_original_bytes=original_bytes,
-        arguments_truncated=truncated,
-        parse_error=tool_call.parse_error,
-    )
-
-
-def _process_tool_identity_arguments(tool_call: ToolCallSnapshot) -> JsonObject | None:
-    """Return the structural Bash poll/cancel keys needed by transcript replay."""
-
-    if tool_call.name != "bash":
-        return None
-    operation = tool_call.arguments.get("operation")
-    process_id = tool_call.arguments.get("process_id")
-    if not isinstance(operation, str) or operation not in {"poll", "cancel"}:
-        return None
-    if not isinstance(process_id, str) or not process_id.strip():
-        return None
-    return {"operation": operation, "process_id": process_id}
+    return {
+        "call_id": tool_call.call_id,
+        "name": tool_call.name,
+        "arguments": clipped_arguments,
+        "arguments_original_bytes": original_bytes,
+        "arguments_truncated": truncated,
+        "parse_error": tool_call.parse_error,
+    }
 
 
 def _clip_text_with_budget(
