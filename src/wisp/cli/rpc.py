@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
 import os
 import signal
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager
-from functools import partial
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -68,6 +68,11 @@ _SHUTDOWN_SIGNALS = tuple(
     signum for signum in (getattr(signal, "SIGHUP", None), signal.SIGTERM) if signum is not None
 )
 _MAX_RPC_STARTUP_ERROR_CHARS = 1_000
+_LARGE_SESSION_BYTES = 8 * 1024 * 1024
+_DEFAULT_GC_THRESHOLDS = (700, 10, 10)
+# A 50k-message resume through the first reply takes about 130 generation-1
+# collections. Leave room for the live transcript to settle before a full scan.
+_RESUME_GC_THRESHOLDS = (700, 10, 192)
 
 
 def _write_json_event(event: WispEvent) -> None:
@@ -234,14 +239,18 @@ async def _run_rpc_with_runtime(
             task_group.start_soon(_stop_on_signal, shutdown_signals, task_group.cancel_scope)
         try:
             resolved_cwd = cwd if cwd is not None else Path.cwd()
-            on_session_selected = None
-            if startup_preview is not None:
-                if startup_trusted and (resume is not None or continue_latest):
-                    on_session_selected = partial(
-                        _write_startup_preview, startup_preview, resolved_cwd
+            resuming = resume is not None or continue_latest
+            if startup_preview is not None and not (startup_trusted and resuming):
+                startup_preview.stream.close()
+                startup_preview = None
+
+            async def on_session_selected(selected: Path, session_id: str) -> None:
+                if startup_preview is not None:
+                    await _write_startup_preview(
+                        startup_preview, resolved_cwd, selected, session_id
                     )
-                else:
-                    startup_preview.stream.close()
+                await _tune_resume_gc(selected, cleanup)
+
             if TYPE_CHECKING:
                 rpc_host = RpcHost
                 runtime_builder = build_session_runtime
@@ -267,7 +276,7 @@ async def _run_rpc_with_runtime(
                 ),
                 write_event=event_writer,
                 render_events=render_events,
-                _on_session_selected=on_session_selected,
+                _on_session_selected=on_session_selected if resuming else None,
                 # The CLI and TUI wake the agent: someone started this session to watch it.
                 wake_by_default=True,
                 config_overrides=config_overrides,
@@ -291,6 +300,34 @@ async def _run_rpc_with_runtime(
             task_group.cancel_scope.cancel()
     if startup_error is not None:
         raise startup_error
+
+
+async def _tune_resume_gc(selected: Path, cleanup: AsyncExitStack) -> None:
+    """Space full-heap scans in the dedicated CLI backend for a large transcript.
+
+    Args:
+        selected (Path): Session pinned by the host before replay.
+        cleanup (AsyncExitStack): Restores the process setting when the backend exits.
+    """
+    if sys.implementation.name != "cpython":
+        return
+    try:
+        info = await anyio.to_thread.run_sync(selected.lstat, abandon_on_cancel=True)
+    except OSError:
+        # File size is only a hint. The session reader owns validation and errors.
+        return
+    if info.st_size < _LARGE_SESSION_BYTES or not gc.isenabled():
+        return
+    if gc.get_threshold() != _DEFAULT_GC_THRESHOLDS:
+        return
+
+    def restore() -> None:
+        # Respect an explicit change made by the application during this run.
+        if gc.get_threshold() == _RESUME_GC_THRESHOLDS:
+            gc.set_threshold(*_DEFAULT_GC_THRESHOLDS)
+
+    cleanup.callback(restore)
+    gc.set_threshold(*_RESUME_GC_THRESHOLDS)
 
 
 async def _write_startup_preview(
