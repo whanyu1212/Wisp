@@ -5,9 +5,15 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from typing import cast
+from contextvars import ContextVar
+from typing import TypeVar, cast
 
 from pydantic import BaseModel
+
+_Model = TypeVar("_Model", bound=BaseModel)
+_published_frame: ContextVar[tuple[BaseModel, bytes] | None] = ContextVar(
+    "published_rpc_frame", default=None
+)
 
 
 class RpcFrameError(ValueError):
@@ -17,10 +23,46 @@ class RpcFrameError(ValueError):
 def encode_rpc_frame(model: BaseModel, *, max_frame_bytes: int) -> bytes:
     """Serialize one model as a bounded UTF-8 JSONL frame."""
 
+    published = _published_frame.get()
+    if published is not None and published[0] is model:
+        frame = published[1]
+        if len(frame) - 1 > max_frame_bytes:
+            raise RpcFrameError(f"RPC frame exceeds the {max_frame_bytes}-byte limit")
+        return frame
     frame = model.model_dump_json().encode("utf-8")
     if len(frame) > max_frame_bytes:
         raise RpcFrameError(f"RPC frame exceeds the {max_frame_bytes}-byte limit")
     return frame + b"\n"
+
+
+def prepare_rpc_publication(
+    model: _Model, write_event: Callable[[_Model], None], *, max_frame_bytes: int
+) -> Callable[[], None]:
+    """Check the frame now and reuse its bytes when publishing the frozen event.
+
+    Args:
+        model: Event whose payload is final.
+        write_event: Typed event sink, which may schedule the actual write.
+        max_frame_bytes: Frame limit excluding the newline.
+
+    Returns:
+        A publisher that preserves the sink's normal event ordering and error handling.
+
+    Raises:
+        RpcFrameError: The model cannot fit in one frame.
+    """
+    frame = encode_rpc_frame(model, max_frame_bytes=max_frame_bytes)
+
+    def publish() -> None:
+        # RpcHost starts the renderer task inside write_event. It inherits just this
+        # publication's binding, even if it must wait for the render lock.
+        token = _published_frame.set((model, frame))
+        try:
+            write_event(model)
+        finally:
+            _published_frame.reset(token)
+
+    return publish
 
 
 def decode_rpc_object(frame: bytes, *, max_frame_bytes: int) -> dict[str, object]:
@@ -96,5 +138,6 @@ __all__ = [
     "decode_rpc_object",
     "encode_rpc_frame",
     "pop_rpc_frame",
+    "prepare_rpc_publication",
     "require_complete_rpc_stream",
 ]

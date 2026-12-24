@@ -31,7 +31,7 @@ from wisp.rpc.coordinator import (
     _RpcRunningCommand,
     _RpcSessionState,
 )
-from wisp.rpc.framing import RpcFrameError, encode_rpc_frame
+from wisp.rpc.framing import RpcFrameError, encode_rpc_frame, prepare_rpc_publication
 from wisp.rpc.lifecycle import RpcCommandLifecycle, RpcEventWriter
 from wisp.rpc.protocol import MAX_LIVE_RPC_FRAME_BYTES
 from wisp.rpc.session.state import rpc_selected_session_state, updated_rpc_session_state
@@ -365,7 +365,7 @@ def _write_messages_page(
     """
     while True:
         try:
-            encode_rpc_frame(report, max_frame_bytes=max_frame_bytes)
+            publish = prepare_rpc_publication(report, write_event, max_frame_bytes=max_frame_bytes)
         except RpcFrameError:
             if exact or len(report.messages) <= 1:
                 raise
@@ -380,7 +380,7 @@ def _write_messages_page(
                 }
             )
         else:
-            write_event(report)
+            publish()
             return
 
 
