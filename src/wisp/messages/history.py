@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from wisp.events import ToolCallSnapshot
 
 from .models import Message
+from .snapshots import detached_message, immutable_timestamp
 
 
 def active_turn_start(messages: Sequence[Message]) -> int | None:
@@ -209,6 +210,7 @@ def normalize_provider_history(
     active_from: int | None = None,
     native_tool_history: bool = False,
     replays_exchange: Callable[[Message], bool] | None = None,
+    detach: bool = False,
 ) -> tuple[Message, ...]:
     """Validate and normalize complete tool exchanges for provider replay.
 
@@ -235,6 +237,8 @@ def normalize_provider_history(
             historical exchange's assistant row, whether the provider can replay
             that exchange natively. The answer must depend only on the row, so
             an exchange keeps one form across requests. None replays none.
+        detach (bool): Copy rows exposed to providers, including replay hooks.
+            Portable records already own fresh data except for their timestamps.
 
     Returns:
         tuple[Message, ...]: Normalized history in transcript order, with each
@@ -262,14 +266,22 @@ def normalize_provider_history(
                 result_end += 1
             results = tuple(messages[index + 1 : result_end])
             ordered_results = _ordered_exchange_results(message, results)
-            is_active = active_from is not None and index >= active_from
+            native = native_tool_history or (active_from is not None and index >= active_from)
+            # A portable exchange becomes a fresh text record. Only a replay
+            # hook, a native request or a mutable timestamp can expose its input.
+            if detach and (
+                native
+                or replays_exchange is not None
+                or not immutable_timestamp(message.created_at)
+            ):
+                message = detached_message(message)
             if ordered_results is not None and (
-                is_active
-                or native_tool_history
-                or (replays_exchange is not None and replays_exchange(message))
+                native or (replays_exchange is not None and replays_exchange(message))
             ):
                 normalized.append(message)
-                normalized.extend(ordered_results)
+                normalized.extend(
+                    map(detached_message, ordered_results) if detach else ordered_results
+                )
             else:
                 normalized.append(
                     _portable_tool_exchange(
@@ -281,8 +293,10 @@ def normalize_provider_history(
             index = result_end
             continue
         if message.role == "tool":
+            if detach and not immutable_timestamp(message.created_at):
+                message = detached_message(message)
             normalized.append(_portable_orphan_tool_result(message))
         else:
-            normalized.append(message)
+            normalized.append(detached_message(message) if detach else message)
         index += 1
     return tuple(normalized)
