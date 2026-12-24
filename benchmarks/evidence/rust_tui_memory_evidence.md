@@ -1,5 +1,153 @@
 # Rust TUI saved-transcript memory
 
+## Retained memory after loading saved history (HY-290)
+
+At 50k messages the Python session index and the objects reachable from it
+accounted for about 137 MiB. The Rust client transcript held another 90 MiB.
+Rust released all 251 raw pages after projecting the transcript.
+The TUI row cache held about 22 KiB on the initial screen. Reducing that cache
+would save little on this workload.
+
+Measured 2026-12-24 from `cacfab3e` (#1226) on macOS arm64, CPython
+3.11.14 and Rust 1.88.0, release build. The PTY harness opened disposable
+sessions with the fake provider at 100×24. Each saved fixture adds one sentinel
+to complete four-message turns (user, assistant with a read call, tool result,
+assistant). No prompt was submitted.
+
+### Resident memory
+
+The following commands reproduce the workload with the unmodified release
+binary. The benchmark samples each process at the ready composer and again
+eight seconds later. The process-tree peak is the largest simultaneous sum
+observed by the sampler, which can miss short peaks.
+
+```bash
+timeout 900 cargo build --locked --release -p wisp-tui
+mkdir -p profiles
+timeout 360 uv run --locked --python 3.11 python -m benchmarks.rust_tui_hydration \
+  --rust-binary "$PWD/target/release/wisp-tui" \
+  --runs 3 --history-messages 0,10000,50000 --no-profile \
+  --ready-hold-seconds 8 --timeout-seconds 180 --output profiles/hy290-memory.json
+```
+
+Median MiB across three launches per size. Pairs show ready → eight seconds
+later. All nine launches exited cleanly and restored the terminal.
+
+| Saved messages | Launcher | Python RPC | Rust TUI | Process-tree peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 52.8 → 51.7 | 74.0 → 71.9 | 15.8 → 14.3 | 142.9 |
+| 10,000 | 54.5 → 54.5 | 108.8 → 125.8 | 83.5 → 83.7 | 264.9 |
+| 50,000 | 54.4 → 49.4 | 240.2 → 317.2 | 337.0 → 231.7 | 731.1 |
+
+The composer appeared before the numeric context reading on every resume.
+A second observer replayed the same PTY output with the benchmark's
+`_HydrationPaint` context check. At 50k the reading followed readiness by
+2.6–5.2 seconds. All nine second samples had a numeric reading. Earlier
+attempts under load with one- and five-second holds failed during 50k shutdown.
+The eight-second hold worked here, but readiness alone cannot establish
+that the backend has finished computing session statistics.
+
+Memory pressure varied during the run. At 50k, eight seconds after readiness,
+Rust RSS ranged from 208.6 to 337.2 MiB and Python RPC from 237.4 to 323.6 MiB. Use the
+allocation measurements below to identify what stayed live.
+
+### Live Rust allocations
+
+| Saved messages | All live | Client transcript | Client history window | TUI row cache |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.78 MiB | <0.01 MiB | 0 | 0 |
+| 10,000 | 23.21 MiB | 20.89 MiB | 1.24 MiB | 22 KiB |
+| 50,000 | 96.90 MiB | 89.61 MiB | 5.80 MiB | 22 KiB |
+
+In a separate release build, a temporary counting allocator delegated to
+`System` and tracked requested bytes on successful allocations, reallocations
+and frees. Each size ran once. After the numeric context reading appeared
+and the idle probes finished, the harness sent `/quit`. Before UI teardown,
+the probe recorded the change in the live counter when dropping
+`LiveUi.transcript_row_cache`, then `UiState.history`, then the old
+`UiState.transcript` after replacing it. The transcript delta excludes the
+replacement. This assigns shared storage to its last owner. The total
+also includes other UI, transport and runtime allocations.
+
+The [transcript](../../rust/wisp-client/src/transcript.rs) entry vector alone
+reserved 14.25 MiB at 10k and 57 MiB at 50k. Each slot was 912 bytes. Length
+and capacity were 10,001/16,384 and 50,001/65,536, leaving 5.55 and 13.51 MiB
+of spare capacity respectively. These bytes are included in the transcript
+column. Unused slots need not be resident.
+
+In [`merge_hydration_page`](../../rust/wisp-client/src/reducer.rs), the probe
+took a `Weak` reference to each raw page before `hydration.pages.clear()` and
+checked for strong references immediately afterwards. None survived (0/51 and 0/251).
+Clearing the pages and dropping the weak references reduced live allocations
+by 41.15 and 205.75 MiB. Both the source pages and the projected transcript
+exist during assembly. Freed pages can still contribute to RSS afterwards.
+
+### Live Python allocations
+
+| Saved messages | Launcher | RPC backend | JSON validation within RPC | RPC peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 24.82 | 41.88 | — | 42.05 |
+| 10,000 | 26.09 | 71.25 | 27.56 | 86.98 |
+| 50,000 | 26.09 | 190.67 | 137.84 | 259.35 |
+
+Values are MiB from a separate run per size with `tracemalloc.start(1)` in
+`sitecustomize` before Wisp imports. Starting one second after the numeric
+context reading, the probe collected garbage, read `get_traced_memory()` and
+grouped a snapshot by line, first in the launcher and then in the backend.
+The peak covers startup through that checkpoint. Pydantic's
+`TypeAdapter.validate_json` call into its validator showed the most growth.
+The dash means the line was outside the fresh run's top 45.
+Tracing one frame identifies an allocation site, so a separate object walk
+checked what retained those objects.
+
+| Backend root, in traversal order | 10k MiB | 50k MiB |
+| --- | ---: | ---: |
+| `JsonlSession._entry_index` including validated entries and nested messages | 27.30 | 137.36 |
+| `_session_tree` | 0.15 | 0.76 |
+| `_run_snapshot` including replay rows | 0.69 | 3.43 |
+| `_message_page_index` | 0.64 | 4.47 |
+| `_RpcSessionState.history` | 0.08 | 0.38 |
+
+At the same idle checkpoint in the Rust probe runs, a second probe located
+live roots with `gc.get_objects()` after collection. It summed `sys.getsizeof` via
+`gc.get_referents` for Wisp instances and built-in containers, skipping
+classes and counting each object identity once across roots. This estimates
+incremental reachable size. It overlaps the traced bytes above and omits
+native storage invisible to Python.
+
+At both sizes [replay](../../src/wisp/sessions/replay.py) and
+[RPC history](../../src/wisp/rpc/session/state.py) shared every indexed
+message by identity, including the sentinel (10,001 and 50,001 matches).
+No `AgentHarness` was live at idle. [CodingSession](../../src/wisp/coding/session.py)
+creates it for a run, so these numbers exclude active-turn copies. The
+launcher held none of the session roots.
+
+### Allocator and library mappings
+
+In a separate launch per size, `vmmap -summary` sampled each process after
+the numeric context reading and a one-second hold. For the Rust TUI, the
+malloc zone totals at 10k and 50k were respectively 24.0 and 100.2 MiB
+allocated, with 28.6 and 113.1 MiB reported as fragmentation in dirty and
+swapped pages. That fragmentation includes nonresident bytes. It cannot
+all be counted as recoverable RSS.
+
+At 50k the Python backend's malloc zones reported 34.1 MiB allocated and
+33.8 MiB of fragmentation. CPython also manages arenas outside these zones.
+Read-only library mappings can be shared across processes. The zone totals,
+traced allocations and RSS measure different things and cannot be added
+or subtracted to infer a leak.
+
+### What to measure next
+
+For steady state, evaluate the layout of `TranscriptEntry` and the cost of
+retaining validated entries in Python. For peak memory, measure whether
+projecting pages as they are consumed can preserve chronological replay and
+tool pairing across pages. Compare both peak and settled memory, resume time
+and the first append before changing storage. These measurements cover the
+initial viewport, without scrolling, active runs or image-heavy histories.
+
+## Historical baseline after #605
+
 Measured 2026-09-17 from the merged #605 tree (`f568de6`) on macOS arm64 with
 Python 3.12.2 and a release Rust TUI. The saved-history fixture contains complete
 four-message turns and is 5.77 MiB for 10,000 messages or 28.9 MiB for 50,000.
@@ -66,5 +214,5 @@ show that either can be removed without changing behavior. RSS includes
 allocator-retained pages and libraries. The 20 ms process-tree sampler can
 miss short peaks, and the ready frame is PTY output rather than displayed
 pixels. Three or two local runs are a directional baseline, not a portable
-performance guarantee. The next optimization needs allocation-site evidence
-before changing transcript ownership or storage.
+performance guarantee. The HY-290 measurements above revisit these
+questions on a later build.
