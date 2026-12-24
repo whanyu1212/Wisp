@@ -164,6 +164,14 @@ class SessionForkResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _ValidatedEntries:
+    """One file read and the tree resolved while validating it."""
+
+    entries: list[SessionEntry]
+    tree: SessionTreeState
+
+
+@dataclass(frozen=True, slots=True)
 class SessionRunSnapshot:
     """One coherent provider context and durable position for starting a run."""
 
@@ -741,7 +749,9 @@ def _read_saved_entries(
             path, expected_identity=file_id, check_cancelled=check_cancelled
         ) as (signature, lines):
             return (
-                _parse_session_entries((line.decode("utf-8") for line in lines), path, limit=limit),
+                _parse_session_entries(
+                    (line.decode("utf-8") for line in lines), path, limit=limit
+                ).entries,
                 signature,
             )
     except UnicodeDecodeError as exc:
@@ -1436,7 +1446,7 @@ class JsonlSession:
                     session_file.write(line)
                     session_file.write("\n")
 
-            persisted = tuple(_read_entries_unlocked(temp_path))
+            persisted = tuple(_read_entries_unlocked(temp_path).entries)
             if persisted != entries:
                 raise SessionError(f"Projected session validation failed: {temp_path}")
             # A hard link publishes the already complete inode without replacing
@@ -1817,10 +1827,12 @@ class JsonlSession:
             or self._entry_index_generation != self._file_state.generation
             or self._entry_index_signature != signature
         ):
-            self._entry_index = self._load_entry_index()
+            index, tree = self._load_entry_index()
+            self._invalidate_derived_indexes()
+            self._entry_index = index
             self._entry_index_generation = self._file_state.generation
             self._entry_index_signature = signature
-            self._invalidate_derived_indexes()
+            self._session_tree = tree
 
     def _invalidate_entry_index(self) -> None:
         self._entry_index = None
@@ -1833,13 +1845,10 @@ class JsonlSession:
         self._run_snapshot = None
         self._session_tree = None
 
-    def _load_entry_index(self) -> dict[str, SessionEntry]:
-        entries: dict[str, SessionEntry] = {}
-        for entry in _read_entries_unlocked(self.path):
-            if entry.id in entries:
-                raise SessionError(f"Duplicate session entry id: {entry.id}")
-            entries[entry.id] = entry
-        return entries
+    def _load_entry_index(self) -> tuple[dict[str, SessionEntry], SessionTreeState]:
+        validated = _read_entries_unlocked(self.path)
+        # The decoder already checks uniqueness and reports the original line.
+        return {entry.id: entry for entry in validated.entries}, validated.tree
 
     def _validate_session_file(self) -> os.stat_result | None:
         try:
@@ -1869,7 +1878,7 @@ class JsonlSession:
                 self._recover_incomplete_tail_locked()
                 if not self.path.is_file():
                     return False
-                entries = tuple(_read_entries_unlocked(self.path))
+                entries = tuple(_read_entries_unlocked(self.path).entries)
                 suffix = entries[count:]
                 if not suffix or any(entry.operation_id != operation_id for entry in suffix):
                     return False
@@ -1931,7 +1940,7 @@ class JsonlSession:
         self._recover_incomplete_tail_locked()
         if not self.path.is_file():
             return
-        entries = tuple(_read_entries_unlocked(self.path))[:count]
+        entries = tuple(_read_entries_unlocked(self.path).entries)[:count]
         if not entries:
             info = self._validate_session_file()
             if info is not None:
@@ -2095,10 +2104,10 @@ def _read_entries(path: Path, *, limit: int | None = None) -> list[SessionEntry]
         with interprocess_lock(path, prepare_parent=False):
             if recover_incomplete_tail(path):
                 state.generation += 1
-            return _read_entries_unlocked(path, limit=limit)
+            return _read_entries_unlocked(path, limit=limit).entries
 
 
-def _read_entries_unlocked(path: Path, *, limit: int | None = None) -> list[SessionEntry]:
+def _read_entries_unlocked(path: Path, *, limit: int | None = None) -> _ValidatedEntries:
     if not path.is_file():
         raise SessionNotFoundError(f"Session file does not exist: {path}")
 
@@ -2113,10 +2122,9 @@ def _read_entries_unlocked(path: Path, *, limit: int | None = None) -> list[Sess
 
 def _parse_session_entries(
     lines: Iterable[str], path: Path, *, limit: int | None
-) -> list[SessionEntry]:
+) -> _ValidatedEntries:
     entries = decode_session_entries(lines, path, limit=limit)
-    resolve_session_tree(entries)
-    return entries
+    return _ValidatedEntries(entries, resolve_session_tree(entries))
 
 
 def decode_session_entries(
@@ -2139,10 +2147,11 @@ def decode_session_entries(
     entries: list[SessionEntry] = []
     session_id: str | None = None
     seen_entry_ids: set[str] = set()
+    path_text = str(path)
     for line_number, line in enumerate(lines, start=1):
-        if not line.strip():
+        if line.isspace() or not line:
             continue
-        source = f"{path}:{line_number}"
+        source = f"{path_text}:{line_number}"
         entry = session_entry_from_json(line, source=source)
         if session_id is None:
             session_id = entry.session_id

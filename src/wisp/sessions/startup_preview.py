@@ -22,7 +22,7 @@ from wisp.sessions.errors import SessionError
 from wisp.sessions.file_io import FileSignature, session_file_signature
 from wisp.sessions.jsonl import decode_session_entries
 from wisp.sessions.pagination import DEFAULT_SESSION_MESSAGE_PAGE_LIMIT
-from wisp.sessions.replay import replay_session_entries
+from wisp.sessions.replay import resolve_session_tree, validated_path_cwd
 
 _MAX_FILE_BYTES = 64 * 1024 * 1024
 _MAX_PACKET_BYTES = 512 * 1024
@@ -125,17 +125,18 @@ def _display_excerpt(message: Message) -> str | None:
 
 
 def _excerpts(entries: list[SessionEntry], cwd: str) -> tuple[str, ...]:
-    replay = replay_session_entries(entries)
-    if replay.cwd is not None and replay.cwd != Path(cwd):
-        return ()
-    active = set(replay.path_entry_ids)
+    tree = resolve_session_tree(entries)
     messages = [
-        entry.message
-        for entry in entries
-        if isinstance(entry, MessageSessionEntry) and entry.id in active
+        entry.message for entry in tree.active_path if isinstance(entry, MessageSessionEntry)
     ]
     if len(messages) <= DEFAULT_SESSION_MESSAGE_PAGE_LIMIT:
         return ()
+
+    # A message-only path has no directory changes or compactions to validate.
+    if len(messages) != len(tree.active_path):
+        recorded_cwd = validated_path_cwd(tree.active_path)
+        if recorded_cwd is not None and recorded_cwd != Path(cwd):
+            return ()
 
     latest: list[str] = []
     for message in reversed(messages):

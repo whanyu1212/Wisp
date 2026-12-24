@@ -642,22 +642,28 @@ _USER = '"message":{"role":"user","content":"caf\\u00e9","created_at":"2026-01-0
         f'{{{_BASE},"kind":"message",{_USER}}}',  # parent_id omitted
         f'{{{_BASE},"kind":"message","parent_id":null,{_USER}}}',
         f'{{{_BASE},"kind":"message","parent_id":"p","parent_id":"q",{_USER}}}',
+        f'{{{_BASE},"schema_version":6.0,"kind":"message","parent_id":null,{_USER}}}',
+        f'{{{_BASE},"kind":"active_leaf","previous_leaf_id":null,"active_leaf_id":null}}',
+        f'{{{_BASE},"kind":"event","parent_id":null,"event":{{"payload":{{}}}}}}',
+        f'{{{_BASE},"kind":"event","parent_id":null,"event":{{"schema_version":true,"payload":{{}}}}}}',
+        f'{{{_BASE},"kind":"event","parent_id":null,"event":{{"schema_version":1.0,"payload":{{}}}}}}',
         f'{{{_BASE},"kind":"event","parent_id":null,"event":{{"schema_version":1,"payload":{{}}}}}}',
         f'{{{_BASE},"kind":"event","parent_id":null,"event":{{"schema_version":2,"payload":{{}}}}}}',
         f'{{{_BASE},"kind":"active_leaf","active_leaf_id":null,"reason":"system"}}',
         f'{{{_BASE},"kind":"active_leaf","active_leaf_id":null}}',
         f'{{{_BASE},"kind":"session_info","name":"one"}}',
         '{"schema_version":6,"kind":"session_info","session_id":"s","name":"no id"}',
+        '{"schema_version":6,"id":"e1","kind":"session_info","session_id":"s","name":"no time"}',
         f'{{{_BASE},"kind":"message","parent_id":null,{_USER},"extra":1}}',
     ],
 )
 def test_line_and_dict_decoding_agree(line: str) -> None:
-    # Decoding a line skips re-serializing it when nothing is restored; the
-    # dictionary path always re-serializes, so it is the reference.
+    # The dictionary path checks raw versions and required keys before validation.
     try:
         expected = session_entry_from_dict(json.loads(line))
     except Exception as exc:
-        with pytest.raises(type(exc)):
+        with pytest.raises(type(exc)) as error:
             session_entry_from_json(line)
+        assert str(error.value) == str(exc)
     else:
         assert session_entry_from_json(line) == expected

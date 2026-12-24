@@ -161,6 +161,20 @@ def test_public_ordering_marks_missing_results() -> None:
     assert ordered[2].tool_call.call_id == "call-2"
 
 
+def test_delayed_batch_results_fill_slots_in_call_order() -> None:
+    calls = _assistant_with_calls("x", "y", "x")
+    later = Message(role="user", content="continue")
+    latest_x = Message(role="tool", content="last x", tool_call_id="x")
+    first_x = Message(role="tool", content="first x", tool_call_id="x")
+    orphan = Message(role="tool", content="extra", tool_call_id="x")
+    result_y = Message(role="tool", content="y", tool_call_id="y")
+
+    plan = plan_interrupted_tool_repairs((calls, later, latest_x, first_x, orphan, result_y))
+
+    assert plan.messages == (calls, first_x, result_y, latest_x, later, orphan)
+    assert plan.repairs == ()
+
+
 def test_reused_id_matches_nearest_call() -> None:
     later_result = Message(
         role="tool",

@@ -11,7 +11,7 @@ from typing import BinaryIO
 
 import pytest
 
-from wisp.events import ImagePart, SessionDirectoryChanged, ToolCallSnapshot
+from wisp.events import AgentCompleted, ImagePart, SessionDirectoryChanged, ToolCallSnapshot
 from wisp.messages import CompactionRecord, Message
 from wisp.sessions import startup_preview
 from wisp.sessions.entries import (
@@ -198,6 +198,31 @@ def test_invalid_compaction_falls_back(history: Path) -> None:
             ),
         ),
     )
+    assert prepare_startup_preview(history, history.parent) is None
+
+
+def test_preview_rejects_malformed_move_before_valid_move(history: Path) -> None:
+    finished = AgentCompleted(session_id="s", turns=1, outcome="completed")
+    event = EventSessionEntry(
+        session_id="s",
+        parent_id=f"m{_PAGE}",
+        event=PersistedEventEnvelope(payload=finished.model_dump(mode="json")),
+    )
+    _append(history, [event])
+    assert _read(history) == _expected(_PAGE)
+
+    malformed = EventSessionEntry(
+        session_id="s",
+        parent_id=event.id,
+        event=PersistedEventEnvelope(payload={"type": "session.directory_changed"}),
+    )
+    move = SessionDirectoryChanged(session_id="s", cwd=history.parent)
+    current = EventSessionEntry(
+        session_id="s",
+        parent_id=malformed.id,
+        event=PersistedEventEnvelope(payload=move.model_dump(mode="json")),
+    )
+    _append(history, [malformed, current])
     assert prepare_startup_preview(history, history.parent) is None
 
 

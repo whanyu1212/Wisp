@@ -31,6 +31,26 @@ class MissingToolResult:
     tool_call: ToolCallSnapshot
 
 
+def _results_already_ordered(
+    items: Sequence[TranscriptItem], message_of: Callable[[TranscriptItem], Message]
+) -> bool:
+    """Recognize complete single-call exchanges without allocating a pairing index."""
+    pending: str | None = None
+    for item in items:
+        message = message_of(item)
+        if pending is not None:
+            if message.role != "tool" or message.tool_call_id != pending:
+                return False
+            pending = None
+        elif message.role == "assistant" and message.tool_calls:
+            # Batches can contain repeated IDs. Leave occurrence matching to
+            # the general path, along with delayed and missing results.
+            if len(message.tool_calls) != 1:
+                return False
+            pending = message.tool_calls[0].call_id
+    return pending is None
+
+
 def order_tool_result_items(
     items: Sequence[TranscriptItem],
     *,
@@ -55,41 +75,28 @@ def order_tool_result_items(
     """
 
     source = tuple(items)
-    result_index_by_call_occurrence: dict[tuple[int, int], int] = {}
-    pending_call_occurrences: dict[str, list[tuple[int, int]]] = {}
-    matched_result_indices: set[int] = set()
+    if _results_already_ordered(source, message_of):
+        return source
 
-    for item_index, item in enumerate(source):
-        message = message_of(item)
-        if message.role == "assistant" and message.tool_calls:
-            for call_index, tool_call in enumerate(message.tool_calls):
-                pending_call_occurrences.setdefault(tool_call.call_id, []).append(
-                    (item_index, call_index)
-                )
-            continue
-        if message.role != "tool" or message.tool_call_id is None:
-            continue
-        pending = pending_call_occurrences.get(message.tool_call_id)
-        if not pending:
-            continue
-        call_occurrence = pending.pop()
-        result_index_by_call_occurrence[call_occurrence] = item_index
-        matched_result_indices.add(item_index)
-
+    # Reserve each result's position in call order. Reused IDs match the
+    # most recent unmatched occurrence, even across assistant messages.
     ordered: list[TranscriptItem | MissingToolResult] = []
-    for item_index, item in enumerate(source):
-        if item_index in matched_result_indices:
-            continue
-        ordered.append(item)
+    pending: dict[str, list[int]] = {}
+    for item in source:
         message = message_of(item)
-        if message.role != "assistant" or not message.tool_calls:
-            continue
-        for call_index, tool_call in enumerate(message.tool_calls):
-            result_index = result_index_by_call_occurrence.get((item_index, call_index))
-            if result_index is None:
-                ordered.append(MissingToolResult(tool_call))
-            else:
-                ordered.append(source[result_index])
+        if message.role == "tool" and message.tool_call_id is not None:
+            slots = pending.get(message.tool_call_id)
+            if slots:
+                ordered[slots.pop()] = item
+                if not slots:
+                    del pending[message.tool_call_id]
+                continue
+
+        ordered.append(item)
+        if message.role == "assistant" and message.tool_calls:
+            for call in message.tool_calls:
+                pending.setdefault(call.call_id, []).append(len(ordered))
+                ordered.append(MissingToolResult(call))
     return tuple(ordered)
 
 

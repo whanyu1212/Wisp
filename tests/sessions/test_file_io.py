@@ -34,6 +34,7 @@ from wisp.sessions.jsonl import (
     SessionError,
     SessionNotFoundError,
 )
+from wisp.sessions.replay import SessionTreeState
 
 
 @pytest.mark.parametrize(
@@ -274,7 +275,9 @@ def test_concurrent_session_handles_append_one_record(
     )
     load_entry_index = JsonlSession._load_entry_index  # noqa: SLF001
 
-    def delayed_load_entry_index(handle: JsonlSession) -> dict[str, SessionEntry]:
+    def delayed_load_entry_index(
+        handle: JsonlSession,
+    ) -> tuple[dict[str, SessionEntry], SessionTreeState]:
         index = load_entry_index(handle)
         time.sleep(0.02)
         return index
@@ -400,7 +403,7 @@ def test_repeated_reads_parse_a_resumed_session_file_once(
     parses = 0
     read_entries_unlocked = jsonl_module._read_entries_unlocked
 
-    def counted_parse(path: Path, **kwargs: object) -> list[SessionEntry]:
+    def counted_parse(path: Path, **kwargs: object) -> jsonl_module._ValidatedEntries:
         nonlocal parses
         parses += 1
         return read_entries_unlocked(path, **kwargs)  # type: ignore[arg-type]

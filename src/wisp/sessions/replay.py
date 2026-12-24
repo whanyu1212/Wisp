@@ -139,11 +139,11 @@ def resolve_session_tree(entries: Sequence[SessionEntry]) -> SessionTreeState:
         if is_session_tree_entry(entry):
             if entry.parent_id == entry.id:
                 raise SessionReplayError(f"Session entry {entry.id} cannot parent itself")
-            if entry.parent_id is not None and entry.parent_id not in node_by_id:
-                raise SessionReplayError(
-                    f"Session entry {entry.id} references unknown parent {entry.parent_id}"
-                )
             if entry.parent_id != active_leaf_id:
+                if entry.parent_id is not None and entry.parent_id not in node_by_id:
+                    raise SessionReplayError(
+                        f"Session entry {entry.id} references unknown parent {entry.parent_id}"
+                    )
                 raise SessionReplayError(
                     f"Session entry {entry.id} has parent {entry.parent_id!r}, "
                     f"expected active leaf {active_leaf_id!r}"
@@ -211,13 +211,17 @@ def resolve_session_tree(entries: Sequence[SessionEntry]) -> SessionTreeState:
         transition_by_id[entry.id] = entry
         latest_history_entry_id = entry.id
 
-    active_path = (
-        _path_to_leaf(nodes, active_leaf_id, node_by_id=node_by_id)
-        if active_leaf_id is not None
-        else ()
-    )
+    # Without a leaf selection, each validated node extends its predecessor.
+    # Storage order is already the complete active path.
+    ordered_nodes = tuple(nodes)
+    if not transition_by_id:
+        active_path = ordered_nodes
+    elif active_leaf_id is None:
+        active_path = ()
+    else:
+        active_path = _path_to_leaf(nodes, active_leaf_id, node_by_id=node_by_id)
     return SessionTreeState(
-        nodes=tuple(nodes),
+        nodes=ordered_nodes,
         active_leaf_id=active_leaf_id,
         active_path=active_path,
     )
@@ -358,6 +362,30 @@ def _replay_session_path(entries: Sequence[SessionTreeEntry]) -> SessionReplay:
         pending_directory_notes=tuple(pending_notes),
         codemode_state=deepcopy(codemode_state),
     )
+
+
+def validated_path_cwd(path: Sequence[SessionTreeEntry]) -> Path | None:
+    """Check replay constraints for a preview without materializing ordinary history.
+
+    Args:
+        path (Sequence[SessionTreeEntry]): Active path from a validated session tree.
+
+    Returns:
+        Path | None: The last recorded directory, if any.
+
+    Raises:
+        SessionReplayError: A directory change or compaction is invalid.
+    """
+    cwd = None
+    for entry in path:
+        if isinstance(entry, CompactionSessionEntry):
+            # Compaction validity depends on the exact ordered context prefix.
+            return _replay_session_path(path).cwd
+        if isinstance(entry, EventSessionEntry):
+            change = _directory_change(entry)
+            if change is not None:
+                cwd = change.cwd
+    return cwd
 
 
 def _directory_change(entry: EventSessionEntry) -> SessionDirectoryChanged | None:
