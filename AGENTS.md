@@ -246,6 +246,10 @@ uv run mypy
 - Review `git status` before and after edits.
 - Stage only files belonging to the requested task.
 - Never discard or overwrite user changes to make the worktree clean.
+- Before finishing a task, remove temporary files, disposable environments, and regenerable
+  artifacts created for that task once verification is complete. Preserve shared build caches,
+  active worktrees, requested deliverables, and evidence needed for follow-up work. Never remove
+  pre-existing or unrelated files as part of cleanup.
 - Update local `main` only with a verified fast-forward workflow; use ancestry checks rather than
   comparing object IDs alone.
 
