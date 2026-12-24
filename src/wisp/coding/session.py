@@ -3692,10 +3692,19 @@ class CodingSession:
             return event
 
     async def get_session_stats(self, session: JsonlSession | None = None) -> SessionStats:
-        """Return a consistent, non-persisted statistics snapshot."""
+        """Return a consistent, non-persisted statistics snapshot.
+
+        Args:
+            session (JsonlSession | None): Saved session, or None for an empty history.
+
+        Returns:
+            SessionStats: Usage and context accounting for the current configuration.
+        """
 
         async with self._operation_lock:
-            await self._flush_pending_entries()
+            # A cancelled read must not interrupt a pending durable write.
+            with anyio.CancelScope(shield=True):
+                await self._flush_pending_entries()
             if session is None or not session.path.exists():
                 entries: tuple[SessionEntry, ...] = ()
             else:
@@ -3703,8 +3712,8 @@ class CodingSession:
                     session.read_entries,
                     abandon_on_cancel=True,
                 )
-            replay = replay_session_entries(entries)
-            history = self._conversation_history(replay.messages)
+            replay = await anyio.to_thread.run_sync(replay_session_entries, entries)
+            await anyio.lowlevel.checkpoint_if_cancelled()
             # Stats count what a run would send, so they apply the run's MCP exposure.
             stats_registry = self._operation_tool_registry()
             stats_tools, stats_catalog = self._apply_mcp_exposure(
@@ -3724,32 +3733,48 @@ class CodingSession:
                 stats_tools = self._present_codemode_tools(stats_tools, stats_codemode)
             if stats_spawn_agent is not None:
                 stats_tools = (*stats_tools, ToolSpec.from_tool(stats_spawn_agent))
+            session_id = session.session_id if session is not None else None
             prompt = await self._prompt_messages_async(
                 stats_tools,
                 registry=stats_registry,
-                session_id=session.session_id if session is not None else None,
+                session_id=session_id,
                 session=session,
                 mcp_catalog=stats_catalog,
             )
-            provider_messages = (*prompt.messages, *self._normalize_provider_messages(history))
-            observation = self._context_observations.get(
-                session.session_id if session is not None else ""
-            )
-            observed_tokens = observation.input_tokens if observation is not None else None
-            return build_session_stats(
-                session_id=session.session_id if session is not None else None,
-                entries=entries,
-                replay=replay,
-                provider_messages=provider_messages,
-                tools=stats_tools,
-                context_window=self._context_window(),
-                reserve_tokens=self._effective_context_reserve_tokens(),
-                provider=self.provider.name,
-                model=self.model or self.provider.default_model,
-                observed_tokens=observed_tokens,
-                auto_compaction_enabled=self.auto_compaction_enabled,
-                prompt_parts=prompt.parts,
-            )
+            # Direct callers can reconfigure while the worker runs. Capture
+            # normalization and accounting settings together on the event loop.
+            config = self.configuration
+            observation = self._context_observations.get(session_id or "")
+            context_window = self._context_window()
+            reserve_tokens = self._effective_context_reserve_tokens()
+
+            def compute() -> SessionStats:
+                history = prepare_provider_history(
+                    self._conversation_history(replay.messages),
+                    provider=config.provider,
+                    effort=config.effort,
+                    model=config.model,
+                )
+                anyio.from_thread.check_cancelled()
+                return build_session_stats(
+                    session_id=session_id,
+                    entries=entries,
+                    replay=replay,
+                    provider_messages=(*prompt.messages, *history),
+                    tools=stats_tools,
+                    context_window=context_window,
+                    reserve_tokens=reserve_tokens,
+                    provider=config.provider.name,
+                    model=config.model or config.provider.default_model,
+                    observed_tokens=observation.input_tokens if observation is not None else None,
+                    auto_compaction_enabled=config.auto_compaction_enabled,
+                    prompt_parts=prompt.parts,
+                    check_cancelled=anyio.from_thread.check_cancelled,
+                )
+
+            stats = await anyio.to_thread.run_sync(compute)
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            return stats
 
     def _web_search_guidance(self) -> str:
         """Return the prompt guidance for the web search setting, or "" when it is off."""

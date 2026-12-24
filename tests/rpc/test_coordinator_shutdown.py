@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import anyio
+import pytest
 
 from tests.rpc.coordinator_support import (
     Receiver,
@@ -18,6 +19,65 @@ from wisp.rpc.coordinator import (
     _RpcRunningCommand,
     _RpcSessionState,
 )
+
+
+def test_shutdown_skips_queued_stats_but_finishes_the_prompt() -> None:
+    async def scenario() -> None:
+        coordinator = RpcCoordinator(_RpcSessionState(None, (), 0))
+        prompt = _RpcRunningCommand("prompt", "prompt", anyio.CancelScope())
+        coordinator.running_command = prompt
+        receiver = Receiver(
+            [
+                input_command({"id": "queued", "type": "get_session_stats"}),
+                input_command({"id": "bye", "type": "shutdown"}),
+                input_command({"id": "late", "type": "get_session_stats"}),
+                _RpcCommandCompleted("prompt", "prompt", True, (), 7),
+            ]
+        )
+        rejected: list[tuple[str | None, str]] = []
+
+        async def reject(command: ParsedRpcCommand, message: str) -> None:
+            rejected.append((command.command_id, message))
+
+        async def dispatch(
+            command: ParsedRpcCommand, running: _RpcRunningCommand | None
+        ) -> _RpcDispatchResult:
+            assert running is None
+            assert command.command_type == "shutdown"
+            assert coordinator.session_state.entry_count == 7
+            return _RpcDispatchResult(None, should_shutdown=True)
+
+        assert await coordinator.run(receiver, dispatch=dispatch, reject=reject)
+        assert not prompt.cancel_scope.cancel_called
+        assert rejected == [
+            ("late", "RPC command rejected because shutdown is pending"),
+            ("queued", "RPC get_session_stats command cancelled"),
+        ]
+        assert coordinator._queued_command_bytes == 0
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize("limit", ["max_queued_commands", "max_queued_bytes"])
+def test_rejected_shutdown_leaves_stats_running(limit: str) -> None:
+    async def scenario() -> None:
+        coordinator = RpcCoordinator(_RpcSessionState(None, (), 0), **{limit: 0})
+        stats = _RpcRunningCommand("stats", "get_session_stats", anyio.CancelScope())
+        coordinator.running_command = stats
+        rejected: list[str | None] = []
+
+        async def reject(command: ParsedRpcCommand, message: str) -> None:
+            rejected.append(command.command_id)
+
+        await coordinator.handle_event(
+            input_command({"id": "bye", "type": "shutdown"}),
+            dispatch=lambda _command, running: _RpcDispatchResult(running),
+            reject=reject,
+        )
+        assert rejected == ["bye"]
+        assert not stats.cancel_scope.cancel_called
+
+    anyio.run(scenario)
 
 
 def test_coordinator_cancels_device_code_when_input_closes() -> None:

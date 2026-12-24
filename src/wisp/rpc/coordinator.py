@@ -275,6 +275,9 @@ class RpcCoordinator:
     def _shutdown_is_next(self) -> bool:
         return bool(self.queued_commands) and self.queued_commands[0].command_type == "shutdown"
 
+    def _shutdown_pending(self) -> bool:
+        return any(command.command_type == "shutdown" for command in self.queued_commands)
+
     def cancel(self, target_id: str) -> _RpcCancelResult:
         """Cancel an active command or remove the first queued command with this id."""
 
@@ -334,9 +337,11 @@ class RpcCoordinator:
                 and self.queued_commands
                 and not (self._shutdown_is_next() and self.auxiliary_commands)
             ):
-                if await self._dispatch(
-                    self._pop_queued_command(self.queued_commands), dispatch=dispatch
-                ):
+                command = self._pop_queued_command(self.queued_commands)
+                if command.command_type == "get_session_stats" and self._shutdown_pending():
+                    await reject(command, "RPC get_session_stats command cancelled")
+                    continue
+                if await self._dispatch(command, dispatch=dispatch):
                     return True
                 continue
             if (
@@ -565,8 +570,8 @@ class RpcCoordinator:
         """Reject, hold, queue, or dispatch a new command, by the first rule that applies.
 
         The rules, in order: a duplicate ID is rejected; idle-only reloads wait for
-        active work to finish; shutdown cancels discovery reads; discovery is
-        rejected once shutdown is pending; an idle shutdown is queued so buffered
+        active work to finish; shutdown cancels discovery and statistics reads;
+        discovery is rejected once shutdown is pending; shutdown is queued so buffered
         control drains first; a user's prompt, `/init`, or compaction cancels a
         running wake run and waits for it to stop; steering and follow-ups wait until
         a running prompt is ready for them; discovery, and reads a prompt allows, run
@@ -598,8 +603,17 @@ class RpcCoordinator:
             return False
         if selected_type == "shutdown":
             self._cancel_background_reads()
+            # Only an admitted shutdown supersedes a refresh. EOF alone still
+            # drains the results requested by a piped RPC client.
+            if await self._enqueue_command(command, queue=self.queued_commands, reject=reject):
+                if running is not None and running.command_type == "get_session_stats":
+                    running.cancel_scope.cancel()
+            return False
+        if selected_type == "get_session_stats" and self._shutdown_pending():
+            await reject(command, "RPC command rejected because shutdown is pending")
+            return False
         if selected_type in _NON_BLOCKING_AUXILIARY_COMMANDS and (
-            self.input_closed or any(c.command_type == "shutdown" for c in self.queued_commands)
+            self.input_closed or self._shutdown_pending()
         ):
             rejection = (
                 "Update checks are unavailable during shutdown"
@@ -611,13 +625,6 @@ class RpcCoordinator:
                 )
             )
             await reject(command, rejection)
-            return False
-        if running is None and selected_type == "shutdown":
-            await self._enqueue_command(
-                command,
-                queue=self.queued_commands,
-                reject=reject,
-            )
             return False
         if (
             running is not None
@@ -803,19 +810,20 @@ class RpcCoordinator:
         queue: deque[ParsedRpcCommand],
         reject: RpcReject,
         apply_command_bound: bool = True,
-    ) -> None:
+    ) -> bool:
         if apply_command_bound and self._outstanding_command_count() >= self._max_queued_commands:
             await reject(command, "RPC command queue is full while another RPC command is running")
-            return
+            return False
         command_bytes = self._command_payload_size(command)
         if command_bytes > self._max_queued_bytes - self._queued_command_bytes:
             await reject(
                 command,
                 "RPC command queue byte limit exceeded while another RPC command is running",
             )
-            return
+            return False
         queue.append(command)
         self._queued_command_bytes += command_bytes
+        return True
 
     def _pop_queued_command(
         self,
