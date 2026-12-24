@@ -3778,6 +3778,7 @@ class CodingSession:
                     observed_tokens=observation.input_tokens if observation is not None else None,
                     auto_compaction_enabled=config.auto_compaction_enabled,
                     prompt_parts=prompt.parts,
+                    accounting=history_cache.accounting,
                     history_cache=history_cache.tokens,
                     check_cancelled=anyio.from_thread.check_cancelled,
                 )

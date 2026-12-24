@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 
 import anyio
@@ -13,7 +15,9 @@ from wisp.agent.context_budget import (
     observe_context,
 )
 from wisp.coding import stats as stats_module
+from wisp.coding import stats_accounting
 from wisp.coding.compaction import should_auto_compact
+from wisp.coding.costs import billable_usage
 from wisp.coding.session import CodingSession
 from wisp.coding.stats import RunStats, build_session_stats
 from wisp.events import (
@@ -22,10 +26,13 @@ from wisp.events import (
     MessageCompleted,
     MessageStarted,
     SessionBranchSummary,
+    SessionStats,
     SessionStatsReported,
     TokenUsage,
     ToolCallSnapshot,
     ToolResultReady,
+    UsageCost,
+    UsageCostRates,
     wisp_event_from_json,
 )
 from wisp.messages import CompactionRecord, Message
@@ -34,12 +41,44 @@ from wisp.sessions import jsonl, replay
 from wisp.sessions.entries import (
     ActiveLeafSessionEntry,
     CompactionSessionEntry,
+    EventSessionEntry,
     MessageSessionEntry,
+    PersistedEventEnvelope,
     SessionEntry,
 )
 from wisp.sessions.replay import replay_session_entries
 from wisp.skills.models import SkillInvocationEvidence
 from wisp.tools.context import ToolContext
+
+
+def _snapshot(
+    entries: tuple[SessionEntry, ...],
+    accounting: stats_accounting.SessionAccounting | None = None,
+    check_cancelled: Callable[[], None] = lambda: None,
+) -> SessionStats:
+    tree = replay.resolve_session_tree(entries)
+    context = replay_session_entries(entries, tree=tree)
+    return build_session_stats(
+        session_id="s",
+        entries=entries,
+        tree=tree if accounting is not None else None,
+        replay=context,
+        provider_messages=context.messages,
+        tools=(),
+        context_window=None,
+        reserve_tokens=16,
+        accounting=accounting,
+        check_cancelled=check_cancelled,
+    )
+
+
+def _check_incremental_accounting(entries: tuple[SessionEntry, ...]) -> None:
+    cache = stats_accounting.SessionAccounting()
+    for end in range(len(entries) + 1):
+        prefix = entries[:end]
+        assert _snapshot(prefix, cache) == _snapshot(prefix)
+    # Reusing the same cache after truncation must drop the old suffix.
+    assert _snapshot(entries[:1], cache) == _snapshot(entries[:1])
 
 
 def test_stats_reuse_warm_replay_and_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,6 +247,7 @@ def test_used_skills_follow_successful_loads_and_the_active_branch_through_compa
         reserve_tokens=100,
     )
     assert stats.used_skill_names == ("review", "build")
+    _check_incremental_accounting(entries)
     # Reading again after serialization models resume, including branch selection.
     restored = tuple(type(item).model_validate_json(item.model_dump_json()) for item in entries)
     replay = replay_session_entries(restored)
@@ -604,6 +644,7 @@ def test_stats_use_latest_count_after_compaction() -> None:
         reserve_tokens=16,
     )
 
+    _check_incremental_accounting(entries)
     assert stats.context.observed_tokens == 21
     assert stats.context.observed_is_current is True
 
@@ -669,6 +710,7 @@ def test_stats_use_branch_count_but_lifetime_usage() -> None:
     )
 
     assert stats.usage.total_tokens == 96
+    _check_incremental_accounting(entries)
     assert stats.context.observed_tokens == 21
     assert stats.context.observed_is_current is True
 
@@ -760,9 +802,7 @@ def test_branch_summary_places_path(tmp_path) -> None:  # type: ignore[no-untype
 
 
 def test_build_session_stats_normalizes_cache_summary_across_mixed_providers() -> None:
-    from decimal import Decimal
-
-    from wisp.events import SessionCacheSummary, UsageCost, UsageCostRates
+    from wisp.events import SessionCacheSummary
 
     def priced(provider: str, model: str) -> UsageCost:
         return UsageCost(
@@ -898,3 +938,145 @@ def test_build_session_stats_omits_cache_summary_without_provenance_or_cache_rea
         reserve_tokens=16,
     )
     assert stats_no_reads.cache_summary is None
+
+
+def test_stats_account_for_each_new_request_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = jsonl.JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+    measured: list[int] = []
+    normalize = stats_accounting.billable_input_tokens
+
+    def track(provider: str, usage: TokenUsage) -> int | None:
+        measured.append(usage.input_tokens)
+        return normalize(provider, usage)
+
+    monkeypatch.setattr(stats_accounting, "billable_input_tokens", track)
+
+    async def scenario() -> None:
+        for size, searches in ((100, 1), (200, None)):
+            usage = _usage(size, 1, size + 1, cache_read=10)
+            cost = UsageCost(
+                provider="openai",
+                billable=billable_usage("openai", usage),
+                rates=UsageCostRates(
+                    input_usd_per_million=Decimal("1"),
+                    cache_read_usd_per_million=Decimal("0.5"),
+                    output_usd_per_million=Decimal("5"),
+                ),
+                estimated_usd=Decimal(size) / 1_000_000,
+                web_searches=searches,
+            )
+            await session.append_message(
+                Message(role="assistant", content="reply", usage=usage, cost=cost)
+            )
+            stats = await agent.get_session_stats(session)
+            assert await agent.get_session_stats(session) == stats
+        assert stats.usage.input_tokens == 300
+        assert stats.cache_summary is not None
+        assert stats.cache_summary.non_cached_input_tokens == 280
+        assert stats.cost.known_usd == Decimal("0.0003")
+        assert stats.cost.priced_record_count == 2
+        assert not stats.cost.complete  # The first request has unpriced search fees.
+
+    anyio.run(scenario)
+    assert measured == [100, 200]
+
+
+def test_rewritten_entry_with_same_id_invalidates_accounting() -> None:
+    cache = stats_accounting.SessionAccounting()
+    entry = MessageSessionEntry(
+        session_id="s",
+        message=Message(
+            role="assistant",
+            content="reply",
+            usage=_usage(10, 2, 12),
+            context_observation=observe_context((), provider="test", model=None, input_tokens=10),
+        ),
+    )
+    assert _snapshot((entry,), cache).context.observed_tokens == 10
+    replacement = entry.model_copy(
+        update={"message": Message(role="assistant", content="reply", usage=_usage(50, 4, 54))}
+    )
+    updated = _snapshot((replacement,), cache)
+    assert updated == _snapshot((replacement,))
+    assert updated.usage.total_tokens == 54
+    assert updated.context.observed_tokens is None
+
+
+def test_cancelled_append_preserves_totals_and_pending_skill() -> None:
+    call = ToolCallSnapshot(name="skill", call_id="skill-1", arguments={"name": "build"})
+    entries = linked_entries(
+        (
+            MessageSessionEntry(
+                session_id="s",
+                message=Message(role="assistant", content="", tool_calls=(call,)),
+            ),
+            MessageSessionEntry(
+                session_id="s",
+                message=Message(
+                    role="tool",
+                    content="ok",
+                    tool_call_id=call.call_id,
+                    tool_name="skill",
+                    is_error=False,
+                ),
+            ),
+            MessageSessionEntry(
+                session_id="s",
+                message=Message(role="assistant", content="done", usage=_usage(10, 2, 12)),
+            ),
+        )
+    )
+    cache = stats_accounting.SessionAccounting()
+    first = _snapshot(entries[:1], cache)
+
+    def cancel() -> None:
+        raise InterruptedError("cancelled")
+
+    with pytest.raises(InterruptedError, match="cancelled"):
+        _snapshot(entries, cache, cancel)
+    assert _snapshot(entries[:1], cache) == first
+    retried = _snapshot(entries, cache)
+    assert retried == _snapshot(entries)
+    assert retried.used_skill_names == ("build",)
+    assert retried.cost.unpriced_record_count == 2
+
+
+def test_failed_compaction_keeps_valid_usage_when_price_is_malformed() -> None:
+    usage = _usage(100, 20, 120, cache_read=30, cache_write=5)
+    failed = EventSessionEntry(
+        session_id="s",
+        event=PersistedEventEnvelope(
+            payload={
+                "type": "compaction.completed",
+                "outcome": "failed",
+                "usage": usage.model_dump(mode="json"),
+                "cost": {"provider": "openai", "estimated_usd": "invalid"},
+            }
+        ),
+    )
+    entries = linked_entries(
+        (
+            failed,
+            MessageSessionEntry(
+                session_id="s",
+                message=Message(role="assistant", content="later", usage=_usage(20, 2, 22)),
+            ),
+        )
+    )
+    cache = stats_accounting.SessionAccounting()
+    partial = _snapshot(entries[:1], cache)
+    assert partial.usage == usage
+    assert partial.cache_summary is not None
+    assert partial.cache_summary.non_cached_input_tokens == 70
+    assert partial.cost.unpriced_record_count == 1
+    assert partial.compaction_count == 0
+
+    updated = _snapshot(entries, cache)
+    assert updated.usage.total_tokens == 142
+    assert updated.usage.cache_read_input_tokens is None
+    assert updated.cache_summary is None
+    assert updated.cost.unpriced_record_count == 2

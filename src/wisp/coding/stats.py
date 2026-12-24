@@ -5,9 +5,6 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import cast
-
-from pydantic import ValidationError
 
 from wisp.agent.context_budget import (
     ContextPrefix,
@@ -17,8 +14,8 @@ from wisp.agent.context_budget import (
 )
 from wisp.coding.compaction import NothingToCompactError, plan_manual_compaction
 from wisp.coding.context_breakdown import HistoryTokenCache, build_context_breakdown
-from wisp.coding.costs import aggregate_session_cost, billable_usage
 from wisp.coding.prompt import PromptPart
+from wisp.coding.stats_accounting import SessionAccounting
 from wisp.events import (
     AgentCompleted,
     AgentMode,
@@ -27,25 +24,16 @@ from wisp.events import (
     ContextObservation,
     MessageCompleted,
     MessageStarted,
-    ModelResponseUsage,
     RunOutcome,
     SessionBranchSummary,
-    SessionCacheSummary,
     SessionStats,
-    TokenUsage,
     ToolApprovalReviewed,
     ToolResultReady,
-    UsageCost,
     WispEvent,
 )
 from wisp.messages import Message
 from wisp.providers.base import ToolSpec
-from wisp.sessions.entries import (
-    CompactionSessionEntry,
-    EventSessionEntry,
-    MessageSessionEntry,
-    SessionEntry,
-)
+from wisp.sessions.entries import MessageSessionEntry, SessionEntry
 from wisp.sessions.replay import SessionReplay, SessionTreeState, resolve_session_tree
 
 
@@ -146,6 +134,7 @@ def build_session_stats(
     observed_tokens: int | None = None,
     auto_compaction_enabled: bool = True,
     prompt_parts: Sequence[Sequence[PromptPart]] | None = None,
+    accounting: SessionAccounting | None = None,
     history_cache: HistoryTokenCache | None = None,
     prepare_history: Callable[
         [ContextObservation | None], tuple[ContextPrefix | None, tuple[Message, ...]]
@@ -176,6 +165,8 @@ def build_session_stats(
         auto_compaction_enabled (bool): Whether to check automatic compaction eligibility.
         prompt_parts (Sequence[Sequence[PromptPart]] | None): Source labels for the
             leading prompt messages, or None to omit the breakdown.
+        accounting (SessionAccounting | None): Running totals for read-only entries
+            from the same session, serialized by its operation lock.
         history_cache (HistoryTokenCache | None): Raw message estimates to reuse and refresh.
         prepare_history (Callable | None): Given the durable observation, return a measured
             prefix and the remaining normalized messages, including the prompt exactly once.
@@ -188,15 +179,19 @@ def build_session_stats(
         ValueError: The reserve is negative or the prefix extends past the observation.
     """
 
-    provider_usage = tuple(_provider_usage_records(entries))
-    usage_records = tuple(usage for _, usage in provider_usage)
     if tree is None:
         entries_by_id = {entry.id: entry for entry in entries}
         active_entries = tuple(entries_by_id[entry_id] for entry_id in replay.path_entry_ids)
     else:
         active_entries = tree.active_path
-    durable_observation = _latest_observation(active_entries)
-    check_cancelled()
+        # A validated path visiting every audit entry is the audit in append
+        # order. Share its stable tuple for both measurements on linear sessions.
+        if len(active_entries) == len(entries):
+            entries = active_entries
+    lifetime, branch = (accounting or SessionAccounting()).measure(
+        entries, active_entries, check_cancelled
+    )
+    durable_observation = branch.observation
     prefix = None
     messages = provider_messages
     if prepare_history is not None:
@@ -248,54 +243,21 @@ def build_session_stats(
         session_id=session_id,
         entry_count=len(entries),
         active_message_count=len(replay.rows),
-        compaction_count=sum(entry.kind == "compaction" for entry in entries),
-        usage_record_count=len(usage_records),
-        usage=_sum_usage(usage_records),
-        cost=aggregate_session_cost(_cost_records(entries)),
+        compaction_count=lifetime.compactions,
+        usage_record_count=lifetime.count,
+        usage=lifetime.usage(),
+        cost=lifetime.cost.summary(),
         context=context,
         compaction=_compaction_policy_status(
             replay,
             context=context,
             auto_compaction_enabled=auto_compaction_enabled,
         ),
-        cache_summary=_cache_summary(provider_usage),
+        cache_summary=lifetime.cache_summary(),
         context_breakdown=breakdown,
         branch=session_branch_summary(entries, tree=tree),
-        used_skill_names=_used_skill_names(active_entries),
+        used_skill_names=tuple(branch.used),
     )
-
-
-def _used_skill_names(entries: Sequence[SessionEntry]) -> tuple[str, ...]:
-    """Collect successfully loaded skills on the complete active branch.
-
-    Compaction replaces provider context, but its ancestors still carry usage
-    evidence. Calls alone are insufficient: failed or interrupted loads do not
-    count. Return distinct names in their first successful-use order.
-    """
-    pending: dict[str, str] = {}
-    used: dict[str, None] = {}
-    for entry in entries:
-        if not isinstance(entry, MessageSessionEntry):
-            continue
-        message = entry.message
-        if (
-            message.role == "user"
-            and message.skill_invocation is not None
-            and message.skill_invocation.original_content.startswith("/skill:")
-        ):
-            used.setdefault(message.skill_invocation.name, None)
-        if message.role == "assistant":
-            for call in message.tool_calls or ():
-                # Replace an earlier binding if a provider reuses a call ID.
-                pending.pop(call.call_id, None)
-                argument = call.arguments.get("name")
-                if call.name == "skill" and isinstance(argument, str) and argument:
-                    pending[call.call_id] = argument
-        if message.role == "tool" and message.tool_call_id is not None:
-            name = pending.pop(message.tool_call_id, None)
-            if name is not None and message.tool_name == "skill" and message.is_error is False:
-                used.setdefault(name, None)
-    return tuple(used)
 
 
 def session_branch_summary(
@@ -374,168 +336,6 @@ def _compaction_policy_status(
     return CompactionPolicyStatus(
         threshold_eligible=True,
         threshold_ineligible_reason=None,
-    )
-
-
-def _provider_usage_records(entries: Sequence[SessionEntry]) -> list[tuple[str | None, TokenUsage]]:
-    records: list[tuple[str | None, TokenUsage]] = []
-    for entry in entries:
-        if isinstance(entry, MessageSessionEntry) and entry.message.usage is not None:
-            provider = (
-                entry.message.cost.provider
-                if entry.message.cost is not None
-                else entry.message.context_observation.provider
-                if entry.message.context_observation is not None
-                else entry.message.native_output.provider
-                if entry.message.native_output is not None
-                else None
-            )
-            records.append((provider, entry.message.usage))
-        records.extend(
-            (response.cost.provider if response.cost is not None else None, response.usage)
-            for response in _subagent_responses(entry)
-        )
-        review = _command_review(entry)
-        if review is not None and review.usage is not None:
-            records.append((review.provider, review.usage))
-        if isinstance(entry, CompactionSessionEntry) and entry.compaction.usage is not None:
-            records.append((entry.compaction.provider, entry.compaction.usage))
-        if (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "compaction.completed"
-            and entry.event.payload.get("outcome") == "failed"
-        ):
-            raw_usage = entry.event.payload.get("usage")
-            if isinstance(raw_usage, dict):
-                try:
-                    usage = TokenUsage.model_validate(raw_usage)
-                except ValidationError:
-                    usage = None
-                if usage is not None:
-                    raw_provider = entry.event.payload.get("provider")
-                    raw_cost = entry.event.payload.get("cost")
-                    cost_provider = raw_cost.get("provider") if isinstance(raw_cost, dict) else None
-                    compaction_provider = (
-                        raw_provider
-                        if isinstance(raw_provider, str) and raw_provider
-                        else cost_provider
-                        if isinstance(cost_provider, str) and cost_provider
-                        else None
-                    )
-                    records.append((compaction_provider, usage))
-    return records
-
-
-def _cache_summary(
-    records: Sequence[tuple[str | None, TokenUsage]],
-) -> SessionCacheSummary | None:
-    if not records:
-        return None
-    cache_read = 0
-    non_cached = 0
-    for provider, usage in records:
-        if provider is None or usage.cache_read_input_tokens is None:
-            return None
-        normalized = billable_usage(provider, usage)
-        if normalized is None:
-            return None
-        cache_read += normalized.cache_read_input_tokens
-        non_cached += normalized.input_tokens + normalized.cache_write_input_tokens
-    if cache_read + non_cached == 0:
-        return None
-    return SessionCacheSummary(
-        cache_read_tokens=cache_read,
-        non_cached_input_tokens=non_cached,
-    )
-
-
-def _cost_records(entries: Sequence[SessionEntry]) -> list[UsageCost | None]:
-    records: list[UsageCost | None] = []
-    for entry in entries:
-        if isinstance(entry, MessageSessionEntry) and entry.message.role == "assistant":
-            records.append(entry.message.cost)
-        records.extend(response.cost for response in _subagent_responses(entry))
-        review = _command_review(entry)
-        if review is not None and review.provider is not None:
-            records.append(review.cost)
-        if isinstance(entry, CompactionSessionEntry):
-            records.append(entry.compaction.cost)
-        if (
-            isinstance(entry, EventSessionEntry)
-            and entry.event.payload.get("type") == "compaction.completed"
-        ):
-            raw_cost = entry.event.payload.get("cost")
-            if isinstance(raw_cost, dict):
-                try:
-                    records.append(UsageCost.model_validate(raw_cost))
-                except ValidationError:
-                    records.append(None)
-            elif entry.event.payload.get("usage") is not None:
-                records.append(None)
-    return records
-
-
-def _command_review(entry: SessionEntry) -> ToolApprovalReviewed | None:
-    if (
-        not isinstance(entry, EventSessionEntry)
-        or entry.event.payload.get("type") != "tool.approval.reviewed"
-    ):
-        return None
-    try:
-        return ToolApprovalReviewed.model_validate(entry.event.payload)
-    except ValidationError:
-        return None
-
-
-def _subagent_responses(entry: SessionEntry) -> tuple[ModelResponseUsage, ...]:
-    """Return the model responses a `spawn_agent` result's subagent completed."""
-
-    if not isinstance(entry, MessageSessionEntry) or entry.tool_result is None:
-        return ()
-    return entry.tool_result.model_usage or ()
-
-
-def _sum_usage(records: Sequence[TokenUsage]) -> TokenUsage:
-    return TokenUsage(
-        input_tokens=sum(record.input_tokens for record in records),
-        output_tokens=sum(record.output_tokens for record in records),
-        total_tokens=sum(record.total_tokens for record in records),
-        cache_read_input_tokens=_sum_complete_optional(records, "cache_read_input_tokens"),
-        cache_write_input_tokens=_sum_complete_optional(records, "cache_write_input_tokens"),
-        reasoning_output_tokens=_sum_optional(records, "reasoning_output_tokens"),
-    )
-
-
-def _sum_optional(records: Sequence[TokenUsage], field: str) -> int | None:
-    values = [cast(int | None, getattr(record, field)) for record in records]
-    if not values or all(value is None for value in values):
-        return None
-    return sum(value for value in values if value is not None)
-
-
-def _sum_complete_optional(records: Sequence[TokenUsage], field: str) -> int | None:
-    values = [cast(int | None, getattr(record, field)) for record in records]
-    if not values or any(value is None for value in values):
-        return None
-    return sum(value for value in values if value is not None)
-
-
-def _latest_observation(entries: Sequence[SessionEntry]) -> ContextObservation | None:
-    """Return the newest context observation after the last compaction boundary."""
-
-    boundary = max(
-        (index for index, entry in enumerate(entries) if entry.kind == "compaction"),
-        default=-1,
-    )
-    return next(
-        (
-            entry.message.context_observation
-            for entry in reversed(entries[boundary + 1 :])
-            if isinstance(entry, MessageSessionEntry)
-            and entry.message.role != "system"
-            and entry.message.context_observation is not None
-        ),
-        None,
     )
 
 
