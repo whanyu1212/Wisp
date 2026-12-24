@@ -92,6 +92,16 @@ fn bounded_diagnostic(message: &str) -> BackendEvent {
     ))
 }
 
+fn exact_tool_result(source: &[Value]) -> Option<Box<ToolResultInput>> {
+    let [message] = source else {
+        return None;
+    };
+    let entry_id = message.get("entry_id")?.as_str()?;
+    crate::history::project_rpc_exact_tool_result(source, entry_id)
+        .ok()
+        .map(Box::new)
+}
+
 impl BackendEvent {
     /// Project an already validated live event into reducer-owned semantics.
     pub fn from_live(event: &WispCurrentLiveEventOutput) -> Result<Self, EventProjectionError> {
@@ -1135,10 +1145,11 @@ impl BackendEvent {
                     "session_id",
                     "session_path",
                 )?;
-                let source = match serde_json::to_value(&payload.messages)? {
-                    Value::Array(items) => items,
-                    _ => Vec::new(),
-                };
+                let source = payload
+                    .messages
+                    .iter()
+                    .map(crate::history::history_snapshot)
+                    .collect::<Result<Vec<_>, _>>()?;
                 let started = std::time::Instant::now();
                 let projected = project_rpc_message_page_with_origins(&source, payload.truncated);
                 crate::hydration_profile::record(
@@ -1150,16 +1161,6 @@ impl BackendEvent {
                     Ok(page) => Self::MessagesReported {
                         command_id,
                         messages: SessionMessages {
-                            source_messages: {
-                                let started = std::time::Instant::now();
-                                let retained = source.as_slice().into();
-                                crate::hydration_profile::record(
-                                    "rust.page_clone",
-                                    started.elapsed(),
-                                    source.len(),
-                                );
-                                retained
-                            },
                             session,
                             active_leaf_id: optional_exact_str(
                                 payload.active_leaf_id.as_deref(),
@@ -1180,15 +1181,19 @@ impl BackendEvent {
                                 "next_after_entry_id",
                                 SESSION_ID_MAX_BYTES,
                             )?,
-                            exact_tool_result: source
-                                .first()
-                                .and_then(|message| message.get("entry_id"))
-                                .and_then(Value::as_str)
-                                .and_then(|entry_id| {
-                                    crate::history::project_rpc_exact_tool_result(&source, entry_id)
-                                        .ok()
-                                        .map(Box::new)
-                                }),
+                            exact_tool_result: exact_tool_result(&source),
+                            source_messages: {
+                                let started = std::time::Instant::now();
+                                // Keep the benchmark stage comparable as the page moves into shared storage.
+                                let count = source.len();
+                                let retained = source.into();
+                                crate::hydration_profile::record(
+                                    "rust.page_clone",
+                                    started.elapsed(),
+                                    count,
+                                );
+                                retained
+                            },
                             durable_entry_ids: page.durable_entry_ids,
                             transcript: page.transcript,
                         },
@@ -1843,18 +1848,7 @@ impl BackendEvent {
                                 "next_after_entry_id",
                                 SESSION_ID_MAX_BYTES,
                             )?,
-                            exact_tool_result: array_field(value, &event_type, "messages")?
-                                .first()
-                                .and_then(|message| message.get("entry_id"))
-                                .and_then(Value::as_str)
-                                .and_then(|entry_id| {
-                                    crate::history::project_rpc_exact_tool_result(
-                                        array_field(value, &event_type, "messages").ok()?,
-                                        entry_id,
-                                    )
-                                    .ok()
-                                    .map(Box::new)
-                                }),
+                            exact_tool_result: exact_tool_result(source),
                             durable_entry_ids: page.durable_entry_ids,
                             transcript: page.transcript,
                         },

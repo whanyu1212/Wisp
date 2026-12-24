@@ -1,6 +1,6 @@
 //! Renderer-neutral projection of validated RPC history pages.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -16,7 +16,7 @@ use crate::tool_detail::{
 };
 use crate::transcript::{SharedTranscript, TranscriptEntryId};
 
-pub const HISTORY_MESSAGE_LIMIT: usize = 200;
+pub use wisp_protocol::commands::HISTORY_MESSAGE_LIMIT;
 pub const HISTORY_PAGE_LIMIT: usize = 75;
 const HISTORY_ENTRY_ID_MAX_BYTES: usize = 4 * 1024;
 const CONTENT_TRUNCATED_MARKER: &str = "[content truncated]";
@@ -77,6 +77,52 @@ pub(crate) fn latest_conversation_excerpt(transcript: &SharedTranscript) -> Vec<
     lines
 }
 
+/// Keep only the fields needed to replay a validated snapshot losslessly. Omit
+/// defaults only at the top level: a null inside a tool argument is user data.
+pub(crate) fn history_snapshot(
+    message: &wisp_protocol::events::wire::RpcMessageSnapshot,
+) -> Result<Value, serde_json::Error> {
+    // Destructure exhaustively so a new wire field requires an explicit replay decision.
+    macro_rules! snapshot {
+        (
+            always: [$($key:ident),*],
+            optional: [$($opt:ident),*],
+            when: [$($field:ident => $keep:expr),*]
+        ) => {{
+            let wisp_protocol::events::wire::RpcMessageSnapshot {
+                $($key,)* $($opt,)* $($field,)*
+            } = message;
+            let mut fields = Map::new();
+            $(fields.insert(stringify!($key).into(), serde_json::to_value($key)?);)*
+            $(if let Some(value) = $opt {
+                fields.insert(stringify!($opt).into(), serde_json::to_value(value)?);
+            })*
+            $(if $keep {
+                fields.insert(stringify!($field).into(), serde_json::to_value($field)?);
+            })*
+            Value::Object(fields)
+        }};
+    }
+
+    Ok(snapshot! {
+        always: [
+            entry_id, created_at, role, content, content_original_bytes, content_truncated, tool_calls
+        ],
+        optional: [
+            approval_note, cost, finish_reason, is_error, moved_to, operation_id, parent_id,
+            response_id, run_completed, skill_invocation, tool_call_id, tool_name, tool_result, usage
+        ],
+        when: [
+            auto_approved => *auto_approved,
+            process_wake => *process_wake,
+            images => !images.is_empty(),
+            web_searches => !web_searches.is_empty(),
+            tool_calls_original_count => *tool_calls_original_count != 0,
+            tool_calls_truncated => *tool_calls_truncated
+        ]
+    })
+}
+
 /// Project exactly one latest-first RPC page, already validated by the protocol layer.
 ///
 /// The RPC backend returns message snapshots in chronological order. This function deliberately
@@ -114,7 +160,7 @@ pub fn project_chronological_history<'a>(
     let mut transcript = SharedTranscript::default();
     transcript.begin_history_projection();
     let mut durable_entry_ids = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut process_ids = HashMap::new();
     let mut proxied_calls = HashMap::new();
     for (index, message) in messages.enumerate() {
@@ -870,6 +916,48 @@ mod tests {
             "tool_call_id": null,
             "tool_result": null,
         })
+    }
+
+    #[test]
+    fn history_page_limit_is_inclusive() {
+        let mut messages: Vec<_> = (0..300).map(|_| message("user", "hello")).collect();
+        assert_eq!(
+            project_rpc_messages(&messages).unwrap().entries().len(),
+            300
+        );
+        messages.push(message("user", "one too many"));
+        assert!(matches!(
+            project_rpc_messages(&messages),
+            Err(HistoryProjectionError::TooManyMessages)
+        ));
+    }
+
+    #[test]
+    fn retained_snapshots_round_trip_defaults_and_nested_tool_arguments() {
+        use wisp_protocol::events::wire::RpcMessageSnapshot;
+        let mut call = message("assistant", "");
+        call["tool_calls"] = json!([{
+            "name": "test", "call_id": "call-1", "arguments_original_bytes": 15,
+            "arguments": {"option": null}
+        }]);
+        call["tool_calls_original_count"] = json!(1);
+        let mut result = message("tool", "done");
+        result["tool_call_id"] = json!("call-1");
+        result["tool_name"] = json!("test");
+        result["auto_approved"] = json!(true);
+        result["is_error"] = json!(false);
+        result["tool_result"] = json!({"exit_code": 0, "duration_ms": 0});
+        for mut value in [message("user", "hello"), call, result] {
+            value["created_at"] = json!("2026-01-02T03:04:05Z");
+            value["content_original_bytes"] = json!(value["content"].as_str().unwrap().len());
+            let wire: RpcMessageSnapshot = serde_json::from_value(value).unwrap();
+            let retained = history_snapshot(&wire).unwrap();
+            let restored: RpcMessageSnapshot = serde_json::from_value(retained).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored).unwrap(),
+                serde_json::to_value(wire).unwrap()
+            );
+        }
     }
 
     #[test]
