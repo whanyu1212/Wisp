@@ -104,6 +104,31 @@ def test_native_history_keeps_exchange_in_call_order() -> None:
     assert [message.tool_name for message in normalized[1:]] == ["lookup", "read"]
 
 
+def test_named_tool_results_are_reused_and_missing_names_are_repaired() -> None:
+    assistant = Message(role="assistant", content="", tool_calls=(_call(),))
+    named = _result()
+    unnamed = _result(name=None)
+
+    assert normalize_provider_history((assistant, named), native_tool_history=True)[1] is named
+    repaired = normalize_provider_history((assistant, unnamed), native_tool_history=True)[1]
+    assert repaired == unnamed.model_copy(update={"tool_name": "lookup"})
+    assert unnamed.tool_name is None
+
+
+def test_canonical_exchange_preserves_nested_arguments_and_legacy_keys() -> None:
+    call = ToolCallSnapshot(
+        call_id="id", name="read", arguments={"z": [{"\ud800": "字", 7: "value"}], "a": "\udfff"}
+    )
+    assistant = Message(role="assistant", content="héllo", tool_calls=(call,))
+    (envelope,) = normalize_provider_history((assistant, _result("id", name=None, output="🌍")))
+    assert envelope.content == (
+        '{"assistant_content":"héllo","calls":[{"arguments":{"a":"\\\\udfff","z":'
+        '[{"7":"value","\\\\ud800":"字"}]},"call_id":"id","name":"read","parse_error":null,'
+        '"result":{"call_id":"id","is_error":null,"output":"🌍","tool_name":"read"}}],'
+        '"type":"wisp.portable_tool_exchange","version":1}'
+    )
+
+
 def test_active_turn_stays_structured_without_opt_in() -> None:
     transcript = (
         Message(role="user", content="previous turn"),

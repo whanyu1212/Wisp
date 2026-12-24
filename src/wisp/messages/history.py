@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
+from wisp.events import ToolCallSnapshot
+
 from .models import Message
 
 
@@ -27,6 +29,8 @@ def active_turn_start(messages: Sequence[Message]) -> int | None:
 def surrogate_safe_text(text: str) -> str:
     """Preserve valid Unicode while escaping malformed UTF-16 surrogates."""
 
+    if text.isascii():
+        return text
     return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
@@ -43,13 +47,18 @@ def _surrogate_safe_json_value(value: object) -> object:
     return value
 
 
+_HISTORY_ENCODER = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _canonical_history_json(payload: object) -> str:
-    return json.dumps(
-        _surrogate_safe_json_value(payload),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    encoded = _HISTORY_ENCODER.encode(payload)
+    if not encoded.isascii():
+        try:
+            encoded.encode("utf-8")
+        except UnicodeEncodeError:
+            # Escape before JSON encoding so a legacy surrogate remains literal text.
+            return _HISTORY_ENCODER.encode(_surrogate_safe_json_value(payload))
+    return encoded
 
 
 def _tool_result_payload(message: Message) -> dict[str, object]:
@@ -106,9 +115,9 @@ def _portable_tool_exchange(
     *,
     compatible: bool,
 ) -> Message:
-    calls = [
+    calls: list[dict[str, object]] = [
         {
-            "arguments": dict(call.arguments),
+            "arguments": _surrogate_safe_json_value(call.arguments),
             "call_id": call.call_id,
             "name": call.name,
             "parse_error": call.parse_error,
@@ -116,12 +125,11 @@ def _portable_tool_exchange(
         for call in assistant.tool_calls or ()
     ]
     if compatible:
+        for call, result in zip(calls, results, strict=True):
+            call["result"] = _tool_result_payload(result)
         payload: dict[str, object] = {
             "assistant_content": assistant.content,
-            "calls": [
-                {**call, "result": _tool_result_payload(result)}
-                for call, result in zip(calls, results, strict=True)
-            ],
+            "calls": calls,
             "type": "wisp.portable_tool_exchange",
             "version": 1,
         }
@@ -140,37 +148,39 @@ def _portable_tool_exchange(
     )
 
 
+def _matched_result(call: ToolCallSnapshot, result: Message) -> Message | None:
+    if (
+        not call.call_id.strip()
+        or not call.name.strip()
+        or call.parse_error is not None
+        or result.tool_call_id != call.call_id
+    ):
+        return None
+    if result.tool_name is None:
+        return result.model_copy(update={"tool_name": call.name})
+    return result if result.tool_name == call.name else None
+
+
 def _ordered_exchange_results(
     assistant: Message, results: Sequence[Message]
 ) -> tuple[Message, ...] | None:
-    calls = assistant.tool_calls or ()
-    call_ids = [call.call_id for call in calls]
-    if (
-        not calls
-        or any(not call_id.strip() for call_id in call_ids)
-        or any(not call.name.strip() or call.parse_error is not None for call in calls)
-        or len(set(call_ids)) != len(call_ids)
-        or len(results) != len(calls)
-    ):
+    calls = assistant.tool_calls
+    if not calls or len(results) != len(calls):
         return None
+    if len(calls) == 1:
+        matched = _matched_result(calls[0], results[0])
+        return (matched,) if matched is not None else None
 
-    results_by_id: dict[str, Message] = {}
-    calls_by_id = {call.call_id: call for call in calls}
-    for result in results:
-        call_id = result.tool_call_id
-        if not call_id or call_id not in calls_by_id or call_id in results_by_id:
+    # With equal counts, consuming each ID exactly once also rejects duplicate
+    # calls, duplicate results, and missing or unexpected IDs.
+    remaining = {result.tool_call_id: result for result in results}
+    ordered = []
+    for call in calls:
+        result = remaining.pop(call.call_id, None)
+        if result is None or (matched := _matched_result(call, result)) is None:
             return None
-        call = calls_by_id[call_id]
-        if result.tool_name is not None and result.tool_name != call.name:
-            return None
-        results_by_id[call_id] = result
-
-    return tuple(
-        results_by_id[call.call_id].model_copy(
-            update={"tool_name": results_by_id[call.call_id].tool_name or call.name}
-        )
-        for call in calls
-    )
+        ordered.append(matched)
+    return tuple(ordered)
 
 
 def provider_history_message(message: Message) -> Message:

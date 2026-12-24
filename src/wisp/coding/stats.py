@@ -10,6 +10,7 @@ from typing import cast
 from pydantic import ValidationError
 
 from wisp.agent.context_budget import (
+    ContextPrefix,
     build_context_budget,
     estimate_context,
     estimate_context_budget,
@@ -146,6 +147,10 @@ def build_session_stats(
     auto_compaction_enabled: bool = True,
     prompt_parts: Sequence[Sequence[PromptPart]] | None = None,
     history_cache: HistoryTokenCache | None = None,
+    prepare_history: Callable[
+        [ContextObservation | None], tuple[ContextPrefix | None, tuple[Message, ...]]
+    ]
+    | None = None,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> SessionStats:
     """Derive one consistent statistics snapshot from durable session state.
@@ -157,6 +162,9 @@ def build_session_stats(
 
     When ``prompt_parts`` labels the leading system messages of ``provider_messages``,
     the snapshot also splits the budget's effective tokens by source.
+    With ``prepare_history``, ``provider_messages`` contains just the prompt.
+    The callback returns a measured prefix and the rest of the normalized
+    request, including the prompt exactly once between them.
     Supply ``tree`` only for a replay of its active path from the same snapshot.
     """
 
@@ -169,19 +177,30 @@ def build_session_stats(
         active_entries = tree.active_path
     durable_observation = _latest_observation(active_entries)
     check_cancelled()
+    prefix = None
+    messages = provider_messages
+    if prepare_history is not None:
+        prefix, messages = prepare_history(durable_observation)
+        check_cancelled()
     if durable_observation is not None:
         context = estimate_context_budget(
-            provider_messages,
+            messages,
             tools,
             context_window=context_window,
             reserve_tokens=reserve_tokens,
             observation=durable_observation,
             provider=provider if provider is not None else durable_observation.provider,
             model=model if provider is not None else durable_observation.model,
+            prefix=prefix,
         )
     else:
+        estimate = (
+            estimate_context(messages, tools)
+            if prefix is None
+            else prefix.estimate(messages, tools)
+        )
         context = build_context_budget(
-            estimate_context(provider_messages, tools),
+            estimate,
             context_window=context_window,
             reserve_tokens=reserve_tokens,
             observed_tokens=observed_tokens,

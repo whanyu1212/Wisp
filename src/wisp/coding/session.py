@@ -74,7 +74,6 @@ from wisp.coding.compaction import (
     truncate_active_turn_tool_results,
 )
 from wisp.coding.configuration import CodingSessionConfiguration
-from wisp.coding.context_breakdown import HistoryTokenCache
 from wisp.coding.costs import CostEstimator
 from wisp.coding.persistence import PendingSessionEntry, RunPersistence
 from wisp.coding.prompt import (
@@ -93,6 +92,7 @@ from wisp.coding.prompt import (
 from wisp.coding.saved_session import ReadSavedSessionTool
 from wisp.coding.script_state import RunScriptState
 from wisp.coding.stats import RunStats, build_session_stats
+from wisp.coding.stats_history import StatsHistory
 from wisp.coding.subagent import (
     FORK_INSTRUCTIONS,
     FORK_OVERFLOW_ADVICE,
@@ -649,9 +649,7 @@ class CodingSession:
         self._context_observations: dict[str, ContextObservation] = {}
         # Keep estimates only while their session handle is live. The operation
         # lock serializes refreshes, including the non-abandoned compute worker.
-        self._history_token_caches: WeakKeyDictionary[JsonlSession, HistoryTokenCache] = (
-            WeakKeyDictionary()
-        )
+        self._stats_histories: WeakKeyDictionary[JsonlSession, StatsHistory] = WeakKeyDictionary()
         # One Git status per session and working directory: a status that changed on
         # every run would change the prompt prefix and miss the provider's cache for
         # the whole conversation after it.
@@ -815,7 +813,7 @@ class CodingSession:
             raise RuntimeError("CodingSession is busy")
         self._last_session_id = None
         self._retained_queues.clear()
-        self._history_token_caches.clear()
+        self._stats_histories.clear()
 
     async def follow_up(self, content: str, *, images: Sequence[bytes] = ()) -> QueueUpdated:
         """Queue a user message for the active run's next completed-turn boundary.
@@ -3714,7 +3712,7 @@ class CodingSession:
             with anyio.CancelScope(shield=True):
                 await self._flush_pending_entries()
             if session is None or not session.path.exists():
-                history_cache = None
+                history_cache = StatsHistory()
                 snapshot = SessionStatsSnapshot(
                     entries=(),
                     tree=SessionTreeState(nodes=(), active_leaf_id=None, active_path=()),
@@ -3725,7 +3723,7 @@ class CodingSession:
                     session.read_stats_snapshot,
                     abandon_on_cancel=True,
                 )
-                history_cache = self._history_token_caches.setdefault(session, HistoryTokenCache())
+                history_cache = self._stats_histories.setdefault(session, StatsHistory())
             await anyio.lowlevel.checkpoint_if_cancelled()
             # Stats count what a run would send, so they apply the run's MCP exposure.
             stats_registry = self._operation_tool_registry()
@@ -3763,19 +3761,15 @@ class CodingSession:
             reserve_tokens = self._effective_context_reserve_tokens()
 
             def compute() -> SessionStats:
-                history = prepare_provider_history(
-                    self._conversation_history(snapshot.replay.messages),
-                    provider=config.provider,
-                    effort=config.effort,
-                    model=config.model,
-                )
-                anyio.from_thread.check_cancelled()
                 return build_session_stats(
                     session_id=session_id,
                     entries=snapshot.entries,
                     replay=snapshot.replay,
                     tree=snapshot.tree,
-                    provider_messages=(*prompt.messages, *history),
+                    provider_messages=prompt.messages,
+                    prepare_history=partial(
+                        history_cache.prepare, snapshot.replay, prompt.messages, config
+                    ),
                     tools=stats_tools,
                     context_window=context_window,
                     reserve_tokens=reserve_tokens,
@@ -3784,7 +3778,7 @@ class CodingSession:
                     observed_tokens=observation.input_tokens if observation is not None else None,
                     auto_compaction_enabled=config.auto_compaction_enabled,
                     prompt_parts=prompt.parts,
-                    history_cache=history_cache,
+                    history_cache=history_cache.tokens,
                     check_cancelled=anyio.from_thread.check_cancelled,
                 )
 
