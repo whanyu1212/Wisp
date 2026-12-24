@@ -37,7 +37,7 @@ use model_selection::ModelOperation;
 pub use command_controls::CommandCatalog;
 pub use context::ContextState;
 pub use discovery::{Inspection, McpSignInState};
-pub use event_projection::EventProjectionError;
+pub use event_projection::{EventProjectionError, HistoryPage};
 pub use plugins::{PluginState, PluginsReport};
 
 pub const DEFAULT_FRONTEND_LABEL: &str = "client";
@@ -1782,6 +1782,11 @@ pub enum BackendEvent {
     },
     StartupHistoryPreview {
         lines: Vec<String>,
+    },
+    /// The reducer decides whether this wire page needs its own transcript.
+    HistoryPageReceived {
+        command_id: String,
+        page: HistoryPage,
     },
     MessagesReported {
         command_id: String,
@@ -5061,7 +5066,7 @@ fn merge_hydration_page(
     hydration
         .pages
         .push(std::mem::take(&mut hydration.report.source_messages));
-    // Page projections are only used for validation; keep raw pages until final assembly.
+    // Release the preview transcript. Only the raw pages are needed for final assembly.
     hydration.report.transcript = SharedTranscript::default();
     if !hydration.report.truncated {
         let started = std::time::Instant::now();
@@ -5997,6 +6002,12 @@ fn handle_backend_event(
     event: BackendEvent,
     ids: &mut impl CommandIdSource,
 ) -> Result<Vec<UiEffect>, ProtocolDecodeError> {
+    let event = match event {
+        BackendEvent::HistoryPageReceived { command_id, page } => {
+            page.project(command_id, state.session_operation.as_ref())
+        }
+        other => other,
+    };
     if let Some(ignored) = &state.ignored_wake {
         if matches!(&event, BackendEvent::CommandFinished { command_id, .. } if command_id == ignored)
         {
@@ -6344,6 +6355,7 @@ fn handle_backend_event(
         | BackendEvent::SessionTreeReported { .. }
         | BackendEvent::SessionTreeNavigated { .. }
         | BackendEvent::SessionTreeUnreverted { .. }
+        | BackendEvent::HistoryPageReceived { .. }
         | BackendEvent::MessagesReported { .. }
         | BackendEvent::MessagesProjectionFailed { .. } => Ok(Vec::new()),
         BackendEvent::CommandFinished {
@@ -13812,6 +13824,159 @@ mod tests {
             })).collect::<Vec<_>>()
         }))
         .unwrap()
+    }
+
+    fn transport_history_page(
+        command_id: &str,
+        mut messages: Vec<Value>,
+        truncated: bool,
+    ) -> BackendEvent {
+        for message in &mut messages {
+            message["created_at"] = serde_json::json!("2026-01-02T03:04:05Z");
+            message["content_original_bytes"] =
+                serde_json::json!(message["content"].as_str().unwrap().len());
+        }
+        let event = wisp_protocol::events::deserialize(serde_json::json!({
+            "type": "rpc.messages", "timestamp": "2026-01-02T03:04:05Z", "command_id": command_id,
+            "session_id": "active", "session_path": "/sessions/active.jsonl", "active_leaf_id": "leaf",
+            "truncated": truncated, "next_before_entry_id": truncated.then(|| &messages[0]["entry_id"]),
+            "messages": messages,
+        })).unwrap();
+        BackendEvent::from_transport(&event).unwrap()
+    }
+
+    #[test]
+    fn older_wire_pages_defer_tool_projection_until_command_success() {
+        for selecting in [false, true] {
+            let mut state = UiState::new("fake".into(), None, None);
+            let mut ids = DeterministicIds::default();
+            if selecting {
+                commit_session_and_hydrate(
+                    &mut state,
+                    session("active"),
+                    None,
+                    "Session selection",
+                    &mut ids,
+                )
+                .unwrap();
+            } else {
+                reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
+            }
+            let latest = transport_history_page(
+                "get_messages-1",
+                vec![
+                    serde_json::json!({
+                        "entry_id": "result", "role": "tool", "content": "output",
+                        "tool_call_id": "c", "tool_name": "read"
+                    }),
+                    serde_json::json!({"entry_id": "text", "role": "assistant", "content": "done"}),
+                ],
+                true,
+            );
+            let older = transport_history_page(
+                "get_messages-2",
+                vec![
+                    serde_json::json!({"entry_id": "call", "role": "assistant", "content": "", "tool_calls": [
+                        {"call_id": "c", "name": "read", "arguments": {}, "arguments_original_bytes": 2}
+                    ]}),
+                ],
+                false,
+            );
+            for event in [
+                finished("get_messages-1", "get_messages", true),
+                latest,
+                older,
+            ] {
+                reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+            }
+            assert_eq!(state.history_preview().unwrap(), ["Assistant: done"]);
+            let Some(
+                SessionOperation::StartupHydration {
+                    report: Some(report),
+                    ..
+                }
+                | SessionOperation::HydratingSelection {
+                    report: Some(report),
+                    ..
+                },
+            ) = &state.session_operation
+            else {
+                panic!("expected a pending history page")
+            };
+            assert!(report.transcript.entries().is_empty());
+            assert_eq!(report.durable_entry_ids, ["call"]);
+            assert!(state.transcript.entries().is_empty());
+            reduce(
+                &mut state,
+                UiAction::BackendEvent(finished("get_messages-2", "get_messages", true)),
+                &mut ids,
+            )
+            .unwrap();
+            let entries = state.transcript.entries();
+            assert_eq!(entries.len(), 2);
+            for id in ["call", "result"] {
+                assert_eq!(
+                    state.transcript.tool_entry_with_origin(id),
+                    Some(entries[0].id)
+                );
+            }
+            assert_eq!(entries[1].content, "done");
+        }
+    }
+
+    #[test]
+    fn oversized_entry_repeated_as_cursor_fails_only_the_history_command() {
+        let id = "x".repeat(4097);
+        let event = wisp_protocol::events::deserialize(serde_json::json!({
+            "type": "rpc.messages", "timestamp": "2026-01-02T03:04:05Z",
+            "command_id": "get_messages-1", "truncated": true, "next_before_entry_id": id,
+            "messages": [{
+                "entry_id": id, "created_at": "2026-01-02T03:04:05Z", "role": "user",
+                "content": "text", "content_original_bytes": 4
+            }]
+        }))
+        .unwrap();
+        for decode in [BackendEvent::from_live, BackendEvent::from_transport] {
+            assert!(matches!(
+                decode(&event).unwrap(),
+                BackendEvent::MessagesProjectionFailed {command_id, error}
+                    if command_id == "get_messages-1" && error.contains("entry_id")
+            ));
+        }
+    }
+
+    #[test]
+    fn invalid_older_wire_pages_fail_before_requesting_more_history() {
+        for messages in [
+            vec![
+                serde_json::json!({"entry_id": "bad", "role": "assistant", "content": "", "tool_calls_truncated": true}),
+            ],
+            vec![
+                serde_json::json!({"entry_id": "bad", "role": "assistant", "content": "", "tool_calls_original_count": 1}),
+            ],
+            vec![
+                serde_json::json!({"entry_id": "duplicate", "role": "user", "content": "message"});
+                2
+            ],
+        ] {
+            let mut state = UiState::unconfigured();
+            state.transcript.append_prompt("existing".into());
+            let mut ids = DeterministicIds::default();
+            reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
+            for event in [
+                hydration_page("get_messages-1", 2, 4),
+                finished("get_messages-1", "get_messages", true),
+            ] {
+                reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+            }
+            let page = transport_history_page("get_messages-2", messages, true);
+            let effects = reduce(&mut state, UiAction::BackendEvent(page), &mut ids).unwrap();
+            assert!(state.session_operation.is_none());
+            assert!(effects.iter().any(|effect| {
+                matches!(effect, UiEffect::Notice(notice) if notice.contains("startup history failed"))
+            }));
+            assert_eq!(state.transcript.latest_user_text(), Some("existing"));
+        }
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub(crate) async fn stdout_reader_task<R: AsyncRead + Unpin>(
         events,
         event_wire_budget,
         outcome,
-        |event| BackendEvent::from_live(&event).map_err(Error::EventProjection),
+        |event| BackendEvent::from_transport(&event).map_err(Error::EventProjection),
     )
     .await;
 }

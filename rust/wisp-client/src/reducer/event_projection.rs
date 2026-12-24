@@ -6,11 +6,12 @@ use super::{
     QUEUE_CONTENT_BYTES_LIMIT, QUEUE_MESSAGE_LIMIT, QueueRemovalOperation, SESSION_CATALOG_LIMIT,
     SESSION_ENTRY_COUNT_MAX, SESSION_ID_MAX_BYTES, SESSION_LABEL_MAX_BYTES, SESSION_PATH_MAX_BYTES,
     SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES, SessionDeletion, SessionDerivation,
-    SessionIdentity, SessionMessages, SessionNameChange, SessionSummary, SessionTreeNavigation,
-    SessionTreeNode, SessionTreeNodeKind, SessionTreePage, SessionTreeUnrevert,
+    SessionIdentity, SessionMessages, SessionNameChange, SessionOperation, SessionSummary,
+    SessionTreeNavigation, SessionTreeNode, SessionTreeNodeKind, SessionTreePage,
+    SessionTreeUnrevert,
 };
 use crate::composer_images::{self, AttachedImage, ComposerImages};
-use crate::history::project_rpc_message_page_with_origins;
+use crate::history::{SnapshotScope, project_rpc_message_page_with_origins};
 use crate::tool_cards::{
     BoundedText, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES, ToolCallInput, ToolProgressInput,
     ToolResultInput, bounded_identity, bounded_tool_arguments, bounded_tool_arguments_map,
@@ -102,9 +103,94 @@ fn exact_tool_result(source: &[Value]) -> Option<Box<ToolResultInput>> {
         .map(Box::new)
 }
 
+/// A decoded history response awaiting correlation with the active command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryPage {
+    session: Option<SessionIdentity>,
+    active_leaf_id: Option<String>,
+    truncated: bool,
+    next_before_entry_id: Option<String>,
+    next_after_entry_id: Option<String>,
+    source: Vec<Value>,
+}
+
+impl HistoryPage {
+    pub(super) fn project(
+        self,
+        command_id: String,
+        operation: Option<&SessionOperation>,
+    ) -> BackendEvent {
+        // The first page supplies the preview and may be the entire transcript.
+        // Later pages only need validation until we have the full history in order.
+        let older_page = matches!(operation,
+            Some(SessionOperation::StartupHydration { command_id: expected, loaded: Some(_), .. }
+            | SessionOperation::HydratingSelection { command_id: expected, loaded: Some(_), .. })
+            if expected == &command_id);
+
+        let started = std::time::Instant::now();
+        let projected = if older_page {
+            crate::history::validate_history_page(&self.source).map(|ids| (ids, Default::default()))
+        } else {
+            project_rpc_message_page_with_origins(&self.source, self.truncated)
+                .map(|page| (page.durable_entry_ids, page.transcript))
+        };
+        let count = self.source.len();
+        crate::hydration_profile::record("rust.page_projection", started.elapsed(), count);
+        let (durable_entry_ids, transcript) = match projected {
+            Ok(page) => page,
+            Err(error) => {
+                return BackendEvent::history_failure(command_id, error);
+            }
+        };
+        let exact_tool_result = if older_page {
+            None
+        } else {
+            exact_tool_result(&self.source)
+        };
+        let started = std::time::Instant::now();
+        let source_messages = self.source.into();
+        crate::hydration_profile::record("rust.page_clone", started.elapsed(), count);
+        BackendEvent::MessagesReported {
+            command_id,
+            messages: SessionMessages {
+                session: self.session,
+                active_leaf_id: self.active_leaf_id,
+                truncated: self.truncated,
+                next_before_entry_id: self.next_before_entry_id,
+                next_after_entry_id: self.next_after_entry_id,
+                exact_tool_result,
+                source_messages,
+                durable_entry_ids,
+                transcript,
+            },
+        }
+    }
+}
+
 impl BackendEvent {
+    fn history_failure(command_id: String, error: crate::history::HistoryProjectionError) -> Self {
+        Self::MessagesProjectionFailed {
+            command_id,
+            error: BoundedText::head(&error.to_string(), 1024, 8).text,
+        }
+    }
+
     /// Project an already validated live event into reducer-owned semantics.
     pub fn from_live(event: &WispCurrentLiveEventOutput) -> Result<Self, EventProjectionError> {
+        Self::decode_live(event, SnapshotScope::Full)
+    }
+
+    /// Decode for delivery to the reducer, which knows which history pages need rendering.
+    pub fn from_transport(
+        event: &WispCurrentLiveEventOutput,
+    ) -> Result<Self, EventProjectionError> {
+        Self::decode_live(event, SnapshotScope::Transcript)
+    }
+
+    fn decode_live(
+        event: &WispCurrentLiveEventOutput,
+        scope: SnapshotScope,
+    ) -> Result<Self, EventProjectionError> {
         use wisp_protocol::events::wire::WispCurrentLiveEventOutput as WireEvent;
         match event.payload() {
             WireEvent::ErrorEvent(payload) => Ok(bounded_diagnostic(&payload.message)),
@@ -1148,60 +1234,32 @@ impl BackendEvent {
                 let source = payload
                     .messages
                     .iter()
-                    .map(crate::history::history_snapshot)
+                    .map(|message| crate::history::history_snapshot(message, scope))
                     .collect::<Result<Vec<_>, _>>()?;
-                let started = std::time::Instant::now();
-                let projected = project_rpc_message_page_with_origins(&source, payload.truncated);
-                crate::hydration_profile::record(
-                    "rust.page_projection",
-                    started.elapsed(),
-                    source.len(),
-                );
-                Ok(match projected {
-                    Ok(page) => Self::MessagesReported {
-                        command_id,
-                        messages: SessionMessages {
-                            session,
-                            active_leaf_id: optional_exact_str(
-                                payload.active_leaf_id.as_deref(),
-                                event_type,
-                                "active_leaf_id",
-                                SESSION_ID_MAX_BYTES,
-                            )?,
-                            truncated: payload.truncated,
-                            next_before_entry_id: optional_exact_str(
-                                payload.next_before_entry_id.as_deref(),
-                                event_type,
-                                "next_before_entry_id",
-                                SESSION_ID_MAX_BYTES,
-                            )?,
-                            next_after_entry_id: optional_exact_str(
-                                payload.next_after_entry_id.as_deref(),
-                                event_type,
-                                "next_after_entry_id",
-                                SESSION_ID_MAX_BYTES,
-                            )?,
-                            exact_tool_result: exact_tool_result(&source),
-                            source_messages: {
-                                let started = std::time::Instant::now();
-                                // Keep the benchmark stage comparable as the page moves into shared storage.
-                                let count = source.len();
-                                let retained = source.into();
-                                crate::hydration_profile::record(
-                                    "rust.page_clone",
-                                    started.elapsed(),
-                                    count,
-                                );
-                                retained
-                            },
-                            durable_entry_ids: page.durable_entry_ids,
-                            transcript: page.transcript,
-                        },
-                    },
-                    Err(error) => Self::MessagesProjectionFailed {
-                        command_id,
-                        error: BoundedText::head(&error.to_string(), 1024, 8).text,
-                    },
+                let checked_id = |id: &Option<String>, field| {
+                    optional_exact_str(id.as_deref(), event_type, field, SESSION_ID_MAX_BYTES)
+                };
+                let leaf = checked_id(&payload.active_leaf_id, "active_leaf_id");
+                let before = checked_id(&payload.next_before_entry_id, "next_before_entry_id");
+                let after = checked_id(&payload.next_after_entry_id, "next_after_entry_id");
+                // A cursor can repeat an invalid entry ID. Preserve the correlated
+                // page failure before propagating a fatal metadata error.
+                if (leaf.is_err() || before.is_err() || after.is_err())
+                    && let Err(error) = crate::history::validate_history_page(&source)
+                {
+                    return Ok(Self::history_failure(command_id, error));
+                }
+                let page = HistoryPage {
+                    session,
+                    active_leaf_id: leaf?,
+                    truncated: payload.truncated,
+                    next_before_entry_id: before?,
+                    next_after_entry_id: after?,
+                    source,
+                };
+                Ok(match scope {
+                    SnapshotScope::Full => page.project(command_id, None),
+                    SnapshotScope::Transcript => Self::HistoryPageReceived { command_id, page },
                 })
             }
             WireEvent::TurnStarted(_)
@@ -1853,10 +1911,7 @@ impl BackendEvent {
                             transcript: page.transcript,
                         },
                     },
-                    Err(error) => Self::MessagesProjectionFailed {
-                        command_id,
-                        error: BoundedText::head(&error.to_string(), 1024, 8).text,
-                    },
+                    Err(error) => BackendEvent::history_failure(command_id, error),
                 }
             }
             "rpc.connection_catalog" => Self::ConnectionCatalogReported {

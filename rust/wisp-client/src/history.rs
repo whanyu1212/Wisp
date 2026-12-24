@@ -77,11 +77,23 @@ pub(crate) fn latest_conversation_excerpt(transcript: &SharedTranscript) -> Vec<
     lines
 }
 
-/// Keep only the fields needed to replay a validated snapshot losslessly. Omit
-/// defaults only at the top level: a null inside a tool argument is user data.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotScope {
+    Full,
+    Transcript,
+}
+
+/// Standalone reports round-trip the wire snapshot. Reducer replay omits backend
+/// metadata and only needs timestamps for timed tools and byte counts for results.
+/// Always preserve nested nulls, which can be user-supplied arguments.
 pub(crate) fn history_snapshot(
     message: &wisp_protocol::events::wire::RpcMessageSnapshot,
+    scope: SnapshotScope,
 ) -> Result<Value, serde_json::Error> {
+    use wisp_protocol::events::wire::RpcMessageSnapshotRole;
+    let full = scope == SnapshotScope::Full;
+    let tool = matches!(message.role, RpcMessageSnapshotRole::Tool);
+    let assistant = matches!(message.role, RpcMessageSnapshotRole::Assistant);
     // Destructure exhaustively so a new wire field requires an explicit replay decision.
     macro_rules! snapshot {
         (
@@ -106,13 +118,21 @@ pub(crate) fn history_snapshot(
 
     Ok(snapshot! {
         always: [
-            entry_id, created_at, role, content, content_original_bytes, content_truncated, tool_calls
+            entry_id, role, content, content_truncated
         ],
         optional: [
-            approval_note, cost, finish_reason, is_error, moved_to, operation_id, parent_id,
-            response_id, run_completed, skill_invocation, tool_call_id, tool_name, tool_result, usage
+            approval_note, cost, is_error, moved_to, run_completed, skill_invocation,
+            tool_call_id, tool_name, tool_result
         ],
         when: [
+            finish_reason => full && finish_reason.is_some(),
+            operation_id => full && operation_id.is_some(),
+            parent_id => full && parent_id.is_some(),
+            response_id => full && response_id.is_some(),
+            usage => full && usage.is_some(),
+            created_at => full || (tool && tool_result.as_ref().is_some_and(|r| r.duration_ms.is_some())),
+            content_original_bytes => full || tool,
+            tool_calls => full || assistant,
             auto_approved => *auto_approved,
             process_wake => *process_wake,
             images => !images.is_empty(),
@@ -152,6 +172,65 @@ pub fn project_rpc_message_page_with_origins(
     project_chronological_history(messages.iter())
 }
 
+/// Check the page-local constraints not enforced by the wire types before requesting
+/// another page. Only the chronological pass can pair tools across page boundaries.
+pub(crate) fn validate_history_page(
+    messages: &[Value],
+) -> Result<Vec<String>, HistoryProjectionError> {
+    if messages.len() > HISTORY_MESSAGE_LIMIT {
+        return Err(HistoryProjectionError::TooManyMessages);
+    }
+    let mut seen = HashSet::with_capacity(messages.len());
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            let id = unique_entry_id(message, index, &mut seen)?;
+            if string(message, index, "role")? == "assistant" {
+                complete_tool_calls(message, index)?;
+            }
+            Ok(id.to_owned())
+        })
+        .collect()
+}
+
+fn unique_entry_id<'a>(
+    message: &'a Value,
+    index: usize,
+    seen: &mut HashSet<&'a str>,
+) -> Result<&'a str, HistoryProjectionError> {
+    let durable_entry_id = string(message, index, "entry_id")?;
+    if durable_entry_id.is_empty() || durable_entry_id.len() > HISTORY_ENTRY_ID_MAX_BYTES {
+        return Err(HistoryProjectionError::InvalidField {
+            index,
+            field: "entry_id",
+        });
+    }
+    if !seen.insert(durable_entry_id) {
+        return Err(HistoryProjectionError::DuplicateEntryId {
+            entry_id: durable_entry_id.to_owned(),
+        });
+    }
+    Ok(durable_entry_id)
+}
+
+fn complete_tool_calls(message: &Value, index: usize) -> Result<&[Value], HistoryProjectionError> {
+    let tool_calls = array(message, index, "tool_calls")?;
+    let original_count = message
+        .get("tool_calls_original_count")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| u64::try_from(tool_calls.len()).unwrap_or(u64::MAX));
+    let tool_calls_truncated = message
+        .get("tool_calls_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if tool_calls_truncated || original_count > u64::try_from(tool_calls.len()).unwrap_or(u64::MAX)
+    {
+        return Err(HistoryProjectionError::TooManyToolCalls { index });
+    }
+    Ok(tool_calls)
+}
+
 /// Project a complete chronological history in one pass, settling tools only at the end.
 /// Incoming RPC pages retain their own wire-size validation before reaching this helper.
 pub fn project_chronological_history<'a>(
@@ -164,18 +243,7 @@ pub fn project_chronological_history<'a>(
     let mut process_ids = HashMap::new();
     let mut proxied_calls = HashMap::new();
     for (index, message) in messages.enumerate() {
-        let durable_entry_id = string(message, index, "entry_id")?;
-        if durable_entry_id.is_empty() || durable_entry_id.len() > HISTORY_ENTRY_ID_MAX_BYTES {
-            return Err(HistoryProjectionError::InvalidField {
-                index,
-                field: "entry_id",
-            });
-        }
-        if !seen.insert(durable_entry_id) {
-            return Err(HistoryProjectionError::DuplicateEntryId {
-                entry_id: durable_entry_id.to_owned(),
-            });
-        }
+        let durable_entry_id = unique_entry_id(message, index, &mut seen)?;
         let start = transcript.entries().len();
         let mut assistant_entries = Vec::new();
         let tool_result_entry = match string(message, index, "role")? {
@@ -283,19 +351,7 @@ fn project_assistant(
     index: usize,
 ) -> Result<Vec<TranscriptEntryId>, HistoryProjectionError> {
     let content = content_for_history(message, index)?;
-    let tool_calls = array(message, index, "tool_calls")?;
-    let original_count = message
-        .get("tool_calls_original_count")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| u64::try_from(tool_calls.len()).unwrap_or(u64::MAX));
-    let tool_calls_truncated = message
-        .get("tool_calls_truncated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if tool_calls_truncated || original_count > u64::try_from(tool_calls.len()).unwrap_or(u64::MAX)
-    {
-        return Err(HistoryProjectionError::TooManyToolCalls { index });
-    }
+    let tool_calls = complete_tool_calls(message, index)?;
     if let Some(searches) = message.get("web_searches").and_then(Value::as_array) {
         for search in searches.iter().take(32) {
             transcript.observe_search(turn(index), crate::web_search::search(search));
@@ -925,7 +981,12 @@ mod tests {
             project_rpc_messages(&messages).unwrap().entries().len(),
             300
         );
+        assert_eq!(validate_history_page(&messages).unwrap().len(), 300);
         messages.push(message("user", "one too many"));
+        assert!(matches!(
+            validate_history_page(&messages),
+            Err(HistoryProjectionError::TooManyMessages)
+        ));
         assert!(matches!(
             project_rpc_messages(&messages),
             Err(HistoryProjectionError::TooManyMessages)
@@ -947,17 +1008,35 @@ mod tests {
         result["auto_approved"] = json!(true);
         result["is_error"] = json!(false);
         result["tool_result"] = json!({"exit_code": 0, "duration_ms": 0});
+        let mut full = Vec::new();
+        let mut compact = Vec::new();
         for mut value in [message("user", "hello"), call, result] {
+            value["parent_id"] = json!("parent");
             value["created_at"] = json!("2026-01-02T03:04:05Z");
             value["content_original_bytes"] = json!(value["content"].as_str().unwrap().len());
             let wire: RpcMessageSnapshot = serde_json::from_value(value).unwrap();
-            let retained = history_snapshot(&wire).unwrap();
+            let retained = history_snapshot(&wire, SnapshotScope::Full).unwrap();
+            compact.push(history_snapshot(&wire, SnapshotScope::Transcript).unwrap());
+            full.push(retained.clone());
             let restored: RpcMessageSnapshot = serde_json::from_value(retained).unwrap();
             assert_eq!(
                 serde_json::to_value(restored).unwrap(),
                 serde_json::to_value(wire).unwrap()
             );
         }
+        assert!(compact[0].get("created_at").is_none());
+        assert!(compact[1].get("parent_id").is_none());
+        assert_eq!(compact[1]["tool_calls"], full[1]["tool_calls"]);
+        assert_eq!(
+            project_rpc_messages(&compact).unwrap(),
+            project_rpc_messages(&full).unwrap()
+        );
+        assert_eq!(
+            project_rpc_exact_tool_result(&compact[2..], full[2]["entry_id"].as_str().unwrap())
+                .unwrap(),
+            project_rpc_exact_tool_result(&full[2..], full[2]["entry_id"].as_str().unwrap())
+                .unwrap()
+        );
     }
 
     #[test]
