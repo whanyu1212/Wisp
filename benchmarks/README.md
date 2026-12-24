@@ -97,12 +97,12 @@ without per-page profile file writes. Stage totals omit RPC scheduling, process 
 and drawing, so they do not sum to launch-to-ready. The before/after evidence and limitations are in
 [`evidence/rust_tui_hydration_evidence.md`](evidence/rust_tui_hydration_evidence.md).
 
-For per-process transcript memory, add `--no-profile --ready-hold-seconds 1`. The
-report records CLI launcher, Python RPC backend, and Rust TUI RSS when the
-history-ready frame appears and after one idle second. The process-tree peak
-still covers the whole run. Local 0/10k/50k results and a matched Rust/Textual
-interaction comparison are in
-[`evidence/rust_tui_memory_evidence.md`](evidence/rust_tui_memory_evidence.md).
+For per-process memory, add `--no-profile --ready-hold-seconds 8`. The report
+samples the launcher, Python RPC backend and Rust TUI at readiness and eight
+seconds later. Allow time for the backend to finish computing context usage
+on large resumes. The process-tree peak covers the whole run.
+See [saved-transcript memory](evidence/rust_tui_memory_evidence.md) for the
+0/10k/50k measurements, allocation breakdown and checkpoint details.
 
 ## Rust TUI Transcript
 
