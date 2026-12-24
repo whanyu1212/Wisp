@@ -160,12 +160,32 @@ def build_session_stats(
     ``observed_tokens`` (the session's in-memory observation, if any) is reported as
     stale because it no longer describes the active context.
 
-    When ``prompt_parts`` labels the leading system messages of ``provider_messages``,
-    the snapshot also splits the budget's effective tokens by source.
-    With ``prepare_history``, ``provider_messages`` contains just the prompt.
-    The callback returns a measured prefix and the rest of the normalized
-    request, including the prompt exactly once between them.
-    Supply ``tree`` only for a replay of its active path from the same snapshot.
+    Args:
+        session_id (str | None): Saved session identifier, if any.
+        entries (Sequence[SessionEntry]): Full audit for lifetime usage and costs.
+        replay (SessionReplay): Active context from the same audit.
+        tree (SessionTreeState | None): Already resolved tree for this replay, if available.
+        provider_messages (Sequence[Message]): Normalized request, or just the prompt
+            when ``prepare_history`` supplies the request for accounting.
+        tools (Sequence[ToolSpec]): Current tool schemas.
+        context_window (int | None): Model window when known.
+        reserve_tokens (int): Tokens held back from the window.
+        provider (str | None): Provider to match against the durable observation.
+        model (str | None): Selected model for the provider.
+        observed_tokens (int | None): Last in-memory usage if the durable observation is absent.
+        auto_compaction_enabled (bool): Whether to check automatic compaction eligibility.
+        prompt_parts (Sequence[Sequence[PromptPart]] | None): Source labels for the
+            leading prompt messages, or None to omit the breakdown.
+        history_cache (HistoryTokenCache | None): Raw message estimates to reuse and refresh.
+        prepare_history (Callable | None): Given the durable observation, return a measured
+            prefix and the remaining normalized messages, including the prompt exactly once.
+        check_cancelled (Callable): Cancellation checkpoint between passes. Exceptions propagate.
+
+    Returns:
+        SessionStats: Lifetime totals and the active branch's context and policy status.
+
+    Raises:
+        ValueError: The reserve is negative or the prefix extends past the observation.
     """
 
     provider_usage = tuple(_provider_usage_records(entries))

@@ -530,7 +530,16 @@ class HistoryReplayPolicy:
     def resolve(
         cls, provider: Provider, *, model: str | None, effort: str | None
     ) -> HistoryReplayPolicy:
-        """Capture the effective replay capability once for this request."""
+        """Capture the effective replay capability once for this request.
+
+        Args:
+            provider (Provider): Target of the request.
+            model (str | None): Selected model, or None for the provider default.
+            effort (str | None): Requested reasoning effort.
+
+        Returns:
+            HistoryReplayPolicy: Settings shared by all batches of the request.
+        """
 
         return cls(
             model,
@@ -542,7 +551,16 @@ class HistoryReplayPolicy:
     def normalize(
         self, messages: Sequence[Message], provider: Provider, *, active_from: int | None = None
     ) -> tuple[Message, ...]:
-        """Normalize messages with the provider that supplied this policy."""
+        """Normalize messages with the provider that supplied this policy.
+
+        Args:
+            messages (Sequence[Message]): History with no exchange split across batches.
+            provider (Provider): Provider consulted for saved native output.
+            active_from (int | None): First active row in this batch, if any.
+
+        Returns:
+            tuple[Message, ...]: Provider-visible history in request order.
+        """
 
         return normalize_provider_history(
             messages,

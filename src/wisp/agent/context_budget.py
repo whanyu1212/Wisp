@@ -172,7 +172,14 @@ class ContextPrefix:
         self.count = 0
 
     def extended(self, messages: Iterable[Message]) -> ContextPrefix:
-        """Measure additional messages in order without retaining their payloads."""
+        """Measure additional messages in order without retaining their payloads.
+
+        Args:
+            messages (Iterable[Message]): Next normalized messages in request order.
+
+        Returns:
+            ContextPrefix: An independently extensible prefix. The original is unchanged.
+        """
 
         result = ContextPrefix()
         result._digest = self._digest.copy()
@@ -188,12 +195,26 @@ class ContextPrefix:
         return result
 
     def matches(self, other: ContextPrefix) -> bool:
-        """Compare both canonical content and costs, including image dimensions."""
+        """Compare both canonical content and costs, including image dimensions.
+
+        Args:
+            other (ContextPrefix): Newly measured prompt to compare.
+
+        Returns:
+            bool: Whether both prefixes have the same digest and measurements.
+        """
 
         return self._sizes == other._sizes and self._digest.digest() == other._digest.digest()
 
     def fingerprint(self, schemas: bytes) -> str:
-        """Finish a copy of the digest with this request's encoded tool schemas."""
+        """Finish a copy of the digest with this request's encoded tool schemas.
+
+        Args:
+            schemas (bytes): Canonical JSON array of tool schemas.
+
+        Returns:
+            str: Request fingerprint, leaving the prefix open for later messages.
+        """
 
         digest = self._digest.copy()
         digest.update(b'],"tools":')
@@ -202,12 +223,28 @@ class ContextPrefix:
         return digest.hexdigest()
 
     def estimate(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> ContextEstimate:
-        """Estimate the prefix together with additional messages and current tools."""
+        """Estimate the prefix together with additional messages and current tools.
+
+        Args:
+            messages (Sequence[Message]): Remaining normalized request messages.
+            tools (Sequence[ToolSpec]): Current tool schemas.
+
+        Returns:
+            ContextEstimate: Estimate for the complete request.
+        """
 
         return self.combined_estimate(_measure_messages(messages), _encoded_tools(tools))
 
     def combined_estimate(self, suffix: _MessageSizes, schemas: bytes) -> ContextEstimate:
-        """Round after combining the prefix with the remaining request bytes."""
+        """Round after combining the prefix with the remaining request bytes.
+
+        Args:
+            suffix (_MessageSizes): Measurements of the remaining messages.
+            schemas (bytes): Canonical JSON array of tool schemas.
+
+        Returns:
+            ContextEstimate: Whole-request totals with one rounding step per category.
+        """
 
         sizes = _MessageSizes()
         sizes.extend(self._sizes)

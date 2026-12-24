@@ -20,7 +20,16 @@ _BATCH_ROWS = 256
 
 
 def _closed_prefixes(rows: tuple[SessionContextRow, ...], start: int) -> Iterator[int]:
-    """Yield raw cut points before a fresh exchange or after a user message."""
+    """Yield raw cut points before a fresh exchange or after a user message.
+
+    Args:
+        rows (tuple[SessionContextRow, ...]): Replay in provider order, including system rows.
+        start (int): Number of rows already measured.
+
+    Yields:
+        int: Exclusive row offsets that keep each call with its results. The open
+        turn may extend past the last cut.
+    """
 
     while start + _BATCH_ROWS < len(rows):
         end = start + _BATCH_ROWS
@@ -88,7 +97,28 @@ class StatsHistory:
         config: CodingSessionConfiguration,
         observation: ContextObservation | None,
     ) -> tuple[ContextPrefix | None, tuple[Message, ...]]:
-        """Return the measured prefix and the remaining provider-visible messages."""
+        """Return the measured prefix and the remaining provider-visible messages.
+
+        Run in an AnyIO worker thread while the caller holds the session operation
+        lock. The cache drops mismatched history and advances only through complete
+        batches. Cancellation propagates at normalization checkpoints and may leave
+        a completed prefix available for the next refresh.
+
+        Args:
+            replay (SessionReplay): Read-only active history, including nested arguments.
+            prompt (tuple[Message, ...]): Current prompt replacing stored system messages.
+            config (CodingSessionConfiguration): Configuration captured for this refresh.
+            observation (ContextObservation | None): Request boundary the prefix must
+                not cross, or None for a fully estimated context.
+
+        Returns:
+            tuple[ContextPrefix | None, tuple[Message, ...]]: The prefix includes the
+            prompt when present. With no prefix, the returned messages start with
+            the prompt. Count the two parts together exactly once.
+
+        Raises:
+            RuntimeError: Called outside an AnyIO worker thread.
+        """
 
         provider = config.provider
         policy = HistoryReplayPolicy.resolve(provider, model=config.model, effort=config.effort)
