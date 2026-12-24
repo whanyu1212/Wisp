@@ -15,7 +15,7 @@ from wisp.agent.context_budget import (
     estimate_context_budget,
 )
 from wisp.coding.compaction import NothingToCompactError, plan_manual_compaction
-from wisp.coding.context_breakdown import build_context_breakdown
+from wisp.coding.context_breakdown import HistoryTokenCache, build_context_breakdown
 from wisp.coding.costs import aggregate_session_cost, billable_usage
 from wisp.coding.prompt import PromptPart
 from wisp.events import (
@@ -145,6 +145,7 @@ def build_session_stats(
     observed_tokens: int | None = None,
     auto_compaction_enabled: bool = True,
     prompt_parts: Sequence[Sequence[PromptPart]] | None = None,
+    history_cache: HistoryTokenCache | None = None,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> SessionStats:
     """Derive one consistent statistics snapshot from durable session state.
@@ -196,6 +197,7 @@ def build_session_stats(
             entries=entries,
             effective_tokens=context.effective_tokens or 0,
             scaled=context.accounting_method != "fully_estimated",
+            history_cache=history_cache,
             check_cancelled=check_cancelled,
         )
         if prompt_parts is not None

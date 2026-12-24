@@ -26,6 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 import anyio
 from pydantic import JsonValue
@@ -73,6 +74,7 @@ from wisp.coding.compaction import (
     truncate_active_turn_tool_results,
 )
 from wisp.coding.configuration import CodingSessionConfiguration
+from wisp.coding.context_breakdown import HistoryTokenCache
 from wisp.coding.costs import CostEstimator
 from wisp.coding.persistence import PendingSessionEntry, RunPersistence
 from wisp.coding.prompt import (
@@ -645,6 +647,11 @@ class CodingSession:
         self._operation_lock = anyio.Semaphore(1)
         self._history_refresh_session_ids: set[str] = set()
         self._context_observations: dict[str, ContextObservation] = {}
+        # Keep estimates only while their session handle is live. The operation
+        # lock serializes refreshes, including the non-abandoned compute worker.
+        self._history_token_caches: WeakKeyDictionary[JsonlSession, HistoryTokenCache] = (
+            WeakKeyDictionary()
+        )
         # One Git status per session and working directory: a status that changed on
         # every run would change the prompt prefix and miss the provider's cache for
         # the whole conversation after it.
@@ -808,6 +815,7 @@ class CodingSession:
             raise RuntimeError("CodingSession is busy")
         self._last_session_id = None
         self._retained_queues.clear()
+        self._history_token_caches.clear()
 
     async def follow_up(self, content: str, *, images: Sequence[bytes] = ()) -> QueueUpdated:
         """Queue a user message for the active run's next completed-turn boundary.
@@ -3706,6 +3714,7 @@ class CodingSession:
             with anyio.CancelScope(shield=True):
                 await self._flush_pending_entries()
             if session is None or not session.path.exists():
+                history_cache = None
                 snapshot = SessionStatsSnapshot(
                     entries=(),
                     tree=SessionTreeState(nodes=(), active_leaf_id=None, active_path=()),
@@ -3716,6 +3725,7 @@ class CodingSession:
                     session.read_stats_snapshot,
                     abandon_on_cancel=True,
                 )
+                history_cache = self._history_token_caches.setdefault(session, HistoryTokenCache())
             await anyio.lowlevel.checkpoint_if_cancelled()
             # Stats count what a run would send, so they apply the run's MCP exposure.
             stats_registry = self._operation_tool_registry()
@@ -3774,6 +3784,7 @@ class CodingSession:
                     observed_tokens=observation.input_tokens if observation is not None else None,
                     auto_compaction_enabled=config.auto_compaction_enabled,
                     prompt_parts=prompt.parts,
+                    history_cache=history_cache,
                     check_cancelled=anyio.from_thread.check_cancelled,
                 )
 

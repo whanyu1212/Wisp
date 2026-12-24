@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import nlargest
 from typing import Literal
 
@@ -22,7 +22,7 @@ from wisp.mcp.discovery import DISCOVERY_TOOL_NAMES
 from wisp.messages import Message
 from wisp.providers.base import ToolSpec
 from wisp.sessions.entries import MessageSessionEntry, SessionEntry
-from wisp.sessions.replay import SessionReplay
+from wisp.sessions.replay import SessionContextRow, SessionReplay
 
 # Rows every breakdown lists, even at zero, so frontends can keep a stable layout.
 # `custom_prompt` is listed only when the session has a caller-supplied prompt.
@@ -74,6 +74,17 @@ class _HistoryRow:
 
 
 @dataclass(slots=True)
+class HistoryTokenCache:
+    """Raw measurements for the last active history of one saved session.
+
+    Only reuse this cache with read-only snapshots, including tool arguments.
+    The caller serializes refreshes for the session.
+    """
+
+    rows: dict[str, _HistoryRow] = field(default_factory=dict, repr=False)
+
+
+@dataclass(slots=True)
 class _Child:
     """Raw estimate for one part of a source, before apportioning."""
 
@@ -90,6 +101,7 @@ def build_context_breakdown(
     entries: Sequence[SessionEntry],
     effective_tokens: int,
     scaled: bool,
+    history_cache: HistoryTokenCache | None = None,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> ContextBreakdown:
     """Split `effective_tokens` across context sources, turns, and large messages.
@@ -109,6 +121,8 @@ def build_context_breakdown(
         entries (Sequence[SessionEntry]): Session entries the replay came from.
         effective_tokens (int): The budget total to apportion.
         scaled (bool): Whether that total is a provider observation.
+        history_cache (HistoryTokenCache | None): Measurements from a previous
+            refresh of the same read-only session history.
         check_cancelled (Callable): Raise between passes and periodically while
             measuring saved messages.
 
@@ -121,7 +135,7 @@ def build_context_breakdown(
     # providers without native tool history fold each tool result into an
     # assistant envelope, which would hide tool output. Apportioning absorbs the
     # small size difference.
-    history = _history_rows(replay, entries, check_cancelled)
+    history = _history_rows(replay, entries, check_cancelled, history_cache)
     check_cancelled()
     raw = _raw_source_children(prompt_messages, prompt_parts, history, tools)
     check_cancelled()
@@ -215,26 +229,44 @@ def _source_usage(
 
 
 def _history_rows(
-    replay: SessionReplay, entries: Sequence[SessionEntry], check_cancelled: Callable[[], None]
+    replay: SessionReplay,
+    entries: Sequence[SessionEntry],
+    check_cancelled: Callable[[], None],
+    cache: HistoryTokenCache | None,
 ) -> list[_HistoryRow]:
-    """Measure each active message once, assigning summaries to the first remaining run."""
+    """Reuse unchanged rows, assigning summaries to the first remaining run."""
 
     numbers = _turn_numbers(replay, entries)
     rows = [row for row in replay.rows if row.message.role != "system"]
     first_turn = next((numbers[row.entry_id] for row in rows if row.entry_id in numbers), 1)
-    history = []
+    history: list[_HistoryRow] = []
+    updated: dict[str, _HistoryRow] = {}
     for index, row in enumerate(rows):
         if index % _CANCEL_CHECK_INTERVAL == 0:
             check_cancelled()
-        history.append(
-            _HistoryRow(
-                turn=numbers.get(row.entry_id, first_turn),
-                message=row.message,
-                tokens=message_tokens(row.message),
-                summary=row.source_kind == "compaction",
-            )
-        )
+        measured = _measure_row(row, numbers.get(row.entry_id, first_turn), cache)
+        history.append(measured)
+        if cache is not None:
+            updated[row.entry_id] = measured
+    if cache is not None:
+        # Drop inactive branches and compacted messages after a complete pass.
+        cache.rows = updated
     return history
+
+
+def _measure_row(row: SessionContextRow, turn: int, cache: HistoryTokenCache | None) -> _HistoryRow:
+    # The entry index preserves read-only messages across local appends.
+    # Reloads and replay-derived content can change under the same entry ID.
+    summary = row.source_kind == "compaction"
+    previous = cache.rows.get(row.entry_id) if cache is not None else None
+    if (
+        previous is not None
+        and previous.message is row.message
+        and previous.turn == turn
+        and previous.summary == summary
+    ):
+        return previous
+    return _HistoryRow(turn, row.message, message_tokens(row.message), summary=summary)
 
 
 def _turn_numbers(replay: SessionReplay, entries: Sequence[SessionEntry]) -> dict[str, int]:
@@ -361,4 +393,4 @@ def _apportion(weights: Sequence[int], total: int) -> list[int]:
     return shares
 
 
-__all__ = ["build_context_breakdown"]
+__all__ = ["HistoryTokenCache", "build_context_breakdown"]
