@@ -72,6 +72,51 @@ def test_coordinator_rejects_unarmed_or_mismatched_boundary() -> None:
     anyio.run(run)
 
 
+@pytest.mark.parametrize("prepare_on_stop", [True, False])
+def test_stop_preparation_controls_transcript_snapshot(prepare_on_stop: bool) -> None:
+    harness = build_harness(ScriptedProvider([]))
+    snapshots = 0
+
+    def messages() -> tuple[Message, ...]:
+        nonlocal snapshots
+        snapshots += 1
+        return harness.messages
+
+    class Preparer:
+        async def prepare_boundary(
+            self, *, context: agent_boundary_module.HarnessBoundaryContext
+        ) -> RequestBoundaryDecision:
+            assert context.stop_by_default
+            return RequestBoundaryDecision(extra_messages=(Message(role="user", content="more"),))
+
+    class ContinuingOnly(Preparer):
+        prepare_on_stop = False
+
+    coordinator = agent_boundary_module._HarnessBoundaryCoordinator(
+        get_messages=messages,
+        provider=harness.config.provider,
+        effort=None,
+        active_from=0,
+        boundary_preparer=Preparer() if prepare_on_stop else ContinuingOnly(),
+        context_overflow_hook=None,
+    )
+    coordinator.arm(turn=1, had_tool_calls=False, injected_messages=(), stop_by_default=True)
+    snapshot = RequestBoundarySnapshot(
+        turn=1,
+        tool_iterations=0,
+        had_tool_calls=False,
+        can_append_user_messages=True,
+        continuation_messages=(),
+    )
+
+    async def run() -> RequestBoundaryDecision:
+        return await coordinator.before_next_request(snapshot=snapshot)
+
+    decision = anyio.run(run)
+    assert decision.stop is not prepare_on_stop
+    assert snapshots == int(prepare_on_stop)
+
+
 def test_coordinator_replacement_leaves_transcript_untouched() -> None:
     original = Message(role="user", content="old")
     replacement = Message(role="user", content="compressed")

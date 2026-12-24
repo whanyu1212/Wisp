@@ -413,6 +413,43 @@ def test_rejects_unfittable_prompt_before_provider(
     assert (completed.outcome, completed.turns) == ("failed", 0)
 
 
+def test_low_observation_does_not_hide_oversized_resumed_request(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            [
+                ProviderResponseStarted(model="model"),
+                ProviderResponseCompleted(
+                    content="done",
+                    usage=ProviderUsage(input_tokens=10, output_tokens=1, total_tokens=11),
+                ),
+            ]
+        ],
+        default_model="model",
+    )
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(
+        provider=provider,
+        sessions=store,
+        model="model",
+        models=build_model_registry(context_window=4_000, auto_compact_token_limit=1_600),
+        prompt_messages=(Message(role="system", content="system"),),
+        context_reserve_tokens=100,
+    )
+
+    async def run() -> None:
+        async for _ in agent.run("a" * 3_500, session=session):
+            pass
+        # Each prompt fits alone. The reported count plus the new prompt also
+        # fits, but the full estimate for both prompts exceeds the hard limit.
+        with pytest.raises(ContextOverflowError, match="Active prompt exceeds"):
+            async for _ in agent.run("b" * 3_500, session=session):
+                pass
+
+    anyio.run(run)
+    assert len(provider.calls) == 1
+
+
 def test_rejected_prompt_keeps_notices(tmp_path: Path) -> None:
     """A prompt preflight rolls back leaves its process notices for the next one."""
 
