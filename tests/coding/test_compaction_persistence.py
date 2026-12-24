@@ -243,9 +243,14 @@ def test_compaction_is_durable_and_next_run_uses_active_context(
         first_ids = await _append_turn(session, "one")
         await _append_turn(session, "two")
         agent = CodingSession(provider=provider, sessions=store, model="model", effort="low")
+        assert (await agent.get_session_stats(session)).active_message_count == 4
         compact_events = [
             event async for event in agent.compact(session, instructions="Keep exact paths")
         ]
+        stats = await agent.get_session_stats(session)
+        assert stats.entry_count == 5
+        assert stats.active_message_count == 3
+        assert stats.compaction_count == 1
         record = session.read_entries()[-1].compaction
         assert record is not None
         assert record.replaced_entry_ids == first_ids

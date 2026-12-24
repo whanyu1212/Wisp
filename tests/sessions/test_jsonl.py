@@ -428,17 +428,23 @@ def test_run_snapshot_caches_and_invalidates_on_writes(
 
     first = session.read_run_snapshot()
     second = session.read_run_snapshot()
+    stats = session.read_stats_snapshot()
 
     assert replay_calls == 1
     assert second == first
+    assert stats.replay == first.replay
+    assert stats.tree.active_leaf_id == first.active_leaf_id
+    stats.replay.codemode_state["stats"] = True
     assert second.replay.codemode_state is not first.replay.codemode_state
     first.replay.codemode_state["mutated"] = True
-    assert "mutated" not in session.read_run_snapshot().replay.codemode_state
+    assert session.read_run_snapshot().replay.codemode_state == {}
 
     async def append_more() -> None:
         await session.append_message(Message(role="user", content="three"))
 
     anyio.run(append_more)
+    assert len(stats.entries) == len(stats.tree.active_path) == 2
+    assert len(session.read_stats_snapshot().entries) == 3
     third = session.read_run_snapshot()
     assert replay_calls == 2
     assert third.entry_count == 3
@@ -460,6 +466,18 @@ def test_run_snapshot_caches_and_invalidates_on_writes(
     assert replay_calls == 4
     assert fifth.entry_count == 2
     assert fifth.name is None
+
+
+def test_stats_snapshot_revalidates_external_changes(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    anyio.run(session.append_message, Message(role="user", content="first"))
+    before = session.read_stats_snapshot()
+    # Bypass the in-process generation counter, as a separate writer would.
+    with session.path.open("ab") as stream:
+        stream.write(b"invalid record\n")
+    with pytest.raises(MalformedSessionEntryError):
+        session.read_stats_snapshot()
+    assert before.replay.messages[0].content == "first"
 
 
 def test_cached_reads_skip_redundant_recovery_until_external_change(

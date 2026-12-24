@@ -31,7 +31,7 @@ from wisp.runtime.event_bus import EventBus
 from wisp.sessions.entries import (
     SessionEntry,
 )
-from wisp.sessions.jsonl import JsonlSessionStore
+from wisp.sessions.jsonl import JsonlSessionStore, SessionStatsSnapshot
 
 
 def test_accepts_and_persists_steering_from_agent_start(tmp_path: Path) -> None:
@@ -178,14 +178,14 @@ def test_cancelled_session_stats_releases_operation_lock(
         agent = CodingSession(provider=FakeProvider(), sessions=store)
         started = threading.Event()
         release = threading.Event()
-        original_read_entries = session.read_entries
+        original_read = session.read_stats_snapshot
 
-        def slow_read_entries() -> tuple[SessionEntry, ...]:
+        def slow_read() -> SessionStatsSnapshot:
             started.set()
             release.wait(timeout=5)
-            return original_read_entries()
+            return original_read()
 
-        monkeypatch.setattr(session, "read_entries", slow_read_entries)
+        monkeypatch.setattr(session, "read_stats_snapshot", slow_read)
         cancelled = anyio.Event()
         cancel_scope = anyio.CancelScope()
 
