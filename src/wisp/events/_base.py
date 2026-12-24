@@ -6,6 +6,11 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import TypeAliasType
+
+# Whether the agent may change the project ("build") or only inspect it and plan ("plan").
+# Keep a named definition in the wire schema for both run and RPC events.
+AgentMode = TypeAliasType("AgentMode", Literal["build", "plan"])
 
 JsonObject = dict[str, object]
 MessageRole = Literal["system", "user", "assistant", "tool"]

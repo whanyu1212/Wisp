@@ -6,7 +6,7 @@ approval remain owned by :class:`~wisp.coding.CodingSession` and its tool policy
 
 from __future__ import annotations
 
-from wisp.runtime.registry import ToolRegistry
+from wisp import runtime
 from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore
 from wisp.tools.approval import ToolApprovalPolicy
 
@@ -39,13 +39,13 @@ def select_session(
 
 
 def select_tools(
-    tools: ToolRegistry,
+    tools: runtime.ToolRegistry,
     *,
     all_tools: bool = False,
     allow_read_tools: bool = False,
     allowed_tools: tuple[str, ...] = (),
     ignored_unknown_prefixes: tuple[str, ...] = (),
-) -> ToolRegistry:
+) -> runtime.ToolRegistry:
     """Filter registered tools without weakening their approval requirements.
 
     A tool is exposed when all tools are selected, it is explicitly named, or it
@@ -68,7 +68,7 @@ def select_tools(
             return companion in tools.names() and exposed(companion)
         return allow_read_tools and tools.get(name).safety == "read"
 
-    filtered = ToolRegistry()
+    filtered = runtime.ToolRegistry()
     for tool in tools.all():
         if exposed(tool.name):
             filtered.register(

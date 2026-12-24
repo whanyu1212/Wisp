@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,3 +207,26 @@ def test_invalid_or_unbounded_arguments_fail_closed(
     tmp_path: Path, arguments: dict[str, object]
 ) -> None:
     assert command_review_objection(arguments, ToolContext(cwd=tmp_path))
+
+
+def test_first_review_uses_builtin_schema_after_tool_mutation(tmp_path: Path) -> None:
+    # Isolate the first use from earlier calls that already cached the validator.
+    check = """
+import sys
+from pathlib import Path
+from wisp.tools.command_review import command_review_objection
+from wisp.tools.context import ToolContext
+from wisp.tools.approval import ToolApprovalPolicy
+from wisp.tools.shell.seatbelt import ProcessAuthority
+from wisp.tools.shell.tool import BashTool
+
+context = ToolContext(cwd=Path(sys.argv[1]))
+authority = ProcessAuthority(object(), ToolApprovalPolicy.require_approval(), 0, context.cwd)
+assert not BashTool().can_control({"command": "pytest"}, context, authority)
+assert "jsonschema" not in sys.modules
+
+BashTool.input_schema.clear()
+assert command_review_objection({"command": "pytest", "timeout": True}, context)
+assert command_review_objection({"command": "pytest"}, context) is None
+"""
+    subprocess.run([sys.executable, "-c", check, str(tmp_path)], check=True, timeout=30)

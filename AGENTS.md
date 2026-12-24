@@ -124,7 +124,7 @@ CLI / JSONL-RPC adapters -> RPC command host -> CodingSession -> AgentHarness ->
   `continuation.py` and `boundary_transitions.py`. For tool batches, start in `tool_execution.py`.
   The loop publishes turns through `turn_lifecycle.py`, which the harness and session also use
   when they must publish a terminal event themselves.
-- Import events from `wisp.events`. Its `__init__.py` defines the `KnownWispEvent` union in schema
+- Import events from `wisp.events`. Its `_known.py` defines the `KnownWispEvent` union in schema
   order. Providers depend on `wisp.messages`, and the agent depends on providers. For history
   normalization see `messages/history.py`, and for interrupted tool calls see `agent/transcript_repair.py`.
 - In `coding/session.py`, `CodingSession` coordinates the run and `_RunCompaction` owns the state

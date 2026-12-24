@@ -17,10 +17,10 @@ from uuid import uuid4
 
 import anyio
 
+from wisp import events
 from wisp.events import (
     ImagePart,
     JsonObject,
-    KnownWispEvent,
     WispEvent,
 )
 from wisp.messages import Message
@@ -1372,7 +1372,7 @@ class JsonlSession:
             if isinstance(entry, EventSessionEntry)
         )
 
-    def read_typed_events(self) -> tuple[KnownWispEvent, ...]:
+    def read_typed_events(self) -> tuple[events.KnownWispEvent, ...]:
         """Validate retained raw events through the supported event schemas."""
 
         return tuple(

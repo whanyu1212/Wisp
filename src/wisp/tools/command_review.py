@@ -8,10 +8,10 @@ import re
 import shlex
 import unicodedata
 from collections.abc import Callable, Mapping
+from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
-
-from jsonschema import Draft202012Validator
 
 from wisp.tools.context import ToolContext
 from wisp.tools.files.paths import is_protected_path
@@ -22,11 +22,14 @@ from wisp.tools.shell.working_directory import command_context
 from wisp.trust.scope import is_broad_root
 
 if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
     from wisp.events import ToolApprovalReviewed
 
 MAX_REVIEW_COMMAND_CHARS = 4_000
 MAX_REVIEW_REQUEST_CHARS = 12_000
-_BASH_ARGUMENTS = Draft202012Validator(BashTool.input_schema)
+# Capture the built-in contract before tools are exposed to extensions.
+_BASH_INPUT_SCHEMA = deepcopy(BashTool.input_schema)
 _REVIEW_ARGUMENTS = frozenset(
     {
         "operation",
@@ -111,6 +114,13 @@ class CommandReviewer(Protocol):
         ...
 
 
+@cache
+def _bash_argument_validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(_BASH_INPUT_SCHEMA)
+
+
 def command_review_objection(
     arguments: Mapping[str, object],
     context: ToolContext,
@@ -141,7 +151,7 @@ def command_review_objection(
         return "Only this session's already-authorized sandboxed jobs allow automatic control."
     if (
         set(arguments) - _REVIEW_ARGUMENTS
-        or not _BASH_ARGUMENTS.is_valid(dict(arguments))
+        or not _bash_argument_validator().is_valid(dict(arguments))
         or any(
             isinstance(value, float) and not math.isfinite(value) for value in arguments.values()
         )

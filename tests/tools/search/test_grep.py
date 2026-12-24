@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+import regex as bounded_regex
 from pytest import MonkeyPatch
 
 from tests.tools.support import run_tool
@@ -45,9 +46,7 @@ def test_grep_regex_timeout_is_actionable(
             raise TimeoutError
 
     (tmp_path / "notes.txt").write_text("text\n", encoding="utf-8")
-    monkeypatch.setattr(
-        search_tools_module.bounded_regex, "compile", lambda *_a, **_kw: _TimingOutExpression()
-    )
+    monkeypatch.setattr(bounded_regex, "compile", lambda *_a, **_kw: _TimingOutExpression())
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
     with pytest.raises(ToolError) as caught:
@@ -104,9 +103,7 @@ def test_grep_retries_lines_that_time_out_while_starved(
 
     lines = [f"match {index}" if index % 2 == 0 else f"other {index}" for index in range(50)]
     (tmp_path / "notes.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    monkeypatch.setattr(
-        search_tools_module.bounded_regex, "compile", lambda *_a, **_kw: _StarvedExpression()
-    )
+    monkeypatch.setattr(bounded_regex, "compile", lambda *_a, **_kw: _StarvedExpression())
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
     result = run_tool(
@@ -150,9 +147,7 @@ def test_grep_fails_without_retry_once_the_retry_budget_is_spent(
 
     (tmp_path / "notes.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
     monkeypatch.setattr(search_tools_module, "_REGEX_RETRY_BUDGET_SECONDS", 0.02)
-    monkeypatch.setattr(
-        search_tools_module.bounded_regex, "compile", lambda *_a, **_kw: _SlowExpression()
-    )
+    monkeypatch.setattr(bounded_regex, "compile", lambda *_a, **_kw: _SlowExpression())
     monkeypatch.setattr(search_tools_module, "_build_block_matcher", lambda *_a, **_kw: None)
 
     with pytest.raises(ToolError, match="regex evaluation time limit") as caught:

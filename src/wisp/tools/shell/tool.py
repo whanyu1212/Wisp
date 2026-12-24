@@ -10,7 +10,6 @@ from dataclasses import replace
 from typing import Final, Literal, cast, overload
 
 import anyio
-from jsonschema import Draft202012Validator
 
 from wisp.tools.base import ToolArguments, ToolInputSchema, ToolSafety
 from wisp.tools.common import _optional_bool, _optional_int, _required_string
@@ -240,6 +239,10 @@ class BashTool:
             allowed |= {"wait_seconds", "until"}
         elif operation != "cancel":
             return False
+
+        # Ordinary commands load the validator in the command preflight worker.
+        from jsonschema import Draft202012Validator
+
         if (
             set(arguments) - allowed
             or not Draft202012Validator(self.input_schema).is_valid(dict(arguments))

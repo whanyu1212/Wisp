@@ -131,11 +131,6 @@ from .coordinator import (
 )
 from .handlers.codemode import handle_rpc_codemode_command
 from .handlers.configure import handle_rpc_configure_command
-from .handlers.connections import (
-    handle_rpc_disconnect_provider_command,
-    handle_rpc_store_api_key_command,
-    start_rpc_device_code_command,
-)
 from .handlers.control import (
     RpcApprovalResolver,
     RpcTrustResolver,
@@ -161,10 +156,6 @@ from .handlers.trust import (
     handle_rpc_forget_trust_command,
     handle_rpc_get_trust_command,
     handle_rpc_set_trust_command,
-)
-from .handlers.update import (
-    start_rpc_check_update_command,
-    start_rpc_install_update_command,
 )
 from .lifecycle import RpcCommandLifecycle, RpcEventWriter
 from .session.mutation import (
@@ -508,6 +499,8 @@ class RpcCommandExecutor:
             self.coordinator.running_command = running_command
             return self._dispatch_run_shell(known, running_command)
         if isinstance(known, CheckUpdateCommand):
+            from .handlers.update import start_rpc_check_update_command
+
             return _RpcDispatchResult(
                 running_command=start_rpc_check_update_command(
                     known,
@@ -520,6 +513,8 @@ class RpcCommandExecutor:
                 )
             )
         if isinstance(known, InstallUpdateCommand):
+            from .handlers.update import start_rpc_install_update_command
+
             self.coordinator.running_command = running_command
             return _RpcDispatchResult(
                 running_command=start_rpc_install_update_command(
@@ -1025,6 +1020,8 @@ class RpcCommandExecutor:
         command: StoreApiKeyCommand,
         running_command: _RpcRunningCommand | None,
     ) -> _RpcDispatchResult:
+        from .handlers.connections import handle_rpc_store_api_key_command
+
         handle_rpc_store_api_key_command(
             command,
             running_command=running_command,
@@ -1038,6 +1035,8 @@ class RpcCommandExecutor:
         command: DisconnectProviderCommand,
         running_command: _RpcRunningCommand | None,
     ) -> _RpcDispatchResult:
+        from .handlers.connections import handle_rpc_disconnect_provider_command
+
         handle_rpc_disconnect_provider_command(
             command,
             running_command=running_command,
@@ -1074,6 +1073,8 @@ class RpcCommandExecutor:
         command: BeginDeviceCodeCommand,
         running_command: _RpcRunningCommand | None,
     ) -> _RpcDispatchResult:
+        from .handlers.connections import start_rpc_device_code_command
+
         return _RpcDispatchResult(
             running_command=start_rpc_device_code_command(
                 command,
