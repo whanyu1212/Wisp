@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import TypeAliasType
 
-from wisp.events._base import ManagedProcessState, QueueMode, WispEvent
+from wisp.events._base import AgentMode, ManagedProcessState, QueueMode, WispEvent
 from wisp.events.tools import PROCESS_COMMAND_SUMMARY_MAX_CHARS, TOOL_PROGRESS_TAIL_MAX_BYTES
 from wisp.mcp.config import McpToolExposure
 from wisp.plugins.models import (
@@ -29,10 +29,6 @@ from wisp.skills.models import SkillDiagnosticCode, SkillDiagnosticSeverity, Ski
 # The tool-approval posture a frontend selects; persisted per project by ``wisp.trust``.
 # A ``type`` alias so the schema bundle keeps its named ``PermissionMode`` definition.
 PermissionMode = TypeAliasType("PermissionMode", Literal["ask", "auto", "auto_commands", "yolo"])
-
-# Whether the agent may change the project ("build") or only inspect it and plan ("plan").
-# A ``type`` alias for the same reason as ``PermissionMode``.
-AgentMode = TypeAliasType("AgentMode", Literal["build", "plan"])
 
 DEFAULT_AGENT_MODE: AgentMode = "build"
 

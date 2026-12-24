@@ -21,6 +21,7 @@ from pydantic import (
 )
 from typing_extensions import TypeAliasType
 
+from wisp import events
 from wisp.events import (
     MAX_EDIT_LOCATIONS,
     MAX_NESTED_CALLS,
@@ -28,12 +29,10 @@ from wisp.events import (
     EditLocation,
     JsonObject,
     JsonObjectAdapter,
-    KnownWispEvent,
     ModelResponseUsage,
     NestedToolCall,
     ToolPresentationStatus,
     utc_now,
-    wisp_event_from_dict,
 )
 from wisp.messages import CompactionRecord, Message
 from wisp.sessions.errors import (
@@ -438,11 +437,11 @@ def typed_event_from_envelope(
     envelope: PersistedEventEnvelope,
     *,
     source: str | None = None,
-) -> KnownWispEvent:
+) -> events.KnownWispEvent:
     """Validate one retained raw event only when typed access is requested."""
 
     location = f" at {source}" if source is not None else ""
     try:
-        return wisp_event_from_dict(envelope.payload)
+        return events.wisp_event_from_dict(envelope.payload)
     except (ValidationError, ValueError) as exc:
         raise MalformedPersistedEventError(f"Malformed persisted event{location}") from exc

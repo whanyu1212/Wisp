@@ -623,3 +623,38 @@ def test_launcher_and_rpc_handshake_defer_heavy_imports() -> None:
         "assert not loaded, loaded"
     )
     subprocess.run([sys.executable, "-c", rpc_handshake_check], check=True)
+
+
+def test_launcher_preflight_and_backend_import_boundaries(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    anyio.run(session.append_message, Message(role="user", content="saved"))
+
+    # Import in launch order in a fresh interpreter, before pytest has loaded
+    # the event catalog, provider clients, and tool implementations.
+    check = """
+import sys
+from pathlib import Path
+
+import anyio
+from wisp.cli.native_tui.launch import TuiOptions, _preflight_tui_options
+from wisp.coding.prompt.project_root import resolve_project_context_root
+from wisp.config.runtime import WispConfig
+
+path = Path(sys.argv[1])
+resolve_project_context_root(path.parent)
+config = WispConfig(provider="fake", session_dir=path.parent)
+assert anyio.run(_preflight_tui_options, TuiOptions(config=config)) is None
+assert "wisp.events" not in sys.modules
+
+resume = TuiOptions(config=config, continue_latest=True)
+assert anyio.run(_preflight_tui_options, resume) == path
+forbidden = {"wisp.events.rpc", "wisp.skills.discovery", "wisp.plugins.manager",
+             "wisp.runtime.registry", "wisp.coding.prompt.builder"}
+assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modules)
+
+from wisp.rpc.host import RpcHost
+forbidden = {"httpx", "jsonschema", "pathspec", "regex",
+             "wisp.auth.openai_codex", "wisp.update_check"}
+assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modules)
+"""
+    subprocess.run([sys.executable, "-c", check, str(session.path)], check=True, timeout=30)

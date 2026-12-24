@@ -10,6 +10,7 @@ models by the runtime stage that produces them:
 - ``tools``: tool call, approval, trust, and tool-result events
 - ``sessions``: persisted-session, transcript, session-tree, and queue events
 - ``rpc``: RPC command lifecycle, backend state, catalog, and project-file reports
+- ``_known``: the full event union and its typed decoders
 - ``errors``: the terminal ``ErrorEvent`` and the non-fatal ``WarningEvent``
 
 ``KnownWispEvent`` is the discriminated union the live RPC protocol bundle is
@@ -19,12 +20,12 @@ stable.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING
 
-from pydantic import Field, TypeAdapter
-from typing_extensions import TypeAliasType
+from pydantic import TypeAdapter
 
 from wisp.events._base import (
+    AgentMode,
     CompactionReason,
     EndedProcessState,
     FinishReason,
@@ -44,118 +45,6 @@ from wisp.events._base import (
     utc_now,
 )
 from wisp.events.errors import ErrorEvent, WarningEvent
-from wisp.events.rpc import (
-    DEFAULT_AGENT_MODE,
-    MAX_GIT_DIFF_FILE_EDITS,
-    MAX_RPC_CONNECTION_LABEL_CHARS,
-    MAX_RPC_CONNECTION_METHODS,
-    MAX_RPC_CONNECTION_PROVIDERS,
-    MAX_RPC_DEVICE_CODE_ATTEMPTS,
-    MAX_RPC_DEVICE_CODE_CHARS,
-    MAX_RPC_DEVICE_CODE_URI_CHARS,
-    MAX_RPC_MODEL_CATALOG_EFFORT_LEVELS,
-    MAX_RPC_MODEL_CATALOG_MODELS,
-    MAX_RPC_MODEL_CATALOG_MODELS_PER_PROVIDER,
-    MAX_RPC_MODEL_CATALOG_PROVIDERS,
-    MAX_RPC_MODEL_DISPLAY_CHARS,
-    MAX_RPC_MODEL_EFFORT_CHARS,
-    MAX_RPC_MODEL_ID_CHARS,
-    MAX_RPC_OAUTH_EXPIRY_CHARS,
-    MAX_RPC_PROVIDER_ID_CHARS,
-    MAX_STARTUP_HISTORY_PREVIEW_LINE_CHARS,
-    MAX_STARTUP_HISTORY_PREVIEW_LINES,
-    AgentMode,
-    BackgroundProcess,
-    CodemodePresentation,
-    CodemodeSetting,
-    CodemodeState,
-    CodingSessionState,
-    McpStatusUpdated,
-    PermissionMode,
-    PermissionState,
-    PluginsCatalogUpdated,
-    ProjectFilesInvalidated,
-    ReloadSettingName,
-    RpcCodemodeReported,
-    RpcCommandArgument,
-    RpcCommandDescriptor,
-    RpcCommandFinished,
-    RpcCommandsReported,
-    RpcCommandStarted,
-    RpcConnectionCatalogReported,
-    RpcConnectionCatalogSnapshot,
-    RpcConnectionMethodSnapshot,
-    RpcConnectionProviderSnapshot,
-    RpcDeviceCodeProgressReported,
-    RpcDeviceCodeReported,
-    RpcEffectiveSettingsValues,
-    RpcGitDiffEdit,
-    RpcGitDiffFile,
-    RpcGitDiffReported,
-    RpcInstalledPluginSummary,
-    RpcMarketplacePluginEntry,
-    RpcMcpHeaderFrom,
-    RpcMcpLoginStarted,
-    RpcMcpServerLaunch,
-    RpcMcpServerPreview,
-    RpcMcpServerSnapshot,
-    RpcMcpSnippetPreviewed,
-    RpcMcpStatusReported,
-    RpcMcpStatusSnapshot,
-    RpcModelCatalogEntry,
-    RpcModelCatalogReported,
-    RpcModelCatalogSnapshot,
-    RpcModelEffort,
-    RpcModelId,
-    RpcModelProviderSnapshot,
-    RpcModelSelectionSnapshot,
-    RpcOpenAICompatibleSettingsSnapshot,
-    RpcPendingProjectMarketplace,
-    RpcPendingProjectPlugin,
-    RpcPermissionsReported,
-    RpcPluginCommandEntry,
-    RpcPluginDiagnostic,
-    RpcPluginMarketplaceSummary,
-    RpcPluginMcpServerSummary,
-    RpcPluginsReported,
-    RpcPluginsSnapshot,
-    RpcProcessesReported,
-    RpcProcessOutputChunk,
-    RpcProcessOutputReported,
-    RpcProcessSnapshot,
-    RpcProjectFile,
-    RpcProjectFilesReported,
-    RpcProviderId,
-    RpcRetrySettingsSnapshot,
-    RpcSettingOverride,
-    RpcSettingOverrideSource,
-    RpcSettingsMcpServerSummary,
-    RpcSettingsReloaded,
-    RpcSettingsReported,
-    RpcSettingsSnapshot,
-    RpcShellCompleted,
-    RpcShellProgress,
-    RpcSkillCatalogEntry,
-    RpcSkillCatalogSnapshot,
-    RpcSkillDiagnostic,
-    RpcSkillsReported,
-    RpcStartupHistoryPreview,
-    RpcStateReported,
-    RpcStateSnapshot,
-    RpcSubagentsReported,
-    RpcTrustReported,
-    RpcUpdateInstalled,
-    RpcUpdateStatusReported,
-    RpcUserSettingsValues,
-    RpcWorkspaceReported,
-    SkillCatalogUpdated,
-    SubagentKind,
-    SubagentKindName,
-    SubagentsState,
-    TrustState,
-    TuiImageProtocol,
-    UpdateStatusSnapshot,
-)
 from wisp.events.run import (
     AgentCompleted,
     AgentStarted,
@@ -253,6 +142,154 @@ from wisp.events.usage import (
     UsageCost,
     UsageCostRates,
 )
+
+if TYPE_CHECKING:
+    from wisp.events._known import (
+        KnownWispEvent,
+        KnownWispEventAdapter,
+        wisp_event_from_dict,
+        wisp_event_from_json,
+    )
+    from wisp.events.rpc import (
+        DEFAULT_AGENT_MODE,
+        MAX_GIT_DIFF_FILE_EDITS,
+        MAX_RPC_CONNECTION_LABEL_CHARS,
+        MAX_RPC_CONNECTION_METHODS,
+        MAX_RPC_CONNECTION_PROVIDERS,
+        MAX_RPC_DEVICE_CODE_ATTEMPTS,
+        MAX_RPC_DEVICE_CODE_CHARS,
+        MAX_RPC_DEVICE_CODE_URI_CHARS,
+        MAX_RPC_MODEL_CATALOG_EFFORT_LEVELS,
+        MAX_RPC_MODEL_CATALOG_MODELS,
+        MAX_RPC_MODEL_CATALOG_MODELS_PER_PROVIDER,
+        MAX_RPC_MODEL_CATALOG_PROVIDERS,
+        MAX_RPC_MODEL_DISPLAY_CHARS,
+        MAX_RPC_MODEL_EFFORT_CHARS,
+        MAX_RPC_MODEL_ID_CHARS,
+        MAX_RPC_OAUTH_EXPIRY_CHARS,
+        MAX_RPC_PROVIDER_ID_CHARS,
+        MAX_STARTUP_HISTORY_PREVIEW_LINE_CHARS,
+        MAX_STARTUP_HISTORY_PREVIEW_LINES,
+        BackgroundProcess,
+        CodemodePresentation,
+        CodemodeSetting,
+        CodemodeState,
+        CodingSessionState,
+        McpStatusUpdated,
+        PermissionMode,
+        PermissionState,
+        PluginsCatalogUpdated,
+        ProjectFilesInvalidated,
+        ReloadSettingName,
+        RpcCodemodeReported,
+        RpcCommandArgument,
+        RpcCommandDescriptor,
+        RpcCommandFinished,
+        RpcCommandsReported,
+        RpcCommandStarted,
+        RpcConnectionCatalogReported,
+        RpcConnectionCatalogSnapshot,
+        RpcConnectionMethodSnapshot,
+        RpcConnectionProviderSnapshot,
+        RpcDeviceCodeProgressReported,
+        RpcDeviceCodeReported,
+        RpcEffectiveSettingsValues,
+        RpcGitDiffEdit,
+        RpcGitDiffFile,
+        RpcGitDiffReported,
+        RpcInstalledPluginSummary,
+        RpcMarketplacePluginEntry,
+        RpcMcpHeaderFrom,
+        RpcMcpLoginStarted,
+        RpcMcpServerLaunch,
+        RpcMcpServerPreview,
+        RpcMcpServerSnapshot,
+        RpcMcpSnippetPreviewed,
+        RpcMcpStatusReported,
+        RpcMcpStatusSnapshot,
+        RpcModelCatalogEntry,
+        RpcModelCatalogReported,
+        RpcModelCatalogSnapshot,
+        RpcModelEffort,
+        RpcModelId,
+        RpcModelProviderSnapshot,
+        RpcModelSelectionSnapshot,
+        RpcOpenAICompatibleSettingsSnapshot,
+        RpcPendingProjectMarketplace,
+        RpcPendingProjectPlugin,
+        RpcPermissionsReported,
+        RpcPluginCommandEntry,
+        RpcPluginDiagnostic,
+        RpcPluginMarketplaceSummary,
+        RpcPluginMcpServerSummary,
+        RpcPluginsReported,
+        RpcPluginsSnapshot,
+        RpcProcessesReported,
+        RpcProcessOutputChunk,
+        RpcProcessOutputReported,
+        RpcProcessSnapshot,
+        RpcProjectFile,
+        RpcProjectFilesReported,
+        RpcProviderId,
+        RpcRetrySettingsSnapshot,
+        RpcSettingOverride,
+        RpcSettingOverrideSource,
+        RpcSettingsMcpServerSummary,
+        RpcSettingsReloaded,
+        RpcSettingsReported,
+        RpcSettingsSnapshot,
+        RpcShellCompleted,
+        RpcShellProgress,
+        RpcSkillCatalogEntry,
+        RpcSkillCatalogSnapshot,
+        RpcSkillDiagnostic,
+        RpcSkillsReported,
+        RpcStartupHistoryPreview,
+        RpcStateReported,
+        RpcStateSnapshot,
+        RpcSubagentsReported,
+        RpcTrustReported,
+        RpcUpdateInstalled,
+        RpcUpdateStatusReported,
+        RpcUserSettingsValues,
+        RpcWorkspaceReported,
+        SkillCatalogUpdated,
+        SubagentKind,
+        SubagentKindName,
+        SubagentsState,
+        TrustState,
+        TuiImageProtocol,
+        UpdateStatusSnapshot,
+    )
+
+JsonObjectAdapter: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
+
+
+def __getattr__(name: str) -> object:
+    # First-entry checks and history previews need message types but never
+    # decode the full event union or construct RPC catalog reports.
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name in {
+        "KnownWispEvent",
+        "KnownWispEventAdapter",
+        "wisp_event_from_json",
+        "wisp_event_from_dict",
+    }:
+        from . import _known
+
+        value = getattr(_known, name)
+    else:
+        from . import rpc
+
+        value = getattr(rpc, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
+
 
 __all__ = [
     "BackgroundProcess",
@@ -479,106 +516,3 @@ __all__ = [
     "wisp_event_from_dict",
     "wisp_event_from_json",
 ]
-
-
-KnownWispEvent = TypeAliasType(
-    "KnownWispEvent",
-    Annotated[
-        AgentStarted
-        | TurnStarted
-        | ProviderRetrying
-        | MessageStarted
-        | MessageDelta
-        | WebSearchPerformed
-        | MessageCompleted
-        | ContextEstimated
-        | ContextPressure
-        | ContextOverflow
-        | ToolCallRequested
-        | ToolExecutionStarted
-        | ToolApprovalRequested
-        | ToolApprovalResolved
-        | TrustRequested
-        | TrustResolved
-        | ProjectConfigApplied
-        | ToolExecutionProgress
-        | ToolExecutionEnded
-        | ToolResultReady
-        | ProcessEnded
-        | TurnCompleted
-        | SessionSaved
-        | SessionDirectoryChanged
-        | CompactionStarted
-        | CompactionCompleted
-        | AgentCompleted
-        | RpcCommandStarted
-        | RpcCommandFinished
-        | SessionStatsReported
-        | RpcStateReported
-        | RpcWorkspaceReported
-        | RpcPermissionsReported
-        | RpcCodemodeReported
-        | RpcSubagentsReported
-        | RpcSettingsReloaded
-        | RpcProcessesReported
-        | RpcProcessOutputReported
-        | RpcCommandsReported
-        | RpcModelCatalogReported
-        | RpcConnectionCatalogReported
-        | RpcDeviceCodeReported
-        | RpcDeviceCodeProgressReported
-        | RpcSkillsReported
-        | RpcGitDiffReported
-        | RpcProjectFilesReported
-        | ProjectFilesInvalidated
-        | RpcMcpStatusReported
-        | RpcMcpSnippetPreviewed
-        | RpcMcpLoginStarted
-        | McpStatusUpdated
-        | SkillCatalogUpdated
-        | RpcMessagesReported
-        | RpcSessionsReported
-        | RpcSessionSelected
-        | RpcSessionCloned
-        | RpcSessionForked
-        | RpcSessionNameChanged
-        | RpcSessionTreeReported
-        | RpcSessionTreeNavigated
-        | RpcSessionTreeUnreverted
-        | QueueUpdated
-        | QueueItemsRemoved
-        | QueueMessageInjected
-        | SkillInvoked
-        | ModelProviderAutoSwitched
-        | ErrorEvent
-        | ToolNestedCallStarted
-        | ToolNestedCallEnded
-        | WarningEvent
-        | ToolApprovalReviewed
-        | RpcShellProgress
-        | RpcShellCompleted
-        | RpcStartupHistoryPreview
-        | RpcTrustReported
-        | RpcSessionDeleted
-        | RpcUpdateStatusReported
-        | RpcUpdateInstalled
-        | RpcSettingsReported
-        | RpcPluginsReported
-        | PluginsCatalogUpdated,
-        Field(discriminator="type"),
-    ],
-)
-KnownWispEventAdapter: TypeAdapter[KnownWispEvent] = TypeAdapter(KnownWispEvent)
-JsonObjectAdapter: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
-
-
-def wisp_event_from_json(line: str) -> KnownWispEvent:
-    """Parse one JSONL event line into a typed Wisp event."""
-
-    return KnownWispEventAdapter.validate_json(line)
-
-
-def wisp_event_from_dict(data: JsonObject) -> KnownWispEvent:
-    """Parse one event dictionary into a typed Wisp event."""
-
-    return KnownWispEventAdapter.validate_python(data)

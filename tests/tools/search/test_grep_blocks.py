@@ -9,6 +9,7 @@ import random
 from pathlib import Path
 
 import pytest
+import regex as bounded_regex
 from pytest import MonkeyPatch
 
 from tests.tools.support import run_tool
@@ -217,9 +218,7 @@ def test_block_timeout_falls_back_to_lines(tmp_path: Path, monkeypatch: MonkeyPa
             return object() if text.startswith("match") else None
 
     monkeypatch.setattr(search_tools_module, "_PYTHON_GREP_CHUNK_BYTES", 16)
-    monkeypatch.setattr(
-        search_tools_module.bounded_regex, "compile", lambda *_a, **_kw: _SlowOnBlocks()
-    )
+    monkeypatch.setattr(bounded_regex, "compile", lambda *_a, **_kw: _SlowOnBlocks())
     (tmp_path / "notes.txt").write_text("other\nmatch 1\nother\nmatch 2\n" * 4, "utf-8")
 
     result = run_tool(

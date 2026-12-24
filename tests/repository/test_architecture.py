@@ -406,6 +406,15 @@ def test_legacy_agent_compatibility_exports_are_removed() -> None:
     assert "Agent" not in agent_loop.__all__
 
 
+@pytest.mark.parametrize("module_name", ["wisp.coding.prompt", "wisp.skills"])
+def test_lazy_package_exports_are_discoverable(module_name: str) -> None:
+    package = importlib.import_module(module_name)
+    for name in package.__all__:
+        assert name in dir(package)
+        exported = getattr(package, name)
+        assert vars(package)[name] is exported
+
+
 def test_events_carry_no_per_event_schema_version() -> None:
     """The live RPC protocol bundle is the single event contract; do not reintroduce a counter."""
 

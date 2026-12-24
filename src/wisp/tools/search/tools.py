@@ -18,13 +18,9 @@ from functools import lru_cache, partial
 from importlib import import_module
 from pathlib import Path
 from threading import Event
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 import anyio
-import regex as bounded_regex
-from pathspec import GitIgnoreSpec
-from pathspec.patterns.gitignore import GitIgnorePatternError
-from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 from typing_extensions import TypeAliasType
 
 from wisp.tools.base import ToolArguments, ToolInputSchema, ToolSafety
@@ -44,6 +40,10 @@ from wisp.tools.files.secure_fs import (
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
 from wisp.tools.truncation import truncate_text
 from wisp.trust.scope import is_broad_root
+
+if TYPE_CHECKING:
+    from pathspec import GitIgnoreSpec
+    from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
 # The TUI file picker imports this curated pruning set to keep indexing bounded.
 # Recursive grep/find use repository ignore rules instead of pruning these names.
@@ -2899,21 +2899,24 @@ def _expand_brace_alternatives(pattern: str) -> tuple[str, ...]:
 
 
 def _compile_ignore_lines(lines: Iterable[str]) -> GitIgnoreSpec:
-    return GitIgnoreSpec.from_lines(lines, _lenient_gitignore_pattern)
+    from pathspec import GitIgnoreSpec
+    from pathspec.patterns.gitignore import GitIgnorePatternError
+    from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
+    def lenient_pattern(line: str) -> GitIgnoreSpecPattern:
+        # One malformed pattern must not fail the whole search.
+        try:
+            return GitIgnoreSpecPattern(line)
+        except (GitIgnorePatternError, re.error):
+            return GitIgnoreSpecPattern("")
 
-def _lenient_gitignore_pattern(line: str) -> GitIgnoreSpecPattern:
-    # pathspec raises on a line it cannot translate, such as a trailing backslash or
-    # an inverted range. Treat it as a blank line, as Git does for a trailing
-    # backslash, so one bad line cannot fail the whole search.
-    try:
-        return GitIgnoreSpecPattern(line)
-    except (GitIgnorePatternError, re.error):
-        return GitIgnoreSpecPattern("")
+    return GitIgnoreSpec.from_lines(lines, lenient_pattern)
 
 
 @lru_cache(maxsize=512)
 def _compiled_gitignore_glob(pattern: str) -> GitIgnoreSpec:
+    from pathspec import GitIgnoreSpec
+
     return GitIgnoreSpec.from_lines((pattern,))
 
 
@@ -2926,6 +2929,9 @@ def _gitignore_glob_matches_exact(path: str, pattern: str) -> bool:
 
 
 def _prepare_glob_matcher(pattern: str) -> GlobMatcher:
+    from pathspec.patterns.gitignore import GitIgnorePatternError
+    from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
+
     exclusion = _is_exclusion_glob(pattern)
     effective_pattern = pattern[1:] if exclusion else pattern
     alternatives = _expand_brace_alternatives(effective_pattern)
@@ -2974,6 +2980,8 @@ def _build_matcher(
             return needle in haystack
 
         return literal_matcher
+
+    import regex as bounded_regex
 
     flags = bounded_regex.IGNORECASE if ignore_case else 0
     try:
@@ -3052,6 +3060,8 @@ def _build_block_matcher(
 
     if not _can_search_blocks(pattern):
         return None
+    import regex as bounded_regex
+
     flags = bounded_regex.MULTILINE | (bounded_regex.IGNORECASE if ignore_case else 0)
     search = bounded_regex.compile(pattern, flags=flags).search
     timed_out = False

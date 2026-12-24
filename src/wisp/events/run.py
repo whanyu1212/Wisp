@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from wisp.events._base import (
+    AgentMode,
     FinishReason,
     MessageRole,
     RetryReason,
@@ -15,7 +16,6 @@ from wisp.events._base import (
     WispEvent,
     _MessageOriginEvent,
 )
-from wisp.events.rpc import AgentMode
 from wisp.events.usage import ContextObservation, TokenUsage, UsageCost
 
 
