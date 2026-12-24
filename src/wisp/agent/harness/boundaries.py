@@ -30,7 +30,11 @@ class HarnessBoundaryContext:
 
 
 class HarnessBoundaryPreparer(Protocol):
-    """Prepare compaction/rebase decisions without owning queues or the loop."""
+    """Prepare compaction/rebase decisions without owning queues or the loop.
+
+    Preparers that never override a default stop can set `prepare_on_stop = False`
+    to avoid building the final transcript snapshot.
+    """
 
     async def prepare_boundary(
         self, *, context: HarnessBoundaryContext
@@ -145,7 +149,10 @@ class _HarnessBoundaryCoordinator:
             raise RuntimeError("AgentHarness request boundary did not match its completed turn")
         self.armed_boundary = None
 
-        if self.boundary_preparer is not None:
+        if self.boundary_preparer is not None and (
+            not boundary.stop_by_default
+            or getattr(self.boundary_preparer, "prepare_on_stop", True) is not False
+        ):
             decision = await self.boundary_preparer.prepare_boundary(
                 context=HarnessBoundaryContext(
                     snapshot=deepcopy(snapshot),

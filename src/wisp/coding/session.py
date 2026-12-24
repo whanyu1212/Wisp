@@ -33,7 +33,6 @@ from pydantic import JsonValue
 
 from wisp.agent.context_budget import (
     build_context_budget,
-    estimate_context,
     estimate_context_budget,
     tool_schema_tokens,
 )
@@ -1673,7 +1672,6 @@ class CodingSession:
         )
         harness, restored_queues = self._start_run_harness(
             session,
-            history,
             tools=effective_tools,
             executor=executor,
         )
@@ -1707,6 +1705,8 @@ class CodingSession:
                     turn_scoped_instructions=True,
                 ),
             )
+        # Queue restoration needs the harness early, but install history only
+        # once, when the current prompt can replace the saved system rows.
         harness.replace_messages((*prompt_messages, *self._conversation_history(history)))
         await self._repair_and_flush(session, harness)
         run_snapshot = await anyio.to_thread.run_sync(session.read_run_snapshot)
@@ -1783,7 +1783,6 @@ class CodingSession:
             prompt_messages=prompt_messages,
             run_entry_start=run_entry_start,
             run_start_leaf_id=run_start_leaf_id,
-            provider_auto_compaction=provider_auto_compaction,
             status=auto_compaction_status,
             prompt_entry_id=user_entry.id,
             process_notices=notices,
@@ -1818,7 +1817,7 @@ class CodingSession:
         loop = _HarnessLoopState()
         tool_is_unsafe = partial(self._tool_is_unsafe, saved_session_tool=saved_session_tool)
         harness_events = harness.continue_(
-            boundary_preparer=compaction,
+            boundary_preparer=compaction if provider_auto_compaction else None,
             context_overflow_hook=compaction,
         )
         try:
@@ -2027,10 +2026,14 @@ class CodingSession:
                 limit after compacting all eligible history.
         """
 
-        if resumed:
-            async for event in compaction.compact_before_first_request():
+        budget = self._harness_context_budget(
+            harness, observation=self._context_observations.get(session_id) if resumed else None
+        )
+        if resumed and should_auto_compact(budget, enabled=self.auto_compaction_enabled):
+            async for event in compaction.compact_before_first_request(budget):
                 yield event
-        remaining_budget = self._harness_context_budget(harness)
+            budget = self._harness_context_budget(harness)
+        remaining_budget = _estimated_request_budget(budget)
         if exceeds_provider_auto_compaction_limit(
             remaining_budget
         ) and self._recover_via_tool_result_truncation(harness, remaining_budget):
@@ -2104,9 +2107,14 @@ class CodingSession:
             yield await emit(queue_event)
         if not steering_injected:
             return
-        async for event in compaction.compact_before_first_request():
-            yield event
-        if exceeds_provider_auto_compaction_limit(self._harness_context_budget(harness)):
+        budget = self._harness_context_budget(
+            harness, observation=self._context_observations.get(session.session_id)
+        )
+        if should_auto_compact(budget, enabled=self.auto_compaction_enabled):
+            async for event in compaction.compact_before_first_request(budget):
+                yield event
+            budget = self._harness_context_budget(harness)
+        if exceeds_provider_auto_compaction_limit(_estimated_request_budget(budget)):
             async for event in self._reject_first_request(
                 "Active prompt and steering exceed the provider "
                 "auto-compaction limit after compacting all eligible history",
@@ -2280,10 +2288,13 @@ class CodingSession:
         """
 
         auto_compaction_saved = False
-        if not compaction.recovered_from_overflow:
+        if not compaction.recovered_from_overflow and self._can_auto_compact():
+            budget = self._harness_context_budget(
+                harness, observation=self._context_observations.get(session.session_id)
+            )
             async for compaction_event in self._maybe_auto_compact(
                 session,
-                harness,
+                budget,
                 status=status,
                 operation_id=operation_id,
             ):
@@ -3180,7 +3191,6 @@ class CodingSession:
     def _start_run_harness(
         self,
         session: JsonlSession,
-        history: Sequence[Message],
         *,
         tools: tuple[ToolSpec, ...],
         executor: ConfiguredToolExecutor,
@@ -3189,7 +3199,6 @@ class CodingSession:
 
         Args:
             session (JsonlSession): Session the run appends to.
-            history (Sequence[Message]): Conversation history the run resumes.
             tools (tuple[ToolSpec, ...]): Tool specs offered to the provider.
             executor (ConfiguredToolExecutor): Executor enforcing the run's tool policy.
 
@@ -3213,7 +3222,6 @@ class CodingSession:
                 cost_estimator=self._cost_estimator,
                 tool_result_image_loader=partial(self._load_tool_result_images, session),
             ),
-            messages=self._conversation_history(history),
         )
         retained = self._retained_queues.pop(session.session_id, None)
         if retained is None:
@@ -3333,55 +3341,42 @@ class CodingSession:
         harness.replace_messages(truncated)
         return True
 
+    def _can_auto_compact(self) -> bool:
+        window = self._context_window()
+        return (
+            self.auto_compaction_enabled
+            and window is not None
+            and self._effective_context_reserve_tokens() < window
+        )
+
     def _harness_context_budget(
         self,
         harness: AgentHarness,
         *,
-        active_from: int | None = None,
+        observation: ContextObservation | None = None,
+        boundary: HarnessBoundaryContext | None = None,
     ) -> ContextBudget:
-        provider_active_from = (
-            active_from if active_from is not None else active_turn_start(harness.messages)
-        )
-        return build_context_budget(
-            estimate_context(
-                self._normalize_provider_messages(
-                    harness.messages,
-                    active_from=provider_active_from,
-                ),
-                tuple(harness.config.tools),
-            ),
-            context_window=self._context_window(),
-            reserve_tokens=self._effective_context_reserve_tokens(),
-        )
-
-    async def _maybe_auto_compact(
-        self,
-        session: JsonlSession,
-        harness: AgentHarness,
-        *,
-        status: _AutoCompactionStatus,
-        operation_id: str | None = None,
-        preflight_active_entry_id: str | None = None,
-        active_from: int | None = None,
-    ) -> AsyncIterator[WispEvent]:
-        provider_active_from = (
-            active_from if active_from is not None else active_turn_start(harness.messages)
-        )
-        provider_messages = self._normalize_provider_messages(
-            harness.messages,
-            active_from=provider_active_from,
-        )
-        tools = tuple(harness.config.tools)
-        observation = self._context_observations.get(session.session_id)
-        budget = estimate_context_budget(
-            provider_messages,
-            tools,
+        messages = boundary.messages if boundary is not None else harness.messages
+        active_from = boundary.active_from if boundary is not None else active_turn_start(messages)
+        return estimate_context_budget(
+            self._normalize_provider_messages(messages, active_from=active_from),
+            tuple(harness.config.tools),
             context_window=self._context_window(),
             reserve_tokens=self._effective_context_reserve_tokens(),
             observation=observation,
             provider=self.provider.name,
             model=self.model or self.provider.default_model,
         )
+
+    async def _maybe_auto_compact(
+        self,
+        session: JsonlSession,
+        budget: ContextBudget,
+        *,
+        status: _AutoCompactionStatus,
+        operation_id: str | None = None,
+        preflight_active_entry_id: str | None = None,
+    ) -> AsyncIterator[WispEvent]:
         if not should_auto_compact(budget, enabled=self.auto_compaction_enabled):
             return
 
@@ -4323,12 +4318,15 @@ class _RunCompaction:
     """Compaction policy for one run, serving as the harness's boundary and overflow hooks.
 
     `CodingSession._run` creates one per run once the prompt's persisted position
-    is known, passes it to `AgentHarness.continue_` as both the boundary preparer
-    and the context-overflow hook, and reports the run facts this policy depends
+    is known, passes it to `AgentHarness.continue_` for overflow recovery and
+    cataloged request limits, and reports the run facts this policy depends
     on through the named methods below. Compaction events produced inside a hook
     are buffered until `_run` publishes them with `take_events`, so they keep
     their place in the run's event stream.
     """
+
+    # The final threshold check runs in _finish_run, after pending repairs.
+    prepare_on_stop = False
 
     def __init__(
         self,
@@ -4341,7 +4339,6 @@ class _RunCompaction:
         prompt_messages: Sequence[Message],
         run_entry_start: int,
         run_start_leaf_id: str | None,
-        provider_auto_compaction: bool,
         status: _AutoCompactionStatus,
         prompt_entry_id: str,
         process_notices: Sequence[ProcessNotice] = (),
@@ -4359,8 +4356,6 @@ class _RunCompaction:
                 every rebuilt provider transcript.
             run_entry_start (int): Session entry count before the prompt was persisted.
             run_start_leaf_id (str | None): Active leaf before the prompt was persisted.
-            provider_auto_compaction (bool): Whether a provider-catalogued limit
-                enables compaction at request boundaries.
             status (_AutoCompactionStatus): Auto-compaction status shared with
                 the run's preflight and final checks.
             prompt_entry_id (str): Entry of the run's prompt. It starts the
@@ -4377,7 +4372,6 @@ class _RunCompaction:
         self._prompt_messages = tuple(prompt_messages)
         self._run_entry_start = run_entry_start
         self._run_start_leaf_id = run_start_leaf_id
-        self._provider_auto_compaction = provider_auto_compaction
         self._status = status
         self._prompt_entry_id = prompt_entry_id
         self._active_entry_id = prompt_entry_id
@@ -4460,12 +4454,15 @@ class _RunCompaction:
             # A second rollback of the same run must not hold them twice.
             self._process_notices = ()
 
-    async def compact_before_first_request(self) -> AsyncIterator[WispEvent]:
+    async def compact_before_first_request(self, budget: ContextBudget) -> AsyncIterator[WispEvent]:
         """Compact history before the first request, keeping the prompt's turn active.
 
         When compaction completes, the harness transcript is rebuilt from the
         compacted session so the first request uses it. The caller checks the
         remaining budget afterwards.
+
+        Args:
+            budget (ContextBudget): Measured request that triggered compaction.
 
         Yields:
             WispEvent: Compaction events, already published.
@@ -4474,7 +4471,7 @@ class _RunCompaction:
         compacted = False
         async for compaction_event in self._owner._maybe_auto_compact(
             self._session,
-            self._harness,
+            budget,
             status=self._status,
             operation_id=self._operation_id,
             preflight_active_entry_id=self._prompt_entry_id,
@@ -4531,16 +4528,18 @@ class _RunCompaction:
     ) -> RequestBoundaryDecision | None:
         owner = self._owner
         harness = self._harness
-        if context.stop_by_default or not self._provider_auto_compaction:
-            return None
+        budget = owner._harness_context_budget(
+            harness,
+            observation=owner._context_observations.get(self._session.session_id),
+            boundary=context,
+        )
         compacted = False
         async for compaction_event in owner._maybe_auto_compact(
             self._session,
-            harness,
+            budget,
             status=self._status,
             operation_id=self._operation_id,
             preflight_active_entry_id=self._active_entry_id,
-            active_from=context.active_from,
         ):
             self._events.append(compaction_event)
             if (
@@ -4559,10 +4558,7 @@ class _RunCompaction:
         # the only remaining source of excess. This replacement is
         # intentionally fresh: truncating a loop-owned tail is not an
         # additive rebase.
-        remaining_budget = owner._harness_context_budget(
-            harness,
-            active_from=context.active_from,
-        )
+        remaining_budget = _estimated_request_budget(budget)
         if exceeds_provider_auto_compaction_limit(remaining_budget):
             excess_tokens = provider_auto_compaction_excess_tokens(remaining_budget)
             truncated = (
@@ -4758,6 +4754,16 @@ class _RunCompaction:
                 active_from=replacement_active_from,
             )
         )
+
+
+def _estimated_request_budget(budget: ContextBudget) -> ContextBudget:
+    # Compaction can use the last observed input count, but the provider limit
+    # must still hold for the full estimate of this same request.
+    if not budget.observed_is_current:
+        return budget
+    return build_context_budget(
+        budget.estimate, context_window=budget.context_window, reserve_tokens=budget.reserve_tokens
+    )
 
 
 def _run_setup(tools: Sequence[ToolSpec], instructions: Sequence[Message]) -> RunSetup:

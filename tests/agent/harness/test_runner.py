@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Sequence
+from datetime import datetime, timedelta, tzinfo
 
 import anyio
 import pytest
@@ -29,7 +30,7 @@ from wisp.events import (
     TurnCompleted,
     TurnStarted,
 )
-from wisp.messages import Message
+from wisp.messages import Message, NativeOutput
 from wisp.providers.base import (
     ToolSpec,
 )
@@ -175,6 +176,64 @@ def test_transcript_inputs_and_snapshots_detached(entry_point: str) -> None:
     assert harness.messages == (expected,)
     assert harness.messages[0].tool_calls is not None
     assert harness.messages[0].tool_calls[0].provider_call_id == "native-call"
+
+
+def test_transcript_detaches_native_replay_and_model_metadata() -> None:
+    prompt = Message(role="system", content="system", prompt_cache_boundary=True)
+    output = NativeOutput(provider="test", model="model", items=({"parts": ["saved"]},))
+    reply = Message(role="assistant", content="done", native_output=output)
+    harness = build_harness(ScriptedProvider([]), messages=(prompt, reply))
+
+    prompt.model_fields_set.clear()
+    output.items[0]["parts"] = []
+    first, second = harness.messages
+    assert first.prompt_cache_boundary
+    assert "prompt_cache_boundary" in first.model_fields_set
+    assert second.native_output is not None
+    parts = second.native_output.items[0]["parts"]
+    assert isinstance(parts, list)
+    parts.append("changed")
+    first.model_fields_set.clear()
+
+    saved_prompt, saved_reply = harness.messages
+    assert "prompt_cache_boundary" in saved_prompt.model_fields_set
+    assert saved_reply.native_output is not None
+    assert saved_reply.native_output.items == ({"parts": ["saved"]},)
+
+
+def test_transcript_detaches_custom_time_zone() -> None:
+    class MutableZone(tzinfo):
+        offset = timedelta()
+
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            return self.offset
+
+    zone = MutableZone()
+    message = Message(role="user", content="hello", created_at=datetime(2026, 1, 1, tzinfo=zone))
+    harness = build_harness(ScriptedProvider([]), messages=(message,))
+    zone.offset = timedelta(hours=1)
+    assert harness.messages[0].created_at.utcoffset() == timedelta()
+
+
+def test_transcript_detaches_runtime_tool_metadata() -> None:
+    message = message_with_nested_arguments(role="assistant")
+    assert message.tool_calls
+    metadata = ["saved"]
+    vars(message.tool_calls[0])["_metadata"] = metadata
+    harness = build_harness(ScriptedProvider([]), messages=(message,))
+    metadata.clear()
+    calls = harness.messages[0].tool_calls
+    assert calls
+    assert vars(calls[0])["_metadata"] == ["saved"]
+
+
+def test_transcript_detaches_metadata_referencing_tool_calls() -> None:
+    message = message_with_nested_arguments(role="assistant")
+    vars(message)["_saved_calls"] = message.tool_calls
+    harness = build_harness(ScriptedProvider([]), messages=(message,))
+    append_nested_path(message)
+    snapshot = harness.messages[0]
+    assert vars(snapshot)["_saved_calls"] == snapshot.tool_calls
 
 
 def test_prompt_snapshots_input_before_run() -> None:

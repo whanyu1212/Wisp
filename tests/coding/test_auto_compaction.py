@@ -582,10 +582,15 @@ def test_reports_post_commit_publication_failure(
 )
 def test_skips_unusable_policy(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     enabled: bool,
     context_window: int | None,
     reserve_tokens: int,
 ) -> None:
+    def unexpected_budget(*args: object, **kwargs: object) -> None:
+        pytest.fail("An unusable policy should not prepare history for compaction")
+
+    monkeypatch.setattr("wisp.coding.session.estimate_context_budget", unexpected_budget)
     provider = ScriptedProvider(
         [
             [
