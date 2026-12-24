@@ -9,7 +9,6 @@ from typing import cast
 import anyio
 import pytest
 
-from wisp.coding import session as coding_session
 from wisp.coding import stats
 from wisp.coding.session import CodingSession
 from wisp.events import (
@@ -21,6 +20,7 @@ from wisp.events import (
     WispEvent,
 )
 from wisp.messages import Message
+from wisp.providers import base as provider_base
 from wisp.providers.base import ToolSpec
 from wisp.providers.events import (
     ProviderResponseCompleted,
@@ -501,7 +501,7 @@ def test_stats_use_one_configuration_during_history_normalization(
             return tuple(messages)
 
         with monkeypatch.context() as patch:
-            patch.setattr(coding_session, "prepare_provider_history", reconfigure)
+            patch.setattr(provider_base, "normalize_provider_history", reconfigure)
             assert (await agent.get_session_stats()).context.reserve_tokens == 128
         assert (await agent.get_session_stats()).context.reserve_tokens == 256
 

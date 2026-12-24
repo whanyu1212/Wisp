@@ -517,6 +517,61 @@ def replays_saved_tool_exchange(provider: Provider, message: Message, *, model: 
     return callable(capability) and capability(message, model=model) is True
 
 
+@dataclass(frozen=True, slots=True)
+class HistoryReplayPolicy:
+    """Provider settings that determine how saved tool exchanges are replayed."""
+
+    model: str | None
+    default_model: str | None
+    effort: str | None
+    native_tool_history: bool
+
+    @classmethod
+    def resolve(
+        cls, provider: Provider, *, model: str | None, effort: str | None
+    ) -> HistoryReplayPolicy:
+        """Capture the effective replay capability once for this request.
+
+        Args:
+            provider (Provider): Target of the request.
+            model (str | None): Selected model, or None for the provider default.
+            effort (str | None): Requested reasoning effort.
+
+        Returns:
+            HistoryReplayPolicy: Settings shared by all batches of the request.
+        """
+
+        return cls(
+            model,
+            provider.default_model,
+            effort,
+            structured_tool_replacement_support(provider, effort=effort) is True,
+        )
+
+    def normalize(
+        self, messages: Sequence[Message], provider: Provider, *, active_from: int | None = None
+    ) -> tuple[Message, ...]:
+        """Normalize messages with the provider that supplied this policy.
+
+        Args:
+            messages (Sequence[Message]): History with no exchange split across batches.
+            provider (Provider): Provider consulted for saved native output.
+            active_from (int | None): First active row in this batch, if any.
+
+        Returns:
+            tuple[Message, ...]: Provider-visible history in request order.
+        """
+
+        return normalize_provider_history(
+            messages,
+            active_from=active_from,
+            native_tool_history=self.native_tool_history,
+            replays_exchange=lambda message: replays_saved_tool_exchange(
+                provider, message, model=self.model
+            ),
+        )
+
+
 def prepare_provider_history(
     messages: Sequence[Message],
     *,
@@ -540,14 +595,8 @@ def prepare_provider_history(
         tuple[Message, ...]: History in the form this provider can replay.
     """
 
-    return normalize_provider_history(
-        messages,
-        active_from=active_from,
-        native_tool_history=(structured_tool_replacement_support(provider, effort=effort) is True),
-        replays_exchange=lambda message: replays_saved_tool_exchange(
-            provider, message, model=model
-        ),
-    )
+    policy = HistoryReplayPolicy.resolve(provider, model=model, effort=effort)
+    return policy.normalize(messages, provider, active_from=active_from)
 
 
 class PromptCacheContinuationMessageProvider(Protocol):

@@ -159,6 +159,99 @@ def trailing_context_estimate(
     return estimate_context(messages[observation.message_count :])
 
 
+class ContextPrefix:
+    """Exact byte counts and unfinished fingerprint for a normalized request prefix.
+
+    Extending a prefix leaves it reusable. Tool schemas are appended only when
+    finishing a request, so changing them never requires re-encoding history.
+    """
+
+    def __init__(self) -> None:
+        self._digest = sha256(b'{"messages":[')
+        self._sizes = _MessageSizes()
+        self.count = 0
+
+    def extended(self, messages: Iterable[Message]) -> ContextPrefix:
+        """Measure additional messages in order without retaining their payloads.
+
+        Args:
+            messages (Iterable[Message]): Next normalized messages in request order.
+
+        Returns:
+            ContextPrefix: An independently extensible prefix. The original is unchanged.
+        """
+
+        result = ContextPrefix()
+        result._digest = self._digest.copy()
+        result._sizes.extend(self._sizes)
+        result.count = self.count
+        for batch, encoded in _encoded_batches(messages):
+            result._sizes.add_batch(batch, len(encoded))
+            if result.count:
+                result._digest.update(b",")
+            # Each batch is an array. Only the outer envelope supplies the brackets.
+            result._digest.update(memoryview(encoded)[1:-1])
+            result.count += len(batch)
+        return result
+
+    def matches(self, other: ContextPrefix) -> bool:
+        """Compare both canonical content and costs, including image dimensions.
+
+        Args:
+            other (ContextPrefix): Newly measured prompt to compare.
+
+        Returns:
+            bool: Whether both prefixes have the same digest and measurements.
+        """
+
+        return self._sizes == other._sizes and self._digest.digest() == other._digest.digest()
+
+    def fingerprint(self, schemas: bytes) -> str:
+        """Finish a copy of the digest with this request's encoded tool schemas.
+
+        Args:
+            schemas (bytes): Canonical JSON array of tool schemas.
+
+        Returns:
+            str: Request fingerprint, leaving the prefix open for later messages.
+        """
+
+        digest = self._digest.copy()
+        digest.update(b'],"tools":')
+        digest.update(schemas)
+        digest.update(b"}")
+        return digest.hexdigest()
+
+    def estimate(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> ContextEstimate:
+        """Estimate the prefix together with additional messages and current tools.
+
+        Args:
+            messages (Sequence[Message]): Remaining normalized request messages.
+            tools (Sequence[ToolSpec]): Current tool schemas.
+
+        Returns:
+            ContextEstimate: Estimate for the complete request.
+        """
+
+        return self.combined_estimate(_measure_messages(messages), _encoded_tools(tools))
+
+    def combined_estimate(self, suffix: _MessageSizes, schemas: bytes) -> ContextEstimate:
+        """Round after combining the prefix with the remaining request bytes.
+
+        Args:
+            suffix (_MessageSizes): Measurements of the remaining messages.
+            schemas (bytes): Canonical JSON array of tool schemas.
+
+        Returns:
+            ContextEstimate: Whole-request totals with one rounding step per category.
+        """
+
+        sizes = _MessageSizes()
+        sizes.extend(self._sizes)
+        sizes.extend(suffix)
+        return sizes.estimate(schemas)
+
+
 def estimate_context_budget(
     messages: Sequence[Message],
     tools: Sequence[ToolSpec] = (),
@@ -168,6 +261,7 @@ def estimate_context_budget(
     observation: ContextObservation | None = None,
     provider: str | None = None,
     model: str | None = None,
+    prefix: ContextPrefix | None = None,
 ) -> ContextBudget:
     """Build a budget, anchoring a valid prefix to provider-reported input usage.
 
@@ -179,35 +273,38 @@ def estimate_context_budget(
         observation (ContextObservation | None): Latest provider-observed usage, if any.
         provider (str | None): Provider for the next request.
         model (str | None): Model for the next request.
+        prefix (ContextPrefix | None): Already measured messages preceding
+            ``messages``, ending no later than the observation being checked.
 
     Returns:
         ContextBudget: Observed usage plus a trailing estimate when the observation
             matches this provider, model, and history prefix; otherwise a full estimate.
 
     Raises:
-        ValueError: reserve_tokens is negative.
+        ValueError: The reserve is negative or the prefix extends past the observation.
     """
 
+    prefix = prefix or ContextPrefix()
+    if observation is not None and observation.message_count < prefix.count:
+        raise ValueError("Measured prefix extends past the observed request")
     trailing = None
+    schemas = _encoded_tools(tools)
     if (
         observation is not None
         and observation.provider == provider
         and observation.model == model
-        and observation.message_count <= len(messages)
+        and observation.message_count <= prefix.count + len(messages)
     ):
         # The full estimate is reported even if the observation is current.
         # Consume the prefix and suffix once, sharing the prefix with the fingerprint.
         history = iter(messages)
-        schemas = _encoded_tools(tools)
-        sizes = _MessageSizes()
-        fingerprint = _fingerprint(islice(history, observation.message_count), schemas, sizes)
+        prefix = prefix.extended(islice(history, observation.message_count - prefix.count))
         suffix = _measure_messages(history)
-        if fingerprint == observation.context_fingerprint:
+        if prefix.fingerprint(schemas) == observation.context_fingerprint:
             trailing = suffix.estimate()
-        sizes.extend(suffix)
-        estimate = sizes.estimate(schemas)
     else:
-        estimate = estimate_context(messages, tools)
+        suffix = _measure_messages(messages)
+    estimate = prefix.combined_estimate(suffix, schemas)
     return build_context_budget(
         estimate,
         context_window=context_window,
@@ -299,26 +396,7 @@ def context_fingerprint(
         str: SHA-256 hex digest of the canonical JSON payload.
     """
 
-    return _fingerprint(messages, _encoded_tools(tools))
-
-
-def _fingerprint(
-    messages: Iterable[Message], schemas: bytes, sizes: _MessageSizes | None = None
-) -> str:
-    """Stream the canonical JSON envelope, optionally measuring the same bytes."""
-
-    digest = sha256(b'{"messages":[')
-    for index, (batch, encoded) in enumerate(_encoded_batches(messages)):
-        if sizes is not None:
-            sizes.add_batch(batch, len(encoded))
-        if index:
-            digest.update(b",")
-        # Each batch is an array. Only the outer envelope supplies the brackets.
-        digest.update(memoryview(encoded)[1:-1])
-    digest.update(b'],"tools":')
-    digest.update(schemas)
-    digest.update(b"}")
-    return digest.hexdigest()
+    return ContextPrefix().extended(messages).fingerprint(_encoded_tools(tools))
 
 
 def message_tokens(message: Message) -> int:

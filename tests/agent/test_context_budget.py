@@ -182,6 +182,50 @@ def test_budget_matches_canonical_arrays_across_prefixes(prefix_size: int) -> No
     assert budget.estimate.tool_schema_tokens == _serialized_tokens(schemas)
     assert budget.effective_tokens == 41 + estimate_context(messages[prefix_size:]).total_tokens
 
+    # Any earlier checkpoint can be continued without changing the observation
+    # or rounding estimates separately on either side of the split.
+    for split in range(prefix_size + 1):
+        prefix = context_budget.ContextPrefix().extended(messages[:split])
+        tail = messages[split:]
+        assert prefix.estimate(tail, tools) == budget.estimate
+        assert (
+            estimate_context_budget(
+                tail,
+                tools,
+                context_window=None,
+                reserve_tokens=0,
+                observation=observation,
+                provider="p",
+                model="m",
+                prefix=prefix,
+            )
+            == budget
+        )
+        assert not estimate_context_budget(
+            tail,
+            (),
+            context_window=None,
+            reserve_tokens=0,
+            observation=observation,
+            provider="p",
+            model="m",
+            prefix=prefix,
+        ).observed_is_current
+
+
+def test_measured_prefix_cannot_hide_an_earlier_observation() -> None:
+    messages = (Message(role="user", content="hello"),)
+    observation = observe_context((), provider="p", model=None, input_tokens=10)
+    with pytest.raises(ValueError, match="past the observed request"):
+        estimate_context_budget(
+            (),
+            context_window=None,
+            reserve_tokens=0,
+            observation=observation,
+            provider="p",
+            prefix=context_budget.ContextPrefix().extended(messages),
+        )
+
 
 def test_shorter_history_discards_observation() -> None:
     messages = (Message(role="user", content="new"),)
