@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -87,6 +87,7 @@ def build_context_breakdown(
     entries: Sequence[SessionEntry],
     effective_tokens: int,
     scaled: bool,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> ContextBreakdown:
     """Split `effective_tokens` across context sources, turns, and large messages.
 
@@ -105,6 +106,7 @@ def build_context_breakdown(
         entries (Sequence[SessionEntry]): Session entries the replay came from.
         effective_tokens (int): The budget total to apportion.
         scaled (bool): Whether that total is a provider observation.
+        check_cancelled (Callable): Raise between passes over the saved history.
 
     Returns:
         ContextBreakdown: Sources in display order, per-turn growth since the last
@@ -116,12 +118,14 @@ def build_context_breakdown(
     # assistant envelope, which would hide tool output. Apportioning absorbs the
     # small size difference.
     history = _history_rows(replay, entries)
+    check_cancelled()
     raw = _raw_source_children(
         prompt_messages,
         prompt_parts,
         [row.message for row in history],
         tools,
     )
+    check_cancelled()
     sources = [source for source in _SOURCE_ORDER if source in _STANDARD_SOURCES or raw[source]]
     source_raw = [sum(child.tokens for child in raw[source].values()) for source in sources]
     source_tokens = _apportion(source_raw, effective_tokens)
@@ -133,6 +137,7 @@ def build_context_breakdown(
     # The prompt and tool schemas were all sent with the first reported turn.
     fixed_raw = sum(source_raw) - source_raw[sources.index("messages")]
     turns = _turn_growth(history, fixed_raw=fixed_raw, total=effective_tokens)
+    check_cancelled()
     scale = effective_tokens / sum(source_raw) if sum(source_raw) else 0.0
     return ContextBreakdown(
         sources=usages,

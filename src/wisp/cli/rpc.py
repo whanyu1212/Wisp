@@ -7,7 +7,7 @@ import os
 import signal
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from queue import Queue
@@ -221,8 +221,10 @@ async def _run_rpc_with_runtime(
     from . import rpc_output as _rpc_output
 
     startup_error: Exception | None = None
-    async with anyio.create_task_group() as task_group:
+    async with AsyncExitStack() as cleanup, anyio.create_task_group() as task_group:
         event_writer = _rpc_output.RpcEventWriter(_write_json_event, task_group)
+        # Cancelled workers publish their terminal events while the task group exits.
+        cleanup.callback(event_writer.close)
 
         async def render_events(events: AsyncIterator[WispEvent]) -> None:
             await _render_json_events(events, write_event=event_writer)
@@ -284,7 +286,6 @@ async def _run_rpc_with_runtime(
             # not be wrapped in a task-group ExceptionGroup.
             startup_error = exc
         finally:
-            event_writer.close()
             if stop_reader is not None:
                 stop_reader.set()
             task_group.cancel_scope.cancel()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -144,6 +144,7 @@ def build_session_stats(
     observed_tokens: int | None = None,
     auto_compaction_enabled: bool = True,
     prompt_parts: Sequence[Sequence[PromptPart]] | None = None,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> SessionStats:
     """Derive one consistent statistics snapshot from durable session state.
 
@@ -161,6 +162,7 @@ def build_session_stats(
     entries_by_id = {entry.id: entry for entry in entries}
     active_entries = tuple(entries_by_id[entry_id] for entry_id in replay.path_entry_ids)
     durable_observation = _latest_observation(active_entries)
+    check_cancelled()
     if durable_observation is not None:
         context = estimate_context_budget(
             provider_messages,
@@ -179,6 +181,7 @@ def build_session_stats(
             observed_tokens=observed_tokens,
             observed_is_current=False,
         )
+    check_cancelled()
     breakdown = (
         build_context_breakdown(
             prompt_messages=provider_messages[: len(prompt_parts)],
@@ -188,10 +191,12 @@ def build_session_stats(
             entries=entries,
             effective_tokens=context.effective_tokens or 0,
             scaled=context.accounting_method != "fully_estimated",
+            check_cancelled=check_cancelled,
         )
         if prompt_parts is not None
         else None
     )
+    check_cancelled()
     return SessionStats(
         session_id=session_id,
         entry_count=len(entries),

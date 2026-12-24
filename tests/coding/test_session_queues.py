@@ -1,21 +1,27 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 import anyio
 import pytest
 
+from wisp.coding import session as coding_session
+from wisp.coding import stats
 from wisp.coding.session import CodingSession
 from wisp.events import (
     AgentStarted,
+    ContextEstimate,
     QueueKind,
     QueueMessageInjected,
     QueueMode,
     WispEvent,
 )
 from wisp.messages import Message
+from wisp.providers.base import ToolSpec
 from wisp.providers.events import (
     ProviderResponseCompleted,
     ProviderResponseStarted,
@@ -419,3 +425,84 @@ def test_retains_unconsumed_queues_for_same_session_retry(
         ("user", "retained follow-up two"),
         ("assistant", "follow-up answer"),
     ]
+
+
+def test_cancelled_stats_finishes_a_pending_write_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        store = JsonlSessionStore(tmp_path)
+        session = store.create()
+        session.path.touch()
+        agent = CodingSession(provider=FakeProvider(), sessions=store)
+        message = Message(role="assistant", content="pending reply")
+        agent._queue_message(session, message)
+        scope = anyio.CancelScope()
+        append = session.append_entry_if_current
+
+        async def cancel_during_append(
+            entry: SessionEntry, *, expected_active_leaf_id: str | None
+        ) -> SessionEntry:
+            scope.cancel()
+            return await append(entry, expected_active_leaf_id=expected_active_leaf_id)
+
+        monkeypatch.setattr(session, "append_entry_if_current", cancel_during_append)
+        with scope:
+            await agent.get_session_stats(session)
+        assert scope.cancelled_caught
+        assert session.read_messages() == (message,)
+        assert (await agent.get_session_stats(session)).entry_count == 1
+
+    anyio.run(scenario)
+
+
+def test_stats_can_cancel_during_context_accounting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        agent = CodingSession(provider=FakeProvider(), sessions=JsonlSessionStore(tmp_path))
+        scope = anyio.CancelScope()
+        estimate = stats.estimate_context
+
+        def cancel_during_estimate(
+            messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> ContextEstimate:
+            anyio.from_thread.run_sync(scope.cancel)
+            return estimate(messages, tools)
+
+        def unexpected_breakdown(**kwargs: object) -> None:
+            pytest.fail("cancelled statistics continued into the context breakdown")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(stats, "estimate_context", cancel_during_estimate)
+            patch.setattr(stats, "build_context_breakdown", unexpected_breakdown)
+            with scope:
+                await agent.get_session_stats()
+                pytest.fail("returned a cancelled report")
+        assert scope.cancelled_caught
+        assert (await agent.get_session_stats()).entry_count == 0
+
+    anyio.run(scenario)
+
+
+def test_stats_use_one_configuration_during_history_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        agent = CodingSession(
+            provider=FakeProvider(),
+            sessions=JsonlSessionStore(tmp_path),
+            context_reserve_tokens=128,
+        )
+        replacement = replace(agent.configuration, model="next", context_reserve_tokens=256)
+
+        def reconfigure(messages: Sequence[Message], **kwargs: object) -> tuple[Message, ...]:
+            anyio.from_thread.run_sync(agent.reconfigure, replacement)
+            return tuple(messages)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(coding_session, "prepare_provider_history", reconfigure)
+            assert (await agent.get_session_stats()).context.reserve_tokens == 128
+        assert (await agent.get_session_stats()).context.reserve_tokens == 256
+
+    anyio.run(scenario)
