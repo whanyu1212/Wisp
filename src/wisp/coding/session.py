@@ -191,11 +191,11 @@ from wisp.sessions.entries import (
 )
 from wisp.sessions.errors import SessionError, StaleSessionWriterError
 from wisp.sessions.images import SessionImageError
-from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore
+from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore, SessionStatsSnapshot
 from wisp.sessions.replay import (
     SessionReplay,
+    SessionTreeState,
     directory_change_note,
-    replay_session_entries,
     with_directory_notes,
 )
 from wisp.skills.invocation import (
@@ -3706,13 +3706,16 @@ class CodingSession:
             with anyio.CancelScope(shield=True):
                 await self._flush_pending_entries()
             if session is None or not session.path.exists():
-                entries: tuple[SessionEntry, ...] = ()
+                snapshot = SessionStatsSnapshot(
+                    entries=(),
+                    tree=SessionTreeState(nodes=(), active_leaf_id=None, active_path=()),
+                    replay=SessionReplay(rows=()),
+                )
             else:
-                entries = await anyio.to_thread.run_sync(
-                    session.read_entries,
+                snapshot = await anyio.to_thread.run_sync(
+                    session.read_stats_snapshot,
                     abandon_on_cancel=True,
                 )
-            replay = await anyio.to_thread.run_sync(replay_session_entries, entries)
             await anyio.lowlevel.checkpoint_if_cancelled()
             # Stats count what a run would send, so they apply the run's MCP exposure.
             stats_registry = self._operation_tool_registry()
@@ -3739,6 +3742,7 @@ class CodingSession:
                 registry=stats_registry,
                 session_id=session_id,
                 session=session,
+                active_path=snapshot.tree.active_path,
                 mcp_catalog=stats_catalog,
             )
             # Direct callers can reconfigure while the worker runs. Capture
@@ -3750,7 +3754,7 @@ class CodingSession:
 
             def compute() -> SessionStats:
                 history = prepare_provider_history(
-                    self._conversation_history(replay.messages),
+                    self._conversation_history(snapshot.replay.messages),
                     provider=config.provider,
                     effort=config.effort,
                     model=config.model,
@@ -3758,8 +3762,9 @@ class CodingSession:
                 anyio.from_thread.check_cancelled()
                 return build_session_stats(
                     session_id=session_id,
-                    entries=entries,
-                    replay=replay,
+                    entries=snapshot.entries,
+                    replay=snapshot.replay,
+                    tree=snapshot.tree,
                     provider_messages=(*prompt.messages, *history),
                     tools=stats_tools,
                     context_window=context_window,
@@ -3845,6 +3850,7 @@ class CodingSession:
         context: ToolContext | None = None,
         session_id: str | None = None,
         session: JsonlSession | None = None,
+        active_path: Sequence[SessionEntry] | None = None,
         mcp_catalog: McpCatalog | None = None,
     ) -> _SessionPrompt:
         effective_tools = tuple(tools) if tools is not None else self._effective_tools()
@@ -3914,7 +3920,9 @@ class CodingSession:
             )
             return _SessionPrompt(messages=custom.messages, parts=custom.parts)
         repository_status = (
-            self._repository_status_snapshot(session_id, operation_context.cwd, session=session)
+            self._repository_status_snapshot(
+                session_id, operation_context.cwd, session=session, active_path=active_path
+            )
             if self.trusted and session_id is not None
             else None
         )
@@ -3953,6 +3961,7 @@ class CodingSession:
         cwd: Path,
         *,
         session: JsonlSession | None = None,
+        active_path: Sequence[SessionEntry] | None = None,
     ) -> str:
         """Return the session's Git status snapshot, reading Git on first use.
 
@@ -3965,6 +3974,7 @@ class CodingSession:
             session_id (str): Session whose runs share the snapshot.
             cwd (Path): Working directory the status describes.
             session (JsonlSession | None): The persisted session to recover from.
+            active_path (Sequence[SessionEntry] | None): Captured path for a statistics refresh.
 
         Returns:
             str: The status stored first for this session and directory. Concurrent
@@ -3978,6 +3988,7 @@ class CodingSession:
             _persisted_repository_status(
                 session,
                 cwd,
+                active_path=active_path,
                 provider=self.provider.name,
                 model=self.model,
                 # The key this run's requests will carry: the loop only sends one to
@@ -4006,6 +4017,7 @@ class CodingSession:
         context: ToolContext | None = None,
         session_id: str | None = None,
         session: JsonlSession | None = None,
+        active_path: Sequence[SessionEntry] | None = None,
         mcp_catalog: McpCatalog | None = None,
     ) -> _SessionPrompt:
         """Build the operation prompt without blocking the event-loop thread."""
@@ -4017,6 +4029,7 @@ class CodingSession:
                 context=context,
                 session_id=session_id,
                 session=session,
+                active_path=active_path,
                 mcp_catalog=mcp_catalog,
             ),
             abandon_on_cancel=True,
@@ -4783,6 +4796,7 @@ def _persisted_repository_status(
     session: JsonlSession,
     cwd: Path,
     *,
+    active_path: Sequence[SessionEntry] | None = None,
     provider: str,
     model: str | None,
     prompt_cache_key: str | None,
@@ -4805,6 +4819,7 @@ def _persisted_repository_status(
     Args:
         session (JsonlSession): The persisted session a new run continues.
         cwd (Path): Working directory the new run describes.
+        active_path (Sequence[SessionEntry] | None): Captured path, or read it on demand.
         provider (str): Provider the new run sends to.
         model (str | None): Model the new run requests; None for the provider default.
         prompt_cache_key (str | None): Key the new run will send; None when the
@@ -4813,10 +4828,12 @@ def _persisted_repository_status(
     Returns:
         str | None: The snapshot text to reuse verbatim, or None to read Git.
     """
-    if not session.path.exists():
-        return None
+    if active_path is None:
+        if not session.path.exists():
+            return None
+        active_path = session.read_active_path()
     latest_response: MessageSessionEntry | None = None
-    for entry in reversed(session.read_active_path()):
+    for entry in reversed(active_path):
         if not isinstance(entry, MessageSessionEntry):
             continue
         message = entry.message

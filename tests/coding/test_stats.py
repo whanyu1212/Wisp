@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
+import anyio
 import pytest
 
 from tests.support.session_entries import linked_entries
@@ -10,13 +12,16 @@ from wisp.agent.context_budget import (
     estimate_context,
     observe_context,
 )
+from wisp.coding import stats as stats_module
 from wisp.coding.compaction import should_auto_compact
+from wisp.coding.session import CodingSession
 from wisp.coding.stats import RunStats, build_session_stats
 from wisp.events import (
     CompactionPolicyStatus,
     ContextEstimated,
     MessageCompleted,
     MessageStarted,
+    SessionBranchSummary,
     SessionStatsReported,
     TokenUsage,
     ToolCallSnapshot,
@@ -24,6 +29,8 @@ from wisp.events import (
     wisp_event_from_json,
 )
 from wisp.messages import CompactionRecord, Message
+from wisp.providers.fake import FakeProvider
+from wisp.sessions import jsonl, replay
 from wisp.sessions.entries import (
     ActiveLeafSessionEntry,
     CompactionSessionEntry,
@@ -32,6 +39,63 @@ from wisp.sessions.entries import (
 )
 from wisp.sessions.replay import replay_session_entries
 from wisp.skills.models import SkillInvocationEvidence
+from wisp.tools.context import ToolContext
+
+
+def test_stats_reuse_warm_replay_and_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = jsonl.JsonlSessionStore(tmp_path / "sessions")
+    session = store.create()
+    agent = CodingSession(
+        provider=FakeProvider(),
+        sessions=store,
+        tool_context=ToolContext(cwd=tmp_path),
+        trusted=True,
+    )
+
+    def unexpected_rebuild(*args: object, **kwargs: object) -> None:
+        pytest.fail("statistics rebuilt a warm session replay or tree")
+
+    async def scenario() -> None:
+        await session.append_message(Message(role="user", content="one"))
+        session.read_existing_run_snapshot()
+        for module in (jsonl, replay, stats_module):
+            monkeypatch.setattr(module, "resolve_session_tree", unexpected_rebuild)
+        monkeypatch.setattr(jsonl, "replay_session_entries", unexpected_rebuild)
+        first = await agent.get_session_stats(session)
+        assert first.active_message_count == 1
+        assert await agent.get_session_stats(session) == first
+
+    anyio.run(scenario)
+
+
+def test_stats_follow_other_writer_and_branch_navigation(tmp_path: Path) -> None:
+    store = jsonl.JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(provider=FakeProvider(), sessions=store, prompt_messages=())
+
+    async def scenario() -> None:
+        user = await session.append_message(Message(role="user", content="one"))
+        assert (await agent.get_session_stats(session)).active_message_count == 1
+        other = store.load(session.session_id)
+        answer = await other.append_message(Message(role="assistant", content="answer"))
+        original = await agent.get_session_stats(session)
+        assert original.active_message_count == original.entry_count == 2
+
+        await session.navigate_tree(user.id, expected_active_leaf_id=answer.id)
+        assert (await agent.get_session_stats(session)).active_message_count == 0
+        alternate = await session.append_message(Message(role="user", content="new question"))
+        branched = await agent.get_session_stats(session)
+        assert branched.entry_count == 4
+        assert branched.active_message_count == 1
+        assert branched.branch == SessionBranchSummary(branched_from_turn=0, siblings=1)
+
+        await other.navigate_tree(answer.id, expected_active_leaf_id=alternate.id)
+        restored = await agent.get_session_stats(session)
+        assert restored.entry_count == 5
+        assert restored.branch == SessionBranchSummary(branches=1)
+        assert restored.context_breakdown == original.context_breakdown
+
+    anyio.run(scenario)
 
 
 def test_used_skills_follow_successful_loads_and_the_active_branch_through_compaction() -> None:
@@ -661,13 +725,9 @@ def test_run_stats_without_usage() -> None:
 
 
 def test_branch_summary_places_path(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    import anyio
-
     from wisp.coding.stats import session_branch_summary
-    from wisp.events import SessionBranchSummary
-    from wisp.sessions.jsonl import JsonlSessionStore
 
-    session = JsonlSessionStore(tmp_path).create()
+    session = jsonl.JsonlSessionStore(tmp_path).create()
 
     async def turn(prompt: str) -> tuple[str, str]:
         user = await session.append_message(Message(role="user", content=prompt))

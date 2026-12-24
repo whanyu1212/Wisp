@@ -45,7 +45,7 @@ from wisp.sessions.entries import (
     MessageSessionEntry,
     SessionEntry,
 )
-from wisp.sessions.replay import SessionReplay, resolve_session_tree
+from wisp.sessions.replay import SessionReplay, SessionTreeState, resolve_session_tree
 
 
 @dataclass(slots=True)
@@ -135,6 +135,7 @@ def build_session_stats(
     session_id: str | None,
     entries: Sequence[SessionEntry],
     replay: SessionReplay,
+    tree: SessionTreeState | None = None,
     provider_messages: Sequence[Message],
     tools: Sequence[ToolSpec],
     context_window: int | None,
@@ -155,12 +156,16 @@ def build_session_stats(
 
     When ``prompt_parts`` labels the leading system messages of ``provider_messages``,
     the snapshot also splits the budget's effective tokens by source.
+    Supply ``tree`` only for a replay of its active path from the same snapshot.
     """
 
     provider_usage = tuple(_provider_usage_records(entries))
     usage_records = tuple(usage for _, usage in provider_usage)
-    entries_by_id = {entry.id: entry for entry in entries}
-    active_entries = tuple(entries_by_id[entry_id] for entry_id in replay.path_entry_ids)
+    if tree is None:
+        entries_by_id = {entry.id: entry for entry in entries}
+        active_entries = tuple(entries_by_id[entry_id] for entry_id in replay.path_entry_ids)
+    else:
+        active_entries = tree.active_path
     durable_observation = _latest_observation(active_entries)
     check_cancelled()
     if durable_observation is not None:
@@ -200,7 +205,7 @@ def build_session_stats(
     return SessionStats(
         session_id=session_id,
         entry_count=len(entries),
-        active_message_count=len(replay.messages),
+        active_message_count=len(replay.rows),
         compaction_count=sum(entry.kind == "compaction" for entry in entries),
         usage_record_count=len(usage_records),
         usage=_sum_usage(usage_records),
@@ -213,7 +218,7 @@ def build_session_stats(
         ),
         cache_summary=_cache_summary(provider_usage),
         context_breakdown=breakdown,
-        branch=session_branch_summary(entries),
+        branch=session_branch_summary(entries, tree=tree),
         used_skill_names=_used_skill_names(active_entries),
     )
 
@@ -251,17 +256,24 @@ def _used_skill_names(entries: Sequence[SessionEntry]) -> tuple[str, ...]:
     return tuple(used)
 
 
-def session_branch_summary(entries: Sequence[SessionEntry]) -> SessionBranchSummary:
+def session_branch_summary(
+    entries: Sequence[SessionEntry], *, tree: SessionTreeState | None = None
+) -> SessionBranchSummary:
     """Place the active path in the session tree for the session-tree line.
 
     Args:
         entries (Sequence[SessionEntry]): Every entry of the session, in append order.
+        tree (SessionTreeState | None): Tree already resolved for these entries.
 
     Returns:
         SessionBranchSummary: The deepest branch the active path takes, or the
         branches that split off it when it follows the original line throughout.
     """
-    tree = resolve_session_tree(entries)
+    if tree is None:
+        tree = resolve_session_tree(entries)
+    # If the active path visits every node, no node can have a sibling.
+    if len(tree.active_path) == len(tree.nodes):
+        return SessionBranchSummary()
     children: dict[str | None, list[str]] = {}
     for node in tree.nodes:
         children.setdefault(node.parent_id, []).append(node.id)

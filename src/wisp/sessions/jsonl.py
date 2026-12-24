@@ -136,6 +136,7 @@ __all__ = [
     "SessionMessagePage",
     "SessionNameChange",
     "SessionRunSnapshot",
+    "SessionStatsSnapshot",
     "SessionSummary",
     "SessionTreeNavigation",
     "SessionTreeNodeSummary",
@@ -170,6 +171,15 @@ class SessionRunSnapshot:
     active_leaf_id: str | None
     replay: SessionReplay
     name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStatsSnapshot:
+    """Lifetime entries and active context from the same validated session revision."""
+
+    entries: tuple[SessionEntry, ...]
+    tree: SessionTreeState
+    replay: SessionReplay
 
 
 @dataclass(frozen=True, slots=True)
@@ -1145,21 +1155,40 @@ class JsonlSession:
     def read_run_snapshot(self) -> SessionRunSnapshot:
         """Read provider context and its active leaf under one session lock."""
 
-        return self._read_run_snapshot(prepare_parent=True, require_exists=False)
+        with self._locked_run_snapshot(require_exists=False) as snapshot:
+            return snapshot
 
     def read_existing_run_snapshot(self) -> SessionRunSnapshot:
         """Read provider context for an existing session without modifying its directory."""
 
-        return self._read_run_snapshot(prepare_parent=False, require_exists=True)
+        with self._locked_run_snapshot(require_exists=True) as snapshot:
+            return snapshot
 
-    def _read_run_snapshot(
-        self,
-        *,
-        prepare_parent: bool,
-        require_exists: bool,
-    ) -> SessionRunSnapshot:
+    def read_stats_snapshot(self) -> SessionStatsSnapshot:
+        """Capture the complete audit alongside the cached tree and replay.
+
+        Treat entries and their nested data as read-only because the index shares
+        them with other readers. As in a run snapshot, the caller owns its copy
+        of the replay's mutable codemode state.
+
+        Returns:
+            SessionStatsSnapshot: A consistent view for accounting after releasing the locks.
+
+        Raises:
+            SessionNotFoundError: The saved session no longer exists.
+        """
+        with self._locked_run_snapshot(require_exists=True) as snapshot:
+            assert self._entry_index is not None and self._session_tree is not None
+            return SessionStatsSnapshot(
+                entries=tuple(self._entry_index.values()),
+                tree=self._session_tree,
+                replay=snapshot.replay,
+            )
+
+    @contextmanager
+    def _locked_run_snapshot(self, *, require_exists: bool) -> Iterator[SessionRunSnapshot]:
         with self._file_state.lock:
-            with self._interprocess_lock(prepare_parent=prepare_parent):
+            with self._interprocess_lock(prepare_parent=not require_exists):
                 if require_exists and self._validate_session_file() is None:
                     raise SessionNotFoundError(f"Session file does not exist: {self.path}")
                 self._refresh_entry_index()
@@ -1175,7 +1204,7 @@ class JsonlSession:
                         replay=replay,
                         name=_session_name_from_entries(entries),
                     )
-                return replace(
+                yield replace(
                     self._run_snapshot,
                     replay=replace(
                         self._run_snapshot.replay,
