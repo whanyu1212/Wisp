@@ -323,7 +323,8 @@ pub(super) fn changes_activation_target(action: &UiAction, state: &UiState) -> b
         {
             false
         }
-        BackendEvent::MessagesReported { command_id, .. }
+        BackendEvent::HistoryPageReceived { command_id, .. }
+        | BackendEvent::MessagesReported { command_id, .. }
         | BackendEvent::CommandFinished { command_id, .. } => {
             !state.is_post_prompt_sync(command_id)
         }
