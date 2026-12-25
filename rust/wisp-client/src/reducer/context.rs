@@ -579,6 +579,7 @@ mod tests {
                 session: state.selected_session.clone(),
                 active_leaf_id: Some("new-leaf".into()),
                 truncated: false,
+                stream_before_entry_id: None,
                 next_before_entry_id: None,
                 next_after_entry_id: None,
                 durable_entry_ids: vec![],

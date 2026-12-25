@@ -44,6 +44,7 @@ def test_rpc_mode_encodes_each_history_page_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = create_two_turn_session(tmp_path)
+    cursor = session.read_entries()[-1].id
     encoded: list[str] = []
     dump = RpcMessagesReported.model_dump_json
 
@@ -60,21 +61,42 @@ def test_rpc_mode_encodes_each_history_page_once(
                 {
                     "id": command,
                     "type": "get_messages",
+                    **(
+                        {"stream_older": True, "before_entry_id": cursor}
+                        if command == "older"
+                        else {}
+                    ),
                     "session_id": session.session_id,
                     "complete_structure": True,
                     "limit": limit,
                 }
             )
             + "\n"
-            for command, limit in [("latest", 1), ("both", 2)]
+            for command, limit in [("latest", 1), ("both", 2), ("older", 1)]
         ),
         env={"WISP_PROVIDER": "fake", "WISP_MODEL": ""},
     )
 
     assert result.exit_code == 0, result.output
     reports = [r for r in _jsonl_records(result.stdout) if r["type"] == "rpc.messages"]
-    assert [(r["command_id"], len(r["messages"])) for r in reports] == [("latest", 1), ("both", 2)]
-    assert encoded == ["latest", "both"]
+    assert [(r["command_id"], len(r["messages"])) for r in reports] == [
+        ("latest", 1),
+        ("both", 2),
+        ("older", 1),
+        ("older", 1),
+        ("older", 1),
+    ]
+    assert encoded == ["latest", "both", "older", "older", "older"]
+    assert [r["stream_before_entry_id"] for r in reports[2:]] == [
+        entry.id for entry in reversed(session.read_entries()[1:])
+    ]
+    assert [r["type"] for r in _jsonl_records(result.stdout) if r.get("command_id") == "older"] == [
+        "rpc.command.started",
+        "rpc.messages",
+        "rpc.messages",
+        "rpc.messages",
+        "rpc.command.finished",
+    ]
 
 
 def test_rpc_mode_select_session_then_reads_messages(tmp_path: Path) -> None:

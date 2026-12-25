@@ -289,6 +289,7 @@ fn tui_command_builders_preserve_the_canonical_wire_contract() {
         serde_json::json!({
             "type": "get_messages", "id": "messages-hydration", "session_id": "session-1",
             "limit": 500, "before_entry_id": "entry-200", "complete_structure": true,
+            "stream_older": true,
             "full_content": false, "allow_during_prompt": true
         })
     );

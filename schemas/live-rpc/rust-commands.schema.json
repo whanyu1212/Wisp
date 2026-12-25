@@ -967,7 +967,7 @@
     },
     "GetMessagesCommand": {
       "additionalProperties": false,
-      "description": "Return a bounded persisted transcript page.",
+      "description": "Return one page, or stream bounded older pages for full history hydration.",
       "properties": {
         "after_entry_id": {
           "anyOf": [
@@ -1050,6 +1050,14 @@
             }
           ],
           "title": "GetMessagesCommandSessionId"
+        },
+        "stream_older": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "GetMessagesCommandStreamOlder"
         },
         "type": {
           "const": "get_messages",

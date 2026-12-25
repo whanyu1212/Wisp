@@ -2459,6 +2459,14 @@
    "event": "rpc.messages",
    "operation": "remove",
    "path": [
+    "stream_before_entry_id"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.messages",
+   "operation": "remove",
+   "path": [
     "timestamp"
    ],
    "accepted": true

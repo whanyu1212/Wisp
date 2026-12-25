@@ -1660,6 +1660,7 @@ pub mod commands {
                     before_entry_id: None,
                     complete_structure: Some(true),
                     entry_ids: Vec::new(),
+                    stream_older: None,
                     full_content: Some(false),
                     id: Some(parse_field(id)?),
                     limit: std::num::NonZeroU64::new(200).expect("non-zero limit"),
@@ -1682,6 +1683,7 @@ pub mod commands {
                     before_entry_id: None,
                     complete_structure: Some(true),
                     entry_ids: vec![parse_field(entry_id)?],
+                    stream_older: None,
                     full_content: Some(false),
                     id: Some(parse_field(id)?),
                     limit: std::num::NonZeroU64::new(1).expect("non-zero limit"),
@@ -1697,10 +1699,10 @@ pub mod commands {
             session_id: Option<&str>,
             before_entry_id: &str,
         ) -> Result<Self, super::ProtocolDecodeError> {
-            Self::get_messages_before(id, session_id, before_entry_id, 75)
+            Self::get_messages_before(id, session_id, before_entry_id, 75, false)
         }
 
-        /// Fetch a larger older page while loading the whole saved transcript.
+        /// Stream the remaining older pages under a single command ID.
         pub fn get_messages_hydration_older(
             id: &str,
             session_id: Option<&str>,
@@ -1711,6 +1713,7 @@ pub mod commands {
                 session_id,
                 before_entry_id,
                 HISTORY_MESSAGE_LIMIT as u64,
+                true,
             )
         }
 
@@ -1719,6 +1722,7 @@ pub mod commands {
             session_id: Option<&str>,
             before_entry_id: &str,
             limit: u64,
+            stream_older: bool,
         ) -> Result<Self, super::ProtocolDecodeError> {
             let limit = std::num::NonZeroU64::new(limit).ok_or_else(|| {
                 super::ProtocolDecodeError("invalid RPC value: zero limit".into())
@@ -1730,6 +1734,7 @@ pub mod commands {
                     before_entry_id: Some(parse_field(before_entry_id)?),
                     complete_structure: Some(true),
                     entry_ids: Vec::new(),
+                    stream_older: stream_older.then_some(true),
                     full_content: Some(false),
                     id: Some(parse_field(id)?),
                     limit,
@@ -1752,6 +1757,7 @@ pub mod commands {
                     before_entry_id: None,
                     complete_structure: Some(true),
                     entry_ids: Vec::new(),
+                    stream_older: None,
                     full_content: Some(false),
                     id: Some(parse_field(id)?),
                     limit: std::num::NonZeroU64::new(75).expect("non-zero limit"),
@@ -1774,6 +1780,7 @@ pub mod commands {
                     before_entry_id: None,
                     complete_structure: Some(true),
                     entry_ids: vec![parse_field(entry_id)?],
+                    stream_older: None,
                     full_content: Some(true),
                     id: Some(parse_field(id)?),
                     limit: std::num::NonZeroU64::new(1).expect("non-zero limit"),

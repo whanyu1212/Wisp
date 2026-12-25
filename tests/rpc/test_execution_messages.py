@@ -1,25 +1,31 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import anyio
 import pytest
 from pytest import MonkeyPatch
 
+from tests.rpc.coordinator_support import ignore_reject, input_command
 from tests.rpc.execution_support import dispatch_parsed
 from tests.support.rpc import (
+    InProcessRpcHost,
     build_rpc_executor_fixture,
     guard_rpc_command_serialization,
 )
+from wisp.config.runtime import WispConfig
 from wisp.events import (
     ErrorEvent,
     RpcCommandFinished,
     RpcCommandStarted,
     RpcMessagesReported,
+    WispEvent,
 )
 from wisp.messages import Message
+from wisp.rpc.commands import GetMessagesCommand, ShutdownCommand
 from wisp.sessions.entries import MessageSessionEntry
-from wisp.sessions.jsonl import JsonlSession
+from wisp.sessions.jsonl import JsonlSession, SessionMessagePage
 
 
 @pytest.fixture(autouse=True)
@@ -379,6 +385,7 @@ def test_executor_messages_reports_read_failures(tmp_path: Path) -> None:
             "entry_ids",
             "RPC get_messages command field entry_ids must contain non-empty strings",
         ),
+        ("stream_older", "RPC get_messages stream_older must be a boolean"),
         (
             "complete_structure",
             "RPC get_messages complete_structure and full_content fields must be booleans",
@@ -443,5 +450,156 @@ def test_executor_messages_accepts_explicit_null_optional_fields(tmp_path: Path)
         report = fixture.events[1]
         assert isinstance(report, RpcMessagesReported)
         assert report.messages == ()
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["success", "cancel", "changed", "oversized", "cancel_last", "shutdown", "aux_shutdown"],
+)
+def test_older_stream_waits_for_each_fitted_page(
+    tmp_path: Path, outcome: str, monkeypatch: MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        fixture = await build_rpc_executor_fixture(tmp_path)
+        session = fixture.sessions.create()
+        fixture.session_state.session = session
+        for index in range(6):
+            size = 8000 if outcome == "oversized" and index == 3 else 4000
+            await session.append_message(Message(role="user", content=f"{index}:" + "x" * size))
+        original = session.read_message_page(complete_structure=True).messages
+        reads: list[int] = []
+        read = session.read_message_page
+
+        def track_read(
+            self: JsonlSession, *, limit: int, before_entry_id: str, complete_structure: bool
+        ) -> SessionMessagePage:
+            page = read(
+                limit=limit, before_entry_id=before_entry_id, complete_structure=complete_structure
+            )
+            reads.append(len(page.messages))
+            return page
+
+        monkeypatch.setattr(JsonlSession, "read_message_page", track_read)
+        first = anyio.Event()
+        release = anyio.Event()
+        pages: list[RpcMessagesReported] = []
+
+        async def render(stream: AsyncIterator[WispEvent]) -> None:
+            async for event in stream:
+                assert isinstance(event, RpcMessagesReported)
+                pages.append(event)
+                if outcome == "cancel_last" and not event.truncated:
+                    assert result.running_command is not None
+                    result.running_command.cancel_scope.cancel()
+                    return
+                first.set()
+                await release.wait()
+
+        send, receive = anyio.create_memory_object_stream(10)
+        async with send, receive, anyio.create_task_group() as tasks:
+            executor = fixture.executor(task_group=tasks, send=send)
+            executor.render_events = render
+            executor.outbound_frame_limit = 6000
+            result = await dispatch_parsed(
+                executor,
+                {
+                    "type": "get_messages",
+                    "id": "older",
+                    "session_id": session.session_id,
+                    "before_entry_id": original[-1].entry_id,
+                    "stream_older": True,
+                    "limit": 4,
+                    "complete_structure": True,
+                },
+            )
+            assert result.running_command is not None
+            with anyio.fail_after(5):
+                await first.wait()
+            assert reads == [4]
+            assert len(pages) == 1 and len(pages[0].messages) == 1
+            assert not any(isinstance(event, RpcCommandFinished) for event in fixture.events)
+            if outcome == "cancel":
+                result.running_command.cancel_scope.cancel()
+            elif outcome in {"shutdown", "aux_shutdown"}:
+                if outcome == "shutdown":
+                    fixture.coordinator.running_command = result.running_command
+                else:
+                    fixture.coordinator.auxiliary_commands["older"] = result.running_command
+                await fixture.coordinator.handle_event(
+                    input_command({"type": "shutdown", "id": "bye"}),
+                    dispatch=executor.dispatch_parsed,
+                    reject=ignore_reject,
+                )
+                assert result.running_command.cancel_scope.cancel_called
+            elif outcome == "changed":
+                await session.append_message(Message(role="user", content="new leaf"))
+            release.set()
+            completed = await receive.receive()
+        finishes = [e for e in fixture.events if isinstance(e, RpcCommandFinished)]
+        assert len(finishes) == 1
+        assert finishes[0].ok == completed.ok == (outcome == "success")
+        assert completed.history is None
+        if outcome != "success":
+            assert len(pages) == (5 if outcome == "cancel_last" else 1)
+            expected = {"changed": "changed", "oversized": "frame"}.get(outcome, "cancel")
+            assert expected in (finishes[0].error or "")
+            return
+        # Once fitting establishes the one-row budget, avoid rebuilding deferred rows.
+        assert reads == [4, 1, 1, 1, 1]
+        assert tuple(m for p in reversed(pages) for m in p.messages) == original[:-1]
+        cursor: str | None = original[-1].entry_id
+        for page in pages:
+            assert page.command_id == "older"
+            assert page.stream_before_entry_id == cursor
+            assert len(page.messages) == 1
+            cursor = page.next_before_entry_id
+        assert cursor is None
+
+    anyio.run(scenario)
+
+
+def test_shutdown_releases_publication_lock_during_history_write(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.start(WispConfig(provider="fake", session_dir=tmp_path))
+        try:
+            session = harness.host.sessions.create()
+            await session.append_message(Message(role="user", content="older"))
+            cursor = await session.append_message(Message(role="user", content="latest"))
+            writing = anyio.Event()
+            render = harness.host._render_events
+
+            async def pause_history(stream: AsyncIterator[WispEvent]) -> None:
+                async def paused() -> AsyncIterator[WispEvent]:
+                    async for event in stream:
+                        if isinstance(event, RpcMessagesReported):
+                            writing.set()
+                            await anyio.sleep_forever()
+                        yield event
+
+                await render(paused())
+
+            harness.host._render_events = pause_history
+            with anyio.fail_after(5):
+                await harness.send(
+                    GetMessagesCommand(
+                        id="stream",
+                        session_id=session.session_id,
+                        before_entry_id=cursor.id,
+                        complete_structure=True,
+                        stream_older=True,
+                    )
+                )
+                await writing.wait()
+                await harness.send(ShutdownCommand(id="quit"))
+                finished = [
+                    (event.command_id, event.ok)
+                    async for event in harness.events()
+                    if isinstance(event, RpcCommandFinished)
+                ]
+            assert finished == [("stream", False), ("quit", True)]
+        finally:
+            await harness.close()
 
     anyio.run(scenario)

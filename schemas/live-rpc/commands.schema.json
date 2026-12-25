@@ -1097,6 +1097,30 @@
         },
         {
           "if": {
+            "properties": {
+              "stream_older": {
+                "const": true
+              }
+            },
+            "required": [
+              "stream_older"
+            ]
+          },
+          "then": {
+            "properties": {
+              "complete_structure": {
+                "const": true
+              }
+            },
+            "required": [
+              "session_id",
+              "before_entry_id",
+              "complete_structure"
+            ]
+          }
+        },
+        {
+          "if": {
             "required": [
               "entry_ids"
             ]
@@ -1142,7 +1166,7 @@
           }
         }
       ],
-      "description": "Return a bounded persisted transcript page.",
+      "description": "Return one page, or stream bounded older pages for full history hydration.",
       "properties": {
         "after_entry_id": {
           "anyOf": [
@@ -1226,6 +1250,14 @@
             }
           ],
           "title": "Session Id"
+        },
+        "stream_older": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "Stream Older"
         },
         "type": {
           "const": "get_messages",

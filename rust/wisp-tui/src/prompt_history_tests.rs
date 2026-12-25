@@ -484,6 +484,7 @@ async fn post_prompt_reads_keep_enter() {
                     session: None,
                     active_leaf_id: None,
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: Vec::new(),

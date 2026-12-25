@@ -4590,6 +4590,18 @@
           "default": null,
           "title": "RpcMessagesReportedSessionPath"
         },
+        "stream_before_entry_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcMessagesReportedStreamBeforeEntryId"
+        },
         "timestamp": {
           "format": "date-time",
           "title": "RpcMessagesReportedTimestamp",
@@ -4618,6 +4630,7 @@
         "active_leaf_id",
         "messages",
         "truncated",
+        "stream_before_entry_id",
         "next_before_entry_id",
         "next_after_entry_id"
       ],

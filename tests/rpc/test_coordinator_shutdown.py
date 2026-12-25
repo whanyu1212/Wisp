@@ -21,16 +21,29 @@ from wisp.rpc.coordinator import (
 )
 
 
-def test_shutdown_skips_queued_stats_but_finishes_the_prompt() -> None:
+@pytest.mark.parametrize("stream", [False, True])
+def test_shutdown_skips_queued_reads_but_finishes_the_prompt(stream: bool) -> None:
+    read = (
+        {
+            "type": "get_messages",
+            "session_id": "s",
+            "stream_older": True,
+            "complete_structure": True,
+            "before_entry_id": "e",
+        }
+        if stream
+        else {"type": "get_session_stats"}
+    )
+
     async def scenario() -> None:
         coordinator = RpcCoordinator(_RpcSessionState(None, (), 0))
         prompt = _RpcRunningCommand("prompt", "prompt", anyio.CancelScope())
         coordinator.running_command = prompt
         receiver = Receiver(
             [
-                input_command({"id": "queued", "type": "get_session_stats"}),
+                input_command({"id": "queued", **read}),
                 input_command({"id": "bye", "type": "shutdown"}),
-                input_command({"id": "late", "type": "get_session_stats"}),
+                input_command({"id": "late", **read}),
                 _RpcCommandCompleted("prompt", "prompt", True, (), 7),
             ]
         )
@@ -51,7 +64,7 @@ def test_shutdown_skips_queued_stats_but_finishes_the_prompt() -> None:
         assert not prompt.cancel_scope.cancel_called
         assert rejected == [
             ("late", "RPC command rejected because shutdown is pending"),
-            ("queued", "RPC get_session_stats command cancelled"),
+            ("queued", f"RPC {read['type']} command cancelled"),
         ]
         assert coordinator._queued_command_bytes == 0
 

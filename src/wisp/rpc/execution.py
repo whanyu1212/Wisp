@@ -671,6 +671,8 @@ class RpcCommandExecutor:
                 write_event=self.write_event,
                 running_command_factory=self.running_command_factory,
                 command_completed_factory=self.command_completed_factory,
+                render_events=self.render_events,
+                max_frame_bytes=self.outbound_frame_limit,
             )
         )
 
