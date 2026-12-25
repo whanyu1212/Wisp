@@ -985,12 +985,12 @@ mod tests {
 
     #[test]
     fn history_page_limit_is_inclusive() {
-        let mut messages: Vec<_> = (0..300).map(|_| message("user", "hello")).collect();
+        let mut messages: Vec<_> = (0..500).map(|_| message("user", "hello")).collect();
         assert_eq!(
             project_rpc_messages(&messages).unwrap().entries().len(),
-            300
+            500
         );
-        assert_eq!(validate_history_page(&messages).unwrap().len(), 300);
+        assert_eq!(validate_history_page(&messages).unwrap().len(), 500);
         messages.push(message("user", "one too many"));
         assert!(matches!(
             validate_history_page(&messages),

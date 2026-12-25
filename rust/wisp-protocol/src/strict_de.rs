@@ -279,7 +279,9 @@ where
     }
 }
 
-const INLINE_KEY_LIMIT: usize = 16;
+// History snapshots have 27 fields. Avoid building a hash table per message
+// while still bounding linear scans for larger objects.
+const INLINE_KEY_LIMIT: usize = 32;
 
 enum KeySet<'de> {
     Inline(Vec<Cow<'de, str>>),

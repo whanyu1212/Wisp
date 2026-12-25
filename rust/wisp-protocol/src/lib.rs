@@ -358,9 +358,9 @@ pub mod commands {
 
     pub use generated::SessionTreeView;
 
-    /// Largest history page requested by this client. Larger batches saved a few
-    /// round trips but increased GC work before the first reply on a 50k resume.
-    pub const HISTORY_MESSAGE_LIMIT: usize = 300;
+    /// Use the full get_messages allowance for older pages during hydration.
+    /// The initial preview and interactive paging keep their smaller requests.
+    pub const HISTORY_MESSAGE_LIMIT: usize = 500;
 
     #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
     #[serde(rename_all = "snake_case")]

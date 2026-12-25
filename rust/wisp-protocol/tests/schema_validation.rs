@@ -301,10 +301,10 @@ fn strict_byte_decoder_rejects_nested_and_top_level_duplicates() {
     let top_dup_non_first = br#"{"id":"p1","type":"prompt","type":"prompt","prompt":"hi"}"#;
     assert!(serde_json::from_slice::<WispTypedClientRpcCommands>(top_dup_non_first).is_err());
 
-    let nested_map_dup_fast = br#"{"type":"tool.call","timestamp":"2026-01-02T03:04:05Z","turn":1,"call_id":"c1","name":"bash","arguments":{"cmd":"ls","cmd":"pwd"}}"#;
+    let nested_map_dup_fast = br#"{"type":"tool.call","timestamp":"2026-01-02T03:04:05Z","call_id":"c1","name":"bash","arguments":{"cmd":"ls","cmd":"pwd"}}"#;
     assert!(serde_json::from_slice::<WispCurrentLiveEventOutput>(nested_map_dup_fast).is_err());
 
-    let nested_map_dup_slow = br#"{"arguments":{"cmd":"ls","cmd":"pwd"},"call_id":"c1","name":"bash","timestamp":"2026-01-02T03:04:05Z","turn":1,"type":"tool.call"}"#;
+    let nested_map_dup_slow = br#"{"arguments":{"cmd":"ls","cmd":"pwd"},"call_id":"c1","name":"bash","timestamp":"2026-01-02T03:04:05Z","type":"tool.call"}"#;
     assert!(serde_json::from_slice::<WispCurrentLiveEventOutput>(nested_map_dup_slow).is_err());
 
     let nested_hashmap_dup = br#"{"type":"add_mcp_server","id":"m1","name":"srv","args":[],"env":{"K":"1","K":"2"},"env_from":[],"headers":{},"headers_from":{},"replace":false}"#;
@@ -317,6 +317,30 @@ fn strict_byte_decoder_rejects_nested_and_top_level_duplicates() {
     assert!(serde_json::from_slice::<WispCurrentLiveEventOutput>(empty_obj).is_err());
     let non_string_type = br#"{"type":123}"#;
     assert!(serde_json::from_slice::<WispCurrentLiveEventOutput>(non_string_type).is_err());
+}
+
+#[test]
+fn strict_decoder_rejects_escaped_duplicates_across_key_set_promotion() {
+    for count in [27, 32, 33, 64] {
+        let fields = (0..count)
+            .map(|i| format!(r#""k{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let event = |extra: &str| {
+            format!(
+                r#"{{"type":"tool.call","timestamp":"2026-01-02T03:04:05Z","call_id":"c1","name":"bash","arguments":{{{fields}{extra}}}}}"#
+            )
+        };
+        serde_json::from_str::<WispCurrentLiveEventOutput>(&event("")).unwrap();
+        let duplicate = event(r#","k\u0030":0"#);
+        let error = serde_json::from_str::<WispCurrentLiveEventOutput>(&duplicate).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate JSON object field: k0"),
+            "{error}"
+        );
+    }
 }
 
 fn assert_rejected_by_schema_and_rust<T: serde::de::DeserializeOwned>(
