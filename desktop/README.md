@@ -53,3 +53,6 @@ cargo run -- --cwd /path/to/workspace --provider fake
 ```
 
 Closing the window sends an RPC `shutdown` command via `wisp_client::lifecycle::ShutdownObservation` and awaits clean subprocess termination before exiting.
+Once the writer finishes, the desktop and terminal clients allow two seconds for a successful shutdown reply.
+With that reply, they allow up to six seconds total from writer completion for the backend to exit and its output stream to close.
+Both clients return as soon as shutdown completes. A timeout still triggers process cleanup.

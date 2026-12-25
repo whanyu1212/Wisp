@@ -7,15 +7,15 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+#[cfg(test)]
 use tokio::time::Instant;
 use wisp_client::ClientError;
 use wisp_client::lifecycle::{
-    EVENT_CHANNEL_CAPACITY, EVENT_RETAINED_WIRE_BYTES, GRACEFUL_SHUTDOWN_TIMEOUT,
-    HandshakeContract, SequentialCommandIds, ShutdownObservation, ShutdownSources, StderrCapture,
-    WRITER_CHANNEL_CAPACITY, classify_backend_exit, cleanup_outcome_result, finish_task,
-    perform_handshake_with_capabilities, poll_shutdown_reader, receive_event,
-    receive_reader_outcome, shutdown_reader_outcome, stderr_drainer_task,
-    validate_frontend_version,
+    EVENT_CHANNEL_CAPACITY, EVENT_RETAINED_WIRE_BYTES, HandshakeContract, SequentialCommandIds,
+    ShutdownObservation, ShutdownSources, StderrCapture, WRITER_CHANNEL_CAPACITY,
+    classify_backend_exit, cleanup_outcome_result, finish_task,
+    perform_handshake_with_capabilities, receive_event, receive_reader_outcome,
+    stderr_drainer_task, validate_frontend_version,
 };
 use wisp_client::process::{BackendProcess, CleanupOutcome};
 use wisp_client::reducer::{
@@ -532,7 +532,7 @@ where
 
         snapshot_tx.send_modify(|snap| snap.status = ConnectionStatus::ShuttingDown);
         let mut shutdown = ShutdownObservation::new(ids.next_prefixed_id("shutdown"));
-        let mut events_open = shutdown
+        let events_open = shutdown
             .flush_writer(
                 &writer_tx,
                 max_client_frame,
@@ -549,38 +549,13 @@ where
         let shutdown_writer = writer.take().expect("RPC writer is still owned");
         finish_task("RPC writer", shutdown_writer).await?;
 
-        let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
-        while Instant::now() < deadline {
-            if let Some(status) = backend.try_wait()? {
-                shutdown.observe_exit(status)?;
-            }
-            poll_shutdown_reader(&mut reader_outcome)?;
-            if shutdown.completed() && reader_outcome.is_none() {
-                return Ok(());
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            tokio::select! {
-                event = receive_event(&mut event_rx, events_open) => {
-                    match event {
-                        Some(event) => observe_shutdown_event(&mut shutdown, &event.event)?,
-                        None => events_open = false,
-                    }
-                }
-                outcome = receive_reader_outcome(&mut reader_outcome) => {
-                    reader_outcome = None;
-                    shutdown_reader_outcome(outcome)?;
-                }
-                _ = tokio::time::sleep(remaining.min(Duration::from_millis(100))) => {}
-            }
-        }
-        if let Some(status) = backend.try_wait()? {
-            shutdown.observe_exit(status)?;
-        }
-        poll_shutdown_reader(&mut reader_outcome)?;
-        if shutdown.completed() && reader_outcome.is_none() {
-            return Ok(());
-        }
-        Err(DesktopBackendError::Client(shutdown.deadline_error()))
+        shutdown.wait_for_exit(
+            &mut backend,
+            &mut event_rx,
+            events_open,
+            &mut reader_outcome,
+            observe_shutdown_event,
+        ).await
     }
     .await;
 

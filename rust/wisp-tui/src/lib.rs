@@ -166,9 +166,9 @@ use transcript_view::{
 use ui::{ComposerLayoutCache, ConnectionInfo};
 use wisp_client::ClientError;
 use wisp_client::lifecycle::{
-    EVENT_CHANNEL_CAPACITY, EVENT_RETAINED_WIRE_BYTES, GRACEFUL_SHUTDOWN_TIMEOUT,
-    HANDSHAKE_TIMEOUT, SequentialCommandIds, ShutdownSources, StderrCapture,
-    WRITER_CHANNEL_CAPACITY, receive_event, receive_reader_outcome,
+    EVENT_CHANNEL_CAPACITY, EVENT_RETAINED_WIRE_BYTES, HANDSHAKE_TIMEOUT, SequentialCommandIds,
+    ShutdownObservation, ShutdownSources, StderrCapture, WRITER_CHANNEL_CAPACITY,
+    receive_reader_outcome,
 };
 #[cfg(test)]
 use wisp_client::lifecycle::{STDERR_RETAINED_BYTES, python_package_version};
@@ -431,55 +431,8 @@ fn render_unsent_queue_diagnostics<'a>(
     lines
 }
 
-struct ShutdownObservation(wisp_client::lifecycle::ShutdownObservation);
-
-impl Default for ShutdownObservation {
-    fn default() -> Self {
-        Self(wisp_client::lifecycle::ShutdownObservation::new(
-            SHUTDOWN_COMMAND_ID,
-        ))
-    }
-}
-
-impl ShutdownObservation {
-    #[cfg(test)]
-    fn command_succeeded(&self) -> bool {
-        self.0.command_succeeded()
-    }
-
-    /// Drain inbound events while admitting shutdown and finishing bounded writes.
-    async fn flush_writer(
-        &mut self,
-        writer: &mpsc::Sender<WriterMessage>,
-        limit: usize,
-        sources: ShutdownSources<'_, BackendEvent, Error>,
-    ) -> Result<bool, Error> {
-        self.0
-            .flush_writer(writer, limit, sources, |inner, event| {
-                observe_shutdown_event(inner, event)
-            })
-            .await
-    }
-
-    fn observe_event(&mut self, event: &BackendEvent) -> Result<(), Error> {
-        observe_shutdown_event(&mut self.0, event)
-    }
-
-    fn observe_exit(&mut self, status: std::process::ExitStatus) -> Result<(), Error> {
-        self.0.observe_exit(status).map_err(Error::from)
-    }
-
-    fn completed(&self) -> bool {
-        self.0.completed()
-    }
-
-    fn deadline_error(&self) -> Error {
-        self.0.deadline_error().into()
-    }
-}
-
 fn observe_shutdown_event(
-    observation: &mut wisp_client::lifecycle::ShutdownObservation,
+    observation: &mut ShutdownObservation,
     event: &BackendEvent,
 ) -> Result<(), Error> {
     let BackendEvent::CommandFinished {
@@ -7979,8 +7932,8 @@ where
             loop_result?;
             input_result?;
 
-            let mut shutdown = ShutdownObservation::default();
-            let mut events_open = shutdown.flush_writer(
+            let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
+            let events_open = shutdown.flush_writer(
                 &writer_tx,
                 max_client_frame,
                 ShutdownSources {
@@ -7989,42 +7942,17 @@ where
                     reader: &mut reader_outcome,
                     writer: &mut writer_outcome,
                 },
+                observe_shutdown_event,
             ).await?;
             let shutdown_writer = writer.take().expect("RPC writer is still owned");
             finish_task("RPC writer", shutdown_writer).await?;
-            let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
-            while Instant::now() < deadline {
-                if let Some(status) = backend.try_wait()? {
-                    shutdown.observe_exit(status)?;
-                }
-                poll_shutdown_reader(&mut reader_outcome)?;
-                // A zero process exit must not hide a trailing protocol error.
-                if shutdown.completed() && reader_outcome.is_none() {
-                    return Ok(());
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                tokio::select! {
-                    event = receive_event(&mut event_rx, events_open) => {
-                        match event {
-                            Some(event) => shutdown.observe_event(&event.event)?,
-                            None => events_open = false,
-                        }
-                    }
-                    outcome = receive_reader_outcome(&mut reader_outcome) => {
-                        reader_outcome = None;
-                        shutdown_reader_outcome(outcome)?;
-                    }
-                    _ = tokio::time::sleep(remaining.min(Duration::from_millis(100))) => {}
-                }
-            }
-            if let Some(status) = backend.try_wait()? {
-                shutdown.observe_exit(status)?;
-            }
-            poll_shutdown_reader(&mut reader_outcome)?;
-            if shutdown.completed() && reader_outcome.is_none() {
-                return Ok(());
-            }
-            Err(shutdown.deadline_error())
+            shutdown.wait_for_exit(
+                &mut backend,
+                &mut event_rx,
+                events_open,
+                &mut reader_outcome,
+                observe_shutdown_event,
+            ).await
         }
         .await;
 
@@ -8070,10 +7998,12 @@ fn validate_frontend_version(expected: &str) -> Result<(), Error> {
         .map_err(Error::from)
 }
 
+#[cfg(test)]
 fn shutdown_reader_outcome(outcome: Result<ReaderTermination, Error>) -> Result<(), Error> {
     wisp_client::lifecycle::shutdown_reader_outcome(outcome)
 }
 
+#[cfg(test)]
 fn poll_shutdown_reader(
     outcome: &mut Option<oneshot::Receiver<Result<ReaderTermination, Error>>>,
 ) -> Result<(), Error> {
@@ -9314,7 +9244,7 @@ mod tests {
         });
         let mut writer_outcome = Some(outcome_rx);
         let mut reader_outcome = None;
-        let mut shutdown = ShutdownObservation::default();
+        let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
         let started = Instant::now();
         shutdown
             .flush_writer(
@@ -9326,6 +9256,7 @@ mod tests {
                     reader: &mut reader_outcome,
                     writer: &mut writer_outcome,
                 },
+                observe_shutdown_event,
             )
             .await
             .unwrap();
@@ -9358,7 +9289,7 @@ mod tests {
         let mut writer_outcome = Some(outcome_rx);
         let mut reader_outcome = None;
         let mut ready = None;
-        let mut shutdown = ShutdownObservation::default();
+        let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
         let started = Instant::now();
         let result = shutdown
             .flush_writer(
@@ -9370,6 +9301,7 @@ mod tests {
                     reader: &mut reader_outcome,
                     writer: &mut writer_outcome,
                 },
+                observe_shutdown_event,
             )
             .await;
         assert!(matches!(result, Err(Error::WriterStallTimeout)));
@@ -9400,7 +9332,7 @@ mod tests {
         let mut ready = None;
         let mut writer_outcome = Some(writer_outcome_rx);
         let mut reader_outcome = Some(reader_outcome_rx);
-        let mut shutdown = ShutdownObservation::default();
+        let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
         let result = shutdown
             .flush_writer(
                 &writer_tx,
@@ -9411,6 +9343,7 @@ mod tests {
                     reader: &mut reader_outcome,
                     writer: &mut writer_outcome,
                 },
+                observe_shutdown_event,
             )
             .await;
 
@@ -9464,10 +9397,12 @@ mod tests {
 
     #[test]
     fn shutdown_requires_exact_success_and_zero_exit() {
-        let mut shutdown = ShutdownObservation::default();
-        shutdown
-            .observe_event(&projected_event(shutdown_event(SHUTDOWN_COMMAND_ID)))
-            .unwrap();
+        let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
+        observe_shutdown_event(
+            &mut shutdown,
+            &projected_event(shutdown_event(SHUTDOWN_COMMAND_ID)),
+        )
+        .unwrap();
         assert!(!shutdown.completed());
         shutdown.observe_exit(exit_status(0)).unwrap();
         assert!(shutdown.completed());
@@ -9475,37 +9410,46 @@ mod tests {
 
     #[test]
     fn failed_or_missing_shutdown_completion_is_an_error() {
-        let mut shutdown = ShutdownObservation::default();
+        let mut shutdown = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
         assert!(matches!(
-            shutdown.observe_event(&projected_event(failed_shutdown_event(SHUTDOWN_COMMAND_ID))),
+            observe_shutdown_event(
+                &mut shutdown,
+                &projected_event(failed_shutdown_event(SHUTDOWN_COMMAND_ID))
+            ),
             Err(Error::ShutdownCommandFailed { .. })
         ));
 
-        let mut missing = ShutdownObservation::default();
-        missing
-            .observe_event(&projected_event(shutdown_event("different-command")))
-            .unwrap();
+        let mut missing = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
+        observe_shutdown_event(
+            &mut missing,
+            &projected_event(shutdown_event("different-command")),
+        )
+        .unwrap();
         missing.observe_exit(exit_status(0)).unwrap();
         assert!(matches!(
-            missing.deadline_error(),
+            Error::from(missing.deadline_error()),
             Error::ShutdownCompletionMissing
         ));
     }
 
     #[test]
     fn shutdown_timeout_and_nonzero_exit_are_errors() {
-        let mut timeout = ShutdownObservation::default();
-        timeout
-            .observe_event(&projected_event(shutdown_event(SHUTDOWN_COMMAND_ID)))
-            .unwrap();
+        let mut timeout = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
+        observe_shutdown_event(
+            &mut timeout,
+            &projected_event(shutdown_event(SHUTDOWN_COMMAND_ID)),
+        )
+        .unwrap();
         assert!(matches!(
-            timeout.deadline_error(),
+            Error::from(timeout.deadline_error()),
             Error::GracefulShutdownTimeout
         ));
 
-        let mut failed_exit = ShutdownObservation::default();
+        let mut failed_exit = ShutdownObservation::new(SHUTDOWN_COMMAND_ID);
         assert!(matches!(
-            failed_exit.observe_exit(exit_status(7)),
+            failed_exit
+                .observe_exit(exit_status(7))
+                .map_err(Error::from),
             Err(Error::BackendExitFailure(_))
         ));
     }
