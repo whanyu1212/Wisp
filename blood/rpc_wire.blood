@@ -1,0 +1,139 @@
+namespace wisp
+
+// Pin the release in the binary, independently of the executable on PATH.
+const WISP_VERSION: str = "0.20.0"
+const HANDSHAKE_BYTES: u64 = 65_536
+const FRAME_BYTES: u64 = 67_108_864
+
+@derive(std.Json)
+struct Handshake {
+    r#type: str = "rpc.handshake.request",
+    frontend_name: str = "wisp-blood",
+    frontend_version: str = WISP_VERSION,
+    supported_capabilities: Vec<str>,
+    required_capabilities: Vec<str>,
+}
+
+@derive(std.Json)
+struct Prompt {
+    r#type: str = "prompt",
+    id: str,
+    prompt: str,
+}
+
+@derive(std.Json)
+struct Cancel {
+    r#type: str = "cancel",
+    id: str = "blood-cancel",
+    target_id: str,
+}
+
+fn cancel_frame(id: str) -> str {
+    std.json.encode(Cancel { target_id: id.clone() })
+}
+
+@derive(Copy)
+struct Limits {
+    client: u64,
+    server: u64,
+}
+
+@derive(Copy)
+enum RpcError {
+    Launch, Io, Invalid, Oversized, Rejected, Version, Startup, Timeout,
+    WriteStalled, ReaderStalled, Eof, Truncated, Shutdown, Interrupted { status: u8 },
+}
+
+// A line may cross reads anywhere, including inside a UTF-8 character or CRLF.
+// Consume only one record: the handshake can change the limit mid-buffer.
+fn next_line(mut line: std.bytes.Bytes, chunk: [u8], mut at: u64, limit: u64)
+    -> Option<str> fails { RpcError } {
+    let start = at
+    while at < chunk.len() && chunk[at] != '\n' { at += 1 }
+    if line.len() + at - start > limit + 1 { fail .Oversized }
+    line.push_bytes(chunk[start..at])
+    let size = line.len()
+    let cr = size > 0 && line.view_of()[size - 1] == '\r'
+    if size > limit && !cr { fail .Oversized }
+    if at == chunk.len() { return .None }
+    at += 1
+    if cr { line.truncate(size - 1) }
+    let text = line.to_str() catch { std.Malformed { .. } => fail .Invalid }
+    line.clear()
+    .Some(move text)
+}
+
+// next_doc checks syntax and depth. Check decoded keys before field access,
+// including objects in arrays and arbitrary event payloads.
+fn check_keys(value: std.json.Cursor, seed: std.crypto.SipKey)
+    fails { std.json.Bad, RpcError } {
+    let items = value
+    match value.kind()? {
+        .Object => {
+            let keys = std.SecureMap.with_key<str, bool>(seed)
+            while items.next_field()? is .Some(field) {
+                let key = field.key_str()?
+                if keys.contains(key) { fail .Invalid }
+                keys.insert(move key, true)
+                check_keys(field.value, seed)?
+            }
+        },
+        .Array => while items.next_elem()? is .Some(item) { check_keys(item, seed)? },
+        .Number => { let _ = value.as_f64()? },
+        _ => (),
+    }
+}
+
+fn rpc_object(text: str, seed: std.crypto.SipKey) -> std.json.Cursor
+    fails { std.json.Bad, RpcError } {
+    let stream = std.json.Cursor.new(text)
+    let .Some(doc) = stream.next_doc()? else { fail .Invalid }
+    if !(doc.kind()? is .Object) { fail .Invalid }
+    check_keys(doc, seed)?
+    if stream.next_doc()?.is_some() { fail .Invalid }
+    std.json.Cursor.new(text)
+}
+
+fn only_fields(obj: std.json.Cursor, names: Vec<str>) fails { std.json.Bad, RpcError } {
+    let fields = obj
+    while fields.next_field()? is .Some(field) {
+        if !names.contains(field.key_str()?) { fail .Invalid }
+    }
+}
+
+fn negotiate(doc: std.json.Cursor) -> Limits fails { std.json.Bad, RpcError } {
+    let tag = doc.field("type")?.as_str()?
+    if tag == "rpc.handshake.rejected" { fail .Rejected }
+    if tag != "rpc.handshake.accepted" { fail .Invalid }
+    only_fields(doc, ["type", "backend_package_version", "capabilities", "limits"])?
+    if doc.field("backend_package_version")?.as_str()? != WISP_VERSION { fail .Version }
+    // We offer and require no capabilities, so only the empty set is valid.
+    let caps = doc.field("capabilities")?
+    if caps.next_elem()?.is_some() { fail .Invalid }
+    let limits = doc.field("limits")?
+    only_fields(limits, ["max_client_frame_bytes", "max_server_frame_bytes"])?
+    let client = limits.field("max_client_frame_bytes")?.as_u64()?
+    let server = limits.field("max_server_frame_bytes")?.as_u64()?
+    if client == 0 || server == 0 || client > FRAME_BYTES || server > FRAME_BYTES { fail .Invalid }
+    Limits { client, server }
+}
+
+struct Completion {
+    id: str,
+    command: str,
+    ok: bool,
+}
+
+// The transport consumes command completions for startup and shutdown. Leave
+// all other event payloads intact for the conversation reader.
+fn completion(doc: std.json.Cursor) -> Completion fails { std.json.Bad, RpcError } {
+    only_fields(doc, ["type", "timestamp", "command_id", "command_type", "ok", "error"])?
+    let stamp = doc.field("timestamp")?.as_str()?
+    if (try std.time.parse_rfc3339(stamp)).is_err() { fail .Invalid }
+    let _ = doc.patch_field<str>("error")?
+    Completion {
+        id: doc.field("command_id")?.as_str()?,
+        command: doc.field("command_type")?.as_str()?,
+        ok: doc.field("ok")?.as_bool()?,
+    }
+}

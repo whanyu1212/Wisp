@@ -64,22 +64,31 @@ fn is_interrupt(event: terminal.Event) -> bool {
     non_ascii && us_key is .Some(base) && (base == 'c' || base == 'C')
 }
 
-fn input(mut state: Conversation, event: terminal.Event, bytes: [u8]) -> tui.Action {
+fn edit_draft(mut draft: tui.TextInputState, event: terminal.Event, bytes: [u8]) -> tui.InputAction {
     if event is .Paste { span } {
         // The decoder owns these bytes only until the next input batch.
         let start = span.off.to_u64()
         let end = start + span.len.to_u64()
         if end <= bytes.len() {
             let raw = std.text.from_utf8_slice(bytes[start..end]) ?? ""
-            if state.draft.paste(raw) { return .Redraw }
+            if draft.paste(raw) { return .Changed }
         }
         return .None
     }
     let .Key { code, mods, kind, .. } = event else { return .None }
     if kind == terminal.KEY_RELEASE { return .None }
+    let caret = draft.caret()
+    let action = draft.handle_key(tui.KeyEvent { code, mods, kind })
+    if action is .Submit { return .Submit }
+    if action is .Changed || caret != draft.caret() { return .Changed }
+    .None
+}
+
+fn input(mut state: Conversation, event: terminal.Event, bytes: [u8]) -> tui.Action {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
     let interrupt = is_interrupt(event)
     // Consume repeats so holding the key cannot turn a stop into a quit.
-    if interrupt && kind == terminal.KEY_REPEAT { return .Redraw }
+    if interrupt && event is .Key { kind, .. } && kind == terminal.KEY_REPEAT { return .Redraw }
     if interrupt || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
         if streaming(state) {
             state.words.clear()
@@ -93,15 +102,14 @@ fn input(mut state: Conversation, event: terminal.Event, bytes: [u8]) -> tui.Act
         state.info = !state.info
         return .Redraw
     }
-    if code == terminal.KEY_UP || code == terminal.KEY_DOWN
-        || code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN {
+    if event is .Key { code, .. } && (code == terminal.KEY_UP || code == terminal.KEY_DOWN
+        || code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN) {
         scroll(mut state.transcript, code)
         return .Redraw
     }
-    let caret = state.draft.caret()
-    match state.draft.handle_key(tui.KeyEvent { code, mods, kind }) {
+    match edit_draft(mut state.draft, event, bytes) {
         .Submit => { submit(mut state); .Redraw },
         .Changed => .Redraw,
-        _ => if caret != state.draft.caret() { .Redraw } else { .None },
+        _ => .None,
     }
 }

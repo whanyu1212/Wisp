@@ -1,0 +1,71 @@
+#!/bin/sh
+# Synthetic backend for rpc_smoke.exp. Keep the process ID across a real launch.
+set -eu
+test "$#" -eq 2 && test "$1" = --mode && test "$2" = rpc || exit 2
+echo $$ > backend.pid
+if test "$SCENARIO" = real; then exec "$WISP_EXE" "$@"; fi
+
+IFS= read -r hello
+case "$hello" in
+    *rpc.handshake.request*wisp-blood*0.20.0*) ;;
+    *) exit 3 ;;
+esac
+echo 'PRIVATE_STDERR' >&2
+case "$SCENARIO" in
+    reject)
+        echo '{"type":"rpc.handshake.rejected","backend_package_version":"0.20.0","code":"invalid_handshake","message":"PRIVATE_REASON"}'
+        exec sleep 30 ;;
+    pending|success)
+        # The test types and presses Enter before releasing the handshake.
+        echo started > ready
+        read -r _ < release ;;
+esac
+
+version=0.20.0
+if test "$SCENARIO" = mismatch; then version=0.19.0; fi
+printf '{"type":"rpc.handshake.accepted","backend_package_version":"%s",' "$version"
+dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null
+echo '"capabilities":[],"limits":{"max_client_frame_bytes":1048576,"max_server_frame_bytes":512}}'
+IFS= read -r start
+test "$start" = '{"type":"get_state","id":"blood-start"}'
+if test "$SCENARIO" = startup; then
+    echo '{"type":"error","timestamp":"2026-01-02T03:04:05Z","message":"PRIVATE_REASON"}'
+    exit 1
+fi
+case "$SCENARIO" in
+    signal|hang)
+        sleep 30 &
+        echo $! > descendant.pid ;;
+esac
+echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-start","command_type":"get_state","ok":true,"error":null}'
+case "$SCENARIO" in
+    stall) exec sleep 30 ;;
+    eof) exit 0 ;;
+    truncated) printf '{"type":"PRIVATE_TAIL'; exit 0 ;;
+    oversized) printf '%0513d' 1; exec sleep 30 ;;
+    signal|hang) wait; exit 1 ;;
+    queued|cancel)
+        IFS= read -r prompt
+        case "$prompt" in
+            *blood-prompt-1*long-running*) ;;
+            *) exit 6 ;;
+        esac
+        if test "$SCENARIO" = cancel; then echo started > ready; fi
+        IFS= read -r cancel
+        case "$cancel" in
+            *'"type":"cancel"'*'"target_id":"blood-prompt-1"'*) ;;
+            *) exit 7 ;;
+        esac
+        echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-1","command_type":"prompt","ok":false,"error":"PRIVATE_CANCEL"}' ;;
+    success)
+        IFS= read -r prompt
+        case "$prompt" in
+            *blood-prompt-1*early-late*) ;;
+            *) exit 4 ;;
+        esac
+        echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-1","command_type":"prompt","ok":true,"error":null}' ;;
+esac
+IFS= read -r stop
+test "$stop" = '{"type":"shutdown","id":"blood-stop"}'
+if IFS= read -r extra; then exit 5; fi
+echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-stop","command_type":"shutdown","ok":true,"error":null}'

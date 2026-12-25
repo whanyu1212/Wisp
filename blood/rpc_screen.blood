@@ -1,0 +1,168 @@
+namespace wisp
+
+// Transport preview only. No transcript or simulated replies on a live connection.
+struct RpcScreen {
+    draft: tui.TextInputState,
+    client_limit: u64 = 0,
+    sent: u64 = 0,
+    pending: str = "",
+    status: str = "Connecting",
+    events: u64 = 0,
+}
+
+fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
+    red_theme(mut v.theme)
+    let width = v.width()
+    let height = v.height()
+    if width == 0 || height == 0 { return }
+    v.col(tui.Box.fill()) { mut v =>
+        if height > 2 {
+            v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true })
+                if height > 3 { v.text("Live prompts · replies hidden", .{ foreground: v.theme.quiet.foreground }) }
+            }
+        }
+        screen.draft.sync_scroll_with(width, 1, v.width_method)
+        tui.text_input_themed(mut v, "draft", mut screen.draft, "Type a message", height: .fixed(1))
+        if height > 1 {
+            let hint = if screen.client_limit > 0 && screen.pending.is_empty() { "  Enter send" } else { "" }
+            v.text("${screen.status}  Ctrl+D quit$hint  Events: ${screen.events}", .{ foreground: v.theme.accent.foreground })
+        }
+    }
+}
+
+fn send_prompt(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    if screen.client_limit == 0 || !screen.pending.is_empty() { return }
+    let prompt = screen.draft.text().trim()
+    if prompt.is_empty() { return }
+    let id = "blood-prompt-${screen.sent + 1}"
+    let text = std.json.encode(Prompt { id: id.clone(), prompt: move prompt })
+    if text.len() > screen.client_limit {
+        screen.status = "Prompt too large"
+        return
+    }
+    if cancel_frame(id).len() > screen.client_limit {
+        screen.status = "Limit too small to cancel"
+        return
+    }
+    if commands.try_send(Outgoing { id: id.clone(), text: move text }).is_err() {
+        screen.status = "Writer busy"
+        return
+    }
+    screen.pending = move id
+    screen.sent += 1
+    screen.status = "Sent"
+    screen.draft.clear()
+}
+
+fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
+    commands: std.sync.Channel<Outgoing>) -> tui.Action {
+    if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
+    if is_interrupt(event) || tui.matches_chord(tui.chord('d', terminal.MOD_CTRL), event) {
+        return .Quit
+    }
+    match edit_draft(mut screen.draft, event, bytes) {
+        .Submit => { send_prompt(mut screen, commands); .Redraw },
+        .Changed => .Redraw,
+        _ => .None,
+    }
+}
+
+fn update_rpc(mut screen: RpcScreen, move notice: Notice) -> tui.Action {
+    match move notice {
+        .Ready(limit) => {
+            screen.client_limit = limit
+            screen.status = "Connected"
+        },
+        .Event { finished, .. } => {
+            screen.events += 1
+            if finished is .Some(done) && done.command == "prompt" && done.id == screen.pending {
+                screen.pending = ""
+                screen.status = if done.ok { "Completed" } else { "Prompt failed" }
+            }
+        },
+        .Stopped => return .Quit,
+    }
+    .Redraw
+}
+
+// Only local descriptions reach stderr, after the terminal host has closed.
+fn report(error: RpcError) -> u8 needs { std.sys.Stdio } {
+    let message = match error {
+        .Launch => "Could not launch the Wisp executable",
+        .Io => "Backend I/O failed",
+        .Invalid => "Invalid RPC frame",
+        .Oversized => "RPC frame exceeds the byte limit",
+        .Rejected => "Backend rejected the handshake",
+        .Version => "Backend version mismatch; expected Wisp $WISP_VERSION",
+        .Startup => "Backend startup failed",
+        .Timeout => "Backend startup timed out",
+        .WriteStalled => "Backend write stalled",
+        .ReaderStalled => "RPC event queue stalled",
+        .Eof => "Backend stdout ended unexpectedly",
+        .Truncated => "Incomplete RPC frame at EOF",
+        .Shutdown => "Backend did not shut down cleanly",
+        .Interrupted(status) => return status,
+    }
+    std.sys.Stdio.eprintln("wisp-blood: $message")
+    1
+}
+
+fn watch_backend(program: str, commands: std.sync.Channel<Outgoing>, inbox: std.sync.Channel<Notice>,
+    waker: terminal.Waker, signals: std.sync.Mutex<std.sys.SignalWatcher>)
+    -> std.Result<(), RpcError> needs {
+    std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, terminal.TermWakeSys,
+} {
+    signals.with { mut watcher => try run_backend(program, commands, inbox, waker, watcher) }
+}
+
+fn rpc_main(program: str) -> u8 needs {
+    std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Env, std.sys.Stdio,
+    std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+} {
+    // Install before opening the terminal and forking. A process-level
+    // interrupt must go through the child owner before exiting.
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup, .Quit]) catch {
+        std.sys.IoError { .. } => return report(.Io),
+    }
+    // Share a single registration so Darwin signals pending before the
+    // worker starts are visible to it. Close on the opening thread after join.
+    let signals = std.sync.Mutex.new(move watcher)
+    defer { let _ = try std.sys.Signals.close(std.sync.Mutex.into_inner(move signals)) }
+    let config = tui.RunConfig { mouse: false }
+    let rt = tui.Runtime.new<Notice>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() { return report(.Io) }
+    let waker = wake.waker()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    let (status, outcome) = scope {
+        let worker = fork {
+            let result = provide { std.sys.Signals.Live } {
+                watch_backend(program, commands, inbox, waker, signals)
+            }
+            // If the queue is full the queued notice also observes closure.
+            commands.close()
+            let _ = inbox.try_send(.Stopped)
+            let _ = waker.wake()
+            result
+        }
+        let status = tui.run(
+            mut rt, mut screen, config, wake, inbox, draw_rpc,
+            { mut state, move notice =>
+                if commands.is_closed() { .Quit } else { update_rpc(mut state, move notice) }
+            },
+            { mut state, event, bytes => rpc_input(mut state, event, bytes, commands) },
+        )
+        commands.close()
+        inbox.close()
+        (status, std.tasks.Task.join_ok(move worker))
+    }
+    if outcome is .Err(error) { return report(error) }
+    if status == 0 { 0 } else { 1 }
+}

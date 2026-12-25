@@ -1,6 +1,6 @@
 # Wisp Blood
 
-`wisp-blood` is an offline terminal conversation prototype. Type a message and
+`wisp-blood` starts in an offline terminal conversation preview. Type a message and
 press **Enter** to see a simulated reply arrive one word at a time. Try `help`
 for a tour of the keys. You can edit the next draft while a reply streams.
 Enter keeps that draft in place until the reply finishes or you stop it.
@@ -22,8 +22,8 @@ The default accent is red (`#ff5058` in truecolor), with indexed red fallbacks.
 The Pearl + Mist logo plays once at startup and adapts to the terminal size.
 Set `WISP_TUI_MOTION=off` to skip the animation or `NO_COLOR=1` for a monochrome still.
 
-The transcript lives only in memory. The preview runs without Python, credentials,
-providers or a Wisp session. It has no RPC connection. The stable `wisp` command
+The offline transcript lives only in memory. This mode runs without Python,
+credentials, providers or a Wisp session. The stable `wisp` command
 and its build remain independent of Blood.
 
 ## Build the preview
@@ -72,6 +72,42 @@ to keep the compiler and its package cache in the worktree:
 blood() {
     HOME="$PWD/.local" XDG_CACHE_HOME="$PWD/.local/.cache" "$PWD/.local/blood" "$@"
 }
+```
+
+## Try the RPC transport
+
+Run `./wisp-blood --rpc` to start `wisp --mode rpc` from PATH, or specify a
+trusted executable with `./wisp-blood --rpc /path/to/wisp`. The backend inherits
+the working directory and environment. Use the Wisp release named in
+`rpc_wire.blood`; a test checks it against `src/wisp/__init__.py`.
+
+**Enter sends a real prompt.** It can incur provider charges, run tools and
+save session data. This transport preview shows connection status, event count
+and prompt completion only. It has no reply display or approval controls.
+To check connectivity alone, wait for **Connected** and press **Ctrl+D**.
+
+You can edit while connecting. Enter preserves the draft until the backend
+accepts the handshake with the same package version and completes `get_state`.
+Only one prompt can be active. Ctrl+D or Ctrl+C quits at any time. On quit
+the worker finishes writing any submitted prompt and requests cancellation
+of an outstanding prompt before sending shutdown.
+
+The worker polls both output pipes separately and discards stderr. It accepts
+64 KiB handshake records and enforces the negotiated directional limits
+(at most 64 MiB per record, excluding LF or CRLF). Each channel has one slot;
+the reader can hold one additional complete record while waiting to publish.
+Startup has a 30-second budget. A stalled write or event queue fails after
+5 seconds. After flushing shutdown, the worker allows 2 seconds for a matching
+success and 6 seconds total for clean EOF and exit. It reaps the backend and
+terminates remaining members of its process group on cleanup.
+
+From `blood/`, run `expect rpc_smoke.exp` after building. The synthetic
+backend covers input under pipe pressure, startup failures, partial frames,
+timeouts, signals, terminal restoration and process cleanup. To also check a
+real handshake and shutdown in a temporary home without sending a prompt:
+
+```sh
+expect rpc_smoke.exp ./wisp-blood "$(command -v wisp)"
 ```
 
 ## Update Blood

@@ -114,6 +114,14 @@ pub fn main() -> u8 {
         std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
+        let args = std.os.args()
+        if !args.is_empty() {
+            if args[0] != "--rpc" || args.len() > 2 {
+                std.sys.Stdio.eprintln("Usage: wisp-blood [--rpc [wisp-executable]]")
+                return 1
+            }
+            return rpc_main(if args.len() == 2 { args[1] } else { "wisp" })
+        }
         let config = tui.RunConfig { mouse: false }
         let rt = tui.Runtime.new<bool>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
         let wake = terminal.WakeChannel.open()

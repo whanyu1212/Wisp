@@ -1,0 +1,145 @@
+namespace wisp
+
+fn test_connection() -> Connection {
+    Connection {
+        seed: std.crypto.SipKey.from_bytes([0; 16]),
+        write: std.bytes.Bytes.new(), deadline: START_NS,
+    }
+}
+
+test "require successful startup" {
+    let conn = test_connection()
+    assert receive(mut conn, ACCEPTED.clone(), 0)?.is_none()
+    assert conn.phase is .Starting
+    assert conn.write.to_str()? == "$INSPECT\n"
+    conn.write.clear()
+    let notice = r#"{"type":"error","timestamp":"2026-01-02T03:04:05Z","message":"startup notice"}"#
+    assert receive(mut conn, move notice, 1)?.is_some()
+    assert conn.phase is .Starting
+    let result = r#"{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_type":"get_state","command_id":"blood-start","ok":true}"#
+    assert receive(mut conn, move result, 1)? is .Some(.Ready(512))
+    assert conn.phase is .Running
+    assert (try check_deadline(conn, START_NS)).is_ok()
+}
+
+test "bound handshake and shutdown" {
+    let conn = test_connection()
+    assert (try check_deadline(conn, START_NS)) is .Err(.Timeout)
+    conn.phase = .AwaitingReply
+    conn.deadline = REPLY_NS
+    let ack = r#"{"type":"rpc.command.finished","command_id":"blood-stop","command_type":"shutdown","timestamp":"2026-01-02T03:04:05Z","ok":true}"#
+    assert receive(mut conn, ack.replace("blood-stop", "other"), 1)?.is_none()
+    assert (try check_deadline(conn, REPLY_NS)) is .Err(.Shutdown)
+    assert receive(mut conn, ack.clone(), 2)?.is_none()
+    assert receive(mut conn, ack.clone(), 3)?.is_none()
+    assert conn.phase is .Acknowledged
+    assert (try check_deadline(conn, EXIT_NS - 1)).is_ok()
+    assert (try check_deadline(conn, EXIT_NS)) is .Err(.Shutdown)
+}
+
+test "limit outgoing wire bytes" {
+    let conn = test_connection()
+    conn.limits.client = 3
+    assert (try queue_write(mut conn, "界x", 0)) is .Err(.Oversized)
+    assert conn.write.is_empty()
+    queue_write(mut conn, "界", 0)?
+    assert conn.write.to_str()? == "界\n"
+}
+
+test "retain backpressured events" {
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    assert inbox.try_send(.Ready(100)).is_ok()
+    let reader = Reader {
+        chunk: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(),
+        pending: .Some(.Event { text: "second", finished: .None }),
+        admission_deadline: STALL_NS,
+    }
+    assert !publish(mut reader, inbox, 0)?
+    assert inbox.try_recv() is .Ok(.Ready(100))
+    assert publish(mut reader, inbox, 1)?
+    assert !publish(mut reader, inbox, 2)?
+    reader.pending = .Some(.Stopped)
+    assert !publish(mut reader, inbox, STALL_NS - 1)?
+    assert (try publish(mut reader, inbox, STALL_NS)) is .Err(.ReaderStalled)
+    assert inbox.try_recv() is .Ok(.Event { text, .. }) && text == "second"
+}
+
+test "preserve unsent draft" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    assert screen.draft.insert("界")
+    send_prompt(mut screen, commands)
+    assert commands.len() == 0 && screen.draft.text() == "界"
+    let _ = update_rpc(mut screen, .Ready(3))
+    send_prompt(mut screen, commands)
+    assert commands.len() == 0 && screen.draft.text() == "界"
+    let _ = update_rpc(mut screen, .Ready(1024))
+    assert commands.try_send(Outgoing { id: "first", text: "occupied" }).is_ok()
+    send_prompt(mut screen, commands)
+    assert screen.draft.text() == "界" && screen.sent == 0
+    assert commands.try_recv() is .Ok(item) && item.text == "occupied"
+    send_prompt(mut screen, commands)
+    assert screen.draft.text().is_empty() && screen.sent == 1
+    let .Ok(frame) = commands.try_recv() else { assert false; return }
+    assert std.json.Cursor.new(frame.text).field("prompt")?.as_str()? == "界"
+}
+
+test "require cancellation capacity" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 60 }
+    assert screen.draft.insert("x")
+    let id = "blood-prompt-1"
+    let prompt = std.json.encode(Prompt { id: id.clone(), prompt: "x" })
+    let cancel = std.json.encode(Cancel { target_id: move id })
+    assert prompt.len() <= screen.client_limit && cancel.len() > screen.client_limit
+    send_prompt(mut screen, commands)
+    assert commands.len() == 0 && screen.draft.text() == "x" && screen.sent == 0
+    screen.client_limit = cancel.len()
+    send_prompt(mut screen, commands)
+    assert commands.try_recv() is .Ok(item) && item.text == prompt
+}
+
+test "drain prompt before shutdown" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 1024 }
+    assert screen.draft.insert("hello")
+    send_prompt(mut screen, commands)
+    commands.close()
+    let conn = test_connection()
+    conn.phase = .Running
+    next_write(mut conn, commands, 0)?
+    next_write(mut conn, commands, 1)?
+    assert std.json.Cursor.new(conn.write).field("prompt")?.as_str()? == "hello"
+    conn.write.clear()
+    next_write(mut conn, commands, 2)?
+    assert std.json.Cursor.new(conn.write).field("type")?.as_str()? == "cancel"
+    assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == screen.pending
+    conn.write.clear()
+    next_write(mut conn, commands, 3)?
+    assert conn.write.to_str()? == "$SHUTDOWN\n"
+}
+
+test "deliver pending startup signal" {
+    provide {
+        std.sys.Signals.Test, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc,
+    } {
+        let watcher = std.sys.Signals.open([.Term])?
+        let signals = std.sync.Mutex.new(move watcher)
+        defer { let _ = try std.sys.Signals.close(std.sync.Mutex.into_inner(move signals)) }
+        std.sys.Signals.Test.inject(.Term)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let commands = std.sync.Channel.new<Outgoing>(1)
+        defer std.sync.Channel.release(commands)
+        let inbox = std.sync.Channel.new<Notice>(1)
+        defer std.sync.Channel.release(inbox)
+        // The pending signal must be observed before attempting to spawn.
+        let result = watch_backend("", commands, inbox, wake.waker(), signals)
+        assert result is .Err(.Interrupted(143))
+    }
+}
