@@ -1,0 +1,104 @@
+namespace wisp
+
+fn red_theme(mut theme: tui.Theme) {
+    let red = match theme.depth {
+        .Truecolor => tui.Color.hex(0xff5058),
+        .C256 => tui.Color.palette(203),
+        .C16 => tui.Color.ansi(9),
+        .Mono => tui.Color.default(),
+    }
+    theme.accent.foreground = red
+    theme.border_focus = red
+}
+
+fn depth_label(depth: terminal.ColorDepth) -> str {
+    match depth {
+        .Truecolor => "Truecolor",
+        .C256 => "256 colors",
+        .C16 => "16 colors",
+        .Mono => "Mono",
+    }
+}
+
+@derive(Copy)
+struct Preview {
+    info: bool = false,
+    frame: u64 = STILL,
+}
+
+fn draw(state: Preview, mut v: tui.View<u64>) {
+    red_theme(mut v.theme)
+    let theme = v.theme()
+    let red = theme.accent.foreground
+    let cols = v.width()
+    let rows = v.height()
+    let info = state.info
+    let spacious = rows >= 12 && cols >= 24
+    v.col(tui.Box {
+        width: .Fill, height: .Fill, align: .Center, justify: .Center,
+        background: theme.base, gap: if spacious { 1u8 } else { 0u8 },
+    }) { mut v =>
+        if rows >= 8 {
+            let available = if spacious { rows - 6 } else { rows - 3 }
+            draw_logo(mut v, cols, available, state.frame)
+        }
+        if rows >= 2 {
+            v.text("Wisp Blood", .{ foreground: red, bold: true })
+        }
+        if rows >= 3 {
+            let status = if !info { "Offline preview" }
+                else if cols < 24 { "$cols x $rows" }
+                else { "$cols x $rows  ${depth_label(theme.depth)}" }
+            v.text(status, .{ foreground: theme.text.foreground })
+        }
+        v.rich { mut v =>
+            if cols >= 15 && rows >= 3 {
+                v.span("i", .{ foreground: red, bold: true })
+                v.span(if info { " Back   " } else { " Info   " }, .{ foreground: theme.quiet.foreground })
+            }
+            v.span("q", .{ foreground: red, bold: true })
+            v.span(" Quit", .{ foreground: theme.quiet.foreground })
+        }
+    }
+}
+
+fn on_key(mut info: bool, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { return .Quit }
+    if tui.matches_chord(tui.chord('i', 0), ev) {
+        info = !info
+        return .Redraw
+    }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let config = tui.RunConfig {}
+        let rt = tui.Runtime.new<u64>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<u64>(1)
+        defer std.sync.Channel.release(inbox)
+        let sink = inbox.sink()
+        defer std.sync.Sink.release(move sink)
+        let waker = wake.waker()
+        let animate = !(rt.caps.color is .Mono) && motion_enabled(std.sys.Env.var("WISP_TUI_MOTION") ?? "")
+        let preview = Preview { frame: if animate { 0u64 } else { STILL } }
+        let status = scope {
+            let animation = fork { if animate { play_logo(sink, waker) } }
+            let result = tui.run(
+                mut rt, mut preview, config, wake, inbox,
+                { mut state, mut v => draw(state, mut v) },
+                { mut state, move frame => state.frame = frame; .Redraw },
+                { mut state, ev, _ => on_key(mut state.info, ev) },
+            )
+            std.sync.Channel.close(inbox)
+            std.tasks.Task.cancel(move animation)
+            result
+        }
+        if status == 0 { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,71 @@
+namespace wisp
+
+// The three sheets share 16 entrance frames and a final still.
+const STILL: u64 = 16
+
+fn motion_enabled(value: str) -> bool {
+    let setting = std.text.ascii_lower_str(value.trim())
+    setting != "off" && setting != "0" && setting != "false"
+}
+
+// Send only the entrance frames. A permanent TUI tick would keep repainting
+// the idle welcome screen after the animation finishes.
+fn play_logo(sink: std.sync.Sink<u64>, waker: terminal.Waker)
+    needs { std.tasks.Tasks, terminal.TermWakeSys } {
+    for frame in 1u64..=STILL {
+        if (try std.tasks.sleep(std.time.millis(125))).is_err() { break }
+        if sink.send(frame).is_err() { break }
+        let _ = waker.wake()
+    }
+}
+
+// The shade key runs from 0 (mist) through w (pearl); x is the reflection.
+fn pearl_color(key: u8, theme: tui.Theme) -> tui.Color {
+    let n = if key <= '9' { key - '0' } else { key - 'a' + 10 }
+    if theme.depth is .C256 {
+        let reds: [u8; 9] = [52, 88, 124, 160, 196, 203, 210, 217, 224]
+        return tui.Color.palette(reds[(n / 4).to_u64()])
+    }
+    let base = tui.Color.hex(0xd01e3b)
+    let middle = theme.accent.foreground
+    let tip = tui.Color.hex(0xffacaa)
+    if n <= 10 { return theme.base.tint(base, 59 + 18 * n) }
+    if n <= 17 { return base.tint(middle, 7 + 35 * (n - 11)) }
+    if n <= 24 { return middle.tint(tip, (255u16 * (n - 18).to_u16() / 6).to_u8()) }
+    if n <= 32 { return tip.tint(theme.text.foreground, 23 * (n - 24)) }
+    theme.text.foreground.tint(tip, 20)
+}
+
+fn draw_sheet(mut v: tui.View<u64>, data: str, width: u64, height: u64, frame: u64) {
+    let theme = v.theme()
+    let flat = theme.depth is .Mono || theme.depth is .C16
+    v.col(tui.Box { width: .fixed(width.to_u16()) }) { mut v =>
+        for row in 0..height {
+            // Each packed row has three strips: Braille, ASCII shades, flat Braille.
+            let start = (frame * height + row) * width * 7
+            let keys = start + width * 3
+            if flat {
+                v.text(data[keys + width..start + width * 7], .{ foreground: theme.accent.foreground })
+            } else {
+                v.rich { mut v =>
+                    for col in 0..width {
+                        let key = data.byte(keys + col)
+                        let pos = start + col * 3
+                        let color = if key == '.' { tui.Color.default() } else { pearl_color(key, theme) }
+                        v.span(data[pos..pos + 3], .{ foreground: color })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_logo(mut v: tui.View<u64>, cols: u16, available: u16, frame: u64) {
+    if cols >= 34 && available >= 16 {
+        draw_sheet(mut v, PEARL_FULL, 34, 16, frame)
+    } else if cols >= 20 && available >= 10 {
+        draw_sheet(mut v, PEARL_NORMAL, 20, 10, frame)
+    } else if cols >= 8 && available >= 5 {
+        draw_sheet(mut v, PEARL_MINI, 8, 5, frame)
+    }
+}
