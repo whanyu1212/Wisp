@@ -15,6 +15,7 @@ from wisp.agent.request_boundary import (
     RequestBoundarySnapshot,
 )
 from wisp.messages import Message
+from wisp.messages.snapshots import detached_message
 from wisp.providers.base import Provider, prepare_provider_history
 
 
@@ -66,7 +67,7 @@ class _ArmedRequestBoundary:
 class _HarnessBoundaryCoordinator:
     """Coordinate one run's request decisions and delayed transcript updates.
 
-    The runner supplies detached transcript snapshots and owns every transcript mutation.
+    The runner supplies read-only rows. Detach them before handing them to callbacks.
     It arms this coordinator after emitting queue effects, then consumes the
     prepared replacement when the loop starts the next turn.
     """
@@ -96,6 +97,7 @@ class _HarnessBoundaryCoordinator:
             effort=self.effort,
             active_from=self.active_from,
             model=self.model,
+            detach=True,
         )
 
     def arm(
@@ -156,7 +158,7 @@ class _HarnessBoundaryCoordinator:
             decision = await self.boundary_preparer.prepare_boundary(
                 context=HarnessBoundaryContext(
                     snapshot=deepcopy(snapshot),
-                    messages=self.get_messages(),
+                    messages=tuple(detached_message(row) for row in self.get_messages()),
                     active_from=self.active_from,
                     injected_messages=tuple(
                         message.model_copy(deep=True) for message in boundary.injected_messages

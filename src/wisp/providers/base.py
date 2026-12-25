@@ -549,7 +549,12 @@ class HistoryReplayPolicy:
         )
 
     def normalize(
-        self, messages: Sequence[Message], provider: Provider, *, active_from: int | None = None
+        self,
+        messages: Sequence[Message],
+        provider: Provider,
+        *,
+        active_from: int | None = None,
+        detach: bool = False,
     ) -> tuple[Message, ...]:
         """Normalize messages with the provider that supplied this policy.
 
@@ -557,18 +562,27 @@ class HistoryReplayPolicy:
             messages (Sequence[Message]): History with no exchange split across batches.
             provider (Provider): Provider consulted for saved native output.
             active_from (int | None): First active row in this batch, if any.
+            detach (bool): Isolate provider-visible rows from the transcript.
 
         Returns:
             tuple[Message, ...]: Provider-visible history in request order.
         """
 
+        def replay(message: Message) -> bool:
+            return replays_saved_tool_exchange(provider, message, model=self.model)
+
+        # A provider without this hook never sees portable calls before conversion.
         return normalize_provider_history(
             messages,
             active_from=active_from,
             native_tool_history=self.native_tool_history,
-            replays_exchange=lambda message: replays_saved_tool_exchange(
-                provider, message, model=self.model
+            replays_exchange=(
+                replay
+                if not self.native_tool_history
+                and callable(getattr(provider, "replays_saved_tool_exchange", None))
+                else None
             ),
+            detach=detach,
         )
 
 
@@ -579,6 +593,7 @@ def prepare_provider_history(
     effort: str | None,
     active_from: int | None = None,
     model: str | None = None,
+    detach: bool = False,
 ) -> tuple[Message, ...]:
     """Normalize one request with the target provider's explicit replay support.
 
@@ -590,13 +605,14 @@ def prepare_provider_history(
         active_from (int | None): First row of the active turn, if any.
         model (str | None): Model the request is sent to; None is the provider's
             default. A provider that replays single saved exchanges decides with it.
+        detach (bool): Isolate provider-visible rows from the transcript.
 
     Returns:
         tuple[Message, ...]: History in the form this provider can replay.
     """
 
     policy = HistoryReplayPolicy.resolve(provider, model=model, effort=effort)
-    return policy.normalize(messages, provider, active_from=active_from)
+    return policy.normalize(messages, provider, active_from=active_from, detach=detach)
 
 
 class PromptCacheContinuationMessageProvider(Protocol):

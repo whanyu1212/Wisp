@@ -166,6 +166,7 @@ from wisp.messages import (
     queued_message_images,
 )
 from wisp.messages.history import active_turn_start
+from wisp.messages.snapshots import detached_message
 from wisp.providers.base import (
     ContextOverflowError,
     Provider,
@@ -322,6 +323,30 @@ class _RetainedQueueState:
     messages: QueuedMessages
     steering_mode: QueueMode = "one_at_a_time"
     follow_up_mode: QueueMode = "one_at_a_time"
+
+
+def _replayed_tool_image_rows(
+    messages: Sequence[Message], provider: Provider, model: str | None
+) -> set[int]:
+    """Find tool images sent with a provider's saved exchange, checking each batch once."""
+
+    rows: set[int] = set()
+    pending: Message | None = None
+    replayed = False
+    for index, message in enumerate(messages):
+        if message.role != "tool":
+            pending = message if message.tool_calls else None
+            replayed = False
+        elif message.images is not None:
+            if pending is not None:
+                # These rows can still belong to the session's replay index.
+                replayed = replays_saved_tool_exchange(
+                    provider, detached_message(pending), model=model
+                )
+                pending = None
+            if replayed:
+                rows.add(index)
+    return rows
 
 
 async def _read_message_images(session: JsonlSession, message: Message) -> tuple[bytes, ...] | None:
@@ -1129,6 +1154,9 @@ class CodingSession:
             carries bytes for all of its images, or none.
         """
 
+        if not any(message.images is not None for message in messages):
+            return tuple(messages)
+
         takes_images = self._model_takes_images()
         remaining = provider_image_request_byte_budget(self.provider) - reserved_bytes
         prepared = list(messages)
@@ -1139,15 +1167,11 @@ class CodingSession:
         )
         # An exchange the provider replays from its saved row is sent with its
         # results as they were, images included.
-        replayed_tool_rows: set[int] = set()
-        replayed = False
-        for index, message in enumerate(prepared):
-            if message.role != "tool":
-                replayed = bool(message.tool_calls) and replays_saved_tool_exchange(
-                    self.provider, message, model=self.model
-                )
-            elif replayed:
-                replayed_tool_rows.add(index)
+        replayed_tool_rows = (
+            set()
+            if replays_tool_images
+            else _replayed_tool_image_rows(prepared, self.provider, self.model)
+        )
         for index in range(len(prepared) - 1, -1, -1):
             message = prepared[index]
             if message.images is None or (

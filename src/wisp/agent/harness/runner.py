@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Sequence
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from enum import Enum, auto
 
 import anyio
-from pydantic_core import TzInfo
 from typing_extensions import TypeAliasType
 
 from wisp.agent.loop import AgentLoopEvent, run_agent_loop
@@ -32,6 +29,7 @@ from wisp.messages import (
     completion_event_has_history,
     message_from_completion_event,
 )
+from wisp.messages.snapshots import detached_message
 
 from .boundaries import HarnessBoundaryPreparer, _HarnessBoundaryCoordinator
 from .config import AgentHarnessConfig, _build_loop_config
@@ -40,31 +38,6 @@ from .queues import QueuedMessages, _QueueStore
 AgentHarnessEvent = TypeAliasType(
     "AgentHarnessEvent", AgentLoopEvent | QueueMessageInjected | QueueUpdated
 )
-
-
-def _detached_message(message: Message) -> Message:
-    """Detach a transcript row without recursively copying immutable fields."""
-
-    # Frozen models still have mutable field sets. Give each owner a fresh
-    # model and use the full copy for extensions and richer nested records.
-    if type(message) is not Message:
-        return message.model_copy(deep=True)
-    tool_calls = message.tool_calls
-    for name, value in vars(message).items():
-        if value is None or name == "tool_calls" or type(value) in (str, bool):
-            continue
-        # A custom tzinfo can carry mutable state. JSONL timestamps use TzInfo.
-        if type(value) is datetime and (
-            value.tzinfo is None or type(value.tzinfo) in (timezone, TzInfo)
-        ):
-            continue
-        return message.model_copy(deep=True)
-    if not tool_calls:
-        return message.model_copy()
-
-    if "tool_calls" not in message.model_fields_set:
-        return message.model_copy(deep=True)
-    return message.model_copy(update={"tool_calls": deepcopy(tool_calls)})
 
 
 class RunCancellationToken:
@@ -127,7 +100,7 @@ class AgentHarness:
         messages: Sequence[Message] = (),
     ) -> None:
         self._config = config
-        self._messages = [_detached_message(message) for message in messages]
+        self._messages = [detached_message(message) for message in messages]
         self._current_token: RunCancellationToken | None = None
         self._current_scope: anyio.CancelScope | None = None
         self._running = False
@@ -141,7 +114,7 @@ class AgentHarness:
     @property
     def messages(self) -> tuple[Message, ...]:
         """Return a detached transcript snapshot, including nested message data."""
-        return tuple(_detached_message(message) for message in self._messages)
+        return tuple(detached_message(message) for message in self._messages)
 
     @property
     def is_running(self) -> bool:
@@ -177,12 +150,12 @@ class AgentHarness:
     def append_message(self, message: Message) -> None:
         """Append a detached copy of restored or application-provided state."""
         self._ensure_idle()
-        self._messages.append(_detached_message(message))
+        self._messages.append(detached_message(message))
 
     def replace_messages(self, messages: Sequence[Message]) -> None:
         """Replace the transcript with detached copies between runs."""
         self._ensure_idle()
-        self._messages = [_detached_message(message) for message in messages]
+        self._messages = [detached_message(message) for message in messages]
 
     def repair_interrupted_tool_calls(self) -> tuple[Message, ...]:
         """Repair logical ordering and return synthetic results needing persistence."""
@@ -190,7 +163,7 @@ class AgentHarness:
         self._ensure_idle()
         plan = plan_interrupted_tool_repairs(self._messages)
         self._messages = list(plan.messages)
-        return tuple(_detached_message(message) for message in plan.repairs)
+        return tuple(detached_message(message) for message in plan.repairs)
 
     def cancel(self) -> bool:
         """Request cooperative cancellation for the active run."""
@@ -337,7 +310,7 @@ class AgentHarness:
         if message.role != "user":
             raise ValueError("AgentHarness prompts require a user message")
         return self._run(
-            prompt_message=_detached_message(message),
+            prompt_message=detached_message(message),
             turn_offset=turn_offset,
             tool_iteration_offset=tool_iteration_offset,
             boundary_preparer=boundary_preparer,
@@ -415,7 +388,7 @@ class AgentHarness:
         # assistant/tool rows appended during this invocation form the only live
         # tail that may need native reconstruction at an internal request boundary.
         boundary = _HarnessBoundaryCoordinator(
-            get_messages=lambda: self.messages,
+            get_messages=lambda: tuple(self._messages),
             provider=self._config.provider,
             model=self._config.model,
             effort=self._config.effort,
@@ -456,7 +429,7 @@ class AgentHarness:
                 if isinstance(event, TurnStarted):
                     replacement = boundary.take_transcript_replacement()
                     if replacement is not None:
-                        self._messages = [_detached_message(message) for message in replacement]
+                        self._messages = [detached_message(message) for message in replacement]
                         # The accepted request consumed these rows. Only later
                         # completions belong to the next boundary's active tail.
                         boundary.active_from = len(self._messages)

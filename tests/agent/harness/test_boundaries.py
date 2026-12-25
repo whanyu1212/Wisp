@@ -410,7 +410,7 @@ def test_callback_cannot_mutate_boundary_context() -> None:
             append_nested_path(context.snapshot.continuation_messages[0])
 
     coordinator = agent_boundary_module._HarnessBoundaryCoordinator(
-        get_messages=lambda: harness.messages,
+        get_messages=lambda: (original,),
         provider=harness.config.provider,
         effort=None,
         active_from=0,

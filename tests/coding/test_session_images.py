@@ -7,7 +7,13 @@ import anyio
 import pytest
 
 from wisp.coding.session import CodingSession, ImageInputUnsupportedError
-from wisp.events import QueueMessageInjected, QueueUpdated, ToolResultReady, WispEvent
+from wisp.events import (
+    QueueMessageInjected,
+    QueueUpdated,
+    ToolCallSnapshot,
+    ToolResultReady,
+    WispEvent,
+)
 from wisp.images import ImageRejectedError, inspect_image
 from wisp.messages import Message
 from wisp.providers.base import ToolCallResult
@@ -394,6 +400,45 @@ def test_native_replay_resends_tool_image(tmp_path: Path) -> None:
 
     (resumed_tool,) = [m for m in provider.calls[2].messages if m.role == "tool"]
     assert resumed_tool.image_bytes == (PNG,)
+
+
+def test_image_preparation_only_exposes_detached_calls_with_tool_images(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    class ReplayProvider(ScriptedProvider):
+        def replays_saved_tool_exchange(self, message: Message, *, model: str | None) -> bool:
+            assert message.tool_calls
+            call = message.tool_calls[0]
+            seen.append(call.call_id)
+            call.arguments.clear()
+            return True
+
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(
+        provider=ReplayProvider([]), sessions=store, models=_registry(image_models=("scripted",))
+    )
+
+    def exchange(name: str, *, image: bool) -> tuple[Message, Message]:
+        call = ToolCallSnapshot(call_id=name, name="read", arguments={"path": name})
+        return (
+            Message(role="assistant", content="", tool_calls=(call,)),
+            Message(
+                role="tool",
+                content="done",
+                tool_name="read",
+                tool_call_id=name,
+                images=(anyio.run(session.store_image, PNG),) if image else None,
+            ),
+        )
+
+    text = exchange("text", image=False)
+    picture = exchange("picture", image=True)
+    assert anyio.run(agent._with_image_bytes, session, text) == text
+    prepared = anyio.run(agent._with_image_bytes, session, (*text, *picture))
+    assert prepared[-1].image_bytes == (PNG,)
+    assert seen == ["picture"]
+    assert picture[0].tool_calls and picture[0].tool_calls[0].arguments == {"path": "picture"}
 
 
 def test_missing_tool_image_is_named(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

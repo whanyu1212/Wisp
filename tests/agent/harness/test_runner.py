@@ -178,6 +178,89 @@ def test_transcript_inputs_and_snapshots_detached(entry_point: str) -> None:
     assert harness.messages[0].tool_calls[0].provider_call_id == "native-call"
 
 
+def test_portable_history_skips_discarded_tool_copies(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = ScriptedProvider([completed_stream("done")])
+    call = message_with_nested_arguments(role="assistant")
+    result = Message(role="tool", tool_call_id="nested", tool_name="read", content="saved")
+    harness = build_harness(provider, messages=(call, result))
+
+    # The harness owns its copy already. Neither raw row reaches this provider.
+    original = Message.model_copy
+    copied_roles: list[str] = []
+
+    def record_copy(
+        self: Message, *, update: dict[str, object] | None = None, deep: bool = False
+    ) -> Message:
+        if self.tool_calls or self.role == "tool":
+            copied_roles.append(self.role)
+        return original(self, update=update, deep=deep)
+
+    async def run() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Message, "model_copy", record_copy)
+            async for _ in harness.prompt("next"):
+                pass
+
+    anyio.run(run)
+    assert (
+        json.loads(provider.calls[0].messages[0].content)["type"] == "wisp.portable_tool_exchange"
+    )
+    assert not copied_roles
+    assert harness.messages[:2] == (call, result)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_replay_hook_and_provider_cannot_mutate_transcript(native: bool) -> None:
+    class ReplayProvider(ScriptedProvider):
+        def replays_saved_tool_exchange(self, message: Message, *, model: str | None) -> bool:
+            append_nested_path(message)
+            return native
+
+    provider = ReplayProvider([completed_stream("done")])
+    call = message_with_nested_arguments(role="assistant")
+    result = Message(role="tool", tool_call_id="nested", tool_name="read", content="saved")
+    harness = build_harness(provider, messages=(call, result))
+
+    async def run() -> None:
+        async for _ in harness.prompt("next"):
+            pass
+
+    anyio.run(run)
+    sent = provider.calls[0].messages
+    if native:
+        append_nested_path(sent[0])
+        sent[1].model_fields_set.clear()
+    else:
+        assert json.loads(sent[0].content)["type"] == "wisp.portable_tool_exchange"
+    sent[-1].model_fields_set.clear()
+    assert harness.messages[:2] == (call, result)
+    assert harness.messages[1].model_fields_set == result.model_fields_set
+    assert "content" in harness.messages[2].model_fields_set
+
+
+def test_flat_call_snapshot_isolates_arguments_and_field_sets() -> None:
+    call = ToolCallSnapshot(
+        call_id="lookup",
+        name="search",
+        arguments={"query": "text", "limit": 2},
+        provider_call_id="provider-id",
+    )
+    original = Message(role="assistant", content="", tool_calls=(call,))
+    harness = build_harness(ScriptedProvider([]), messages=(original,))
+    call.arguments.clear()
+    call.model_fields_set.clear()
+    first = harness.messages[0]
+    assert first.tool_calls
+    first.tool_calls[0].arguments.clear()
+    first.tool_calls[0].model_fields_set.clear()
+    second = harness.messages[0]
+    assert second.tool_calls
+    retained = second.tool_calls[0]
+    assert retained.arguments == {"query": "text", "limit": 2}
+    assert retained.model_fields_set == {"call_id", "name", "arguments", "provider_call_id"}
+    assert retained.provider_call_id == "provider-id"
+
+
 def test_transcript_detaches_native_replay_and_model_metadata() -> None:
     prompt = Message(role="system", content="system", prompt_cache_boundary=True)
     output = NativeOutput(provider="test", model="model", items=({"parts": ["saved"]},))
@@ -201,7 +284,8 @@ def test_transcript_detaches_native_replay_and_model_metadata() -> None:
     assert saved_reply.native_output.items == ({"parts": ["saved"]},)
 
 
-def test_transcript_detaches_custom_time_zone() -> None:
+@pytest.mark.parametrize("role", ["user", "assistant", "tool"])
+def test_transcript_detaches_custom_time_zone(role: str) -> None:
     class MutableZone(tzinfo):
         offset = timedelta()
 
@@ -209,15 +293,39 @@ def test_transcript_detaches_custom_time_zone() -> None:
             return self.offset
 
     zone = MutableZone()
-    message = Message(role="user", content="hello", created_at=datetime(2026, 1, 1, tzinfo=zone))
-    harness = build_harness(ScriptedProvider([]), messages=(message,))
+    created_at = datetime(2026, 1, 1, tzinfo=zone)
+    if role == "assistant":
+        message = message_with_nested_arguments(role="assistant").model_copy(
+            update={"created_at": created_at}
+        )
+    elif role == "tool":
+        message = Message(
+            role="tool", content="saved", tool_call_id="orphan", created_at=created_at
+        )
+    else:
+        message = Message(role="user", content="hello", created_at=created_at)
+    provider = ScriptedProvider([completed_stream("done")])
+    harness = build_harness(provider, messages=(message,))
     zone.offset = timedelta(hours=1)
     assert harness.messages[0].created_at.utcoffset() == timedelta()
 
+    async def run() -> None:
+        async for _ in harness.prompt("next"):
+            pass
 
-def test_transcript_detaches_runtime_tool_metadata() -> None:
+    anyio.run(run)
+    sent_zone = provider.calls[0].messages[0].created_at.tzinfo
+    assert isinstance(sent_zone, MutableZone)
+    sent_zone.offset = timedelta(hours=2)
+    assert harness.messages[0].created_at.utcoffset() == timedelta()
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_transcript_detaches_runtime_tool_metadata(flat: bool) -> None:
     message = message_with_nested_arguments(role="assistant")
     assert message.tool_calls
+    if flat:
+        message.tool_calls[0].arguments.clear()
     metadata = ["saved"]
     vars(message.tool_calls[0])["_metadata"] = metadata
     harness = build_harness(ScriptedProvider([]), messages=(message,))

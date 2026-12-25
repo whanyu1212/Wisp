@@ -66,6 +66,41 @@ from wisp.tools.context import ToolContext
 from wisp.tools.result import ToolResult
 
 
+def test_resumed_tool_arguments_are_isolated_from_session_and_provider(tmp_path: Path) -> None:
+    class NativeProvider(ScriptedProvider):
+        def supports_structured_tool_replacement(self, *, effort: str | None) -> bool:
+            return True
+
+    provider = NativeProvider(
+        [[ProviderResponseStarted(model="test"), ProviderResponseCompleted(content="done")]]
+    )
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+    agent = CodingSession(provider=provider, sessions=store)
+
+    async def run() -> None:
+        call = ToolCallSnapshot(call_id="read", name="read", arguments={"path": "saved"})
+        await session.append_message(Message(role="assistant", content="", tool_calls=(call,)))
+        await session.append_message(
+            Message(role="tool", content="result", tool_call_id="read", tool_name="read")
+        )
+        resumed = store.load(session.path)
+        saved = resumed.read_messages()[0]
+        assert saved.tool_calls
+        async for event in agent.run("next", session=resumed):
+            if isinstance(event, AgentStarted):
+                # The run has captured its history. A retained reader still owns a
+                # reference to the session index, including mutable tool arguments.
+                saved.tool_calls[0].arguments["path"] = "reader"
+        sent = next(row for row in provider.calls[0].messages if row.tool_calls)
+        assert sent.tool_calls
+        assert sent.tool_calls[0].arguments == {"path": "saved"}
+        sent.tool_calls[0].arguments["path"] = "provider"
+        assert saved.tool_calls[0].arguments == {"path": "reader"}
+
+    anyio.run(run)
+
+
 @pytest.mark.parametrize("phase", ["startup", "cleanup"])
 def test_harness_failure_releases_state_and_retains_follow_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
@@ -77,6 +112,7 @@ def test_harness_failure_releases_state_and_retains_follow_up(
         effort: str | None,
         active_from: int | None = None,
         model: str | None = None,
+        detach: bool = False,
     ) -> tuple[Message, ...]:
         raise RuntimeError("startup failed")
 
