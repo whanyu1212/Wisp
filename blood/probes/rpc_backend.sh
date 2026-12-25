@@ -67,5 +67,19 @@ case "$SCENARIO" in
 esac
 IFS= read -r stop
 test "$stop" = '{"type":"shutdown","id":"blood-stop"}'
-if IFS= read -r extra; then exit 5; fi
+if test "$SCENARIO" = wake || test "$SCENARIO" = finished_wake; then
+    # A wake started just as the user quit. Its notification arrives after
+    # shutdown was written, while the backend waits for the run to finish.
+    if test "$SCENARIO" = finished_wake; then exec 0<&-; fi
+    echo '{"type":"rpc.command.started","timestamp":"2026-01-02T03:04:05Z","command_id":"wake-1","command_type":"process_wake"}'
+    if test "$SCENARIO" = wake; then
+        IFS= read -r cancel
+        case "$cancel" in
+            *'"type":"cancel"'*'"target_id":"wake-1"'*) ;;
+            *) exit 8 ;;
+        esac
+    fi
+    echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"wake-1","command_type":"process_wake","ok":false,"error":"PRIVATE_CANCEL"}'
+fi
 echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-stop","command_type":"shutdown","ok":true,"error":null}'
+if test "$SCENARIO" != finished_wake && IFS= read -r extra; then exit 5; fi

@@ -124,8 +124,16 @@ struct Completion {
     ok: bool,
 }
 
-// The transport consumes command completions for startup and shutdown. Leave
-// all other event payloads intact for the conversation reader.
+// Only process_wake starts are used as a source of outgoing command IDs.
+fn wake_id(doc: std.json.Cursor) -> str fails { std.json.Bad, RpcError } {
+    only_fields(doc, ["type", "timestamp", "command_id", "command_type"])?
+    let stamp = doc.field("timestamp")?.as_str()?
+    if (try std.time.parse_rfc3339(stamp)).is_err() { fail .Invalid }
+    let id = doc.field("command_id")?.as_str()?
+    if id.is_empty() || id.len() > 256 { fail .Invalid }
+    id
+}
+
 fn completion(doc: std.json.Cursor) -> Completion fails { std.json.Bad, RpcError } {
     only_fields(doc, ["type", "timestamp", "command_id", "command_type", "ok", "error"])?
     let stamp = doc.field("timestamp")?.as_str()?

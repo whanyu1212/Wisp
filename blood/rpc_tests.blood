@@ -123,6 +123,35 @@ test "drain prompt before shutdown" {
     assert conn.write.to_str()? == "$SHUTDOWN\n"
 }
 
+test "cancel active process wake" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    let started = r#"{"type":"rpc.command.started","timestamp":"2026-01-02T03:04:05Z","command_id":"wake-1","command_type":"process_wake"}"#
+    let done = r#"{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"wake-1","command_type":"process_wake","ok":true}"#
+    let _ = receive(mut conn, started.clone(), 0)?
+    let _ = receive(mut conn, done.clone(), 1)?
+    let _ = receive(mut conn, started.replace("wake-1", "wake-2"), 2)?
+    let _ = receive(mut conn, move done, 3)?
+    next_write(mut conn, commands, 4)?
+    assert conn.write.is_empty()
+    commands.close()
+    next_write(mut conn, commands, 5)?
+    assert std.json.Cursor.new(conn.write).field("type")?.as_str()? == "cancel"
+    assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == "wake-2"
+    conn.write.clear()
+    let _ = receive(mut conn, started.replace("wake-1", "wake-3"), 6)?
+    next_write(mut conn, commands, 6)?
+    assert conn.write.to_str()? == "$SHUTDOWN\n"
+    conn.write.clear()
+    conn.phase = .AwaitingReply
+    conn.deadline = REPLY_NS
+    next_write(mut conn, commands, 7)?
+    assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == "wake-3"
+    assert conn.deadline == REPLY_NS
+}
+
 test "deliver pending startup signal" {
     provide {
         std.sys.Signals.Test, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live,

@@ -20,7 +20,7 @@ enum Notice {
 }
 
 @derive(Copy)
-enum Phase { Handshake, Starting, Running, Closing, AwaitingReply, Acknowledged }
+enum Phase { Handshake, Starting, Running, CancellingWake, Closing, AwaitingReply, Acknowledged }
 
 struct Connection {
     phase: Phase = .Handshake,
@@ -31,6 +31,7 @@ struct Connection {
     written: u64 = 0,
     write_deadline: u64 = 0,
     active_prompt: Option<str> = .None,
+    active_wake: Option<str> = .None,
 }
 
 fn queue_write(mut conn: Connection, text: str, now: u64) fails { RpcError } {
@@ -41,44 +42,76 @@ fn queue_write(mut conn: Connection, text: str, now: u64) fails { RpcError } {
     conn.write_deadline = now + STALL_NS
 }
 
-// Closed is returned only after all admitted commands have been read. Wisp
-// queues shutdown behind active prompts; cancel the outstanding ID first.
+// Closed is returned only after all admitted commands have been read. A
+// local prompt can be queued while the backend winds down a process wake.
 fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u64)
     fails { RpcError } {
-    if !(conn.phase is .Running) || !conn.write.is_empty() { return }
-    let next = commands.try_recv()
-    match move next {
-        .Ok(Outgoing { id, text }) => {
-            queue_write(mut conn, text, now)?
-            conn.active_prompt = .Some(move id)
-        },
-        .Err(.Empty) => (),
-        .Err(.Closed) => {
-            if conn.active_prompt is .Some(id) {
-                let cancel = cancel_frame(id)
-                queue_write(mut conn, cancel, now)?
-                conn.active_prompt = .None
-            } else {
-                conn.phase = .Closing
-                queue_write(mut conn, SHUTDOWN, now)?
-            }
-        },
+    if !conn.write.is_empty() { return }
+    if conn.phase is .AwaitingReply {
+        // A wake notification can cross shutdown on the two pipes. Cancel
+        // bypasses queued shutdown and does not extend the reply deadline.
+        cancel_wake(mut conn, now)?
+        return
+    }
+    if conn.phase is .Running {
+        let next = commands.try_recv()
+        match move next {
+            .Ok(Outgoing { id, text }) => {
+                queue_write(mut conn, text, now)?
+                conn.active_prompt = .Some(move id)
+                return
+            },
+            .Err(.Empty) => return,
+            .Err(.Closed) => (),
+        }
+        if conn.active_prompt is .Some(id) {
+            let cancel = cancel_frame(id)
+            queue_write(mut conn, cancel, now)?
+            conn.active_prompt = .None
+            return
+        }
+        if conn.active_wake.is_some() {
+            cancel_wake(mut conn, now)?
+            conn.phase = .CancellingWake
+            return
+        }
+    } else if !(conn.phase is .CancellingWake) {
+        return
+    }
+    // Further wake notifications must not postpone shutdown indefinitely.
+    conn.phase = .Closing
+    queue_write(mut conn, SHUTDOWN, now)?
+}
+
+fn cancel_wake(mut conn: Connection, now: u64) fails { RpcError } {
+    if conn.active_wake is .Some(id) {
+        let cancel = Cancel { id: "blood-cancel-wake", target_id: id.clone() }
+        queue_write(mut conn, std.json.encode(cancel), now)?
+        conn.active_wake = .None
     }
 }
 
 fn flush(mut child: std.sys.IoChild, mut conn: Connection, now: u64) -> bool
-    needs { std.sys.Process } fails { RpcError } {
+    fails { RpcError } {
     if conn.write.is_empty() { return false }
     if now >= conn.write_deadline { fail .WriteStalled }
     let bytes = conn.write.view_of()
     let count = child.write_some(bytes[conn.written..bytes.len()]) catch {
-        std.sys.IoError { kind, .. } => if kind is .WouldBlock { return false } else { fail .Io },
+        std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { return false }
+            // A late wake may already have finished and the backend closed
+            // stdin. Still require the shutdown reply, EOF and zero exit.
+            if kind is .BrokenPipe && conn.phase is .AwaitingReply {
+                conn.write.clear()
+                return false
+            }
+            fail .Io
+        },
     }
     conn.written += count
     if conn.written == conn.write.len() {
         conn.write.clear()
         if conn.phase is .Closing {
-            child.close_stdin()
             conn.phase = .AwaitingReply
             conn.deadline = now + REPLY_NS
         }
@@ -103,10 +136,16 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
     let finished: Option<Completion> = .None
+    if tag == "rpc.command.started" && doc.field("command_type")?.as_str()? == "process_wake" {
+        conn.active_wake = .Some(wake_id(doc)?)
+    }
     if tag == "rpc.command.finished" {
         let done = completion(doc)?
         if done.command == "prompt" && conn.active_prompt is .Some(id) && id == done.id {
             conn.active_prompt = .None
+        }
+        if done.command == "process_wake" && conn.active_wake is .Some(id) && id == done.id {
+            conn.active_wake = .None
         }
         if conn.phase is .Starting && done.id == "blood-start" {
             if done.command != "get_state" || !done.ok || !conn.write.is_empty() { fail .Startup }
@@ -115,6 +154,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         }
         if conn.phase is .AwaitingReply && done.id == "blood-stop" {
             if done.command != "shutdown" || !done.ok { fail .Shutdown }
+            conn.write.clear()
             conn.phase = .Acknowledged
             conn.deadline += EXIT_NS - REPLY_NS
         }
@@ -147,7 +187,7 @@ fn drain_stderr(mut child: std.sys.IoChild, mut discard: std.bytes.Bytes) -> boo
 }
 
 fn read_stdout(mut child: std.sys.IoChild, mut conn: Connection, mut reader: Reader, now: u64)
-    -> bool fails { RpcError } {
+    -> bool needs { std.sys.Process } fails { RpcError } {
     if reader.eof || reader.pending.is_some() { return false }
     if reader.at == reader.chunk.len() {
         reader.chunk.clear()
@@ -166,10 +206,12 @@ fn read_stdout(mut child: std.sys.IoChild, mut conn: Connection, mut reader: Rea
     let frame = next_line(mut reader.line, reader.chunk, mut reader.at, conn.limits.server)?
     match move frame {
         .Some(text) => {
+            let awaiting = conn.phase is .AwaitingReply
             reader.pending = receive(mut conn, move text, now) catch {
                 std.json.Bad { .. } => fail .Invalid,
                 _ => ?,
             }
+            if awaiting && conn.phase is .Acknowledged { child.close_stdin() }
             reader.admission_deadline = now + STALL_NS
         },
         .None => (),
@@ -205,6 +247,7 @@ fn check_deadline(conn: Connection, now: u64) fails { RpcError } {
         .AwaitingReply => fail .Shutdown,
         .Acknowledged => fail .Shutdown,
         .Running => (),
+        .CancellingWake => (),
         .Closing => (),
     }
 }

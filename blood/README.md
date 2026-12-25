@@ -90,7 +90,8 @@ You can edit while connecting. Enter preserves the draft until the backend
 accepts the handshake with the same package version and completes `get_state`.
 Only one prompt can be active. Ctrl+D or Ctrl+C quits at any time. On quit
 the worker finishes writing any submitted prompt and requests cancellation
-of an outstanding prompt before sending shutdown.
+of outstanding prompts and backend process wakes. It keeps stdin open until
+shutdown is acknowledged so it can also cancel a wake reported during quit.
 
 The worker polls both output pipes separately and discards stderr. It accepts
 64 KiB handshake records and enforces the negotiated directional limits

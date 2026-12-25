@@ -93,10 +93,10 @@ proc run_case {scenario diagnostic} {
             exec kill -INT $ui
             set rc 130
         }
-        hang - real {
+        hang - real - wake - finished_wake {
             see "Enter send"
             send -- "\004"
-            if {$scenario eq "real"} { set rc 0 }
+            if {$scenario ne "hang"} { set rc 0 }
         }
     }
     see {\x1b\[\?2004l}
@@ -125,6 +125,8 @@ set failed [catch {
     run_case success ""
     run_case queued ""
     run_case cancel ""
+    run_case wake ""
+    run_case finished_wake ""
     run_case pending ""
     run_case reject "rejected the handshake"
     run_case mismatch "version mismatch"
