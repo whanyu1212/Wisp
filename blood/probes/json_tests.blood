@@ -1,0 +1,47 @@
+namespace wisp.probes
+
+@derive(std.Json, Copy)
+struct Reply {
+    id: u64,
+}
+
+test "compare duplicate key handling" {
+    assert std.json.decode<Reply>("{\"id\":1}")?.id == 1
+    let input = "{\"id\":1,\"id\":2}"
+    let cursor = std.json.Cursor.new(input)
+    assert cursor.field("id")?.as_u64()? == 1
+    let value = std.json.decode<std.json.Value>(input)?
+    assert value.get("id")?.as_u64() == .Some(2u64)
+    assert (try std.json.decode<Reply>(input)).is_err()
+    assert (try std.json.decode<Reply>("{\"id\":1,\"\\u0069d\":2}")).is_err()
+}
+
+test "inspect nested duplicate keys" {
+    // A derived decoder can skip entire unknown subtrees. Wisp rejects
+    // duplicates even in objects nested inside arrays and free-form data.
+    let input = "{\"id\":1,\"items\":[{\"a\":1,\"\\u0061\":2}]}"
+    assert std.json.decode<Reply>(input)?.id == 1
+    let item = std.json.Cursor.new(input).field("items")?.index(0)?
+    let keys: Vec<str> = []
+    while item.next_field()? is .Some(field) {
+        keys.push(field.key_str()?)
+    }
+    assert keys.len() == 2
+    assert keys[0] == "a" && keys[1] == "a"
+}
+
+test "distinguish absent and null" {
+    let cursor = std.json.Cursor.new("{\"empty\":null,\"count\":0,\"bad\":false}")
+    assert cursor.opt_field("missing")?.is_none()
+    assert cursor.opt_field("empty")?.is_none()
+    assert cursor.patch_field<u64>("missing")?.is_unchanged()
+    assert cursor.patch_field<u64>("empty")?.is_clear()
+    assert cursor.patch_field<u64>("count")?.unwrap_or(1) == 0
+    assert (try cursor.patch_field<u64>("bad")).is_err()
+}
+
+test "lookup ignores malformed suffix" {
+    let input = "{\"id\":1,\"text\":"
+    assert std.json.Cursor.new(input).field("id")?.as_u64()? == 1
+    assert (try std.json.decode<Reply>(input)).is_err()
+}

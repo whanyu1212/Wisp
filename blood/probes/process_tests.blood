@@ -1,0 +1,57 @@
+namespace wisp.probes
+
+const FLOOD: u64 = 1048576
+
+struct Capture {
+    out: std.bytes.Bytes,
+    err: std.bytes.Bytes,
+    split: u64 = 0,
+    waiting: bool = false,
+}
+
+// Read stdout first while stderr fills, then reverse the pressure. Neither
+// side can advance by waiting for the child to exit and collecting its output.
+fn exchange(mut child: std.sys.IoChild, mut capture: Capture)
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    while capture.out.len() < "{\"text\":\"".len() + 1 {
+        if child.read_stdout_some(mut capture.out)? == 0 { break }
+    }
+    capture.split = capture.out.len()
+    let poll = try child.read_stdout_within(mut capture.out, 0)
+    capture.waiting = poll is .Err(e) && e.kind is .TimedOut && child.try_wait()?.is_none()
+    child.write_all("next\n")?
+    while capture.err.len() < FLOOD + "done\n".len() {
+        if child.read_stderr_some(mut capture.err)? == 0 { break }
+    }
+    child.close_stdin()
+    while child.read_stdout_some(mut capture.out)? > 0 {}
+    while child.read_stderr_some(mut capture.err)? > 0 {}
+}
+
+test "drain both child streams" {
+    provide { std.sys.SystemProcess } {
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args = ["probes/child.sh"]
+        cmd.env = .Some([])
+        cmd.timeout_ns = 5_000_000_000
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let capture = Capture { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+        if (try exchange(mut child, mut capture)) is .Err(error) {
+            std.sys.IoChild.abort(move child)
+            fail error
+        }
+        let status = std.sys.IoChild.close_exit(move child)?
+        assert status is .Code(code) && code == 7
+        assert capture.waiting
+        assert (try capture.out.to_str_range(0, capture.split)).is_err()
+        assert capture.err.len() == FLOOD + "done\n".len()
+        assert capture.err.to_str_range(FLOOD, capture.err.len())? == "done\n"
+        let lines = capture.out.to_str()?.split("\n")
+        assert lines.len() == 3
+        assert lines[0] == "{\"text\":\"界\"}"
+        assert lines[1].len() == FLOOD + "{\"id\":2}".len()
+        assert std.json.decode<Reply>(lines[1])?.id == 2
+        assert lines[2] == "{\"id\":"
+        assert (try std.json.decode<Reply>(lines[2])).is_err()
+    }
+}

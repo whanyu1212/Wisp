@@ -36,6 +36,10 @@ from `blood/` after building. It opens a pseudo-terminal, toggles the info
 screen and quits during startup. It checks that the preview leaves the terminal
 title alone and restores the cursor, main screen and shell input modes.
 
+The [feasibility probes](probes/README.md) exercise terminal input, JSON
+decoding and child processes with synthetic data. `blood test` includes the
+JSON and subprocess tests; the interactive probe has a separate entry point.
+
 For a worktree-local setup, verify the release archive against its published
 SHA-256 and extract it into `blood/.local/`, keeping `blood` and `std-store/`
 together. From `blood/`, define this shell function before the commands above
