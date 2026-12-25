@@ -1,0 +1,33 @@
+# Pass the path of the built wisp.probes.main executable.
+set timeout 4
+set stty_init "rows 24 columns 80"
+set env(TERM) xterm-256color
+log_user 0
+
+# Expect 5.45's -exact can consume past a multibyte match on macOS.
+proc require_output {text} {
+    expect {
+        -re $text { return }
+        timeout { error "timed out waiting for $text" }
+        eof { error "probe exited before $text" }
+    }
+}
+
+spawn [lindex $argv 0]
+fconfigure $spawn_id -encoding utf-8
+require_output "80x24"
+exec stty rows 6 columns 32 < $spawn_out(slave,name)
+require_output "32x6"
+send -- "\u754c"
+require_output "typed:\u754c"
+# A literal q inside the bracketed paste should reach the paste callback.
+send -- "\033\[200~q\u754c\ne\u0301\033\[201~"
+require_output "paste:OK"
+require_output "worker:OK"
+send -- q
+expect {
+    eof {}
+    timeout { error "probe did not exit" }
+}
+if {[lrange [wait] 2 end] ne "0 0"} { error "probe exited abnormally" }
+puts "Resize, Unicode input, bracketed paste and background wake passed."

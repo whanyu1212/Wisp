@@ -1,0 +1,84 @@
+namespace wisp.probes
+
+// Only the fixed fixture reaches the display. A pasted q must never quit.
+@derive(Copy)
+struct Screen {
+    typed: bool = false,
+    pasted: bool = false,
+    requested: bool = false,
+    updated: bool = false,
+}
+
+fn input(mut screen: Screen, event: terminal.Event, bytes: [u8]) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), event) { return .Quit }
+    if event is .Key { code, .. } && code == 0x754c {
+        screen.typed = true
+        return .Redraw
+    }
+    if event is .Paste { span } {
+        let start = span.off.to_u64()
+        let end = start + span.len.to_u64()
+        if end <= bytes.len() && std.bytes.eq(bytes[start..end], "q界\ne\u{301}") {
+            screen.pasted = true
+            return .Redraw
+        }
+    }
+    .None
+}
+
+fn render(mut screen: Screen, mut v: tui.View<bool>, requests: std.sync.Channel<bool>) {
+    v.col(tui.Box {}) { mut v =>
+        v.text("${v.width()}x${v.height()}")
+        if screen.typed { v.text("typed:界") }
+        if screen.updated {
+            v.text("worker:OK")
+        } else if screen.pasted {
+            v.text("paste:OK")
+        }
+    }
+    // tui.run drains the inbox before drawing, then polls the host. Signaling
+    // from the paste callback could let the worker skip that poll altogether.
+    if screen.pasted && !screen.requested {
+        screen.requested = requests.try_send(true).is_ok()
+    }
+}
+
+// Separate entry point for the pseudo-terminal probe. No periodic tick:
+// after paste the worker must wake the host without another keystroke.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let config = tui.RunConfig { mouse: false, probes: false, kitty: false }
+        let rt = tui.Runtime.new<bool>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        if !wake.is_open() { return 1 }
+        let waker = wake.waker()
+        let requests = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(requests)
+        let inbox = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(inbox)
+        let sink = inbox.sink()
+        defer std.sync.Sink.release(move sink)
+        let screen = Screen {}
+        let status = scope {
+            let worker = fork {
+                requests.recv_timeout(15_000_000_000) is .Ok(message)
+                    && sink.send(message).is_ok() && waker.wake() == 0
+            }
+            let result = tui.run(
+                mut rt, mut screen, config, wake, inbox,
+                { mut state, mut v => render(mut state, mut v, requests) },
+                { mut state, move message => state.updated = message; .Redraw },
+                input,
+            )
+            requests.close()
+            inbox.close()
+            let woke = std.tasks.Task.join_ok(move worker)
+            if woke { result } else { 1 }
+        }
+        if status == 0 && screen.typed && screen.pasted && screen.updated { 0 } else { 1 }
+    }
+}
