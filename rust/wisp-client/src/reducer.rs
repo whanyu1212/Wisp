@@ -148,6 +148,7 @@ pub struct SessionMessages {
     pub session: Option<SessionIdentity>,
     pub active_leaf_id: Option<String>,
     pub truncated: bool,
+    pub stream_before_entry_id: Option<String>,
     pub next_before_entry_id: Option<String>,
     pub next_after_entry_id: Option<String>,
     pub durable_entry_ids: Vec<String>,
@@ -3881,7 +3882,7 @@ enum SessionCapture {
 }
 
 /// Records an event that belongs to the pending operation. A report is kept only
-/// the first time it arrives, after checking that it matches what was requested.
+/// after checking that it matches the request and any previous chunks.
 fn capture_session_event(
     state: &mut UiState,
     operation: &mut SessionOperation,
@@ -3892,8 +3893,13 @@ fn capture_session_event(
             command_id,
             report,
             completion,
+            loaded,
             ..
-        } => capture_startup_hydration(event, command_id, report, completion),
+        } => capture_history(event, command_id, None, report, loaded, completion).unwrap_or_else(
+            |error| {
+                SessionCapture::Rejected(session_failure(state, "startup history", Some(error)))
+            },
+        ),
         SessionOperation::LoadingCatalog {
             command_id,
             navigation,
@@ -3927,16 +3933,24 @@ fn capture_session_event(
             report,
             completion,
             committed_operation,
+            loaded,
             ..
-        } => capture_hydration(
-            state,
+        } => capture_history(
             event,
             command_id,
-            selected,
-            committed_operation,
+            Some(selected),
             report,
+            loaded,
             completion,
-        ),
+        )
+        .unwrap_or_else(|error| {
+            SessionCapture::Rejected(committed_hydration_failure(
+                state,
+                selected,
+                committed_operation,
+                error,
+            ))
+        }),
         SessionOperation::NamingSession {
             command_id,
             changed,
@@ -4140,23 +4154,63 @@ fn finish_session_operation(
     }
 }
 
-fn capture_startup_hydration(
+/// The preview is a single report and completion in either order. The older
+/// stream must deliver every chunk before its one successful completion.
+fn capture_history(
     event: &BackendEvent,
     command_id: &str,
+    selected: Option<&SessionIdentity>,
     report: &mut Option<SessionMessages>,
+    loaded: &mut Option<HistoryHydration>,
     completion: &mut Option<SessionCompletion>,
-) -> SessionCapture {
+) -> Result<SessionCapture, String> {
     match event {
         BackendEvent::MessagesReported {
             command_id: received,
             messages,
         } if received == command_id => {
-            if report.is_none() {
+            if report.is_some() {
+                return Err("backend returned an extra history page".into());
+            }
+            if let Some(selected) = selected
+                && !messages
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| same_session(session, selected))
+            {
+                return Err("backend returned another session".into());
+            }
+            if messages.truncated
+                && (!messages
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| !s.session_id.is_empty() && !s.session_path.is_empty())
+                    || messages.active_leaf_id.as_deref().is_none_or(str::is_empty))
+            {
+                return Err("backend omitted the history session or active leaf".into());
+            }
+            let expected = loaded
+                .as_ref()
+                .and_then(|prior| prior.report.next_before_entry_id.as_ref());
+            if messages.stream_before_entry_id.as_ref() != expected {
+                return Err("backend returned a discontinuous history stream".into());
+            }
+            if loaded.is_some() && messages.truncated {
+                *loaded = Some(merge_hydration_page(loaded.take(), messages.clone())?);
+            } else {
+                // Keep the last page pending. Only a successful finish may project
+                // the complete transcript and make it visible.
                 *report = Some(messages.clone());
             }
-            SessionCapture::Captured
+            Ok(SessionCapture::Captured)
         }
-        _ => capture_session_completion(event, command_id, "get_messages", completion),
+        _ => {
+            let capture = capture_session_completion(event, command_id, "get_messages", completion);
+            if loaded.is_some() && report.is_none() && completion.as_ref().is_some_and(|c| c.ok) {
+                return Err("history stream ended before its final page".into());
+            }
+            Ok(capture)
+        }
     }
 }
 
@@ -4368,41 +4422,6 @@ fn finish_selection(
             });
             Ok(Vec::new())
         }
-    }
-}
-
-fn capture_hydration(
-    state: &mut UiState,
-    event: &BackendEvent,
-    command_id: &str,
-    selected: &SessionIdentity,
-    committed_operation: &str,
-    report: &mut Option<SessionMessages>,
-    completion: &mut Option<SessionCompletion>,
-) -> SessionCapture {
-    match event {
-        BackendEvent::MessagesReported {
-            command_id: received,
-            messages,
-        } if received == command_id => {
-            if report.is_none() {
-                if !messages
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| same_session(session, selected))
-                {
-                    return SessionCapture::Rejected(committed_hydration_failure(
-                        state,
-                        selected,
-                        committed_operation,
-                        "backend returned another session".into(),
-                    ));
-                }
-                *report = Some(messages.clone());
-            }
-            SessionCapture::Captured
-        }
-        _ => capture_session_completion(event, command_id, "get_messages", completion),
     }
 }
 
@@ -7478,6 +7497,7 @@ mod tests {
                     }),
                     active_leaf_id: Some("new-leaf".into()),
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: Vec::new(),
@@ -7545,6 +7565,7 @@ mod tests {
                     session: Some(created.clone()),
                     active_leaf_id: Some("created-leaf".into()),
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: Vec::new(),
@@ -12152,6 +12173,7 @@ mod tests {
                 session: selected,
                 active_leaf_id: None,
                 truncated: false,
+                stream_before_entry_id: None,
                 next_before_entry_id: None,
                 next_after_entry_id: None,
                 durable_entry_ids: Vec::new(),
@@ -13795,6 +13817,7 @@ mod tests {
                 session: Some(session("active")),
                 active_leaf_id: Some("leaf".into()),
                 truncated: true,
+                stream_before_entry_id: None,
                 next_before_entry_id: Some("system-entry".into()),
                 next_after_entry_id: None,
                 durable_entry_ids: vec!["system-entry".into(), "user-entry".into()],
@@ -13818,6 +13841,7 @@ mod tests {
             "type": "rpc.messages", "command_id": command_id,
             "session_id": "active", "session_path": "/sessions/active.jsonl",
             "active_leaf_id": "leaf", "truncated": start > 0,
+            "stream_before_entry_id": (command_id == "get_messages-2").then(|| format!("entry-{end}")),
             "next_before_entry_id": (start > 0).then(|| format!("entry-{start}")),
             "messages": (start..end).map(|index| serde_json::json!({
                 "entry_id": format!("entry-{index}"), "role": "user",
@@ -13831,6 +13855,7 @@ mod tests {
         command_id: &str,
         mut messages: Vec<Value>,
         truncated: bool,
+        stream_before: Option<&str>,
     ) -> BackendEvent {
         for message in &mut messages {
             message["created_at"] = serde_json::json!("2026-01-02T03:04:05Z");
@@ -13840,6 +13865,7 @@ mod tests {
         let event = wisp_protocol::events::deserialize(serde_json::json!({
             "type": "rpc.messages", "timestamp": "2026-01-02T03:04:05Z", "command_id": command_id,
             "session_id": "active", "session_path": "/sessions/active.jsonl", "active_leaf_id": "leaf",
+            "stream_before_entry_id": stream_before,
             "truncated": truncated, "next_before_entry_id": truncated.then(|| &messages[0]["entry_id"]),
             "messages": messages,
         })).unwrap();
@@ -13873,6 +13899,7 @@ mod tests {
                     serde_json::json!({"entry_id": "text", "role": "assistant", "content": "done"}),
                 ],
                 true,
+                None,
             );
             let older = transport_history_page(
                 "get_messages-2",
@@ -13882,6 +13909,7 @@ mod tests {
                     ]}),
                 ],
                 false,
+                Some("result"),
             );
             for event in [
                 finished("get_messages-1", "get_messages", true),
@@ -13970,7 +13998,7 @@ mod tests {
             ] {
                 reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
             }
-            let page = transport_history_page("get_messages-2", messages, true);
+            let page = transport_history_page("get_messages-2", messages, true, Some("entry-2"));
             let effects = reduce(&mut state, UiAction::BackendEvent(page), &mut ids).unwrap();
             assert!(state.session_operation.is_none());
             assert!(effects.iter().any(|effect| {
@@ -13999,21 +14027,30 @@ mod tests {
                 reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
             }
             let mut end: usize = 15_001;
-            let mut request = 1;
+            let mut page = 1;
             while end > 0 {
-                let limit = if request == 1 { 200 } else { 500 };
+                let limit = if page == 1 { 200 } else { 500 };
                 let start = end.saturating_sub(limit);
-                let command_id = format!("get_messages-{request}");
-                let report = hydration_page(&command_id, start, end);
-                let finish = finished(&command_id, "get_messages", true);
-                let events = if request % 2 == 0 {
-                    [finish, report]
+                let command_id = if page == 1 {
+                    "get_messages-1"
                 } else {
-                    [report, finish]
+                    "get_messages-2"
                 };
-                let mut effects = Vec::new();
-                for event in events {
-                    effects = reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+                let mut effects = reduce(
+                    &mut state,
+                    UiAction::BackendEvent(hydration_page(command_id, start, end)),
+                    &mut ids,
+                )
+                .unwrap();
+                assert!(effects.iter().all(|effect| command_value(effect).is_none()));
+                assert!(state.transcript.entries().is_empty());
+                if page == 1 || start == 0 {
+                    effects = reduce(
+                        &mut state,
+                        UiAction::BackendEvent(finished(command_id, "get_messages", true)),
+                        &mut ids,
+                    )
+                    .unwrap();
                 }
                 if start > 0 {
                     assert!(!state.input_ready);
@@ -14037,18 +14074,21 @@ mod tests {
                     // Pages are retained without rebuilding any accumulated transcript or ID Vec.
                     assert!(loaded.report.transcript.entries().is_empty());
                     assert!(loaded.report.durable_entry_ids.is_empty());
-                    assert_eq!(loaded.pages.len(), request);
+                    assert_eq!(loaded.pages.len(), page);
                     assert_eq!(loaded.seen_entry_ids.len(), 15_001 - start);
-                    let command = effects.iter().find_map(command_value).unwrap();
-                    assert_eq!(command["before_entry_id"], format!("entry-{start}"));
-                    assert_eq!(command["limit"], 500);
+                    if page == 1 {
+                        let command = effects.iter().find_map(command_value).unwrap();
+                        assert_eq!(command["before_entry_id"], format!("entry-{start}"));
+                        assert_eq!(command["limit"], 500);
+                        assert_eq!(command["stream_older"], true);
+                    }
                 } else if selecting {
                     assert!(effects.iter().any(|effect| matches!(effect, UiEffect::RestoreSessionDraft(RestoredDraft { text, .. }) if text == "draft")));
                 }
                 end = start;
-                request += 1;
+                page += 1;
             }
-            assert_eq!(request - 1, 31);
+            assert_eq!(page - 1, 31);
             assert!(state.input_ready);
             assert!(state.session_operation.is_none());
             assert_eq!(state.transcript.entries().len(), 15_001);
@@ -14165,6 +14205,70 @@ mod tests {
                 "resume reuses a recently polled process card"
             );
             assert_eq!(transcript.entries().len(), process_count);
+        }
+    }
+
+    #[test]
+    fn truncated_previews_require_a_session_and_leaf_before_streaming() {
+        for field in ["session", "id", "path", "leaf", "empty leaf"] {
+            let mut state = UiState::unconfigured();
+            let mut ids = DeterministicIds::default();
+            reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
+            let mut page = hydration_page("get_messages-1", 2, 4);
+            let BackendEvent::MessagesReported { messages, .. } = &mut page else {
+                unreachable!()
+            };
+            match field {
+                "session" => messages.session = None,
+                "id" => messages.session.as_mut().unwrap().session_id.clear(),
+                "path" => messages.session.as_mut().unwrap().session_path.clear(),
+                "leaf" => messages.active_leaf_id = None,
+                _ => messages.active_leaf_id = Some(String::new()),
+            }
+            let effects = reduce(&mut state, UiAction::BackendEvent(page), &mut ids).unwrap();
+            assert!(
+                effects.iter().any(|e| matches!(e, UiEffect::Notice(_))),
+                "{field}"
+            );
+            assert!(state.session_operation.is_none());
+        }
+    }
+
+    #[test]
+    fn broken_history_streams_never_install_partial_transcripts() {
+        for case in ["gap", "repeat", "extra", "early finish", "failed finish"] {
+            let mut state = UiState::unconfigured();
+            state.transcript.append_prompt("existing".into());
+            let mut ids = DeterministicIds::default();
+            reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
+            for event in [
+                hydration_page("get_messages-1", 4, 6),
+                finished("get_messages-1", "get_messages", true),
+                hydration_page("get_messages-2", 2, 4),
+            ] {
+                reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+            }
+            if case == "extra" {
+                reduce(
+                    &mut state,
+                    UiAction::BackendEvent(hydration_page("get_messages-2", 0, 2)),
+                    &mut ids,
+                )
+                .unwrap();
+            }
+            let event = match case {
+                "gap" => hydration_page("get_messages-2", 0, 1),
+                "repeat" => hydration_page("get_messages-2", 2, 4),
+                "extra" => hydration_page("get_messages-2", 0, 2),
+                _ => finished("get_messages-2", "get_messages", case == "early finish"),
+            };
+            let effects = reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+            assert!(
+                effects.iter().any(|e| matches!(e, UiEffect::Notice(_))),
+                "{case}"
+            );
+            assert!(state.session_operation.is_none());
+            assert_eq!(state.transcript.latest_user_text(), Some("existing"));
         }
     }
 
@@ -15233,6 +15337,7 @@ mod tests {
                 session,
                 active_leaf_id,
                 truncated: next.is_some(),
+                stream_before_entry_id: None,
                 next_before_entry_id: next.map(str::to_owned),
                 next_after_entry_id: None,
                 durable_entry_ids: origins.iter().map(|origin| (*origin).into()).collect(),
@@ -15575,6 +15680,7 @@ mod tests {
                     session: Some(selected),
                     active_leaf_id: Some("new-leaf".into()),
                     truncated: true,
+                    stream_before_entry_id: None,
                     next_before_entry_id: Some("older-entry".into()),
                     next_after_entry_id: None,
                     durable_entry_ids: vec!["older-entry".into()],
@@ -15637,6 +15743,7 @@ mod tests {
                     session: Some(selected),
                     active_leaf_id: Some("advanced-leaf".into()),
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: vec!["older-entry".into()],
@@ -15697,6 +15804,7 @@ mod tests {
                         session: Some(selected),
                         active_leaf_id: Some("leaf".into()),
                         truncated: false,
+                        stream_before_entry_id: None,
                         next_before_entry_id: None,
                         next_after_entry_id: None,
                         durable_entry_ids: vec!["newer-entry".into()],
@@ -15787,6 +15895,7 @@ mod tests {
                     session: Some(selected),
                     active_leaf_id: Some("leaf".into()),
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: vec!["older-entry".into()],
@@ -15866,6 +15975,7 @@ mod tests {
                     session: Some(selected),
                     active_leaf_id: Some("other-leaf".into()),
                     truncated: false,
+                    stream_before_entry_id: None,
                     next_before_entry_id: None,
                     next_after_entry_id: None,
                     durable_entry_ids: vec!["older-entry".into()],
@@ -15922,6 +16032,7 @@ mod tests {
                 session: Some(session(session_id)),
                 active_leaf_id: Some("leaf".into()),
                 truncated: false,
+                stream_before_entry_id: None,
                 next_before_entry_id: None,
                 next_after_entry_id: None,
                 durable_entry_ids: entries.iter().map(|entry| (*entry).into()).collect(),
@@ -16095,6 +16206,7 @@ mod tests {
                 session: Some(session(session_id)),
                 active_leaf_id: Some("advanced-leaf".into()),
                 truncated: false,
+                stream_before_entry_id: None,
                 next_before_entry_id: None,
                 next_after_entry_id: None,
                 durable_entry_ids: entries.iter().map(|entry| (*entry).into()).collect(),

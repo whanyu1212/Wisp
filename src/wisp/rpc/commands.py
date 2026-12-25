@@ -647,7 +647,7 @@ class LogoutMcpServerCommand(RpcCommandModel):
 
 
 class GetMessagesCommand(RpcCommandModel):
-    """Return a bounded persisted transcript page."""
+    """Return one page, or stream bounded older pages for full history hydration."""
 
     type: Literal["get_messages"] = "get_messages"
     session_id: str | None = Field(default=None, min_length=1)
@@ -656,6 +656,7 @@ class GetMessagesCommand(RpcCommandModel):
     after_entry_id: str | None = Field(default=None, min_length=1)
     entry_ids: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=16)
     complete_structure: bool | None = Field(default=None, strict=True)
+    stream_older: bool | None = Field(default=None, strict=True)
     full_content: bool | None = Field(default=None, strict=True)
     allow_during_prompt: bool | None = Field(default=None, strict=True)
 
@@ -663,6 +664,12 @@ class GetMessagesCommand(RpcCommandModel):
     def _validate_cursor_direction(self) -> GetMessagesCommand:
         if self.before_entry_id is not None and self.after_entry_id is not None:
             raise ValueError("message page cursors are mutually exclusive")
+        if self.stream_older and (
+            self.session_id is None or self.before_entry_id is None or not self.complete_structure
+        ):
+            raise ValueError(
+                "stream_older requires session_id, before_entry_id and complete_structure"
+            )
         entry_ids = self.entry_ids or ()
         if self.entry_ids is not None and (
             self.before_entry_id is not None or self.after_entry_id is not None
@@ -1363,6 +1370,10 @@ class ParsedRpcCommand:
     @property
     def known(self) -> HostRpcCommand | None:
         return None if isinstance(self.value, UnknownCommandEnvelope) else self.value
+
+    @property
+    def streams_history(self) -> bool:
+        return isinstance(self.value, GetMessagesCommand) and self.value.stream_older is True
 
     @property
     def allows_prompt_read(self) -> bool:

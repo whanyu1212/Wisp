@@ -300,6 +300,28 @@ def test_tree_view_schema_validates_output() -> None:
         {
             "type": "get_messages",
             "limit": 200,
+            "stream_older": True,
+            "before_entry_id": "e",
+            "complete_structure": True,
+        },
+        {
+            "type": "get_messages",
+            "limit": 200,
+            "stream_older": True,
+            "session_id": "s",
+            "complete_structure": True,
+        },
+        {
+            "type": "get_messages",
+            "limit": 200,
+            "stream_older": True,
+            "session_id": "s",
+            "before_entry_id": "e",
+            "complete_structure": False,
+        },
+        {
+            "type": "get_messages",
+            "limit": 200,
             "full_content": True,
         },
         {"type": "configure", "clear_effort": False},

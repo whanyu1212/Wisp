@@ -8,7 +8,8 @@ and configuration transitions; transports only adapt input and events.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -1420,7 +1421,7 @@ class RpcHost:
             return True
 
     async def _render_event_stream(self, events: AsyncIterator[WispEvent]) -> None:
-        async def serialized_events() -> AsyncIterator[WispEvent]:
+        async def serialized_events() -> AsyncGenerator[WispEvent, None]:
             async for event in events:
                 with anyio.CancelScope(shield=True):
                     await self._event_render_lock.acquire()
@@ -1429,7 +1430,10 @@ class RpcHost:
                 finally:
                     self._event_render_lock.release()
 
-        await self._render_events(serialized_events())
+        # Cancellation can interrupt the renderer while the generator holds the
+        # lock. Close it here so the acquiring task also releases it.
+        async with aclosing(serialized_events()) as serialized:
+            await self._render_events(serialized)
 
     async def _render_event(self, event: WispEvent) -> None:
         await self._render_event_batch((event,))

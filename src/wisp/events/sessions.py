@@ -198,6 +198,8 @@ class RpcMessagesReported(WispEvent):
     active_leaf_id: str | None = None
     messages: tuple[RpcMessageSnapshot, ...] = ()
     truncated: bool = False
+    # Echo the exclusive input cursor so clients can detect a missing or reordered chunk.
+    stream_before_entry_id: str | None = None
     next_before_entry_id: str | None = None
     next_after_entry_id: str | None = None
 

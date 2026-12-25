@@ -126,6 +126,11 @@ class _RpcRunningCommand:
     command_id: str
     command_type: _SequentialRpcCommandType
     cancel_scope: anyio.CancelScope
+    streams_history: bool = False
+
+
+def _superseded_by_shutdown(command: ParsedRpcCommand | _RpcRunningCommand) -> bool:
+    return command.command_type == "get_session_stats" or command.streams_history
 
 
 @dataclass(frozen=True)
@@ -338,8 +343,8 @@ class RpcCoordinator:
                 and not (self._shutdown_is_next() and self.auxiliary_commands)
             ):
                 command = self._pop_queued_command(self.queued_commands)
-                if command.command_type == "get_session_stats" and self._shutdown_pending():
-                    await reject(command, "RPC get_session_stats command cancelled")
+                if _superseded_by_shutdown(command) and self._shutdown_pending():
+                    await reject(command, f"RPC {command.command_type} command cancelled")
                     continue
                 if await self._dispatch(command, dispatch=dispatch):
                     return True
@@ -570,7 +575,7 @@ class RpcCoordinator:
         """Reject, hold, queue, or dispatch a new command, by the first rule that applies.
 
         The rules, in order: a duplicate ID is rejected; idle-only reloads wait for
-        active work to finish; shutdown cancels discovery and statistics reads;
+        active work to finish; shutdown cancels discovery, statistics and history streams;
         discovery is rejected once shutdown is pending; shutdown is queued so buffered
         control drains first; a user's prompt, `/init`, or compaction cancels a
         running wake run and waits for it to stop; steering and follow-ups wait until
@@ -603,13 +608,16 @@ class RpcCoordinator:
             return False
         if selected_type == "shutdown":
             self._cancel_background_reads()
-            # Only an admitted shutdown supersedes a refresh. EOF alone still
+            # Only an admitted shutdown supersedes a refresh or stream. EOF alone still
             # drains the results requested by a piped RPC client.
             if await self._enqueue_command(command, queue=self.queued_commands, reject=reject):
-                if running is not None and running.command_type == "get_session_stats":
+                if running is not None and _superseded_by_shutdown(running):
                     running.cancel_scope.cancel()
+                for auxiliary in self.auxiliary_commands.values():
+                    if auxiliary.streams_history:
+                        auxiliary.cancel_scope.cancel()
             return False
-        if selected_type == "get_session_stats" and self._shutdown_pending():
+        if _superseded_by_shutdown(command) and self._shutdown_pending():
             await reject(command, "RPC command rejected because shutdown is pending")
             return False
         if selected_type in _NON_BLOCKING_AUXILIARY_COMMANDS and (

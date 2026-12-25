@@ -119,6 +119,14 @@ pub(crate) fn validate_command(
             )?;
         }
         Cmd::GetMessagesCommand(c) => {
+            if c.stream_older == Some(true) {
+                check(
+                    c.session_id.is_some()
+                        && c.before_entry_id.is_some()
+                        && c.complete_structure == Some(true),
+                    "stream_older requires session_id, before_entry_id and complete_structure",
+                )?;
+            }
             check(
                 !(c.before_entry_id.is_some() && c.after_entry_id.is_some()),
                 "RPC value violates the canonical schema",

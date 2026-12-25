@@ -4757,6 +4757,18 @@
           "default": null,
           "title": "Session Path"
         },
+        "stream_before_entry_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stream Before Entry Id"
+        },
         "timestamp": {
           "format": "date-time",
           "title": "Timestamp",
@@ -4783,6 +4795,7 @@
         "active_leaf_id",
         "messages",
         "truncated",
+        "stream_before_entry_id",
         "next_before_entry_id",
         "next_after_entry_id"
       ],
@@ -12028,6 +12041,7 @@
       "next_before_entry_id": null,
       "session_id": null,
       "session_path": null,
+      "stream_before_entry_id": null,
       "timestamp": "2026-01-02T03:04:05Z",
       "truncated": false,
       "type": "rpc.messages"

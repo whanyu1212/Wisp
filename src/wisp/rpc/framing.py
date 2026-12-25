@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
-from typing import TypeVar, cast
+from typing import cast
 
 from pydantic import BaseModel
 
-_Model = TypeVar("_Model", bound=BaseModel)
 _published_frame: ContextVar[tuple[BaseModel, bytes] | None] = ContextVar(
     "published_rpc_frame", default=None
 )
@@ -36,33 +36,32 @@ def encode_rpc_frame(model: BaseModel, *, max_frame_bytes: int) -> bytes:
 
 
 def prepare_rpc_publication(
-    model: _Model, write_event: Callable[[_Model], None], *, max_frame_bytes: int
-) -> Callable[[], None]:
+    model: BaseModel, *, max_frame_bytes: int
+) -> AbstractContextManager[int]:
     """Check the frame now and reuse its bytes when publishing the frozen event.
 
     Args:
-        model: Event whose payload is final.
-        write_event: Typed event sink, which may schedule the actual write.
-        max_frame_bytes: Frame limit excluding the newline.
+        model (BaseModel): Event whose payload is final.
+        max_frame_bytes (int): Frame limit excluding the newline.
 
     Returns:
-        A publisher that preserves the sink's normal event ordering and error handling.
+        A context binding the checked frame and yielding its size without the newline.
 
     Raises:
         RpcFrameError: The model cannot fit in one frame.
     """
     frame = encode_rpc_frame(model, max_frame_bytes=max_frame_bytes)
 
-    def publish() -> None:
-        # RpcHost starts the renderer task inside write_event. It inherits just this
-        # publication's binding, even if it must wait for the render lock.
+    @contextmanager
+    def publication() -> Iterator[int]:
+        # Deferred renderer tasks inherit the binding even when the caller has returned.
         token = _published_frame.set((model, frame))
         try:
-            write_event(model)
+            yield len(frame) - 1
         finally:
             _published_frame.reset(token)
 
-    return publish
+    return publication()
 
 
 def decode_rpc_object(frame: bytes, *, max_frame_bytes: int) -> dict[str, object]:

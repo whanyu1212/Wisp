@@ -1051,6 +1051,16 @@ def _add_command_semantic_constraints(schema: JsonObject) -> None:
         [
             {"not": {"required": ["before_entry_id", "after_entry_id"]}},
             {
+                "if": {
+                    "properties": {"stream_older": {"const": True}},
+                    "required": ["stream_older"],
+                },
+                "then": {
+                    "properties": {"complete_structure": {"const": True}},
+                    "required": ["session_id", "before_entry_id", "complete_structure"],
+                },
+            },
+            {
                 "if": {"required": ["entry_ids"]},
                 "then": {
                     "not": {

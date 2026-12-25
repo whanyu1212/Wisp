@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractContextManager
 from functools import partial
 from pathlib import Path
 from typing import TypeVar
@@ -22,6 +23,7 @@ from wisp.events import (
     RpcSessionSummary,
     RpcSessionTreeNode,
     RpcSessionTreeReported,
+    WispEvent,
 )
 from wisp.messages import Message
 from wisp.rpc.commands import GetMessagesCommand, GetSessionsCommand, GetSessionTreeCommand
@@ -47,6 +49,9 @@ from wisp.sessions.jsonl import (
 
 T = TypeVar("T")
 
+RpcEventRenderer = TypeAliasType(
+    "RpcEventRenderer", Callable[[AsyncIterator[WispEvent]], Awaitable[None]]
+)
 RunningCommandFactory = TypeAliasType("RunningCommandFactory", Callable[..., _RpcRunningCommand])
 CommandCompletedFactory = TypeAliasType(
     "CommandCompletedFactory", Callable[..., _RpcCommandCompleted]
@@ -92,11 +97,16 @@ def start_rpc_messages_command(
     task_group: TaskGroup,
     send: MemoryObjectSendStream[_RpcControlEvent],
     write_event: RpcEventWriter,
+    render_events: RpcEventRenderer,
+    max_frame_bytes: int | None,
     running_command_factory: RunningCommandFactory = _RpcRunningCommand,
     command_completed_factory: CommandCompletedFactory = _RpcCommandCompleted,
 ) -> _RpcRunningCommand | None:
     lifecycle = RpcCommandLifecycle.for_command(command, write_event=write_event)
     command_id = lifecycle.command_id
+    if "stream_older" in provided_fields and command.stream_older is None:
+        lifecycle.fail("RPC get_messages stream_older must be a boolean")
+        return None
     if "entry_ids" in provided_fields and command.entry_ids is None:
         lifecycle.fail("RPC get_messages command field entry_ids must contain non-empty strings")
         return None
@@ -111,26 +121,15 @@ def start_rpc_messages_command(
         )
         return None
 
-    limit = command.limit
-    session_id = command.session_id
-    before_entry_id = command.before_entry_id
-    after_entry_id = command.after_entry_id
-    entry_ids = command.entry_ids or ()
-    complete_structure = command.complete_structure is True
-    full_content = command.full_content is True
     cancel_scope = anyio.CancelScope()
     task_group.start_soon(
         run_rpc_messages_command,
         sessions,
         session_state.session,
         session_state.entry_count,
-        session_id,
-        limit,
-        before_entry_id,
-        after_entry_id,
-        entry_ids,
-        complete_structure,
-        full_content,
+        command,
+        render_events,
+        max_frame_bytes if max_frame_bytes is not None else MAX_LIVE_RPC_FRAME_BYTES,
         command_id,
         cancel_scope,
         send.clone(),
@@ -141,6 +140,7 @@ def start_rpc_messages_command(
         command_id=command_id,
         command_type="get_messages",
         cancel_scope=cancel_scope,
+        streams_history=command.stream_older is True,
     )
 
 
@@ -216,13 +216,9 @@ async def run_rpc_messages_command(
     sessions: JsonlSessionStore,
     selected_session: JsonlSession | None,
     selected_entry_count: int,
-    session_id: str | None,
-    limit: int,
-    before_entry_id: str | None,
-    after_entry_id: str | None,
-    entry_ids: tuple[str, ...],
-    complete_structure: bool,
-    full_content: bool,
+    command: GetMessagesCommand,
+    render_events: RpcEventRenderer,
+    max_frame_bytes: int,
     command_id: str,
     cancel_scope: anyio.CancelScope,
     send: MemoryObjectSendStream[_RpcControlEvent],
@@ -236,6 +232,7 @@ async def run_rpc_messages_command(
     try:
         with cancel_scope:
             read_started = time.perf_counter()
+            session_id = command.session_id
             selected_read = session_id is None
             if session_id is None or (
                 selected_session is not None and session_id == selected_session.session_id
@@ -244,38 +241,21 @@ async def run_rpc_messages_command(
             else:
                 session = await _run_abandonable_session_read(sessions.load, session_id)
 
-            if session is None:
-                page = SessionMessagePage(
-                    session_id=None,
-                    path=None,
-                    active_leaf_id=None,
-                    messages=(),
-                    truncated=False,
-                    next_before_entry_id=None,
-                    next_after_entry_id=None,
+            if command.stream_older:
+                if session is None or command.before_entry_id is None:
+                    raise SessionError("Missing history stream session or cursor")
+                await _stream_older_messages(
+                    session,
+                    command_id,
+                    command.before_entry_id,
+                    command.limit,
+                    render_events,
+                    max_frame_bytes,
                 )
-            elif not session.path.is_file():
-                page = SessionMessagePage(
-                    session_id=session.session_id,
-                    path=session.path,
-                    active_leaf_id=None,
-                    messages=(),
-                    truncated=False,
-                    next_before_entry_id=None,
-                    next_after_entry_id=None,
-                )
-            else:
-                page = await _run_abandonable_session_read(
-                    partial(
-                        session.read_message_page,
-                        limit=limit,
-                        before_entry_id=before_entry_id,
-                        after_entry_id=after_entry_id,
-                        entry_ids=entry_ids,
-                        complete_structure=complete_structure,
-                        full_content=full_content,
-                    )
-                )
+                ok = True
+                return
+
+            page = await _read_message_page(session, command)
             _record_hydration_profile("python.page_read", read_started, len(page.messages))
 
             if selected_read and session is not None:
@@ -294,22 +274,14 @@ async def run_rpc_messages_command(
                 refreshed_history = None
                 refreshed_entry_count = selected_entry_count
             else:
-                report = RpcMessagesReported(
-                    command_id=command_id,
-                    session_id=page.session_id,
-                    session_path=page.path,
-                    active_leaf_id=page.active_leaf_id,
-                    messages=page.messages,
-                    truncated=page.truncated,
-                    next_before_entry_id=page.next_before_entry_id,
-                    next_after_entry_id=page.next_after_entry_id,
-                )
+                report = _message_report(command_id, page)
                 publish_started = time.perf_counter()
                 _write_messages_page(
                     report,
                     write_event=write_event,
-                    forward=after_entry_id is not None,
-                    exact=bool(entry_ids),
+                    forward=command.after_entry_id is not None,
+                    exact=bool(command.entry_ids),
+                    max_frame_bytes=max_frame_bytes,
                 )
                 _record_hydration_profile(
                     "python.page_publish", publish_started, len(page.messages)
@@ -343,6 +315,101 @@ async def run_rpc_messages_command(
         await send.aclose()
 
 
+async def _read_message_page(
+    session: JsonlSession | None, command: GetMessagesCommand
+) -> SessionMessagePage:
+    if session is None or not session.path.is_file():
+        return SessionMessagePage(
+            session_id=session.session_id if session else None,
+            path=session.path if session else None,
+            active_leaf_id=None,
+            messages=(),
+            truncated=False,
+            next_before_entry_id=None,
+        )
+    return await _run_abandonable_session_read(
+        partial(
+            session.read_message_page,
+            limit=command.limit,
+            before_entry_id=command.before_entry_id,
+            after_entry_id=command.after_entry_id,
+            entry_ids=command.entry_ids or (),
+            complete_structure=command.complete_structure is True,
+            full_content=command.full_content is True,
+        )
+    )
+
+
+def _message_report(
+    command_id: str, page: SessionMessagePage, *, stream_before_entry_id: str | None = None
+) -> RpcMessagesReported:
+    return RpcMessagesReported(
+        command_id=command_id,
+        session_id=page.session_id,
+        session_path=page.path,
+        active_leaf_id=page.active_leaf_id,
+        messages=page.messages,
+        truncated=page.truncated,
+        stream_before_entry_id=stream_before_entry_id,
+        next_before_entry_id=page.next_before_entry_id,
+        next_after_entry_id=page.next_after_entry_id,
+    )
+
+
+async def _stream_older_messages(
+    session: JsonlSession,
+    command_id: str,
+    cursor: str,
+    limit: int,
+    render_events: RpcEventRenderer,
+    max_frame_bytes: int,
+) -> None:
+    leaf: str | None = None
+    page_limit = limit
+    while True:
+        started = time.perf_counter()
+        page = await _run_abandonable_session_read(
+            partial(
+                session.read_message_page,
+                limit=page_limit,
+                before_entry_id=cursor,
+                complete_structure=True,
+            )
+        )
+        _record_hydration_profile("python.page_read", started, len(page.messages))
+        if (
+            not page.messages
+            or page.active_leaf_id is None
+            or (leaf is not None and page.active_leaf_id != leaf)
+        ):
+            raise SessionError("Session history changed during streaming")
+        leaf = page.active_leaf_id
+        started = time.perf_counter()
+        report, publication = _fit_messages_page(
+            _message_report(command_id, page, stream_before_entry_id=cursor),
+            forward=False,
+            exact=False,
+            max_frame_bytes=max_frame_bytes,
+        )
+        # Await this frame's actual write. No other page is queued behind a slow reader.
+        with publication as frame_bytes:
+            await render_events(_single_report(report))
+        await anyio.lowlevel.checkpoint_if_cancelled()
+        _record_hydration_profile("python.page_publish", started, len(report.messages))
+        if report.next_before_entry_id is None:
+            return
+        # Fitting can defer whole rows. Resume at the boundary that reached the wire.
+        cursor = report.next_before_entry_id
+        # Estimate the next read from the fitted frame, recovering to the requested
+        # limit when rows shrink. Each frame still passes the exact byte check.
+        page_limit = min(limit, len(report.messages) * max_frame_bytes // frame_bytes)
+        del page, report
+
+
+async def _single_report(report: RpcMessagesReported) -> AsyncIterator[WispEvent]:
+    yield report
+
+
 def _write_messages_page(
     report: RpcMessagesReported,
     *,
@@ -351,21 +418,40 @@ def _write_messages_page(
     exact: bool,
     max_frame_bytes: int = MAX_LIVE_RPC_FRAME_BYTES,
 ) -> None:
+    report, publication = _fit_messages_page(
+        report,
+        forward=forward,
+        exact=exact,
+        max_frame_bytes=max_frame_bytes,
+    )
+    with publication:
+        write_event(report)
+
+
+def _fit_messages_page(
+    report: RpcMessagesReported,
+    *,
+    forward: bool,
+    exact: bool,
+    max_frame_bytes: int,
+) -> tuple[RpcMessagesReported, AbstractContextManager[int]]:
     """Fit a history transfer to the transport by deferring whole messages.
 
     Args:
         report (RpcMessagesReported): Unclipped messages in chronological order.
-        write_event (RpcEventWriter): Event publisher, which may defer serialization.
         forward (bool): Whether the request traverses toward newer messages.
         exact (bool): Whether every requested entry must be returned together.
         max_frame_bytes (int): Transport ceiling for a serialized report.
+
+    Returns:
+        The fitted report and its pre-serialized publication context.
 
     Raises:
         RpcFrameError: An exact lookup or single message exceeds the frame limit.
     """
     while True:
         try:
-            publish = prepare_rpc_publication(report, write_event, max_frame_bytes=max_frame_bytes)
+            return report, prepare_rpc_publication(report, max_frame_bytes=max_frame_bytes)
         except RpcFrameError:
             if exact or len(report.messages) <= 1:
                 raise
@@ -379,9 +465,6 @@ def _write_messages_page(
                     "next_before_entry_id": None if forward else messages[0].entry_id,
                 }
             )
-        else:
-            publish()
-            return
 
 
 def _session_catalog_report(
