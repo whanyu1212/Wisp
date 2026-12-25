@@ -1,0 +1,44 @@
+# Run the built preview in a pseudo-terminal and quit during the entrance.
+set timeout 5
+set stty_init "rows 24 columns 80"
+set env(TERM) xterm-256color
+set env(COLORTERM) truecolor
+set env(NO_COLOR) ""
+set env(WISP_TUI_MOTION) on
+log_user 0
+match_max -d 65536
+
+proc require_output {text} {
+    expect {
+        -re {\x1b\][012];} { error "preview changed the terminal title" }
+        -exact $text { return }
+        timeout { error "timed out waiting for $text" }
+        eof { error "unexpected exit waiting for $text" }
+    }
+}
+
+spawn sh -ec {
+    before=$(stty -g)
+    ./wisp-blood
+    echo SHELL_READY
+    read -r line
+    test "$line" = typing
+    test "$before" = "$(stty -g)"
+    echo RESTORED
+}
+require_output "Offline preview"
+send -- i
+require_output "Back"
+send -- q
+require_output "\033\[?25h"
+require_output "\033\[?1049l"
+require_output "SHELL_READY"
+# A line of shell input also clears macOS's transient PENDIN flag.
+send -- "typing\r"
+require_output "RESTORED"
+expect {
+    eof {}
+    timeout { error "shell did not exit" }
+}
+if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
+puts "Preview left the title, cursor, screen and terminal modes intact."

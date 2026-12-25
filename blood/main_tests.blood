@@ -1,0 +1,65 @@
+namespace wisp
+
+test "preview uses red accents" {
+    let app = tui.TestApp.new<u64>(80, 24)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("Wisp Blood")
+    assert app.contains("Offline preview")
+    assert app.contains("q Quit")
+    assert app.ansi_str().contains("38;2;255;80;88")
+}
+
+test "compact monochrome remains usable" {
+    let app = tui.TestApp.new_mono<u64>(16, 3)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("Wisp Blood")
+    assert app.contains("q Quit")
+    app.resize(8, 1)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("q Quit")
+}
+
+test "terminal info follows resize" {
+    let app = tui.TestApp.new<u64>(80, 24)
+    app.draw { mut v => draw(Preview { info: true }, mut v) }
+    assert app.contains("80 x 24  Truecolor")
+    assert app.contains("i Back")
+    app.resize(18, 5)
+    app.draw { mut v => draw(Preview { info: true }, mut v) }
+    assert app.contains("18 x 5")
+    assert !app.contains("Truecolor")
+}
+
+test "Pearl fits available space" {
+    let app = tui.TestApp.new<u64>(80, 24)
+    app.draw { mut v => draw(Preview { frame: 0 }, mut v) }
+    assert app.contains("⠘⠃")
+    assert !app.contains("⣀⣤⣶⣿⣿")
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("⣀⣤⣶⣿⣿")
+    app.resize(20, 13)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("⣀⣠⣴⣶⣿⣿⠇")
+    app.resize(16, 8)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("⣾⠏⣠⣄⠹⣦")
+    assert app.contains("q Quit")
+    app.resize(16, 7)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert !app.contains("⣾⠏⣠⣄⠹⣦")
+    assert app.contains("q Quit")
+}
+
+test "monochrome omits dim mist" {
+    let app = tui.TestApp.new_mono<u64>(80, 24)
+    app.draw { mut v => draw(Preview {}, mut v) }
+    assert app.contains("⢀⠀⠄⠀⣀⣤⣶⣿⣿")
+    assert !app.contains("⣀⡀⠄⠀⣀⣤⣶⣿⣿")
+}
+
+test "motion follows Wisp settings" {
+    assert motion_enabled("")
+    assert !motion_enabled(" Off ")
+    assert !motion_enabled("0")
+    assert !motion_enabled("FALSE")
+}
