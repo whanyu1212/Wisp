@@ -39,6 +39,7 @@ proc run_case {scenario diagnostic} {
     set env(SCENARIO) $scenario
     file delete backend.pid descendant.pid release ready
     if {$scenario in {success pending}} { exec mkfifo release ready }
+    if {$scenario in {lost lost_signal}} { exec mkfifo release }
     if {$scenario eq "cancel"} { exec mkfifo ready }
     spawn sh -ec {
         before=$(stty -g)
@@ -81,12 +82,57 @@ proc run_case {scenario diagnostic} {
             }
             set rc 0
         }
+        stream - interrupt - approval - lost - lost_signal {
+            see "Enter send"
+            send -- "question\r"
+            switch $scenario {
+                stream {
+                    see "first reply"
+                    see Completed
+                    send -- "follow-up\r"
+                    see "second reply"
+                    see Completed
+                }
+                interrupt {
+                    see partial
+                    send -- "draft\r\033"
+                    # The terminal may repaint only the suffix of Cancelling.
+                    see "lled  Enter send"
+                    send -- "-kept"
+                    see kept
+                }
+                approval { see unsupported }
+                lost - lost_signal {
+                    see partial
+                    send -- "draft"
+                    see draft
+                    set gate [open release r+]
+                    puts $gate go
+                    flush $gate
+                    see Disconnected
+                    close $gate
+                    send -- "\022"
+                    see question
+                    send -- "\022"
+                    see draft
+                }
+            }
+            if {$scenario eq "lost_signal"} {
+                exec kill -INT $ui
+                set rc 130
+            } else {
+                send -- "\004"
+                if {$scenario ne "lost"} { set rc 0 }
+            }
+        }
         stall {
             see "Enter send"
             send -- "\033\[200~[string repeat x 262144]\033\[201~\r"
             see Sent
             send -- "editing"
             see editing
+            see Disconnected
+            send -- "\004"
         }
         signal {
             see "Enter send"
@@ -123,6 +169,11 @@ proc run_case {scenario diagnostic} {
 set failed [catch {
     if {$argc > 1} { run_case real "" }
     run_case success ""
+    run_case stream ""
+    run_case interrupt ""
+    run_case approval ""
+    run_case lost "ended unexpectedly"
+    run_case lost_signal ""
     run_case queued ""
     run_case cancel ""
     run_case wake ""

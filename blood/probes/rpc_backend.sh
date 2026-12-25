@@ -38,12 +38,47 @@ case "$SCENARIO" in
         echo $! > descendant.pid ;;
 esac
 echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-start","command_type":"get_state","ok":true,"error":null}'
+start_prompt() {
+    IFS= read -r prompt
+    case "$prompt" in
+        *"blood-prompt-$1"*"$2"*) ;;
+        *) exit 9 ;;
+    esac
+    printf '{"type":"rpc.command.started","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-%s","command_type":"prompt"}\n' "$1"
+    echo '{"type":"turn.started","timestamp":"2026-01-02T03:04:05Z","turn":1}'
+}
+finish_prompt() {
+    printf '{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"%s","finish_reason":"stop"}\n' "$2"
+    printf '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-%s","command_type":"prompt","ok":true}\n' "$1"
+}
 case "$SCENARIO" in
     stall) exec sleep 30 ;;
     eof) exit 0 ;;
     truncated) printf '{"type":"PRIVATE_TAIL'; exit 0 ;;
     oversized) printf '%0513d' 1; exec sleep 30 ;;
     signal|hang) wait; exit 1 ;;
+    stream|interrupt|approval|lost|lost_signal)
+        start_prompt 1 question
+        echo '{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"content_kind":"thinking","delta":"PRIVATE_THINKING"}'
+        echo '{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"delta":"partial"}'
+        case "$SCENARIO" in
+            stream)
+                finish_prompt 1 "first reply"
+                start_prompt 2 follow-up
+                finish_prompt 2 "second reply" ;;
+            lost|lost_signal)
+                read -r _ < release
+                exit 1 ;;
+            interrupt|approval)
+                if test "$SCENARIO" = approval; then
+                    echo '{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","call_id":"PRIVATE_ID","name":"bash","arguments":{},"safety":"command"}'
+                fi
+                IFS= read -r cancel
+                test "$cancel" = '{"type":"cancel","id":"stop-1","target_id":"blood-prompt-1"}'
+                echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"stop-1","command_type":"cancel","ok":true}'
+                echo '{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"delta":"PRIVATE_LATE"}'
+                echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-1","command_type":"prompt","ok":false,"error":"RPC command cancelled: blood-prompt-1"}' ;;
+        esac ;;
     queued|cancel)
         IFS= read -r prompt
         case "$prompt" in

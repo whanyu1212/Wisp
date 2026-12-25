@@ -122,26 +122,123 @@ struct Completion {
     id: str,
     command: str,
     ok: bool,
+    cancelled: bool = false,
 }
 
-// Only process_wake starts are used as a source of outgoing command IDs.
-fn wake_id(doc: std.json.Cursor) -> str fails { std.json.Bad, RpcError } {
-    only_fields(doc, ["type", "timestamp", "command_id", "command_type"])?
+fn event_fields(doc: std.json.Cursor, names: Vec<str>) fails { std.json.Bad, RpcError } {
+    only_fields(doc, names)?
     let stamp = doc.field("timestamp")?.as_str()?
     if (try std.time.parse_rfc3339(stamp)).is_err() { fail .Invalid }
+}
+
+fn started_id(doc: std.json.Cursor) -> str fails { std.json.Bad, RpcError } {
+    event_fields(doc, ["type", "timestamp", "command_id", "command_type"])?
     let id = doc.field("command_id")?.as_str()?
     if id.is_empty() || id.len() > 256 { fail .Invalid }
     id
 }
 
 fn completion(doc: std.json.Cursor) -> Completion fails { std.json.Bad, RpcError } {
-    only_fields(doc, ["type", "timestamp", "command_id", "command_type", "ok", "error"])?
-    let stamp = doc.field("timestamp")?.as_str()?
-    if (try std.time.parse_rfc3339(stamp)).is_err() { fail .Invalid }
-    let _ = doc.patch_field<str>("error")?
+    event_fields(doc, ["type", "timestamp", "command_id", "command_type", "ok", "error"])?
+    let ok = doc.field("ok")?.as_bool()?
+    let error = doc.patch_field<str>("error")?
     Completion {
         id: doc.field("command_id")?.as_str()?,
         command: doc.field("command_type")?.as_str()?,
-        ok: doc.field("ok")?.as_bool()?,
+        ok,
+        cancelled: !ok && error is .Set(message) && message.starts_with("RPC command cancelled:"),
+    }
+}
+
+@derive(Copy)
+enum Outcome { Completed, Failed, Cancelled }
+
+// Project just the conversation fields. No raw event, tool arguments or
+// backend diagnostics cross into the renderer.
+enum Notice {
+    Ready { client_limit: u64 },
+    Started { id: str },
+    Turn { turn: u64 },
+    Delta { turn: u64, text: str },
+    Reply { turn: u64, text: str },
+    TurnEnded { turn: u64 },
+    Ended { outcome: Outcome },
+    Unsupported,
+    Finished { done: Completion },
+    Other,
+    Disconnected,
+    Stopped,
+}
+
+fn assistant(doc: std.json.Cursor) -> bool fails { std.json.Bad, RpcError } {
+    let .Some(role) = doc.get_field("role")? else { return true }
+    match role.as_str()? {
+        "assistant" => true,
+        "system" => false,
+        "tool" => false,
+        "user" => false,
+        _ => fail .Invalid,
+    }
+}
+
+fn outcome(doc: std.json.Cursor) -> Outcome fails { std.json.Bad, RpcError } {
+    match doc.field("outcome")?.as_str()? {
+        "completed" => .Completed,
+        "failed" => .Failed,
+        "cancelled" => .Cancelled,
+        _ => fail .Invalid,
+    }
+}
+
+fn check_reason(doc: std.json.Cursor) fails { std.json.Bad, RpcError } {
+    let reasons: Vec<str> = ["stop", "tool_calls", "length", "error", "cancelled"]
+    if !reasons.contains(doc.field("finish_reason")?.as_str()?) { fail .Invalid }
+}
+
+fn conversation_event(doc: std.json.Cursor, tag: str) -> Notice fails { std.json.Bad, RpcError } {
+    match tag {
+        "turn.started" => {
+            event_fields(doc, ["type", "timestamp", "turn"])?
+            .Turn(doc.field("turn")?.as_u64()?)
+        },
+        "message.delta" => {
+            event_fields(doc, ["type", "timestamp", "turn", "role", "delta", "content_kind", "content_index"])?
+            let turn = doc.field("turn")?.as_u64()?
+            let text = doc.field("delta")?.as_str()?
+            let visible = assistant(doc)?
+            if doc.get_field("content_index")? is .Some(index) { let _ = index.as_i64()? }
+            if doc.get_field("content_kind")? is .Some(kind) {
+                match kind.as_str()? {
+                    "thinking" => return .Other,
+                    "text" => (),
+                    _ => fail .Invalid,
+                }
+            }
+            if visible { .Delta { turn, text: move text } } else { .Other }
+        },
+        "message.completed" => {
+            event_fields(doc, ["type", "timestamp", "turn", "role", "content", "finish_reason",
+                "message_entry_id", "response_id", "tool_calls", "usage", "cost", "context_observation"])?
+            check_reason(doc)?
+            let turn = doc.field("turn")?.as_u64()?
+            let text = doc.field("content")?.as_str()?
+            if assistant(doc)? { .Reply { turn, text: move text } } else { .Other }
+        },
+        "turn.completed" => {
+            event_fields(doc, ["type", "timestamp", "turn", "outcome", "finish_reason"])?
+            check_reason(doc)?
+            let _ = outcome(doc)?
+            .TurnEnded(doc.field("turn")?.as_u64()?)
+        },
+        "agent.completed" => {
+            event_fields(doc, ["type", "timestamp", "session_id", "turns", "outcome", "duration_ms",
+                "tool_calls", "output_tokens", "model_ms", "mode", "model", "effort"])?
+            let _ = doc.field("session_id")?.as_str()?
+            let _ = doc.field("turns")?.as_i64()?
+            .Ended(outcome(doc)?)
+        },
+        "tool.approval.requested" => .Unsupported,
+        "trust.requested" => .Unsupported,
+        _ => .Other,
     }
 }

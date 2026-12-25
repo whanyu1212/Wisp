@@ -1,0 +1,240 @@
+namespace wisp
+
+// Message frames carry a turn, but no command ID. The backend serializes
+// runs; open the stream only after our prompt starts, never on submission
+// (a process wake may still be producing events). Turn numbers restart at 1.
+@derive(Copy)
+enum ReplyPhase { Waiting, Open, Streaming, Closed }
+
+struct PromptRun {
+    started: bool = false,
+    turn: u64 = 0,
+    phase: ReplyPhase = .Waiting,
+    outcome: Option<Outcome> = .None,
+    cancel_id: str = "",
+    held: Vec<Message> = [],
+    replaces_partial: bool = false,
+    unsupported: bool = false,
+    original: str = "",
+}
+
+struct RpcScreen {
+    draft: tui.TextInputState,
+    transcript: Transcript = Transcript { messages: [], lines: [] },
+    client_limit: u64 = 0,
+    sent: u64 = 0,
+    cancels: u64 = 0,
+    pending: str = "",
+    run: PromptRun = PromptRun {},
+    saved: std.VecDeque<str> = std.VecDeque.new(),
+    status: str = "Connecting",
+    disconnected: bool = false,
+}
+
+enum RpcAction {
+    Submit,
+    Stop,
+    SwapDraft,
+    Scroll { code: u32 },
+    PromptSent { id: str },
+    CancelSent { id: str },
+    WriterBusy,
+    Backend { notice: Notice },
+}
+
+fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
+    if state.client_limit == 0 || !state.pending.is_empty() { return .None }
+    let prompt = state.draft.text().trim()
+    if prompt.is_empty() { return .None }
+    let id = "blood-prompt-${state.sent + 1}"
+    let text = std.json.encode(Prompt { id: id.clone(), prompt: move prompt })
+    if text.len() > state.client_limit {
+        state.status = "Prompt too large"
+        return .None
+    }
+    if cancel_frame(id).len() > state.client_limit {
+        state.status = "Limit too small to cancel"
+        return .None
+    }
+    .Some(.Prompt { id: move id, text: move text })
+}
+
+fn prepare_cancel(mut state: RpcScreen) -> Option<Outgoing> {
+    if state.pending.is_empty() || !state.run.cancel_id.is_empty() { return .None }
+    let request = Cancel { id: "stop-${state.cancels + 1}", target_id: state.pending.clone() }
+    if std.json.encode(request).len() > state.client_limit {
+        state.status = "Limit too small to cancel"
+        return .None
+    }
+    .Some(.Cancel(move request))
+}
+
+// A cancel can cross a successful completion on the pipes. Freeze the visible
+// partial reply, but keep projecting intervening text one message per turn.
+fn hold_replies(mut state: RpcScreen, move id: str) {
+    state.cancels += 1
+    state.run.cancel_id = move id
+    if state.run.phase is .Streaming {
+        let last = state.transcript.messages.len() - 1
+        state.run.held.push(state.transcript.messages[last].clone())
+        state.run.replaces_partial = true
+    }
+    if !state.run.unsupported { state.status = "Cancelling" }
+}
+
+fn publish_held(mut state: RpcScreen) {
+    if state.run.replaces_partial {
+        let _ = state.transcript.messages.try_pop()
+        state.transcript.indexed = std.num.min(state.transcript.indexed, state.transcript.messages.len())
+        state.run.replaces_partial = false
+    }
+    state.transcript.messages.append_move(std.mem.take(mut state.run.held))
+}
+
+// A completion replaces the streamed content with the canonical full message.
+priv fn write_reply(mut messages: Vec<Message>, phase: ReplyPhase, move text: str, complete: bool) {
+    if phase is .Streaming {
+        let last = messages.len() - 1
+        if complete { messages[last].text = move text } else { messages[last].text.push(text) }
+    } else {
+        messages.push(Message { user: false, text: move text })
+    }
+}
+
+fn reply_text(mut state: RpcScreen, turn: u64, text: str, complete: bool) {
+    if turn != state.run.turn || state.run.phase is .Closed || state.run.phase is .Waiting { return }
+    let clean = terminal.sanitize(text)
+    let phase = state.run.phase
+    if phase is .Streaming || !clean.is_empty() {
+        if state.run.cancel_id.is_empty() {
+            write_reply(mut state.transcript.messages, phase, move clean, complete)
+            let last = state.transcript.messages.len() - 1
+            state.transcript.indexed = std.num.min(state.transcript.indexed, last)
+            state.status = if complete { "Running" } else { "Streaming" }
+        } else {
+            write_reply(mut state.run.held, phase, move clean, complete)
+        }
+        state.run.phase = .Streaming
+    }
+    if complete { state.run.phase = .Closed }
+}
+
+fn recover_prompt(mut state: RpcScreen) {
+    if state.run.original.is_empty() { return }
+    let original = std.mem.replace(mut state.run.original, "")
+    if state.draft.is_empty() {
+        state.draft.set_text(move original)
+    } else {
+        state.saved.push_front(move original)
+    }
+}
+
+fn finish_rpc(mut state: RpcScreen, done: Completion) {
+    if state.pending.is_empty() { return }
+    if done.command == "cancel" && !state.run.cancel_id.is_empty() && done.id == state.run.cancel_id {
+        if !done.ok {
+            publish_held(mut state)
+            state.run.cancel_id = ""
+            state.status = "Cancel rejected"
+        }
+        return
+    }
+    if done.command != "prompt" || done.id != state.pending { return }
+    let cancelled = done.cancelled || state.run.outcome is .Some(.Cancelled)
+    let failed = !done.ok || state.run.outcome is .Some(.Failed)
+    if state.run.unsupported {
+        state.status = "Approval or trust unsupported"
+        recover_prompt(mut state)
+    } else if cancelled {
+        state.status = "Cancelled"
+    } else {
+        publish_held(mut state)
+        state.status = if failed { "Prompt failed" } else { "Completed" }
+        if failed { recover_prompt(mut state) }
+    }
+    state.pending = ""
+    state.run = PromptRun {}
+}
+
+fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
+    if state.disconnected { return .None }
+    match move notice {
+        .Ready(limit) => {
+            state.client_limit = limit
+            state.status = "Connected"
+        },
+        .Disconnected => {
+            recover_prompt(mut state)
+            state.run = PromptRun {}
+            state.pending = ""
+            state.client_limit = 0
+            state.disconnected = true
+            state.status = "Disconnected"
+        },
+        .Started(id) => {
+            if id == state.pending && !state.run.started {
+                state.run.started = true
+                if state.run.cancel_id.is_empty() { state.status = "Running" }
+            }
+        },
+        .Finished(done) => finish_rpc(mut state, done),
+        .Unsupported => {
+            if state.run.started && state.run.outcome.is_none() {
+                state.run.unsupported = true
+                state.status = "Approval or trust unsupported"
+                return prepare_cancel(mut state)
+            }
+        },
+        .Ended(outcome) => {
+            if state.run.started && state.run.outcome.is_none() { state.run.outcome = .Some(outcome) }
+        },
+        event => {
+            if !state.run.started || state.run.outcome.is_some() || state.run.unsupported { return .None }
+            match move event {
+                .Turn(turn) => {
+                    if turn > state.run.turn {
+                        state.run.turn = turn
+                        state.run.phase = .Open
+                    }
+                },
+                .Delta { turn, text } => reply_text(mut state, turn, text, false),
+                .Reply { turn, text } => reply_text(mut state, turn, text, true),
+                .TurnEnded(turn) => if turn == state.run.turn { state.run.phase = .Closed },
+                _ => (),
+            }
+        },
+    }
+    .None
+}
+
+// Admission is a separate input: a full or closed channel must leave the
+// draft, transcript and command sequence untouched.
+fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> {
+    match move action {
+        .Submit => return prepare_prompt(mut state),
+        .Stop => return prepare_cancel(mut state),
+        .Backend(notice) => return apply_notice(mut state, move notice),
+        .PromptSent(id) => {
+            state.sent += 1
+            state.pending = move id
+            state.run = PromptRun { original: state.draft.text().clone() }
+            state.transcript.messages.push(Message { user: true, text: state.run.original.trim() })
+            state.transcript.top = .None
+            state.draft.clear()
+            state.status = "Sent"
+        },
+        .CancelSent(id) => hold_replies(mut state, move id),
+        .WriterBusy => state.status = "Writer busy",
+        .SwapDraft => {
+            if state.saved.pop_front() is .Some(other) {
+                if !state.draft.is_empty() {
+                    // Rotate the current draft behind every outstanding recovery.
+                    state.saved.push_back(state.draft.text().clone())
+                }
+                state.draft.set_text(move other)
+            }
+        },
+        .Scroll(code) => scroll(mut state.transcript, code),
+    }
+    .None
+}

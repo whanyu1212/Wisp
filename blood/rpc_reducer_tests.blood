@@ -1,0 +1,242 @@
+namespace wisp
+
+fn live_screen() -> RpcScreen {
+    RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 1024 }
+}
+
+fn send_test_prompt(mut state: RpcScreen, commands: std.sync.Channel<Outgoing>, prompt: str) {
+    state.draft.set_text(prompt.clone())
+    dispatch_rpc(mut state, .Submit, commands)
+    assert commands.try_recv() is .Ok(.Prompt { id, .. }) && id == state.pending
+}
+
+fn finish_test_prompt(mut state: RpcScreen, ok: bool) {
+    let done = Completion { command: "prompt", id: state.pending.clone(), ok }
+    assert reduce_rpc(mut state, .Backend(.Finished(move done))).is_none()
+}
+
+fn replay(mut state: RpcScreen, mut conn: Connection, move frame: str)
+    fails { std.json.Bad, RpcError } {
+    let .Some(notice) = receive(mut conn, move frame, 0)? else { assert false; return }
+    assert reduce_rpc(mut state, .Backend(move notice)).is_none()
+}
+
+test "replay two live prompts" {
+    let bundle = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+    }
+    let fixtures = std.json.Cursor.new(bundle).field("x-wisp-conformance-fixtures")?
+    let state = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(72, 10)
+    for prompt in ["first", "follow-up"] {
+        send_test_prompt(mut state, commands, prompt)
+        let id = state.pending.clone()
+        for tag in ["rpc.command.started", "agent.started", "turn.started", "message.started",
+            "message.delta", "message.completed", "turn.completed", "agent.completed", "rpc.command.finished"] {
+            let raw = std.text.from_utf8_slice(fixtures.field(tag)?.raw()?)?
+            let frame = raw.replace("command-1", id)
+            if tag == "message.delta" {
+                replay(mut state, mut conn, frame.replace("fixture", "one"))?
+                replay(mut state, mut conn, frame.replace("fixture", " two"))?
+                app.draw { mut v => draw_rpc(mut state, mut v) }
+                assert app.contains("Wisp  one two")
+            } else {
+                replay(mut state, mut conn, frame.replace("fixture", "one two: $prompt"))?
+            }
+            if tag == "message.completed" {
+                replay(mut state, mut conn, frame.replace("fixture", "duplicate"))?
+            }
+            if tag == "agent.completed" {
+                assert state.pending == id
+                assert reduce_rpc(mut state, .Backend(.Delta { turn: 1, text: "late" })).is_none()
+            }
+        }
+        assert state.pending.is_empty() && state.status == "Completed"
+        app.draw { mut v => draw_rpc(mut state, mut v) }
+    }
+    assert state.transcript.messages.len() == 4
+    let painted = app.text()
+    assert painted.split("Wisp  one two: first").len() == 2
+    assert painted.split("Wisp  one two: follow-up").len() == 2
+    assert !painted.contains("duplicate") && !painted.contains("late")
+    assert commands.len() == 0
+}
+
+test "isolate turns and wakes" {
+    let state = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut state, commands, "question")
+    let events: Vec<Notice> = [
+        .Started("old"), .Turn(1), .Delta { turn: 1, text: "wake" }, .Ended(.Completed),
+        .Started("blood-prompt-1"), .Delta { turn: 1, text: "late" }, .Turn(1),
+        .Reply { turn: 1, text: "checking" }, .Delta { turn: 1, text: "closed" }, .TurnEnded(1),
+        .Turn(2), .Turn(1), .Reply { turn: 1, text: "old" }, .Delta { turn: 2, text: "correct" },
+        .TurnEnded(2), .Delta { turn: 2, text: "late" }, .Ended(.Failed),
+    ]
+    for event in events { dispatch_rpc(mut state, .Backend(event.clone()), commands) }
+    finish_test_prompt(mut state, true)
+    assert state.status == "Prompt failed"
+    assert state.draft.text() == "question"
+    assert state.transcript.messages.len() == 3
+    assert state.transcript.messages[1].text == "checking"
+    assert state.transcript.messages[2].text == "correct"
+}
+
+test "cancel waits for prompt" {
+    let state = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut state, commands, "first")
+    dispatch_rpc(mut state, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "partial" }), commands)
+    assert state.draft.insert("next")
+    let stop = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut state, stop, "", commands) is .Redraw
+    assert rpc_input(mut state, stop, "", commands) is .Redraw
+    let .Ok(.Cancel(cancel)) = commands.try_recv() else { assert false; return }
+    assert cancel.target_id == "blood-prompt-1"
+    let ack = Completion { command: "cancel", id: cancel.id.clone(), ok: true }
+    dispatch_rpc(mut state, .Backend(.Finished(move ack)), commands)
+    dispatch_rpc(mut state, .Submit, commands)
+    assert state.status == "Cancelling" && commands.len() == 0
+    dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "late" }), commands)
+    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "overwrite" }), commands)
+    let cancelled = Completion { command: "prompt", id: "blood-prompt-1", ok: false, cancelled: true }
+    dispatch_rpc(mut state, .Backend(.Finished(cancelled.clone())), commands)
+    assert state.status == "Cancelled" && state.draft.text() == "next"
+    assert state.transcript.messages[1].text == "partial"
+    dispatch_rpc(mut state, .Submit, commands)
+    dispatch_rpc(mut state, .Backend(.Finished(move cancelled)), commands)
+    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "old" }), commands)
+    assert state.pending == "blood-prompt-2" && state.transcript.messages.len() == 3
+}
+
+test "retry rejected cancel" {
+    let state = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut state, commands, "stop me")
+    dispatch_rpc(mut state, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut state, .Stop, commands)
+    dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "still running" }), commands)
+    let .Ok(.Cancel(first)) = commands.try_recv() else { assert false; return }
+    let rejected = Completion { command: "cancel", id: first.id.clone(), ok: false }
+    dispatch_rpc(mut state, .Backend(.Finished(rejected.clone())), commands)
+    assert state.status == "Cancel rejected"
+    assert state.transcript.messages.len() == 2 && state.transcript.messages[1].text == "still running"
+    dispatch_rpc(mut state, .Stop, commands)
+    dispatch_rpc(mut state, .Backend(.Finished(move rejected)), commands)
+    assert commands.try_recv() is .Ok(.Cancel(next)) && next.id != first.id
+    assert state.status == "Cancelling"
+    finish_test_prompt(mut state, true)
+    assert state.status == "Completed"
+}
+
+test "completion beats queued cancellation" {
+    let state = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut state, commands, "run")
+    dispatch_rpc(mut state, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "part" }), commands)
+    dispatch_rpc(mut state, .Stop, commands)
+    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "final" }), commands)
+    dispatch_rpc(mut state, .Backend(.Ended(.Completed)), commands)
+    assert state.transcript.messages[1].text == "part"
+    finish_test_prompt(mut state, true)
+    assert state.status == "Completed" && state.transcript.messages.len() == 2
+    assert state.transcript.messages[1].text == "final"
+    let conn = test_connection()
+    conn.phase = .Running
+    next_write(mut conn, commands, 0)?
+    assert conn.write.is_empty()
+}
+
+test "keep consecutive failed drafts" {
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let state = live_screen()
+    send_test_prompt(mut state, commands, "first")
+    assert state.draft.insert("second")
+    finish_test_prompt(mut state, false)
+    dispatch_rpc(mut state, .Submit, commands)
+    assert state.draft.insert("third")
+    assert update_rpc(mut state, .Disconnected, commands) is .Redraw
+    assert state.draft.text() == "third"
+    for expected in ["second", "first", "third"] {
+        dispatch_rpc(mut state, .SwapDraft, commands)
+        assert state.draft.text() == expected
+    }
+}
+
+test "recover rejected and disconnected drafts" {
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let state = live_screen()
+    send_test_prompt(mut state, commands, "  rejected  ")
+    assert state.draft.insert("newer")
+    finish_test_prompt(mut state, false)
+    assert state.draft.text() == "newer"
+    dispatch_rpc(mut state, .SwapDraft, commands)
+    assert state.draft.text() == "  rejected  "
+    dispatch_rpc(mut state, .SwapDraft, commands)
+    assert state.draft.text() == "newer"
+    dispatch_rpc(mut state, .Submit, commands)
+    assert commands.try_recv() is .Ok(.Prompt { id, .. }) && id == "blood-prompt-2"
+    assert update_rpc(mut state, .Disconnected, commands) is .Redraw
+    assert state.status == "Disconnected" && state.draft.text() == "newer"
+    dispatch_rpc(mut state, .Backend(.Ready(1024)), commands)
+    dispatch_rpc(mut state, .Submit, commands)
+    assert state.pending.is_empty() && commands.len() == 0
+}
+
+test "unsupported requests only cancel" {
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let state = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let bundle = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+    }
+    let fixtures = std.json.Cursor.new(bundle).field("x-wisp-conformance-fixtures")?
+    for tag in ["tool.approval.requested", "trust.requested"] {
+        send_test_prompt(mut state, commands, "run")
+        let id = state.pending.clone()
+        dispatch_rpc(mut state, .Backend(.Started(id.clone())), commands)
+        let frame = std.text.from_utf8_slice(fixtures.field(tag)?.raw()?)?
+        let .Some(request) = receive(mut conn, move frame, 0)? else { assert false; return }
+        assert update_rpc(mut state, request.clone(), commands) is .Redraw
+        assert update_rpc(mut state, move request, commands) is .Redraw
+        assert state.draft.insert("yes")
+        dispatch_rpc(mut state, .Submit, commands)
+        assert commands.try_recv() is .Ok(.Cancel(cancel)) && cancel.target_id == id
+        assert commands.len() == 0
+        finish_test_prompt(mut state, false)
+        assert state.status.contains("unsupported") && state.draft.text() == "yes"
+    }
+}
+
+test "sanitize live message text" {
+    let app = tui.TestApp.new<Notice>(50, 6)
+    let state = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut state, commands, "hello")
+    dispatch_rpc(mut state, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
+    let text = "\u{1b}]52;c;YQ==\u{7}safe\u{202e}\n界"
+    dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: text.clone() }), commands)
+    app.draw { mut v => draw_rpc(mut state, mut v) }
+    assert app.contains("Wisp  safe") && !app.ansi_str().contains("]52;")
+    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: move text }), commands)
+    assert state.transcript.messages[1].text == "safe\n界"
+}

@@ -79,7 +79,7 @@ fn reflow(mut log: Transcript, width: u64, height: u64, method: ui.tokens.WidthM
     if log.top is .Some(top) && top >= bottom(log) { log.top = .None }
 }
 
-fn draw_transcript(mut log: Transcript, mut v: tui.View<bool>, cols: u16, rows: u16) {
+fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, rows: u16) {
     let label: u64 = if cols >= 20 { 6 } else if cols >= 4 { 2 } else { 0 }
     reflow(mut log, cols.to_u64() - label, rows.to_u64(), v.width_method)
     let top = log.top ?? bottom(log)
