@@ -79,3 +79,18 @@ test "bound incomplete frames" {
     at = 0
     assert (try next_line(mut line, [255, 10], mut at, 3)) is .Err(.Invalid)
 }
+
+test "filter live delta content" {
+    let conn = test_connection()
+    conn.phase = .Running
+    let delta = r#"{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"delta":" 世界"}"#
+    assert receive(mut conn, delta.clone(), 0)? is .Some(.Delta { turn: 1, text }) && text == " 世界"
+    for field in [r#""role":"tool""#, r#""role":"user""#, r#""content_kind":"thinking""#] {
+        assert receive(mut conn, delta.replace("}", ",$field}"), 0)? is .Some(.Other)
+    }
+    for field in [r#""role":null"#, r#""role":"other""#, r#""content_kind":"other""#,
+        r#""content_index":null"#, r#""kind":"text""#, r#""d\u0065lta":"duplicate""#] {
+        let parsed: Option<Option<Notice>> = try receive(mut conn, delta.replace("}", ",$field}"), 0)
+        assert parsed.is_none()
+    }
+}

@@ -8,15 +8,9 @@ const EXIT_NS: u64 = 6_000_000_000
 const INSPECT: str = r#"{"type":"get_state","id":"blood-start"}"#
 const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
 
-struct Outgoing {
-    id: str,
-    text: str,
-}
-
-enum Notice {
-    Ready { client_limit: u64 },
-    Event { text: str, finished: Option<Completion> },
-    Stopped,
+enum Outgoing {
+    Prompt { id: str, text: str },
+    Cancel { request: Cancel },
 }
 
 @derive(Copy)
@@ -31,6 +25,7 @@ struct Connection {
     written: u64 = 0,
     write_deadline: u64 = 0,
     active_prompt: Option<str> = .None,
+    cancelling: Option<str> = .None,
     active_wake: Option<str> = .None,
 }
 
@@ -56,15 +51,23 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
     if conn.phase is .Running {
         let next = commands.try_recv()
         match move next {
-            .Ok(Outgoing { id, text }) => {
+            .Ok(.Prompt { id, text }) => {
                 queue_write(mut conn, text, now)?
                 conn.active_prompt = .Some(move id)
+                return
+            },
+            .Ok(.Cancel(request)) => {
+                // The prompt can finish while its cancel waits in the channel.
+                if conn.active_prompt is .Some(id) && request.target_id == id {
+                    queue_write(mut conn, std.json.encode(request), now)?
+                    conn.cancelling = .Some(request.id.clone())
+                }
                 return
             },
             .Err(.Empty) => return,
             .Err(.Closed) => (),
         }
-        if conn.active_prompt is .Some(id) {
+        if conn.cancelling.is_none() && conn.active_prompt is .Some(id) {
             let cancel = cancel_frame(id)
             queue_write(mut conn, cancel, now)?
             conn.active_prompt = .None
@@ -135,14 +138,23 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
     if tag.is_empty() || tag.starts_with("rpc.handshake.") { fail .Invalid }
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
-    let finished: Option<Completion> = .None
-    if tag == "rpc.command.started" && doc.field("command_type")?.as_str()? == "process_wake" {
-        conn.active_wake = .Some(wake_id(doc)?)
+    if tag == "rpc.command.started" {
+        let command = doc.field("command_type")?.as_str()?
+        if command == "process_wake" {
+            conn.active_wake = .Some(started_id(doc)?)
+        }
+        if command == "prompt" && conn.phase is .Running {
+            return .Some(.Started(started_id(doc)?))
+        }
     }
     if tag == "rpc.command.finished" {
         let done = completion(doc)?
         if done.command == "prompt" && conn.active_prompt is .Some(id) && id == done.id {
             conn.active_prompt = .None
+            conn.cancelling = .None
+        }
+        if done.command == "cancel" && !done.ok && conn.cancelling is .Some(id) && id == done.id {
+            conn.cancelling = .None
         }
         if done.command == "process_wake" && conn.active_wake is .Some(id) && id == done.id {
             conn.active_wake = .None
@@ -158,10 +170,10 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             conn.phase = .Acknowledged
             conn.deadline += EXIT_NS - REPLY_NS
         }
-        finished = .Some(move done)
+        if conn.phase is .Running { return .Some(.Finished(move done)) }
     }
     if conn.phase is .Starting || conn.phase is .Running {
-        return .Some(.Event { text: move text, finished: move finished })
+        return .Some(conversation_event(doc, tag)?)
     }
     .None
 }

@@ -52,7 +52,7 @@ test "retain backpressured events" {
     assert inbox.try_send(.Ready(100)).is_ok()
     let reader = Reader {
         chunk: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(),
-        pending: .Some(.Event { text: "second", finished: .None }),
+        pending: .Some(.Delta { turn: 1, text: "second" }),
         admission_deadline: STALL_NS,
     }
     assert !publish(mut reader, inbox, 0)?
@@ -62,7 +62,7 @@ test "retain backpressured events" {
     reader.pending = .Some(.Stopped)
     assert !publish(mut reader, inbox, STALL_NS - 1)?
     assert (try publish(mut reader, inbox, STALL_NS)) is .Err(.ReaderStalled)
-    assert inbox.try_recv() is .Ok(.Event { text, .. }) && text == "second"
+    assert inbox.try_recv() is .Ok(.Delta { text, .. }) && text == "second"
 }
 
 test "preserve unsent draft" {
@@ -70,20 +70,20 @@ test "preserve unsent draft" {
     defer std.sync.Channel.release(commands)
     let screen = RpcScreen { draft: tui.TextInputState.single_line() }
     assert screen.draft.insert("界")
-    send_prompt(mut screen, commands)
+    dispatch_rpc(mut screen, .Submit, commands)
     assert commands.len() == 0 && screen.draft.text() == "界"
-    let _ = update_rpc(mut screen, .Ready(3))
-    send_prompt(mut screen, commands)
+    let _ = update_rpc(mut screen, .Ready(3), commands)
+    dispatch_rpc(mut screen, .Submit, commands)
     assert commands.len() == 0 && screen.draft.text() == "界"
-    let _ = update_rpc(mut screen, .Ready(1024))
-    assert commands.try_send(Outgoing { id: "first", text: "occupied" }).is_ok()
-    send_prompt(mut screen, commands)
+    let _ = update_rpc(mut screen, .Ready(1024), commands)
+    assert commands.try_send(.Prompt { id: "first", text: "occupied" }).is_ok()
+    dispatch_rpc(mut screen, .Submit, commands)
     assert screen.draft.text() == "界" && screen.sent == 0
-    assert commands.try_recv() is .Ok(item) && item.text == "occupied"
-    send_prompt(mut screen, commands)
+    assert commands.try_recv() is .Ok(.Prompt { text, .. }) && text == "occupied"
+    dispatch_rpc(mut screen, .Submit, commands)
     assert screen.draft.text().is_empty() && screen.sent == 1
-    let .Ok(frame) = commands.try_recv() else { assert false; return }
-    assert std.json.Cursor.new(frame.text).field("prompt")?.as_str()? == "界"
+    let .Ok(.Prompt { text, .. }) = commands.try_recv() else { assert false; return }
+    assert std.json.Cursor.new(text).field("prompt")?.as_str()? == "界"
 }
 
 test "require cancellation capacity" {
@@ -95,11 +95,11 @@ test "require cancellation capacity" {
     let prompt = std.json.encode(Prompt { id: id.clone(), prompt: "x" })
     let cancel = std.json.encode(Cancel { target_id: move id })
     assert prompt.len() <= screen.client_limit && cancel.len() > screen.client_limit
-    send_prompt(mut screen, commands)
+    dispatch_rpc(mut screen, .Submit, commands)
     assert commands.len() == 0 && screen.draft.text() == "x" && screen.sent == 0
     screen.client_limit = cancel.len()
-    send_prompt(mut screen, commands)
-    assert commands.try_recv() is .Ok(item) && item.text == prompt
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert commands.try_recv() is .Ok(.Prompt { text, .. }) && text == prompt
 }
 
 test "drain prompt before shutdown" {
@@ -107,7 +107,7 @@ test "drain prompt before shutdown" {
     defer std.sync.Channel.release(commands)
     let screen = RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 1024 }
     assert screen.draft.insert("hello")
-    send_prompt(mut screen, commands)
+    dispatch_rpc(mut screen, .Submit, commands)
     commands.close()
     let conn = test_connection()
     conn.phase = .Running
@@ -120,6 +120,26 @@ test "drain prompt before shutdown" {
     assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == screen.pending
     conn.write.clear()
     next_write(mut conn, commands, 3)?
+    assert conn.write.to_str()? == "$SHUTDOWN\n"
+}
+
+test "flush immediate stop once" {
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let state = live_screen()
+    assert state.draft.insert("run")
+    dispatch_rpc(mut state, .Submit, commands)
+    dispatch_rpc(mut state, .Stop, commands)
+    commands.close()
+    let conn = test_connection()
+    conn.phase = .Running
+    next_write(mut conn, commands, 0)?
+    assert std.json.Cursor.new(conn.write).field("prompt")?.as_str()? == "run"
+    conn.write.clear()
+    next_write(mut conn, commands, 1)?
+    assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == state.pending
+    conn.write.clear()
+    next_write(mut conn, commands, 2)?
     assert conn.write.to_str()? == "$SHUTDOWN\n"
 }
 
