@@ -6,7 +6,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     sync::{mpsc, oneshot},
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 use wisp_protocol::{
     HANDSHAKE_FRAME_BYTES, MAX_APPLICATION_FRAME_BYTES, handshake_request::RpcHandshakeRequest,
@@ -16,6 +16,7 @@ use wisp_protocol::{
 use crate::{
     ClientError,
     process::CleanupOutcome,
+    runtime::Process,
     transport::{
         QueuedEvent, ReaderTermination, WriterMessage, finish_writer, queue_shutdown_and_close,
         send_value,
@@ -35,6 +36,9 @@ pub const STDERR_RETAINED_BYTES: usize = 64 * 1024;
 // with `HandshakeEof`, so only a silent, live backend waits this long.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+// Python can spend nearly five seconds collecting a large heap after reporting
+// success. Allow six seconds total without delaying an unacknowledged shutdown.
+const ACKNOWLEDGED_EXIT_GRACE: Duration = Duration::from_secs(4);
 pub const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -272,6 +276,58 @@ impl ShutdownObservation {
                 }
                 result = &mut finish => return result.map(|()| events_open),
                 event = sources.events.recv(), if events_open => {
+                    match event {
+                        Some(event) => observe(self, &event.event)?,
+                        None => events_open = false,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wait for a successful shutdown reply, clean reader EOF and a zero exit.
+    /// Both deadlines start after the writer finishes, even if the reply arrived
+    /// during the flush. Duplicate replies cannot restart the grace period.
+    pub async fn wait_for_exit<E, Err>(
+        &mut self,
+        backend: &mut impl Process,
+        events: &mut mpsc::Receiver<QueuedEvent<E>>,
+        mut events_open: bool,
+        reader: &mut Option<oneshot::Receiver<Result<ReaderTermination, Err>>>,
+        mut observe: impl FnMut(&mut Self, &E) -> Result<(), Err>,
+    ) -> Result<(), Err>
+    where
+        Err: From<ClientError>,
+    {
+        let reply_deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
+        let exit_deadline = reply_deadline + ACKNOWLEDGED_EXIT_GRACE;
+        loop {
+            if let Some(status) = backend.try_wait()? {
+                self.observe_exit(status)?;
+            }
+            // A zero exit must not hide a trailing protocol error.
+            poll_shutdown_reader(reader)?;
+            if self.completed() && reader.is_none() {
+                return Ok(());
+            }
+
+            let deadline = if self.command_succeeded {
+                exit_deadline
+            } else {
+                reply_deadline
+            };
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(self.deadline_error().into());
+            }
+            tokio::select! {
+                biased;
+                _ = sleep_until(deadline.min(now + Duration::from_millis(100))) => {}
+                outcome = receive_reader_outcome(reader) => {
+                    *reader = None;
+                    shutdown_reader_outcome(outcome)?;
+                }
+                event = receive_event(events, events_open) => {
                     match event {
                         Some(event) => observe(self, &event.event)?,
                         None => events_open = false,
@@ -633,6 +689,9 @@ mod tests {
         let mut obs = ShutdownObservation::new("custom-shutdown");
         obs.observe_command_finished("other", "shutdown", true, None)
             .unwrap();
+        obs.observe_command_finished("custom-shutdown", "prompt", true, None)
+            .unwrap();
+        assert!(!obs.command_succeeded());
         assert!(!obs.completed());
         obs.observe_command_finished("custom-shutdown", "shutdown", true, None)
             .unwrap();

@@ -293,18 +293,48 @@ fn accepted(version: &str) -> Value {
 
 #[tokio::test]
 async fn startup_commands_and_graceful_shutdown_use_the_real_transport() {
-    run_shutdown(true).await.unwrap();
+    run_shutdown(ShutdownBehavior::Immediate).await.unwrap();
 }
 
 #[tokio::test]
 async fn zero_exit_without_shutdown_completion_is_not_success() {
     assert!(matches!(
-        run_shutdown(false).await,
+        run_shutdown(ShutdownBehavior::MissingCompletion).await,
         Err(Error::ShutdownCompletionMissing)
     ));
 }
 
-async fn run_shutdown(send_completion: bool) -> Result<(), Error> {
+#[tokio::test]
+async fn acknowledged_shutdown_allows_slow_backend_exit() {
+    run_shutdown(ShutdownBehavior::SlowExit).await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_shutdown_completion_cannot_postpone_escalation() {
+    assert!(matches!(
+        run_shutdown(ShutdownBehavior::Stalled).await,
+        Err(Error::GracefulShutdownTimeout)
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_grace_still_reports_trailing_reader_errors() {
+    assert!(matches!(
+        run_shutdown(ShutdownBehavior::BadFrame).await,
+        Err(Error::InvalidProtocolFrame(_))
+    ));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShutdownBehavior {
+    Immediate,
+    MissingCompletion,
+    SlowExit,
+    Stalled,
+    BadFrame,
+}
+
+async fn run_shutdown(behavior: ShutdownBehavior) -> Result<(), Error> {
     let (stdin, backend_input) = duplex(8192);
     let (mut backend_output, stdout) = duplex(8192);
     let state = Arc::new(ProcessState::default());
@@ -342,18 +372,42 @@ async fn run_shutdown(send_completion: bool) -> Result<(), Error> {
                     backend_restored.load(Ordering::SeqCst),
                     "restore before shutdown"
                 );
+                // Input polling uses a blocking thread. Advance virtual time only after it stops.
+                tokio::time::pause();
+                let started = Instant::now();
                 let finished = json!({"type": "rpc.command.finished", "timestamp": "2026-01-02T03:04:05Z",
                     "command_id": SHUTDOWN_COMMAND_ID, "command_type": "shutdown", "ok": true, "error": null});
-                if send_completion {
-                    backend_output
-                        .write_all(format!("{finished}\n").as_bytes())
-                        .await
-                        .unwrap();
+                let frame = format!("{finished}\n");
+                if behavior == ShutdownBehavior::Stalled {
+                    // Force the first reply to arrive after the writer has finished.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                backend_state.exited.store(true, Ordering::SeqCst);
+                if behavior != ShutdownBehavior::MissingCompletion {
+                    backend_output.write_all(frame.as_bytes()).await.unwrap();
+                }
+                match behavior {
+                    ShutdownBehavior::Immediate | ShutdownBehavior::MissingCompletion => {}
+                    ShutdownBehavior::SlowExit => tokio::time::sleep(Duration::from_secs(4)).await,
+                    ShutdownBehavior::Stalled => {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        backend_output.write_all(frame.as_bytes()).await.unwrap();
+                    }
+                    ShutdownBehavior::BadFrame => {
+                        // A reaped process can still have unread output in the pipe.
+                        backend_state.exited.store(true, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        backend_output.write_all(b"not json\n").await.unwrap();
+                    }
+                }
+                backend_state
+                    .exited
+                    .store(behavior != ShutdownBehavior::Stalled, Ordering::SeqCst);
                 backend_output.shutdown().await.unwrap();
+                assert!(lines.next_line().await.unwrap().is_none());
+                return started;
             }
         }
+        panic!("backend did not receive shutdown");
     });
     let terminal_restored = restored.clone();
     let result = run_with_io(
@@ -369,9 +423,23 @@ async fn run_shutdown(send_completion: bool) -> Result<(), Error> {
         |_, _| Ok(terminal_pair(receiver, terminal_restored)),
     )
     .await;
-    backend.await.unwrap();
+    let elapsed = backend.await.unwrap().elapsed();
     assert!(restored.load(Ordering::SeqCst));
-    assert!(!state.escalated.load(Ordering::SeqCst));
+    assert_eq!(
+        state.escalated.load(Ordering::SeqCst),
+        behavior == ShutdownBehavior::Stalled
+    );
+    let expected = match behavior {
+        ShutdownBehavior::Immediate => 0,
+        ShutdownBehavior::MissingCompletion => 2,
+        ShutdownBehavior::SlowExit => 4,
+        ShutdownBehavior::Stalled => 6,
+        ShutdownBehavior::BadFrame => 3,
+    };
+    assert!(
+        elapsed.abs_diff(Duration::from_secs(expected)) < Duration::from_millis(100),
+        "shutdown took {elapsed:?}, expected {expected}s"
+    );
     let commands = commands.lock().unwrap();
     let kinds: Vec<_> = commands
         .iter()
