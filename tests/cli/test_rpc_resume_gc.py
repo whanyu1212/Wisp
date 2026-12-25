@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import sys
+import weakref
 from collections.abc import Iterator, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -35,6 +36,47 @@ def default_gc() -> Iterator[tuple[int, int, int]]:
             gc.enable()
         else:
             gc.disable()
+
+
+@pytest.mark.parametrize("shutdown", [False, True], ids=["eof", "shutdown"])
+def test_rpc_releases_resumed_session_before_cyclic_gc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shutdown: bool
+) -> None:
+    saved = create_two_turn_session(tmp_path)
+    sessions: list[weakref.ReferenceType[JsonlSession]] = []
+    messages: list[weakref.ReferenceType[Message]] = []
+    read = JsonlSession.read_run_snapshot
+
+    def observe(session: JsonlSession) -> SessionRunSnapshot:
+        snapshot = read(session)
+        sessions.append(weakref.ref(session))
+        messages.append(weakref.ref(snapshot.replay.messages[0]))
+        return snapshot
+
+    monkeypatch.setattr(JsonlSession, "read_run_snapshot", observe)
+    commands = '{"id":"ask","type":"prompt","prompt":"next"}\n'
+    if shutdown:
+        commands += '{"id":"bye","type":"shutdown"}\n'
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        result = CliRunner().invoke(
+            app,
+            ["--mode", "rpc", "--session-dir", str(tmp_path), "--continue"],
+            input=commands,
+            env={"WISP_PROVIDER": "fake", "WISP_TRUST": "1"},
+        )
+        assert result.exit_code == 0, result.output
+        assert sessions and all(ref() is None for ref in sessions)
+        assert messages and all(ref() is None for ref in messages)
+    finally:
+        if enabled:
+            gc.enable()
+    assert [m.content for m in saved.read_messages() if m.role == "user"] == [
+        "first",
+        "second",
+        "next",
+    ]
 
 
 @pytest.mark.parametrize("latest", [False, True])

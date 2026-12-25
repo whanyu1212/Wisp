@@ -144,7 +144,7 @@ def test_executor_new_session_resets_selected_state_and_rejects_while_busy(
             )
             assert rejected.reset_session is False
             assert accepted.reset_session is True
-            fixture.coordinator._reset_session_state()
+            fixture.coordinator.reset_session_state()
             task_group.cancel_scope.cancel()
 
         assert fixture.session_state.session is None

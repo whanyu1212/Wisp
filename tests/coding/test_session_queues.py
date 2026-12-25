@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import gc
+import sys
 import threading
+import weakref
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -481,6 +484,63 @@ def test_stats_can_cancel_during_context_accounting(
                 pytest.fail("returned a cancelled report")
         assert scope.cancelled_caught
         assert (await agent.get_session_stats()).entry_count == 0
+
+    anyio.run(scenario)
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython reference counting")
+def test_cancelled_stats_worker_releases_session_before_cyclic_gc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        store = JsonlSessionStore(tmp_path)
+        agent = CodingSession(provider=FakeProvider(), sessions=store)
+        session = store.create()
+        await session.append_message(Message(role="user", content="saved"))
+        released = threading.Event()
+        retained = weakref.ref(session, lambda _: released.set())
+        scope = anyio.CancelScope()
+
+        def cancel_in_worker(messages: Sequence[Message], **kwargs: object) -> tuple[Message, ...]:
+            anyio.from_thread.run_sync(scope.cancel)
+            return tuple(messages)
+
+        monkeypatch.setattr(provider_base, "normalize_provider_history", cancel_in_worker)
+        with scope:
+            await agent.get_session_stats(session)
+            pytest.fail("returned a cancelled report")
+        assert scope.cancelled_caught
+        del session
+        # The worker can post its result before dropping its own references.
+        assert await anyio.to_thread.run_sync(released.wait, 3)
+        assert retained() is None
+
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        anyio.run(scenario)
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def test_stats_worker_preserves_cancellation_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        agent = CodingSession(provider=FakeProvider(), sessions=JsonlSessionStore(tmp_path))
+        cancelled = anyio.get_cancelled_exc_class()
+        cause = RuntimeError("worker stopped")
+        error = cancelled("stop accounting")
+
+        def stop(messages: Sequence[Message], tools: Sequence[ToolSpec]) -> ContextEstimate:
+            raise error from cause
+
+        monkeypatch.setattr(stats, "estimate_context", stop)
+        with pytest.raises(cancelled) as caught:
+            await agent.get_session_stats()
+        assert caught.value is error
+        assert caught.value.__cause__ is cause
 
     anyio.run(scenario)
 
