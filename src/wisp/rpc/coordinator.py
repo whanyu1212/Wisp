@@ -752,7 +752,7 @@ class RpcCoordinator:
         if result.reset_session:
             if self._session_changed is not None:
                 await self._session_changed()
-            self._reset_session_state()
+            self.reset_session_state()
         elif result.selected_session is not None:
             self.session_state.session = result.selected_session
         return result.should_shutdown
@@ -786,7 +786,9 @@ class RpcCoordinator:
 
         return command.without_id()
 
-    def _reset_session_state(self) -> None:
+    def reset_session_state(self) -> None:
+        """Drop the selected session and transcript after command workers have finished."""
+
         self.session_state.session = None
         self.session_state.history = ()
         self.session_state.entry_count = 0

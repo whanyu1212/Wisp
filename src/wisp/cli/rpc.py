@@ -283,6 +283,9 @@ async def _run_rpc_with_runtime(
                 runtime_builder=runtime_builder,
                 outbound_frame_limit=_RPC_TRANSPORT_LIMITS.max_server_frame_bytes,
             )
+            # The host's event callbacks form a cycle. Once the task group has
+            # drained, release the session index and transcript before final GC.
+            cleanup.callback(host.coordinator.reset_session_state)
             send, receive = anyio.create_memory_object_stream[_RpcControlEvent](
                 _RPC_CONTROL_STREAM_BUFFER_SIZE
             )

@@ -299,6 +299,40 @@ class _SessionPrompt:
     parts: tuple[tuple[PromptPart, ...], ...] = ()
 
 
+async def _run_stats_worker(compute: Callable[[], SessionStats]) -> SessionStats:
+    """Propagate worker cancellation without retaining the session snapshot.
+
+    Args:
+        compute (Callable): Synchronous statistics calculation with cancellation checkpoints.
+
+    Returns:
+        SessionStats: The completed report if the operation is still active.
+
+    Raises:
+        BaseException: Propagates cancellation and computation errors unchanged.
+    """
+
+    cancelled = anyio.get_cancelled_exc_class()
+
+    def run() -> SessionStats | BaseException:
+        try:
+            return compute()
+        except cancelled as exc:
+            # A failed worker future owns the exception whose traceback refers
+            # back to the waiting future. Return cancellation as a value instead.
+            return exc
+
+    result = await anyio.to_thread.run_sync(run)
+    if isinstance(result, BaseException):
+        try:
+            raise result
+        finally:
+            # The new traceback includes this frame. Avoid closing the cycle here.
+            del result
+    await anyio.lowlevel.checkpoint_if_cancelled()
+    return result
+
+
 async def _session_scratch_root(session: JsonlSession) -> Path | None:
     """Return the session's scratch folder, or None when it cannot be made private.
 
@@ -3802,9 +3836,7 @@ class CodingSession:
                     check_cancelled=anyio.from_thread.check_cancelled,
                 )
 
-            stats = await anyio.to_thread.run_sync(compute)
-            await anyio.lowlevel.checkpoint_if_cancelled()
-            return stats
+            return await _run_stats_worker(compute)
 
     def _web_search_guidance(self) -> str:
         """Return the prompt guidance for the web search setting, or "" when it is off."""
