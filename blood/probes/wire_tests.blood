@@ -1,0 +1,244 @@
+namespace wisp.probes
+
+// Outgoing frames: keep the discriminator on the wire and omit unused
+// optional command fields entirely.
+@derive(std.Json)
+struct HandshakeRequest {
+    r#type: str = "rpc.handshake.request",
+    frontend_name: str,
+    frontend_version: str,
+    supported_capabilities: Vec<str>,
+    required_capabilities: Vec<str>,
+}
+
+@derive(std.Json)
+struct TextPrompt {
+    r#type: str = "prompt",
+    prompt: str,
+}
+
+fn tagged_contract(bundle: std.json.Cursor, tag: str, name: str) -> std.json.Cursor
+    fails { std.json.Bad } {
+    let tags = bundle.field("discriminator")?
+    assert tags.field("propertyName")?.as_str()? == "type"
+    let reference = r"#/$defs/"
+    reference.push(name)
+    assert tags.field("mapping")?.field(tag)?.as_str()? == reference
+    let contract = bundle.field(r"$defs")?.field(name)?
+    assert contract.field("properties")?.field("type")?.field("const")?.as_str()? == tag
+    contract
+}
+
+// Both client examples emit exactly the required keys. Compare by name so
+// JSON member order and escaping can differ from the checked-in examples.
+fn check_client_frame(wire: str, contract: std.json.Cursor, example: std.json.Cursor)
+    fails { std.json.Bad } {
+    let actual = std.json.Cursor.new(wire)
+    assert !contract.field("additionalProperties")?.as_bool()?
+    let names = contract.field("required")?.decode<Vec<str>>()?
+    assert std.json.Value.parse(wire)?.len() == names.len()
+    assert example.decode<std.json.Value>()?.len() == names.len()
+    for name in names {
+        let expected = example.field(name)?.decode<std.json.Value>()?
+        assert actual.field(name)?.decode<std.json.Value>()? == expected
+    }
+}
+
+test "encode client handshake" {
+    let (schema, seed) = provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("../schemas/live-rpc/client-handshake.schema.json")?
+        let seed = std.sys.Fs.read_text("../fuzz/seeds/client_wire/valid/handshake-request.json")?
+        (schema, seed)
+    }
+    let request = HandshakeRequest {
+        frontend_name: "wisp-rust-tui", frontend_version: "0.1.0",
+        supported_capabilities: [], required_capabilities: [],
+    }
+    let contract = std.json.Cursor.new(schema)
+    assert contract.field("properties")?.field("type")?.field("const")?.as_str()? == request.r#type
+    check_client_frame(std.json.encode(request), contract, std.json.Cursor.new(seed))?
+}
+
+test "encode text prompt" {
+    let schema = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../schemas/live-rpc/commands.schema.json")?
+    }
+    let bundle = std.json.Cursor.new(schema)
+    let contract = tagged_contract(bundle, "prompt", "PromptCommand")?
+    let example = bundle.field("x-wisp-conformance-fixtures")?.field("prompt")?
+    let wire = std.json.encode(TextPrompt { prompt: "fixture, 世界" })
+    check_client_frame(wire, contract, example)?
+}
+
+@derive(Copy)
+enum Role { System, User, Assistant, Tool }
+
+@derive(Copy)
+enum ContentKind { Text, Thinking }
+
+struct MessageDelta {
+    timestamp: std.time.Timestamp,
+    turn: i64,
+    delta: str,
+    role: Role,
+    content_index: i64,
+    kind: ContentKind,
+}
+
+@derive(Copy)
+struct InvalidFrame {}
+
+// Only this flat event is supported. All allowed values are scalars,
+// so no subtree is skipped. Reject trailing documents before returning.
+fn decode_delta(text: str) -> MessageDelta fails { std.json.Bad, std.Malformed, InvalidFrame } {
+    let stream = std.json.Cursor.new(text)
+    let .Some(doc) = stream.next_doc()? else { fail InvalidFrame {} }
+    let seen: Set<str> = Set.new()
+    let timestamp: Option<std.time.Timestamp> = .None
+    let turn: Option<i64> = .None
+    let delta: Option<str> = .None
+    let role: Role = .Assistant
+    let index: i64 = 0
+    let kind: ContentKind = .Text
+    while doc.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !seen.insert(key.clone()) { fail InvalidFrame {} }
+        match key {
+            "type" => if field.value.as_str()? != "message.delta" { fail InvalidFrame {} },
+            "timestamp" => timestamp = .Some(std.time.parse_rfc3339(field.value.as_str()?)?),
+            "turn" => turn = .Some(field.value.as_i64()?),
+            "delta" => delta = .Some(field.value.as_str()?),
+            "role" => role = match field.value.as_str()? {
+                "system" => .System, "user" => .User, "assistant" => .Assistant, "tool" => .Tool,
+                _ => fail InvalidFrame {},
+            },
+            "content_index" => index = field.value.as_i64()?,
+            "content_kind" => kind = match field.value.as_str()? {
+                "text" => .Text, "thinking" => .Thinking,
+                _ => fail InvalidFrame {},
+            },
+            _ => fail InvalidFrame {},
+        }
+    }
+    if stream.next_doc()?.is_some() || !seen.contains("type") { fail InvalidFrame {} }
+    let .Some(time) = timestamp else { fail InvalidFrame {} }
+    let .Some(number) = turn else { fail InvalidFrame {} }
+    let .Some(chunk) = delta else { fail InvalidFrame {} }
+    MessageDelta { timestamp: time, turn: number, delta: chunk, role, content_index: index, kind }
+}
+
+test "decode stream defaults" {
+    let text = r#"{"turn":2,"timestamp":"2026-01-02T03:04:05.123456Z","delta":" 世界","type":"message.delta"}"#
+    let event = decode_delta(text)?
+    assert event.timestamp == std.time.parse_rfc3339("2026-01-02T04:04:05.123456+01:00")?
+    assert event.turn == 2 && event.delta == " 世界"
+    assert event.role is .Assistant && event.kind is .Text && event.content_index == 0
+    let overrides = r#","content_kind":"thinking","content_index":1,"role":"tool"}"#
+    let thinking = decode_delta(text.replace("}", overrides))?
+    assert thinking.kind is .Thinking && thinking.content_index == 1 && thinking.role is .Tool
+}
+
+fn accepts_delta(text: str) -> bool {
+    let parsed: Option<MessageDelta> = try decode_delta(text)
+    parsed.is_some()
+}
+
+test "reject ambiguous deltas" {
+    let valid = r#"{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"delta":"x"}"#
+    assert accepts_delta(valid)
+    assert !accepts_delta(valid.replace(r#""type":"message.delta","#, ""))
+    assert !accepts_delta(valid.replace("message.delta", "message.started"))
+    assert !accepts_delta(valid.replace(r#""turn":1"#, r#""turn":"1""#))
+    assert !accepts_delta(valid.replace(r#""turn":1"#, r#""turn":null"#))
+    assert !accepts_delta(valid.replace(r#""message.delta""#, "null"))
+    assert !accepts_delta(valid.replace(r#""2026-01-02T03:04:05Z""#, "null"))
+    assert !accepts_delta(valid.replace(r#""x""#, "null"))
+    assert !accepts_delta(valid.replace("2026-01-02T03:04:05Z", "bad"))
+    assert !accepts_delta("$valid {}")
+    assert !accepts_delta("$valid!")
+    let fields: Vec<str> = [
+        r#""\u0074urn":2"#, r#""role":null"#, r#""content_index":null"#,
+        r#""content_kind":null"#, r#""content_kind":"other""#, r#""kind":"thinking""#, r#""role":"other""#,
+    ]
+    for extra in fields {
+        assert !accepts_delta(valid.replace("}", ",$extra}"))
+    }
+}
+
+// Replay only the flat message.delta cases. Other event paths can also
+// contain array indexes, so filter by tag before decoding this subset.
+@derive(std.Json)
+struct DeltaCase {
+    operation: str,
+    path: Vec<str>,
+    accepted: bool,
+}
+
+fn variant(example: std.json.Cursor, target: str, removing: bool) -> str
+    fails { std.json.Bad, std.Malformed } {
+    let fields: Vec<str> = []
+    let source = example
+    while source.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if removing && key == target { continue }
+        let value = std.text.from_utf8_slice(field.value.raw()?)?
+        fields.push("${std.json.encode(key)}:$value")
+    }
+    if !removing { fields.push("${std.json.encode(target)}:null") }
+    "{${std.text.join(fields, ",")}}"
+}
+
+fn check_delta_contract(bundle: std.json.Cursor, example: std.json.Cursor) fails { std.json.Bad } {
+    let contract = tagged_contract(bundle, "message.delta", "MessageDelta")?
+    assert !contract.field("additionalProperties")?.as_bool()?
+    let required = contract.field("required")?.decode<Vec<str>>()?
+    assert required.len() == 7
+    for key in required {
+        assert example.get_field(key)?.is_some()
+    }
+    let properties = contract.field("properties")?
+    assert properties.field("role")?.field("default")?.as_str()? == "assistant"
+    assert properties.field("content_kind")?.field("default")?.as_str()? == "text"
+    assert properties.field("content_index")?.field("default")?.as_i64()? == 0
+    assert properties.field("timestamp")?.get_field("default")?.is_none()
+}
+
+test "replay shared delta cases" {
+    let (schema, fixture) = provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+        let fixture = std.sys.Fs.read_text("../tests/fixtures/event_decoding_conformance.json")?
+        (schema, fixture)
+    }
+    let bundle = std.json.Cursor.new(schema)
+    let examples = bundle.field("x-wisp-conformance-fixtures")?
+    let example = examples.field("message.delta")?
+    check_delta_contract(bundle, example)?
+    let canonical = decode_delta(std.text.from_utf8_slice(example.raw()?)?)?
+    assert canonical.turn == 1 && canonical.delta == "fixture"
+    assert canonical.kind is .Text && canonical.role is .Assistant && canonical.content_index == 0
+    // Contrast a nullable field on another event with the non-null delta defaults.
+    assert examples.field("agent.completed")?.patch_field<str>("model")?.is_clear()
+    let root = std.json.Cursor.new(fixture)
+    assert root.field("version")?.as_u64()? == 1
+    let unknown = root.field("unknown_field")?.as_str()?
+    let cases = root.field("cases")?
+    let changed: Set<str> = Set.new()
+    while cases.next_elem()? is .Some(item) {
+        if item.field("event")?.as_str()? != "message.delta" { continue }
+        let change = item.decode<DeltaCase>()?
+        let removing = change.operation == "remove"
+        assert (removing && change.path.len() == 1)
+            || (change.operation == "add_unknown" && change.path.is_empty())
+        let key = if removing { change.path[0] } else { unknown }
+        assert key != "type" && changed.insert(key.clone())
+        assert example.get_field(key)?.is_some() == removing
+        let accepted = accepts_delta(variant(example, key, removing)?)
+        if removing && key == "timestamp" {
+            // Python supplies utc_now(); external clients require the emitted timestamp.
+            assert change.accepted && !accepted
+        } else {
+            assert accepted == change.accepted
+        }
+    }
+    assert changed.len() == 7
+}

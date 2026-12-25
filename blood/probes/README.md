@@ -1,11 +1,15 @@
-# Blood feasibility checks (HY-690)
+# Blood feasibility checks
+
+For the live RPC schema decision and fixture checks, see
+[Blood wire types (HY-689)](wire.md).
+
+## Terminal, JSON and child I/O (HY-690)
 
 **Continue with the offline conversation prototype (HY-691).** Blood 0.0.22
-handled the terminal and pipe scenarios below on macOS 27.0.1 arm64. Before
-connecting to Wisp, HY-689 needs to specify how the decoder rejects duplicate
-keys throughout each message. These probes use synthetic data only.
+handled the terminal and pipe scenarios below on macOS 27.0.1 arm64.
+These probes use synthetic data only.
 
-## Reproduce
+### Reproduce
 
 From `blood/`, follow the [package setup](../README.md#build-the-preview)
 through `sh prepare-logo.sh`. The process test uses `/bin/sh`; the terminal
@@ -22,7 +26,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test probes/json_tests.blood probes/process_tests
 )
 ```
 
-## Findings
+### Findings
 
 **Terminal.** `terminal.exp` resizes a live pseudo-terminal from 80×24 to
 32×6, types `界`, then pastes a `q`, a wide character, a newline and a
