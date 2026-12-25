@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 
+import anyio
 import pytest
 
 from benchmarks.context_estimation import (
@@ -11,6 +12,7 @@ from benchmarks.context_estimation import (
     run_accuracy_benchmark,
     run_benchmark,
 )
+from benchmarks.context_turns import _history, measure_turns
 from tests.support.paths import REPO_ROOT
 
 pytestmark = pytest.mark.benchmark
@@ -75,3 +77,11 @@ def test_context_estimation_module_entrypoint_reports_accuracy() -> None:
 
     payload = json.loads(completed.stdout)
     assert payload["accuracy"]
+
+
+def test_scripted_context_turns_report_repeatable_budgets_and_fingerprints() -> None:
+    history = _history(4, "small result")
+    first = anyio.run(measure_turns, history, "small result")
+    second = anyio.run(measure_turns, history, "small result")
+    assert first.result_digest == second.result_digest
+    assert first.first_ms >= 0 and first.subsequent_ms >= 0

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from typing_extensions import TypeAliasType
 
-from wisp.agent.context_budget import estimate_context_budget
+from wisp.agent.context_budget import RequestContextCache, estimate_context_budget
 from wisp.agent.turn_lifecycle import TurnLifecycle
 from wisp.events import (
     ContextBudget,
@@ -154,13 +154,14 @@ def _context_overflow_event(config: AgentLoopConfig, *, turn: int, message: str)
 
 
 def _estimate_request_context(
-    config: AgentLoopConfig, request_messages: Sequence[Message]
+    config: AgentLoopConfig, request_messages: Sequence[Message], cache: RequestContextCache
 ) -> ContextBudget:
     """Estimate the next request's context use from its messages and tool schemas.
 
     Args:
         config (AgentLoopConfig): Provider identity, tools, and context limits.
         request_messages (Sequence[Message]): Base history followed by the continuation.
+        cache (RequestContextCache): Measurements retained across this loop’s requests.
 
     Returns:
         ContextBudget: Estimate calibrated by the latest provider-observed usage, if any.
@@ -180,6 +181,7 @@ def _estimate_request_context(
         context_window=config.context_window,
         reserve_tokens=config.context_reserve_tokens,
         observation=previous_observation,
+        cache=cache,
         provider=config.provider.name,
         model=config.selected_model,
     )
@@ -297,6 +299,7 @@ async def run_agent_loop(
     # turn in flight, since a nonzero `turn_offset` makes the count positive
     # before any `TurnStarted`.
     lifecycle = TurnLifecycle()
+    context_cache = RequestContextCache()
     consumer_closed = False
     response_cancelled = False
     response_stream: ModelResponseStream | None = None
@@ -314,7 +317,7 @@ async def run_agent_loop(
                     yield event
                 return
             request_messages = (*messages, *state.continuation.continuation_messages)
-            context_budget = _estimate_request_context(config, request_messages)
+            context_budget = _estimate_request_context(config, request_messages, context_cache)
             yield ContextEstimated(
                 turn=turn,
                 provider=config.provider.name,
@@ -397,7 +400,11 @@ async def run_agent_loop(
             response = completed.response
             tool_calls = response.tool_calls
             projection = project_completed_response(
-                config, completed, turn=turn, request_messages=request_messages
+                config,
+                completed,
+                turn=turn,
+                request_messages=request_messages,
+                context_cache=context_cache,
             )
             yield projection.event
             state.continuation.record_response(

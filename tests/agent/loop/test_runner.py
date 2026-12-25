@@ -21,6 +21,7 @@ from tests.agent.loop.support import (
 from tests.support.agent_runtime import (
     assert_turn_terminals,
 )
+from wisp.agent import context_budget
 from wisp.agent.context_budget import observe_context
 from wisp.agent.loop import AgentLoopConfig, run_agent_loop
 from wisp.agent.request_boundary import (
@@ -113,9 +114,12 @@ def test_delegates_context_budget_estimation(
 
     events = anyio.run(run)
 
+    cache = budget_spy.call_args.kwargs["cache"]
+    assert isinstance(cache, context_budget.RequestContextCache)
     budget_spy.assert_called_once_with(
         messages,
         tools,
+        cache=cache,
         context_window=1_000,
         reserve_tokens=100,
         observation=observation,
@@ -916,3 +920,41 @@ def test_cancel_after_turn_skips_hook(
         ["Agent run cancelled"] if had_tool_calls else []
     )
     assert events[-1].type == ("error" if had_tool_calls else "turn.completed")
+
+
+def test_reuses_measured_request_across_tool_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage = ProviderUsage(input_tokens=32, output_tokens=1, total_tokens=33)
+    call = ToolCall(call_id="lookup", name="read", arguments={"path": "x"})
+    provider = ScriptedProvider(
+        [
+            [
+                ProviderResponseStarted(model="test"),
+                ProviderToolCallCompleted(tool_call=call),
+                ProviderResponseCompleted(
+                    content="",
+                    tool_calls=(call,),
+                    finish_reason="tool_calls",
+                    response_id="first",
+                    usage=usage,
+                ),
+            ],
+            [
+                ProviderResponseStarted(model="test"),
+                ProviderResponseCompleted(content="done", usage=usage),
+            ],
+        ]
+    )
+    history = (Message(role="user", content="a large result" * 1024),)
+    encode = Mock(wraps=context_budget._message_payload)
+    monkeypatch.setattr(context_budget, "_message_payload", encode)
+
+    async def run() -> list[object]:
+        config = AgentLoopConfig(provider=provider, tool_executor=ApprovingToolExecutor())
+        return [event async for event in run_agent_loop(config, messages=history)]
+
+    events = anyio.run(run)
+    budgets = [event.budget for event in events if isinstance(event, ContextEstimated)]
+    completions = [event for event in events if isinstance(event, MessageCompleted)]
+    assert len(budgets) == len(completions) == 2
+    assert budgets[1].observed_is_current
+    assert [args.args[0].role for args in encode.call_args_list] == ["user", "assistant", "tool"]
