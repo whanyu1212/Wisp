@@ -14001,7 +14001,7 @@ mod tests {
             let mut end: usize = 15_001;
             let mut request = 1;
             while end > 0 {
-                let limit = if request == 1 { 200 } else { 300 };
+                let limit = if request == 1 { 200 } else { 500 };
                 let start = end.saturating_sub(limit);
                 let command_id = format!("get_messages-{request}");
                 let report = hydration_page(&command_id, start, end);
@@ -14041,14 +14041,14 @@ mod tests {
                     assert_eq!(loaded.seen_entry_ids.len(), 15_001 - start);
                     let command = effects.iter().find_map(command_value).unwrap();
                     assert_eq!(command["before_entry_id"], format!("entry-{start}"));
-                    assert_eq!(command["limit"], 300);
+                    assert_eq!(command["limit"], 500);
                 } else if selecting {
                     assert!(effects.iter().any(|effect| matches!(effect, UiEffect::RestoreSessionDraft(RestoredDraft { text, .. }) if text == "draft")));
                 }
                 end = start;
                 request += 1;
             }
-            assert_eq!(request - 1, 51);
+            assert_eq!(request - 1, 31);
             assert!(state.input_ready);
             assert!(state.session_operation.is_none());
             assert_eq!(state.transcript.entries().len(), 15_001);
