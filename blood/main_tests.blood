@@ -1,58 +1,69 @@
 namespace wisp
 
 test "preview uses red accents" {
-    let app = tui.TestApp.new<u64>(80, 24)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    let app = tui.TestApp.new<bool>(80, 24)
+    let chat = conversation(false)
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("Wisp Blood")
     assert app.contains("Offline preview")
-    assert app.contains("q Quit")
+    assert app.contains("Type a message")
+    assert app.contains("Enter send")
+    assert app.contains("Ctrl+D quit")
     assert app.ansi_str().contains("38;2;255;80;88")
 }
 
 test "compact monochrome remains usable" {
-    let app = tui.TestApp.new_mono<u64>(16, 3)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    let app = tui.TestApp.new_mono<bool>(16, 3)
+    let chat = conversation(false)
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("Wisp Blood")
-    assert app.contains("q Quit")
+    assert app.contains("Offline")
+    assert app.contains("^D quit")
     app.resize(8, 1)
-    app.draw { mut v => draw(Preview {}, mut v) }
-    assert app.contains("q Quit")
+    assert chat.draft.insert("hello")
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("hello")
 }
 
 test "terminal info follows resize" {
-    let app = tui.TestApp.new<u64>(80, 24)
-    app.draw { mut v => draw(Preview { info: true }, mut v) }
+    let app = tui.TestApp.new<bool>(80, 24)
+    let chat = conversation(false)
+    chat.info = true
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("80 x 24  Truecolor")
-    assert app.contains("i Back")
+    assert app.contains("Ctrl+G back")
     app.resize(18, 5)
-    app.draw { mut v => draw(Preview { info: true }, mut v) }
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("18 x 5")
     assert !app.contains("Truecolor")
 }
 
 test "Pearl fits available space" {
-    let app = tui.TestApp.new<u64>(80, 24)
-    app.draw { mut v => draw(Preview { frame: 0 }, mut v) }
+    let app = tui.TestApp.new<bool>(80, 24)
+    let chat = conversation(true)
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("⠘⠃")
     assert !app.contains("⣀⣤⣶⣿⣿")
-    app.draw { mut v => draw(Preview {}, mut v) }
+    for _ in 0..STILL { advance(mut chat) }
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("⣀⣤⣶⣿⣿")
     app.resize(20, 13)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("⣀⣠⣴⣶⣿⣿⠇")
     app.resize(16, 8)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("⣾⠏⣠⣄⠹⣦")
-    assert app.contains("q Quit")
+    assert app.contains("Offline")
     app.resize(16, 7)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    app.draw { mut v => draw(mut chat, mut v) }
     assert !app.contains("⣾⠏⣠⣄⠹⣦")
-    assert app.contains("q Quit")
+    assert app.contains("Offline")
 }
 
 test "monochrome omits dim mist" {
-    let app = tui.TestApp.new_mono<u64>(80, 24)
-    app.draw { mut v => draw(Preview {}, mut v) }
+    let app = tui.TestApp.new_mono<bool>(80, 24)
+    let chat = conversation(false)
+    app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("⢀⠀⠄⠀⣀⣤⣶⣿⣿")
     assert !app.contains("⣀⡀⠄⠀⣀⣤⣶⣿⣿")
 }

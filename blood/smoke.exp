@@ -1,44 +1,101 @@
-# Run the built preview in a pseudo-terminal and quit during the entrance.
+# Run from blood/ after building wisp-blood. Exercise the real host and shell.
 set timeout 5
 set stty_init "rows 24 columns 80"
 set env(TERM) xterm-256color
 set env(COLORTERM) truecolor
-set env(NO_COLOR) ""
-set env(WISP_TUI_MOTION) on
 log_user 0
 match_max -d 65536
 
-proc require_output {text} {
+proc require_output {pattern} {
+    global spawn_id
     expect {
-        -re {\x1b\][012];} { error "preview changed the terminal title" }
-        -exact $text { return }
-        timeout { error "timed out waiting for $text" }
-        eof { error "unexpected exit waiting for $text" }
+        -re {\x1b\](0|1|2|52);|\u202e|\u2066} { error "unsafe terminal output" }
+        -re $pattern { return $expect_out(0,string) }
+        timeout { error "timed out waiting for $pattern" }
+        eof { error "unexpected exit waiting for $pattern" }
     }
 }
 
-spawn sh -ec {
-    before=$(stty -g)
-    ./wisp-blood
-    echo SHELL_READY
-    read -r line
-    test "$line" = typing
-    test "$before" = "$(stty -g)"
-    echo RESTORED
+proc start {mono motion} {
+    global env spawn_id spawn_out slave
+    set env(NO_COLOR) $mono
+    set env(WISP_TUI_MOTION) $motion
+    spawn sh -ec {
+        before=$(stty -g)
+        rc=0
+        sh -c 'echo CHILD=$$; exec ./wisp-blood' || rc=$?
+        echo SHELL_READY:$rc
+        read -r line
+        test "$line" = typing
+        test "$before" = "$(stty -g)"
+        echo RESTORED
+    }
+    set slave $spawn_out(slave,name)
+    fconfigure $spawn_id -encoding utf-8
+    set child [require_output {CHILD=[0-9]+}]
+    require_output "Offline preview"
+    return [string range $child 6 end]
 }
-require_output "Offline preview"
-send -- i
-require_output "Back"
-send -- q
-require_output "\033\[?25h"
-require_output "\033\[?1049l"
-require_output "SHELL_READY"
-# A line of shell input also clears macOS's transient PENDIN flag.
-send -- "typing\r"
-require_output "RESTORED"
-expect {
-    eof {}
-    timeout { error "shell did not exit" }
+
+proc restored {rc} {
+    global spawn_id
+    require_output {\x1b\[\?2004l}
+    require_output {\x1b\[\?25h}
+    require_output {\x1b\[\?1049l}
+    require_output "SHELL_READY:$rc"
+    # A line of shell input also clears macOS's transient PENDIN flag.
+    send -- "typing\r"
+    require_output "RESTORED"
+    expect {
+        eof {}
+        timeout { error "shell did not exit" }
+    }
+    if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
 }
-if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
-puts "Preview left the title, cursor, screen and terminal modes intact."
+
+# Quit while the animation worker is active.
+start "" on
+send -- "\004"
+restored 0
+
+start 1 off
+send -- "\007"
+require_output "80 x 24"
+exec stty rows 6 columns 32 < $slave
+require_output "32 x 6"
+send -- "\007"
+require_output "Offline"
+# Blood aborts a paste containing ETX and drains it, including the trailing quit key.
+send -- "\033\[200~discard\003\004\033\[201~"
+send -- "\033\[200~q\u754c\ne\u0301\033\]52;c;YQ==\007\033\[2J\u202e\u2066!\004\033\[201~"
+require_output "q\u754c e\u0301"
+# The encoder may reposition the cursor after the combining accent.
+require_output "!"
+send -- "\r"
+require_output "Streaming"
+require_output "Message"
+send -- "draft"
+require_output "draft"
+require_output "received"
+send -- "\003"
+require_output "interrupted"
+send -- "\r"
+require_output "draft"
+require_output "Streaming"
+require_output "interrupt\\."
+require_output "Offline"
+send -- "\033\[5~"
+require_output "History"
+send -- "\033\[6~"
+require_output "Offline"
+send -- "\003"
+restored 0
+
+# Deliver an actual signal, independently of raw-mode Ctrl+C key handling.
+set pid [start "" off]
+send -- "help\r"
+require_output "Streaming"
+require_output "Use"
+exec kill -INT $pid
+restored 130
+puts "Conversation, resize, paste, scrolling, quit and SIGINT restoration passed."

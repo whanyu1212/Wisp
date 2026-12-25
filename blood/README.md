@@ -1,13 +1,30 @@
 # Wisp Blood
 
-`wisp-blood` is an experimental terminal client. This first screen runs offline.
-Press **i** to toggle terminal size and color information, and **q** to quit.
+`wisp-blood` is an offline terminal conversation prototype. Type a message and
+press **Enter** to see a simulated reply arrive one word at a time. Try `help`
+for a tour of the keys. You can edit the next draft while a reply streams.
+Enter keeps that draft in place until the reply finishes or you stop it.
+
+| Keys | Action |
+| --- | --- |
+| Left / Right, Home / End | Move within the single-line draft. |
+| Backspace / Delete | Remove the previous or next grapheme. |
+| Up / Down, Page Up / Page Down | Scroll by row or page. Return to the bottom to follow new text. |
+| Esc or Ctrl+C | Stop the current reply and keep the partial text. Ctrl+C quits when idle. |
+| Ctrl+G | Toggle terminal dimensions and color depth. |
+| Ctrl+D | Quit at any time. |
+
+Bracketed paste inserts text as one edit. Line feeds become spaces; escape
+sequences and bidi controls are stripped. Blood 0.0.22 discards an entire
+bracketed paste containing Ctrl+C or exceeding 1 MiB.
+
 The default accent is red (`#ff5058` in truecolor), with indexed red fallbacks.
 The Pearl + Mist logo plays once at startup and adapts to the terminal size.
 Set `WISP_TUI_MOTION=off` to skip the animation or `NO_COLOR=1` for a monochrome still.
 
-The preview runs without Python, credentials or a Wisp session. It has no RPC
-connection yet. The stable `wisp` command and its build remain independent of Blood.
+The transcript lives only in memory. The preview runs without Python, credentials,
+providers or a Wisp session. It has no RPC connection. The stable `wisp` command
+and its build remain independent of Blood.
 
 ## Build the preview
 
@@ -26,15 +43,21 @@ blood --version
 blood pkg fetch
 sh prepare-logo.sh
 blood check
+blood lint
 blood test
 blood build wisp.main -o ./wisp-blood
 ./wisp-blood
 ```
 
 With [Expect](https://core.tcl-lang.org/expect/) available, run `expect smoke.exp`
-from `blood/` after building. It opens a pseudo-terminal, toggles the info
-screen and quits during startup. It checks that the preview leaves the terminal
-title alone and restores the cursor, main screen and shell input modes.
+from `blood/` after building. It resizes a pseudo-terminal, pastes Unicode
+and control sequences, edits during streaming, interrupts and scrolls. It
+checks terminal title safety and verifies cursor, bracketed paste, screen and
+shell input restoration on startup quit, idle Ctrl+C and SIGINT during a reply.
+
+The UI owns the draft, transcript and simulated reply. A worker sleeps for
+125 ms per requested frame, then wakes the host. Only the logo and active
+reply request frames. Stopping a reply leaves no queued text to drain.
 
 The [feasibility probes](probes/README.md) exercise terminal input, JSON
 decoding and child processes with synthetic data. `blood test` includes the

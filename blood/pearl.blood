@@ -8,17 +8,6 @@ fn motion_enabled(value: str) -> bool {
     setting != "off" && setting != "0" && setting != "false"
 }
 
-// Send only the entrance frames. A permanent TUI tick would keep repainting
-// the idle welcome screen after the animation finishes.
-fn play_logo(sink: std.sync.Sink<u64>, waker: terminal.Waker)
-    needs { std.tasks.Tasks, terminal.TermWakeSys } {
-    for frame in 1u64..=STILL {
-        if (try std.tasks.sleep(std.time.millis(125))).is_err() { break }
-        if sink.send(frame).is_err() { break }
-        let _ = waker.wake()
-    }
-}
-
 // The shade key runs from 0 (mist) through w (pearl); x is the reflection.
 fn pearl_color(key: u8, theme: tui.Theme) -> tui.Color {
     let n = if key <= '9' { key - '0' } else { key - 'a' + 10 }
@@ -36,7 +25,7 @@ fn pearl_color(key: u8, theme: tui.Theme) -> tui.Color {
     theme.text.foreground.tint(tip, 20)
 }
 
-fn draw_sheet(mut v: tui.View<u64>, data: str, width: u64, height: u64, frame: u64) {
+fn draw_sheet(mut v: tui.View<bool>, data: str, width: u64, height: u64, frame: u64) {
     let theme = v.theme()
     let flat = theme.depth is .Mono || theme.depth is .C16
     v.col(tui.Box { width: .fixed(width.to_u16()) }) { mut v =>
@@ -60,7 +49,7 @@ fn draw_sheet(mut v: tui.View<u64>, data: str, width: u64, height: u64, frame: u
     }
 }
 
-fn draw_logo(mut v: tui.View<u64>, cols: u16, available: u16, frame: u64) {
+fn draw_logo(mut v: tui.View<bool>, cols: u16, available: u16, frame: u64) {
     if cols >= 34 && available >= 16 {
         draw_sheet(mut v, PEARL_FULL, 34, 16, frame)
     } else if cols >= 20 && available >= 10 {
