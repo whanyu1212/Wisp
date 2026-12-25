@@ -1,0 +1,81 @@
+namespace wisp
+
+const ACCEPTED: str = r#"{"type":"rpc.handshake.accepted","backend_package_version":"0.20.0","capabilities":[],"limits":{"max_client_frame_bytes":512,"max_server_frame_bytes":1024}}"#
+
+fn contract(text: str) -> Limits fails { std.json.Bad, RpcError } {
+    negotiate(rpc_object(text, std.crypto.SipKey.from_bytes([0; 16]))?)?
+}
+
+test "match release and limits" {
+    provide { std.sys.Host } {
+        let version = std.sys.Fs.read_text("../src/wisp/__init__.py")?
+        assert version.contains("__version__ = \"$WISP_VERSION\"")
+        let manifest = std.sys.Fs.read_text("../schemas/live-rpc/manifest.json")?
+        let root = std.json.Cursor.new(manifest)
+        assert root.field("fixed_handshake_frame_bytes")?.as_u64()? == HANDSHAKE_BYTES
+        assert root.field("maximum_application_frame_bytes")?.as_u64()? == FRAME_BYTES
+    }
+    let request = std.json.encode(Handshake { supported_capabilities: [], required_capabilities: [] })
+    let doc = std.json.Cursor.new(request)
+    assert doc.field("frontend_version")?.as_str()? == WISP_VERSION
+    assert doc.field("frontend_name")?.as_str()? == "wisp-blood"
+    let limits = contract(ACCEPTED)?
+    assert limits.client == 512 && limits.server == 1024
+}
+
+test "reject unsafe handshakes" {
+    let invalid: Vec<str> = [
+        ACCEPTED.replace(WISP_VERSION, "0.20.1"),
+        ACCEPTED.replace("[]", "[\"tui_settings\"]"),
+        ACCEPTED.replace("[]", "null"),
+        ACCEPTED.replace("512", "0"),
+        ACCEPTED.replace("1024", "67108865"),
+        ACCEPTED.replace("512", "2.5"),
+        ACCEPTED.replace("512", r#"1,"max_client_frame_byt\u0065s":2"#),
+        ACCEPTED.replace("512", r#"1,"other":2"#),
+        ACCEPTED.replace("[]", r#"[],"other":2"#),
+        "$ACCEPTED {}",
+    ]
+    for text in invalid {
+        let result: Option<Limits> = try contract(text)
+        assert result.is_none()
+    }
+}
+
+test "reject nested duplicate keys" {
+    let text = r#"{"type":"test","items":[{"a":0,"\u0061":1}]}"#
+    let result: Option<std.json.Cursor> = try rpc_object(text, std.crypto.SipKey.from_bytes([0; 16]))
+    assert result.is_none()
+}
+
+test "reject overflowing JSON numbers" {
+    let text = r#"{"type":"test","items":[1e400]}"#
+    let result: Option<std.json.Cursor> = try rpc_object(text, std.crypto.SipKey.from_bytes([0; 16]))
+    assert result.is_none()
+}
+
+test "split every byte boundary" {
+    let data = std.bytes.of_str("界\r\nab\n")
+    for split in 0..=3 {
+        let line = std.bytes.Bytes.new()
+        let at: u64 = 0
+        assert next_line(mut line, data[0..split], mut at, 3)?.is_none()
+        at = 0
+        assert next_line(mut line, data[split..4], mut at, 3)?.is_none()
+        at = 4
+        assert next_line(mut line, data, mut at, 3)? == .Some("界")
+        assert next_line(mut line, data, mut at, 2)? == .Some("ab")
+        assert at == data.len()
+    }
+}
+
+test "bound incomplete frames" {
+    let line = std.bytes.Bytes.new()
+    let at: u64 = 0
+    assert next_line(mut line, "abc\r", mut at, 3)?.is_none()
+    at = 0
+    assert (try next_line(mut line, "x", mut at, 3)) is .Err(.Oversized)
+    line.clear()
+    at = 0
+    assert (try next_line(mut line, [255, 10], mut at, 3)) is .Err(.Invalid)
+}

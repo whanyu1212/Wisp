@@ -1,0 +1,143 @@
+# From blood/: expect rpc_smoke.exp [binary [matching-wisp-executable]]
+set timeout 10
+set stty_init "rows 24 columns 80"
+set env(TERM) xterm-256color
+set env(BINARY) [file normalize ./wisp-blood]
+if {$argc > 0} { set env(BINARY) [file normalize [lindex $argv 0]] }
+if {$argc > 1} { set env(WISP_EXE) [file normalize [lindex $argv 1]] }
+set env(BACKEND) [file normalize probes/rpc_backend.sh]
+set dir [exec mktemp -d]
+set env(HOME) $dir
+cd $dir
+log_user 0
+match_max -d 65536
+
+proc see {pattern} {
+    global spawn_id env
+    expect {
+        -re $pattern {}
+        -re {SHELL_READY:[0-9]+} { error "$env(SCENARIO): unexpected exit waiting for $pattern" }
+        timeout { error "$env(SCENARIO): timeout waiting for $pattern" }
+        eof { error "$env(SCENARIO): unexpected exit waiting for $pattern" }
+    }
+    if {[string match *PRIVATE_* $expect_out(buffer)]} { error "leaked backend data" }
+    return $expect_out(0,string)
+}
+
+proc wait_backend {} {
+    global spawn_id
+    set host $spawn_id
+    spawn cat ready
+    see started
+    wait
+    close
+    set spawn_id $host
+}
+
+proc run_case {scenario diagnostic} {
+    global env spawn_id
+    set env(SCENARIO) $scenario
+    file delete backend.pid descendant.pid release ready
+    if {$scenario in {success pending}} { exec mkfifo release ready }
+    if {$scenario eq "cancel"} { exec mkfifo ready }
+    spawn sh -ec {
+        before=$(stty -g)
+        rc=0
+        sh -c 'echo UI=$$; exec "$BINARY" --rpc "$BACKEND"' || rc=$?
+        echo SHELL_READY:$rc
+        read -r line
+        test "$line" = typing
+        test "$before" = "$(stty -g)"
+        echo RESTORED
+    }
+    set ui [string range [see {UI=[0-9]+}] 3 end]
+    set rc 1
+    switch $scenario {
+        pending - success {
+            see Connecting
+            wait_backend
+            send -- "early\r"
+            see early
+            if {$scenario eq "success"} {
+                set gate [open release r+]
+                puts $gate go
+                flush $gate
+                see "Enter send"
+                close $gate
+                send -- "-late\r"
+                see Completed
+            }
+            send -- "\004"
+            set rc 0
+        }
+        queued - cancel {
+            see "Enter send"
+            if {$scenario eq "queued"} {
+                send -- "long-running\r\004"
+            } else {
+                send -- "long-running\r"
+                wait_backend
+                send -- "\004"
+            }
+            set rc 0
+        }
+        stall {
+            see "Enter send"
+            send -- "\033\[200~[string repeat x 262144]\033\[201~\r"
+            see Sent
+            send -- "editing"
+            see editing
+        }
+        signal {
+            see "Enter send"
+            exec kill -INT $ui
+            set rc 130
+        }
+        hang - real - wake - finished_wake {
+            see "Enter send"
+            send -- "\004"
+            if {$scenario ne "hang"} { set rc 0 }
+        }
+    }
+    see {\x1b\[\?2004l}
+    see {\x1b\[\?25h}
+    see {\x1b\[\?1049l}
+    if {$diagnostic ne ""} { see $diagnostic }
+    see "SHELL_READY:$rc"
+    send -- "typing\r"
+    see RESTORED
+    expect {
+        eof {}
+        timeout { error "shell did not exit" }
+    }
+    if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
+    set files {backend.pid}
+    if {$scenario in {hang signal}} { lappend files descendant.pid }
+    foreach path $files {
+        set pid [exec cat $path]
+        if {![catch {exec kill -0 $pid}]} { error "$scenario: surviving process $pid" }
+    }
+    puts "$scenario passed"
+}
+
+set failed [catch {
+    if {$argc > 1} { run_case real "" }
+    run_case success ""
+    run_case queued ""
+    run_case cancel ""
+    run_case wake ""
+    run_case finished_wake ""
+    run_case pending ""
+    run_case reject "rejected the handshake"
+    run_case mismatch "version mismatch"
+    run_case startup "startup failed"
+    run_case eof "ended unexpectedly"
+    run_case truncated "Incomplete RPC frame"
+    run_case oversized "exceeds the byte limit"
+    run_case signal ""
+    run_case hang "did not shut down cleanly"
+    run_case stall "write stalled"
+} message]
+cd /
+file delete -force $dir
+if {$failed} { error $message }

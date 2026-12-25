@@ -1,0 +1,322 @@
+namespace wisp
+
+// Match wisp-client's handshake, transport stall and graceful shutdown budgets.
+const START_NS: u64 = 30_000_000_000
+const STALL_NS: u64 = 5_000_000_000
+const REPLY_NS: u64 = 2_000_000_000
+const EXIT_NS: u64 = 6_000_000_000
+const INSPECT: str = r#"{"type":"get_state","id":"blood-start"}"#
+const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
+
+struct Outgoing {
+    id: str,
+    text: str,
+}
+
+enum Notice {
+    Ready { client_limit: u64 },
+    Event { text: str, finished: Option<Completion> },
+    Stopped,
+}
+
+@derive(Copy)
+enum Phase { Handshake, Starting, Running, CancellingWake, Closing, AwaitingReply, Acknowledged }
+
+struct Connection {
+    phase: Phase = .Handshake,
+    limits: Limits = Limits { client: HANDSHAKE_BYTES, server: HANDSHAKE_BYTES },
+    seed: std.crypto.SipKey,
+    deadline: u64,
+    write: std.bytes.Bytes,
+    written: u64 = 0,
+    write_deadline: u64 = 0,
+    active_prompt: Option<str> = .None,
+    active_wake: Option<str> = .None,
+}
+
+fn queue_write(mut conn: Connection, text: str, now: u64) fails { RpcError } {
+    if text.len() > conn.limits.client { fail .Oversized }
+    conn.write.push_str(text)
+    conn.write.push_byte('\n')
+    conn.written = 0
+    conn.write_deadline = now + STALL_NS
+}
+
+// Closed is returned only after all admitted commands have been read. A
+// local prompt can be queued while the backend winds down a process wake.
+fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u64)
+    fails { RpcError } {
+    if !conn.write.is_empty() { return }
+    if conn.phase is .AwaitingReply {
+        // A wake notification can cross shutdown on the two pipes. Cancel
+        // bypasses queued shutdown and does not extend the reply deadline.
+        cancel_wake(mut conn, now)?
+        return
+    }
+    if conn.phase is .Running {
+        let next = commands.try_recv()
+        match move next {
+            .Ok(Outgoing { id, text }) => {
+                queue_write(mut conn, text, now)?
+                conn.active_prompt = .Some(move id)
+                return
+            },
+            .Err(.Empty) => return,
+            .Err(.Closed) => (),
+        }
+        if conn.active_prompt is .Some(id) {
+            let cancel = cancel_frame(id)
+            queue_write(mut conn, cancel, now)?
+            conn.active_prompt = .None
+            return
+        }
+        if conn.active_wake.is_some() {
+            cancel_wake(mut conn, now)?
+            conn.phase = .CancellingWake
+            return
+        }
+    } else if !(conn.phase is .CancellingWake) {
+        return
+    }
+    // Further wake notifications must not postpone shutdown indefinitely.
+    conn.phase = .Closing
+    queue_write(mut conn, SHUTDOWN, now)?
+}
+
+fn cancel_wake(mut conn: Connection, now: u64) fails { RpcError } {
+    if conn.active_wake is .Some(id) {
+        let cancel = Cancel { id: "blood-cancel-wake", target_id: id.clone() }
+        queue_write(mut conn, std.json.encode(cancel), now)?
+        conn.active_wake = .None
+    }
+}
+
+fn flush(mut child: std.sys.IoChild, mut conn: Connection, now: u64) -> bool
+    fails { RpcError } {
+    if conn.write.is_empty() { return false }
+    if now >= conn.write_deadline { fail .WriteStalled }
+    let bytes = conn.write.view_of()
+    let count = child.write_some(bytes[conn.written..bytes.len()]) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { return false }
+            // A late wake may already have finished and the backend closed
+            // stdin. Still require the shutdown reply, EOF and zero exit.
+            if kind is .BrokenPipe && conn.phase is .AwaitingReply {
+                conn.write.clear()
+                return false
+            }
+            fail .Io
+        },
+    }
+    conn.written += count
+    if conn.written == conn.write.len() {
+        conn.write.clear()
+        if conn.phase is .Closing {
+            conn.phase = .AwaitingReply
+            conn.deadline = now + REPLY_NS
+        }
+    }
+    true
+}
+
+fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
+    fails { std.json.Bad, RpcError } {
+    let doc = rpc_object(text, conn.seed)?
+    if conn.phase is .Handshake {
+        if !conn.write.is_empty() { fail .Invalid }
+        conn.limits = negotiate(doc)?
+        // Wisp negotiates before it constructs the runtime. Require a successful
+        // round trip before making any user command eligible for transmission.
+        conn.phase = .Starting
+        queue_write(mut conn, INSPECT, now)?
+        return .None
+    }
+    let tag = doc.field("type")?.as_str()?
+    if tag.is_empty() || tag.starts_with("rpc.handshake.") { fail .Invalid }
+    // A working backend can also publish nonfatal "error" notices during
+    // startup. Only the correlated completion can confirm readiness.
+    let finished: Option<Completion> = .None
+    if tag == "rpc.command.started" && doc.field("command_type")?.as_str()? == "process_wake" {
+        conn.active_wake = .Some(wake_id(doc)?)
+    }
+    if tag == "rpc.command.finished" {
+        let done = completion(doc)?
+        if done.command == "prompt" && conn.active_prompt is .Some(id) && id == done.id {
+            conn.active_prompt = .None
+        }
+        if done.command == "process_wake" && conn.active_wake is .Some(id) && id == done.id {
+            conn.active_wake = .None
+        }
+        if conn.phase is .Starting && done.id == "blood-start" {
+            if done.command != "get_state" || !done.ok || !conn.write.is_empty() { fail .Startup }
+            conn.phase = .Running
+            return .Some(.Ready(conn.limits.client))
+        }
+        if conn.phase is .AwaitingReply && done.id == "blood-stop" {
+            if done.command != "shutdown" || !done.ok { fail .Shutdown }
+            conn.write.clear()
+            conn.phase = .Acknowledged
+            conn.deadline += EXIT_NS - REPLY_NS
+        }
+        finished = .Some(move done)
+    }
+    if conn.phase is .Starting || conn.phase is .Running {
+        return .Some(.Event { text: move text, finished: move finished })
+    }
+    .None
+}
+
+struct Reader {
+    chunk: std.bytes.Bytes,
+    at: u64 = 0,
+    line: std.bytes.Bytes,
+    eof: bool = false,
+    pending: Option<Notice> = .None,
+    admission_deadline: u64 = 0,
+}
+
+// Both reads must be zero-time polls: a waiting IoChild read can privately
+// buffer the other stream. Service one chunk from each pipe per iteration.
+fn drain_stderr(mut child: std.sys.IoChild, mut discard: std.bytes.Bytes) -> bool
+    fails { RpcError } {
+    discard.clear()
+    let count = child.read_stderr_within(mut discard, 0) catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { return false } else { fail .Io },
+    }
+    count > 0
+}
+
+fn read_stdout(mut child: std.sys.IoChild, mut conn: Connection, mut reader: Reader, now: u64)
+    -> bool needs { std.sys.Process } fails { RpcError } {
+    if reader.eof || reader.pending.is_some() { return false }
+    if reader.at == reader.chunk.len() {
+        reader.chunk.clear()
+        reader.at = 0
+        let count = child.read_stdout_within(mut reader.chunk, 0) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { return false } else { fail .Io },
+        }
+        if count == 0 {
+            if !reader.line.is_empty() { fail .Truncated }
+            if conn.phase is .Starting { fail .Startup }
+            if !(conn.phase is .Acknowledged) { fail .Eof }
+            reader.eof = true
+            return true
+        }
+    }
+    let frame = next_line(mut reader.line, reader.chunk, mut reader.at, conn.limits.server)?
+    match move frame {
+        .Some(text) => {
+            let awaiting = conn.phase is .AwaitingReply
+            reader.pending = receive(mut conn, move text, now) catch {
+                std.json.Bad { .. } => fail .Invalid,
+                _ => ?,
+            }
+            if awaiting && conn.phase is .Acknowledged { child.close_stdin() }
+            reader.admission_deadline = now + STALL_NS
+        },
+        .None => (),
+    }
+    true
+}
+
+// At most one queued frame and one awaiting admission. Keep servicing writes,
+// stderr and signals while the UI catches up.
+fn publish(mut reader: Reader, inbox: std.sync.Channel<Notice>, now: u64)
+    -> bool fails { RpcError } {
+    if reader.pending.is_none() { return false }
+    if now >= reader.admission_deadline { fail .ReaderStalled }
+    let pending = std.mem.replace(mut reader.pending, .None)
+    match move pending {
+        .None => false,
+        .Some(message) => {
+            let result = inbox.try_send(move message)
+            match move result {
+                .Ok(_) => true,
+                .Err(.Full(item)) => { reader.pending = .Some(move item); false },
+                .Err(.Closed(_)) => false,
+            }
+        },
+    }
+}
+
+fn check_deadline(conn: Connection, now: u64) fails { RpcError } {
+    if now < conn.deadline { return }
+    match conn.phase {
+        .Handshake => fail .Timeout,
+        .Starting => fail .Timeout,
+        .AwaitingReply => fail .Shutdown,
+        .Acknowledged => fail .Shutdown,
+        .Running => (),
+        .CancellingWake => (),
+        .Closing => (),
+    }
+}
+
+fn check_interrupt(signals: std.sys.SignalWatcher)
+    needs { std.sys.Signals } fails { RpcError } {
+    let pending = std.sys.Signals.try_recv(signals) catch { std.sys.IoError { .. } => fail .Io }
+    if pending is .Some(signal) { fail .Interrupted { status: (128 + signal.number()).to_u8() } }
+}
+
+fn exchange(mut child: std.sys.IoChild, commands: std.sync.Channel<Outgoing>,
+    inbox: std.sync.Channel<Notice>, waker: terminal.Waker, signals: std.sys.SignalWatcher)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, terminal.TermWakeSys }
+    fails { RpcError, std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail .Io }
+    let conn = Connection { seed, deadline: now + START_NS, write: std.bytes.Bytes.new() }
+    let hello = Handshake { supported_capabilities: [], required_capabilities: [] }
+    queue_write(mut conn, std.json.encode(hello), now)?
+    let reader = Reader { chunk: std.bytes.Bytes.new(), line: std.bytes.Bytes.new() }
+    let discard = std.bytes.Bytes.new()
+    let drain_until: Option<u64> = .None
+    loop {
+        check_interrupt(signals)?
+        let tick = std.sys.Clock.now()
+        check_deadline(conn, tick)?
+        if commands.is_closed() {
+            // Quit during startup never waits for the handshake.
+            if conn.phase is .Handshake || conn.phase is .Starting { return }
+            reader.pending = .None
+        }
+        next_write(mut conn, commands, tick)?
+        // Poll exit before reading: after a zero-time read a child can still
+        // publish its last frame and exit before a subsequent status check.
+        let exited = child.try_wait()?
+        if exited.is_some() && drain_until.is_none() { drain_until = .Some(tick + STALL_NS) }
+        if drain_until is .Some(end) && tick >= end { fail .Eof }
+        let wrote = flush(mut child, mut conn, tick)?
+        let drained = drain_stderr(mut child, mut discard)?
+        let read = read_stdout(mut child, mut conn, mut reader, tick)?
+        let published = publish(mut reader, inbox, tick)?
+        if published { let _ = waker.wake() }
+        if exited is .Some(status) {
+            if reader.eof {
+                if status is .Code(code) && code == 0 { return }
+                fail .Shutdown
+            }
+            // Drain the child's final records, but don't wait forever on a
+            // descendant that inherited the pipe after its parent exited.
+            if !read && !published && reader.pending.is_none() { fail .Eof }
+        }
+        if !wrote && !drained && !read && !published { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+}
+
+fn run_backend(program: str, commands: std.sync.Channel<Outgoing>, inbox: std.sync.Channel<Notice>,
+    waker: terminal.Waker, signals: std.sys.SignalWatcher)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Signals, terminal.TermWakeSys }
+    fails { RpcError } {
+    check_interrupt(signals)?
+    let cmd = std.sys.command(program)
+    cmd.args = ["--mode", "rpc"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => fail .Launch,
+    }
+    // Also terminate any surviving group members after the leader was reaped.
+    defer std.sys.IoChild.abort(move child)
+    exchange(mut child, commands, inbox, waker, signals) catch {
+        std.sys.IoError { .. } => fail .Io,
+        _ => ?,
+    }
+}
