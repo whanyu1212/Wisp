@@ -1,0 +1,182 @@
+namespace wisp
+
+fn press(mut chat: Conversation, code: u32, mods: u8 = 0) -> tui.Action {
+    input(mut chat, .Key { code, mods, kind: terminal.KEY_PRESS }, "")
+}
+
+test "edit whole graphemes" {
+    let chat = conversation(false)
+    assert press(mut chat, 'q') is .Redraw
+    assert press(mut chat, 0x754c) is .Redraw
+    assert press(mut chat, 'e') is .Redraw
+    assert press(mut chat, 0x301) is .Redraw
+    assert press(mut chat, 'i') is .Redraw
+    assert press(mut chat, terminal.KEY_LEFT) is .Redraw
+    assert press(mut chat, terminal.KEY_BACKSPACE) is .Redraw
+    assert chat.draft.text() == "q界i"
+    assert press(mut chat, terminal.KEY_LEFT) is .Redraw
+    assert press(mut chat, terminal.KEY_DELETE) is .Redraw
+    assert press(mut chat, 'u') is .Redraw
+    assert chat.draft.text() == "qui"
+    assert input(mut chat, .Key { code: 't', kind: terminal.KEY_RELEASE, mods: 0 }, "") is .None
+    assert chat.draft.text() == "qui"
+}
+
+test "paste stays inert" {
+    let app = tui.TestApp.new<bool>(80, 8)
+    let chat = conversation(false)
+    let raw = "q界\r\ne\u{301}\u{1b}]52;c;YQ==\u{7}\u{1b}[2J\u{202e}!\u{2066}\u{9b}0m\u{3}\u{4}"
+    let ev = terminal.Event.Paste { span: .{ off: 1, len: raw.len().to_u32() } }
+    assert input(mut chat, ev, "X${raw}Y") is .Redraw
+    assert chat.draft.text() == "q界 e\u{301}!"
+    assert press(mut chat, 0x202e) is .None
+    assert chat.transcript.messages.is_empty()
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("q界 e\u{301}!")
+    assert !app.ansi_str().contains("]52;")
+    assert press(mut chat, terminal.KEY_ENTER) is .Redraw
+    append_reply(mut chat.transcript, "\u{1b}]0;title\u{7}ok\u{200f}\u{1b}[31m")
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("You   q界 e\u{301}!")
+    assert app.contains("Wisp  ok")
+    assert !app.ansi_str().contains("]0;title")
+    assert !app.ansi_str().contains("\u{200f}")
+}
+
+test "draft survives interruption" {
+    let chat = conversation(true)
+    assert chat.draft.insert("  ")
+    submit(mut chat)
+    assert !streaming(chat)
+    assert chat.draft.insert("first")
+    submit(mut chat)
+    assert chat.frame == STILL
+    assert chat.draft.is_empty()
+    advance(mut chat)
+    assert chat.transcript.messages[1].text == "Message"
+    assert chat.draft.insert("help")
+    submit(mut chat)
+    assert chat.transcript.messages.len() == 2
+    assert press(mut chat, 'c', terminal.MOD_CTRL) is .Redraw
+    advance(mut chat)
+    assert chat.transcript.messages[1].text == "Message [interrupted]"
+    assert chat.draft.text() == "help"
+    submit(mut chat)
+    advance(mut chat)
+    assert chat.transcript.messages[3].text == "Use"
+    assert press(mut chat, terminal.KEY_ESCAPE) is .Redraw
+    assert !streaming(chat)
+    assert press(mut chat, 'c', terminal.MOD_CTRL) is .Quit
+    assert press(mut chat, 'd', terminal.MOD_CTRL) is .Quit
+}
+
+test "interrupt respects keyboard layout" {
+    let chat = conversation(false)
+    assert chat.draft.insert("first")
+    submit(mut chat)
+    let latin = terminal.Event.Key {
+        code: 'j', key: 'j', us_key: .Some('c'), mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS,
+    }
+    assert input(mut chat, latin, "") is .None
+    assert streaming(chat)
+    let cyrillic = terminal.Event.Key {
+        code: 1089, key: 1089, us_key: .Some('c'), mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS,
+    }
+    assert input(mut chat, cyrillic, "") is .Redraw
+    assert !streaming(chat)
+    assert press(mut chat, 3) is .Quit
+}
+
+test "holding interrupt preserves conversation" {
+    let chat = conversation(false)
+    assert chat.draft.insert("first")
+    submit(mut chat)
+    assert press(mut chat, 'c', terminal.MOD_CTRL) is .Redraw
+    let repeat = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_REPEAT }
+    assert input(mut chat, repeat, "") is .Redraw
+    let release = terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_RELEASE }
+    assert input(mut chat, release, "") is .None
+    assert chat.transcript.messages[1].text == "[interrupted]"
+    assert press(mut chat, 'c', terminal.MOD_CTRL) is .Quit
+}
+
+test "scroll holds during streaming" {
+    let app = tui.TestApp.new_mono<bool>(24, 5)
+    let chat = conversation(false)
+    assert chat.draft.insert("first line 界界界 second line and more content")
+    submit(mut chat)
+    advance(mut chat)
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("Wisp  Message")
+    assert !app.contains("first line")
+    assert press(mut chat, terminal.KEY_PAGE_UP) is .Redraw
+    assert chat.draft.insert("next draft")
+    for _ in 0..12 { advance(mut chat) }
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("History")
+    assert app.contains("first line")
+    assert app.contains("next draft")
+    assert !app.contains("Wisp  Message")
+    while streaming(chat) { advance(mut chat) }
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("first line")
+    for _ in 0..6 { let _ = press(mut chat, terminal.KEY_PAGE_DOWN) }
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("interrupt.")
+    assert !app.contains("History")
+    app.resize(1, 3)
+    app.draw { mut v => draw(mut chat, mut v) }
+    app.resize(80, 10)
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("first line 界界界 second line")
+    assert app.contains("next draft")
+    assert app.contains("interrupt.")
+}
+
+test "resize preserves reading position" {
+    let app = tui.TestApp.new<bool>(80, 4)
+    let chat = conversation(false)
+    assert chat.draft.insert("this first message will wrap across several rows when the window shrinks")
+    submit(mut chat)
+    while streaming(chat) { advance(mut chat) }
+    assert chat.draft.insert("second")
+    submit(mut chat)
+    while streaming(chat) { advance(mut chat) }
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert press(mut chat, terminal.KEY_UP) is .Redraw
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("You   second")
+    app.resize(22, 4)
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("You   second")
+    assert app.contains("History")
+}
+
+test "resize during reply update" {
+    let app = tui.TestApp.new<bool>(40, 3)
+    let chat = conversation(false)
+    assert chat.draft.insert("a prompt that spans several rows")
+    submit(mut chat)
+    for _ in 0..10 { advance(mut chat) }
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert press(mut chat, terminal.KEY_UP) is .Redraw
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("Wisp  Message")
+    app.resize(20, 3)
+    advance(mut chat)
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("Wisp  Message")
+}
+
+test "composer follows caret" {
+    let app = tui.TestApp.new<bool>(10, 3)
+    let chat = conversation(false)
+    assert chat.draft.insert("start界界end")
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("界end")
+    assert !app.contains("start")
+    assert press(mut chat, terminal.KEY_HOME) is .Redraw
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("start界")
+    assert !app.contains("end")
+}

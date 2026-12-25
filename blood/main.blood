@@ -20,55 +20,93 @@ fn depth_label(depth: terminal.ColorDepth) -> str {
     }
 }
 
-@derive(Copy)
-struct Preview {
-    info: bool = false,
-    frame: u64 = STILL,
-}
-
-fn draw(state: Preview, mut v: tui.View<u64>) {
-    red_theme(mut v.theme)
+fn welcome(mut v: tui.View<bool>, cols: u16, rows: u16, frame: u64) {
     let theme = v.theme()
-    let red = theme.accent.foreground
-    let cols = v.width()
-    let rows = v.height()
-    let info = state.info
-    let spacious = rows >= 12 && cols >= 24
+    let spacious = rows >= 10 && cols >= 24
     v.col(tui.Box {
         width: .Fill, height: .Fill, align: .Center, justify: .Center,
-        background: theme.base, gap: if spacious { 1u8 } else { 0u8 },
+        gap: if spacious { 1u8 } else { 0u8 },
     }) { mut v =>
-        if rows >= 8 {
-            let available = if spacious { rows - 6 } else { rows - 3 }
-            draw_logo(mut v, cols, available, state.frame)
+        if rows >= 6 {
+            draw_logo(mut v, cols, rows - (if spacious { 2u16 } else { 1u16 }), frame)
         }
-        if rows >= 2 {
-            v.text("Wisp Blood", .{ foreground: red, bold: true })
+        v.text("Wisp Blood", .{ foreground: theme.accent.foreground, bold: true })
+    }
+}
+
+fn status_hint(mut v: tui.View<bool>, mut space: u64, text: str) -> bool {
+    let width = ui.tokens.str_width_with(text, v.width_method)
+    if width > space { return false }
+    space -= width
+    v.span(text, .{ foreground: v.theme.quiet.foreground })
+    true
+}
+
+fn status_line(state: Conversation, mut v: tui.View<bool>, cols: u16, rows: u16) {
+    let theme = v.theme()
+    let busy = streaming(state)
+    let history = state.transcript.top.is_some()
+    let status = if state.info {
+        if cols < 24 { "$cols x $rows" } else { "$cols x $rows  ${depth_label(theme.depth)}" }
+    } else if history && busy && cols >= 44 { "History · Streaming" }
+    else if history { "History" }
+    else if busy { "Streaming" }
+    else if cols >= 36 { "Offline preview" }
+    else { "Offline" }
+    v.rich { mut v =>
+        v.span(status, .{ foreground: theme.accent.foreground, bold: true })
+        let hint = if state.info { "  Ctrl+G back" }
+            else if busy { "  Esc stop" }
+            else if history { "  PgDn newer" }
+            else { "  Enter send" }
+        let width = ui.tokens.str_width_with(status, v.width_method)
+        let space = cols.to_u64() - std.num.min(width, cols.to_u64())
+        if !status_hint(mut v, mut space, hint) && busy && !state.info {
+            let _ = status_hint(mut v, mut space, "  Esc")
         }
-        if rows >= 3 {
-            let status = if !info { "Offline preview" }
-                else if cols < 24 { "$cols x $rows" }
-                else { "$cols x $rows  ${depth_label(theme.depth)}" }
-            v.text(status, .{ foreground: theme.text.foreground })
-        }
-        v.rich { mut v =>
-            if cols >= 15 && rows >= 3 {
-                v.span("i", .{ foreground: red, bold: true })
-                v.span(if info { " Back   " } else { " Info   " }, .{ foreground: theme.quiet.foreground })
-            }
-            v.span("q", .{ foreground: red, bold: true })
-            v.span(" Quit", .{ foreground: theme.quiet.foreground })
+        if cols >= 56 { let _ = status_hint(mut v, mut space, "  ↑↓ scroll") }
+        if cols >= 72 && !state.info { let _ = status_hint(mut v, mut space, "  Ctrl+G info") }
+        if !status_hint(mut v, mut space, "  Ctrl+D quit") {
+            let _ = status_hint(mut v, mut space, "  ^D quit")
         }
     }
 }
 
-fn on_key(mut info: bool, ev: terminal.Event) -> tui.Action {
-    if tui.matches_chord(tui.chord('q', 0), ev) { return .Quit }
-    if tui.matches_chord(tui.chord('i', 0), ev) {
-        info = !info
-        return .Redraw
+fn draw(mut state: Conversation, mut v: tui.View<bool>) {
+    red_theme(mut v.theme)
+    let theme = v.theme()
+    let cols = v.width()
+    let rows = v.height()
+    if cols == 0 || rows == 0 { return }
+    let prefix: u16 = if cols >= 4 { 2 } else { 0 }
+    v.col(tui.Box { width: .Fill, height: .Fill, background: theme.base }) { mut v =>
+        if rows > 2 {
+            if state.transcript.messages.is_empty() {
+                welcome(mut v, cols, rows - 2, state.frame)
+            } else {
+                v.col(tui.Box.fill()) { mut v =>
+                    draw_transcript(mut state.transcript, mut v, cols, rows - 2)
+                }
+            }
+        }
+        v.row(tui.Box { width: .Fill, height: .fixed(1), background: theme.sunken }) { mut v =>
+            if prefix > 0 { v.text("> ", .{ foreground: theme.accent.foreground, bold: true }) }
+            state.draft.sync_scroll_with(cols - prefix, 1, v.width_method)
+            tui.text_input_themed(mut v, "draft", mut state.draft, "Type a message", height: .fixed(1))
+        }
+        if rows >= 2 { status_line(state, mut v, cols, rows) }
     }
-    .None
+}
+
+// Only the UI owns the reply. A pending wake carries no text, so even an
+// interrupt and resubmit in the same input batch cannot replay old chunks.
+fn timer(requests: std.sync.Channel<bool>, sink: std.sync.Sink<bool>, waker: terminal.Waker)
+    needs { std.tasks.Tasks, terminal.TermWakeSys } {
+    while (try requests.recv()).is_ok() {
+        if (try std.tasks.sleep(std.time.millis(125))).is_err() { break }
+        if sink.send(true).is_err() { break }
+        let _ = waker.wake()
+    }
 }
 
 pub fn main() -> u8 {
@@ -76,27 +114,37 @@ pub fn main() -> u8 {
         std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let config = tui.RunConfig {}
-        let rt = tui.Runtime.new<u64>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let config = tui.RunConfig { mouse: false }
+        let rt = tui.Runtime.new<bool>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
         let wake = terminal.WakeChannel.open()
         defer terminal.WakeChannel.close(move wake)
-        let inbox = std.sync.Channel.new<u64>(1)
+        if !wake.is_open() { return 1 }
+        let requests = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(requests)
+        let inbox = std.sync.Channel.new<bool>(1)
         defer std.sync.Channel.release(inbox)
         let sink = inbox.sink()
         defer std.sync.Sink.release(move sink)
         let waker = wake.waker()
         let animate = !(rt.caps.color is .Mono) && motion_enabled(std.sys.Env.var("WISP_TUI_MOTION") ?? "")
-        let preview = Preview { frame: if animate { 0u64 } else { STILL } }
+        let chat = conversation(animate)
         let status = scope {
-            let animation = fork { if animate { play_logo(sink, waker) } }
+            let worker = fork { timer(requests, sink, waker) }
             let result = tui.run(
-                mut rt, mut preview, config, wake, inbox,
-                { mut state, mut v => draw(state, mut v) },
-                { mut state, move frame => state.frame = frame; .Redraw },
-                { mut state, ev, _ => on_key(mut state.info, ev) },
+                mut rt, mut chat, config, wake, inbox,
+                { mut state, mut v =>
+                    draw(mut state, mut v)
+                    // Layout can run repeatedly before a paint. Arm at most one wake.
+                    if !state.waiting && (state.frame < STILL || streaming(state)) {
+                        state.waiting = requests.try_send(true).is_ok()
+                    }
+                },
+                { mut state, move _ => advance(mut state); .Redraw },
+                input,
             )
-            std.sync.Channel.close(inbox)
-            std.tasks.Task.cancel(move animation)
+            requests.close()
+            inbox.close()
+            std.tasks.Task.cancel(move worker)
             result
         }
         if status == 0 { 0 } else { 1 }
