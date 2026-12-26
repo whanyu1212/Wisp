@@ -60,7 +60,7 @@ impl KeyHelp {
             )
     }
 
-    pub fn rows(&self, bindings: &Bindings) -> Vec<Line<'static>> {
+    pub fn rows(&self, bindings: &Bindings, prefix_visible: bool) -> Vec<Line<'static>> {
         if self.update_guidance {
             return [
                 "External update only; this command preserves your draft and runs no update.",
@@ -77,11 +77,16 @@ impl KeyHelp {
             "Ctrl+G / Esc closes help; Ctrl+C retains cancellation behavior.",
         )];
         let fixed: &[&str] = match &self.owner {
-            Owner::Decision(RenderedDecisionContext::Approval(_)) => &[
-                "Approval: 1/y once, 2/t tool for session, 3/a YOLO (session-only in home), 4/n deny; or ↑↓ then Enter.",
-                "Positive decisions are disabled while this help covers the request.",
-                "n denies immediately; close help to read and approve the request.",
-            ],
+            Owner::Decision(RenderedDecisionContext::Approval(_, choices)) => {
+                rows.push(Line::raw(format!(
+                    "Approval: {}; or ↑↓ then Enter.",
+                    crate::approval::shortcuts(choices, prefix_visible)
+                )));
+                &[
+                    "Positive decisions are disabled while this help covers the request.",
+                    "n denies immediately; close help to read and approve the request.",
+                ]
+            }
             Owner::Decision(RenderedDecisionContext::Trust(_)) => &[
                 "Project trust: y trusts, n denies, or ↑↓ then Enter. Close help before trusting.",
                 "n denies immediately; Ctrl+C cancels the waiting operation.",
@@ -209,6 +214,7 @@ impl KeyHelp {
         bindings: &Bindings,
         palette: Palette,
         connection: Option<&crate::ui::ConnectionInfo>,
+        prefix_visible: bool,
     ) -> dialog::Controls {
         crate::ui::clear_overlay(frame, area, palette);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -272,7 +278,7 @@ impl KeyHelp {
         // Materialize visual rows so even a long configured alias list can be
         // scrolled a row at a time at the minimum supported terminal size.
         let mut rows = Vec::new();
-        let mut lines = self.rows(bindings);
+        let mut lines = self.rows(bindings, prefix_visible);
         if !self.update_guidance && matches!(self.owner, Owner::Composer) {
             if let Some(info) = connection {
                 lines.push(Line::raw(format!("Backend {}", info.backend_version)));

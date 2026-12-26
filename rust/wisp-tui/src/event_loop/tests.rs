@@ -283,6 +283,84 @@ async fn replacement_approval_cannot_use_a_key_captured_before_redraw() {
 }
 
 #[tokio::test]
+async fn buffered_denial_digit_cannot_save_a_replacement_prefix() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    let shell = |id: &str, prefix: Option<&str>| {
+        let UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(mut request)) = approval(id)
+        else {
+            unreachable!()
+        };
+        request.name = "bash".into();
+        request.arguments = serde_json::json!({"command":"cargo test"});
+        request.command_prefix = prefix.map(str::to_owned);
+        UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(request))
+    };
+    ui.dispatch(shell("first", None), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui);
+    ui.handle_input(key(KeyCode::Char('x')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(ui.notice.is_some());
+    let deny = PendingInput::capture(key(KeyCode::Char('2')), &ui, 1);
+    ui.dispatch(shell("second", Some("cargo test")), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(ui.notice.is_none());
+    draw(&mut ui);
+    deny.apply(&mut ui, &writer, 8192).await.unwrap();
+    assert!(commands.try_recv().is_err());
+    assert_eq!(
+        ui.state.pending_approval.as_ref().unwrap().call_id,
+        "second"
+    );
+}
+
+#[tokio::test]
+async fn repaint_cannot_enable_a_buffered_prefix_grant() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    let UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(mut request)) = approval("call")
+    else {
+        unreachable!()
+    };
+    request.name = "bash".into();
+    request.arguments = serde_json::json!({"command":"uv run pytest tests"});
+    request.command_prefix = Some("uv run pytest".into());
+    ui.dispatch(
+        UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(request)),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        ui.handle_input(key(KeyCode::Down), &writer, 8192)
+            .await
+            .unwrap();
+    }
+    ui.draw(
+        &mut Terminal::new(TestBackend::new(30, 9)).unwrap(),
+        &connection(),
+    )
+    .unwrap();
+    assert!(!ui.rendered_prefix_visible);
+    let keys = [KeyCode::Char('2'), KeyCode::Char('p'), KeyCode::Enter]
+        .map(|code| PendingInput::capture(key(code), &ui, 1));
+    draw(&mut ui);
+    assert!(ui.rendered_prefix_visible);
+    for input in keys {
+        input.apply(&mut ui, &writer, 8192).await.unwrap();
+        assert!(commands.try_recv().is_err());
+    }
+    ui.handle_input(key(KeyCode::Char('p')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(commands.try_recv().is_ok());
+}
+#[tokio::test]
 async fn focus_survives_queued_events() {
     let (writer, _commands) = mpsc::channel(16);
     let mut ui = active_ui();
@@ -568,16 +646,17 @@ async fn transcript_bindings_never_take_a_key_the_decision_uses() {
     ui.handle_input(press(KeyCode::Up, KeyModifiers::NONE), &writer, 8192)
         .await
         .unwrap();
-    assert_eq!(ui.decision_choice, Some(crate::ui::APPROVAL_CHOICES - 1));
+    assert_eq!(ui.decision_choice, Some(2));
     draw(&mut ui);
     ui.handle_input(press(KeyCode::Enter, KeyModifiers::NONE), &writer, 8192)
         .await
         .unwrap();
     assert_eq!(ui.transcript_viewport, before);
-    assert!(
-        matches!(commands.try_recv(), Ok(WriterMessage::Frame { .. })),
-        "Enter still confirms the highlighted choice"
-    );
+    let WriterMessage::Frame { payload, .. } = commands.try_recv().unwrap() else {
+        panic!("Enter must confirm the highlighted denial")
+    };
+    let response: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(response["approved"], false);
 }
 
 #[tokio::test]

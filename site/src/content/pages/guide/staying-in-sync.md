@@ -73,9 +73,10 @@ result before continuing.
 
 ## Approvals as a sync point
 
-Read tools can run directly. Mutating and command tools pause before execution and emit a typed
-approval request describing the proposed call. The user or controlling client may deny it, approve
-that call once, allow the same tool for the session, or allow all unsafe tools for the process.
+Read tools can run directly. When a mutating or command tool needs approval, it pauses before
+execution and emits a typed request describing the proposed call. The TUI offers one-time approval
+or denial, plus a session grant for eligible non-shell tools or a saved project prefix for eligible
+shell commands. Choose broader permission modes separately in `/permissions`.
 
 The approval decision is supplied outside the model conversation. Prompt content cannot forge it
 or lower a tool's safety category. Print/JSON mode has no interactive approval channel, so unsafe

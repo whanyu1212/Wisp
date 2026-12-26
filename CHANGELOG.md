@@ -12,6 +12,11 @@ this policy.
 
 ## 0.20.0 — Unreleased
 
+- **Simpler terminal approvals.** Press `1` / `y` for one call or `n` / `Esc` to deny. Eligible
+  shell commands can offer a saved project prefix instead of access to all shell commands.
+  Other tools can still offer a session grant. `Ctrl+G` shows the current choices. Select YOLO
+  separately in `/permissions`.
+
 - **Pearl + Mist.** The default Wisp Braille logo lights a pearl inside a rising flame.
   Start typing to skip the two-second animation, or use `/logo` to pick another design.
   The GitHub banner and the light and dark documentation homepages share the new artwork

@@ -2272,15 +2272,12 @@ fn approval_lines(state: &UiState, width: usize, palette: Palette) -> Option<Vec
         muted,
     ));
     if let Some(mode) = permission_mode(state) {
-        // YOLO skips only the prompts it can grant; some tools ask on every call.
-        let note = if mode == "ask" && pending.grants_allowed {
-            "permissions ask · YOLO skips prompts like this"
-        } else if pending.grants_allowed {
-            "permissions YOLO"
+        let note = if pending.grants_allowed {
+            format!("permissions {mode}")
         } else {
-            "asks on every call"
+            "asks on every call".into()
         };
-        lines.push(Line::styled(ui::clip_columns(note, width), muted));
+        lines.push(Line::styled(ui::clip_columns(&note, width), muted));
     }
     Some(lines)
 }
@@ -3825,7 +3822,7 @@ mod tests {
             "Needs approval",
             "Bash git push -u origin fix/timeouts",
             "command · turn 6 paused",
-            "permissions ask · YOLO skips prompts like this",
+            "permissions ask",
             "Queue 1",
             "held until you answer",
             "1 ⏎ follow-up then open the PR",

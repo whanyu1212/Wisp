@@ -78,11 +78,11 @@ project instruction files, `.env`, or environment changes made in another shell.
 
 ## Permissions
 
-Unlike print mode, **the TUI exposes the full tool registry by default**. Mutating and
-command tools still pause for approval (MCP server proposals offer only Confirm or Deny; see
-[Asking Wisp to set up a server](.././tools-and-safety#asking-wisp-to-set-up-a-server)): approve once,
-allow that tool for the session, choose a saved
-project YOLO default, or deny.
+Unlike print mode, **the TUI exposes the full tool registry by default**. When a call needs
+approval, allow it once or deny it. Non-shell tools can offer a session grant; eligible shell
+commands can offer a saved project prefix instead. MCP server proposals only offer Confirm or
+Deny (see [Asking Wisp to set up a server](.././tools-and-safety#asking-wisp-to-set-up-a-server)).
+YOLO is a permission mode, not a choice on an individual request.
 
 Use `/permissions` in Rust to inspect and change the project default, or `/permissions ask`,
 `/permissions auto`, `/permissions auto-commands`, and `/permissions yolo`. Auto edits approves eligible built-in workspace and

@@ -163,12 +163,13 @@ for task concurrency, round, and report-size limits.
 
 When an edit or command pauses for approval in the TUI, you choose the exact scope:
 
-- **Allow once** (`1`) or **Allow tool for this session** (`2`) — temporary grants that clear on
-  `/new`, session switch, or changing the project default.
+- **Allow once** (`1` / `y`) approves only this call. **Deny** (`n` / `Esc`) rejects it.
+- **Allow tool for this session** (`2` / `t`, when offered for non-shell tools) covers the named
+  tool across arguments. It clears on `/new`, session switch, or changing the project default.
 - **Always allow `<prefix>` (saved)** (`2` / `p` on eligible simple single `bash` commands inside a
   project) — fail-closed per-project command-prefix allow rule. Never offered for shell chaining,
-  pipelines, subshells, redirections, or broad folders (`$HOME`). Revoke saved rules anytime in
-  `/permissions`.
+  pipelines, subshells, redirections, or broad folders (`$HOME`). A matching command runs outside
+  the sandbox. Revoke saved rules anytime in `/permissions`.
 - **Project permission defaults (`/permissions`):** Saved per canonical project path in user-owned
   `~/.wisp/permissions/` (outside the repository; never saved for broad folders):
   - **`Ask`** (default) — ask before every mutating or command tool call.

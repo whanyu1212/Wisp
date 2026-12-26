@@ -79,9 +79,10 @@ for line in sys.stdin:
         prompt = command
         turn += 1
         call_id = f"check-{turn}"
-        call = dict(call_id=call_id, name="bash", arguments={"command": "echo hello"})
+        call = dict(call_id=call_id, name="bash", arguments={"command": "cargo test --lib"})
         emit(ToolCallRequested(**call))
-        emit(ToolApprovalRequested(**call, safety="command"))
+        prefix = "cargo test" if sys.argv[2] == "prefix" else None
+        emit(ToolApprovalRequested(**call, safety="command", command_prefix=prefix))
         continue
     elif kind == "approval":
         with open(sys.argv[1], "a", encoding="utf-8") as log:
@@ -103,7 +104,7 @@ for line in sys.stdin:
 )
 
 
-def _launch(tmp_path: Path, log: Path) -> _TuiProcess:
+def _launch(tmp_path: Path, log: Path, *, prefix: bool = False) -> _TuiProcess:
     binary = _rust_binary()
     backend = tmp_path / "approval_backend.py"
     backend.write_text(_BACKEND, encoding="utf-8")
@@ -122,6 +123,7 @@ def _launch(tmp_path: Path, log: Path) -> _TuiProcess:
                 sys.executable,
                 str(backend),
                 str(log),
+                "prefix" if prefix else "plain",
             ],
             environment,
         )
@@ -145,16 +147,24 @@ _DOWN = b"\x1b[B"
     ("steps", "answer_key", "approved", "scope"),
     [
         pytest.param(
-            ((_DOWN, "› 1  Allow once"), (_DOWN, "› 2  Allow bash for this session")),
+            ((_DOWN, "› 1  Allow once"), (_DOWN, "› 2  Deny")),
             b"\r",
-            True,
-            "tool_session",
+            False,
+            None,
             id="arrows-then-enter",
         ),
-        pytest.param((), b"4", False, None, id="digit-denies"),
+        pytest.param(
+            ((_DOWN, "› 1  Allow once"), (_DOWN, "› 2  Always allow `cargo test` (saved)")),
+            b"\r",
+            True,
+            "command_prefix_project",
+            id="arrows-save-prefix",
+        ),
+        pytest.param((), b"2", False, None, id="digit-denies"),
+        pytest.param((), b"y", True, None, id="allow-once"),
         pytest.param(
             ((b"\r", "Choose with ↑↓, then press Enter."), (_DOWN, "› 1  Allow once")),
-            b"4",
+            b"n",
             False,
             None,
             id="bare-enter-keeps-decision-pending",
@@ -169,14 +179,17 @@ def test_approval_keys(
     scope: str | None,
 ) -> None:
     log = tmp_path / "approvals.jsonl"
-    tui = _launch(tmp_path, log)
+    prefix = scope == "command_prefix_project"
+    tui = _launch(tmp_path, log, prefix=prefix)
     try:
         tui.wait_until(
             lambda output: context_stats_ready(output) and frame_cursor(output) is not None,
             failure="composer was not ready for input",
         )
         tui.send(b"check\r")
-        _wait_for(tui, "4  Deny")
+        _wait_for(tui, "3  Deny" if prefix else "2  Deny")
+        assert not screen_shows(tui.output, "YOLO")
+        assert not screen_shows(tui.output, "Allow bash for this session")
         # Enter can only confirm a selection already painted on screen. A bare
         # Enter must leave the same request open for a later deliberate choice.
         for key, expected in steps:

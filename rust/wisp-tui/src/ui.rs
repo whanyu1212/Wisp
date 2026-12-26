@@ -1,3 +1,4 @@
+use crate::approval::{self, Choice};
 use crate::detail_view::{DetailView, DetailViewRow};
 use crate::dialog::{self, Dialog, Hint};
 use crate::keybindings::{Action as KeyAction, Bindings};
@@ -49,8 +50,6 @@ const DECISION_PANEL_SHARED_MIN_HEIGHT: u16 = 11;
 const DECISION_PANEL_RESERVED_ROWS: u16 = 3;
 const DECISION_DETAIL_MAX_ROWS: usize = 3;
 const DECISION_PREVIEW_MAX_ROWS: usize = 8;
-pub(crate) const APPROVAL_CHOICES: usize = 4;
-pub(crate) const APPROVAL_PREFIX_CHOICES: usize = 5;
 pub(crate) const TRUST_CHOICES: usize = 2;
 const COMPOSER_PREFIX: &str = "› ";
 const CONTENT_PADDING: u16 = 1;
@@ -405,8 +404,11 @@ pub fn render_interactive(
             motion.decision_pulse().then_some(activity_frame),
             palette,
         );
-        let verbosity = row_cache.fold().verbosity();
-        let notice_scrolls = render_footer(
+        let mut conversation = mouse::Conversation {
+            decision_choices,
+            ..mouse::Conversation::default()
+        };
+        conversation.notice_scrolls = render_footer(
             frame,
             content_area(chunks[2]),
             state,
@@ -415,15 +417,12 @@ pub fn render_interactive(
             palette,
             bindings,
             jump_painted.is_some(),
-            false,
+            FooterFocus::Decision {
+                prefix_visible: conversation.prefix_visible(),
+            },
             column.width,
-            verbosity,
+            row_cache.fold().verbosity(),
         );
-        let mut conversation = mouse::Conversation {
-            decision_choices,
-            notice_scrolls,
-            ..mouse::Conversation::default()
-        };
         finish_slide(frame, &mut conversation);
         // The jump label is drawn but not clickable: only painted approval choices respond.
         return conversation;
@@ -523,7 +522,9 @@ pub fn render_interactive(
         palette,
         bindings,
         jump_to_latest.is_some(),
-        !welcome_rows.is_empty(),
+        FooterFocus::Composer {
+            menu: !welcome_rows.is_empty(),
+        },
         column.width,
         verbosity,
     );
@@ -3834,8 +3835,14 @@ fn browse_hint(state: &UiState, bindings: &Bindings) -> String {
     }
 }
 
-fn footer_hints(state: &UiState, bindings: &Bindings, menu: bool, width: usize) -> String {
-    join_hints(footer_hint_parts(state, bindings, menu, Vec::new()), width)
+#[derive(Clone, Copy)]
+enum FooterFocus {
+    Composer { menu: bool },
+    Decision { prefix_visible: bool },
+}
+
+fn footer_hints(state: &UiState, bindings: &Bindings, focus: FooterFocus, width: usize) -> String {
+    join_hints(footer_hint_parts(state, bindings, focus, Vec::new()), width)
 }
 
 /// The footer's key hints in order. Offered `panel` hints go beside the interrupt
@@ -3844,17 +3851,29 @@ fn footer_hints(state: &UiState, bindings: &Bindings, menu: bool, width: usize) 
 fn footer_hint_parts(
     state: &UiState,
     bindings: &Bindings,
-    menu: bool,
+    focus: FooterFocus,
     mut panel: Vec<String>,
 ) -> Vec<String> {
     let mut parts: Vec<String> = if matches!(state.view_status, ViewStatus::WaitingForApproval) {
-        vec![
-            "y once".into(),
-            "t tool".into(),
-            "a YOLO".into(),
-            "n deny".into(),
-            "Ctrl+G help".into(),
-        ]
+        let mut hints = Vec::new();
+        if let Some(pending) = &state.pending_approval {
+            for choice in approval::choices(pending) {
+                if *choice == Choice::SavePrefix
+                    && !matches!(
+                        focus,
+                        FooterFocus::Decision {
+                            prefix_visible: true
+                        }
+                    )
+                {
+                    continue;
+                }
+                let (key, label) = choice.shortcut();
+                hints.push(format!("{key} {label}"));
+            }
+        }
+        hints.push("Ctrl+G help".into());
+        hints
     } else if matches!(state.view_status, ViewStatus::WaitingForTrust) {
         vec!["y trust".into(), "n deny".into(), "Ctrl+G help".into()]
     } else if state.cancel_requested {
@@ -3873,7 +3892,8 @@ fn footer_hint_parts(
         parts
     } else {
         // Help lists the remaining keys, sending included.
-        let menu = menu.then(|| "↑↓ menu".to_owned());
+        let menu =
+            matches!(focus, FooterFocus::Composer { menu: true }).then(|| "↑↓ menu".to_owned());
         menu.into_iter()
             .chain(["Ctrl+G help".into(), browse_hint(state, bindings)])
             .collect()
@@ -3892,7 +3912,7 @@ fn render_footer(
     palette: Palette,
     bindings: &Bindings,
     jump_painted: bool,
-    menu: bool,
+    focus: FooterFocus,
     column_width: u16,
     verbosity: crate::transcript_view::Verbosity,
 ) -> bool {
@@ -3906,7 +3926,7 @@ fn render_footer(
             palette,
             bindings,
             jump_painted,
-            menu,
+            focus,
             column_width,
             verbosity,
         );
@@ -3920,7 +3940,7 @@ fn render_footer(
         palette,
         bindings,
         jump_painted,
-        menu,
+        focus,
         column_width,
     )
 }
@@ -3950,19 +3970,19 @@ fn scroll_marker(
 fn footer_keys(
     state: &UiState,
     bindings: &Bindings,
-    menu: bool,
+    focus: FooterFocus,
     docked: bool,
     room: usize,
     palette: Palette,
 ) -> Vec<Span<'static>> {
-    let hints = footer_hints(state, bindings, menu, room);
+    let hints = footer_hints(state, bindings, focus, room);
     if hints.is_empty() {
         return Vec::new();
     }
     let hints = if decision_pending(state) {
         hints
     } else {
-        with_panel_hints(state, bindings, menu, docked, room).unwrap_or(hints)
+        with_panel_hints(state, bindings, focus, docked, room).unwrap_or(hints)
     };
     let mut spans = keycap_hints_separated(&hints, HINT_SEPARATOR, palette).spans;
     for span in &mut spans {
@@ -3977,7 +3997,7 @@ fn footer_keys(
 fn with_panel_hints(
     state: &UiState,
     bindings: &Bindings,
-    menu: bool,
+    focus: FooterFocus,
     panel_docked: bool,
     room: usize,
 ) -> Option<String> {
@@ -3991,7 +4011,7 @@ fn with_panel_hints(
     }
     while !panel.is_empty() {
         let offer = join_hints(
-            footer_hint_parts(state, bindings, menu, panel.clone()),
+            footer_hint_parts(state, bindings, focus, panel.clone()),
             usize::MAX,
         );
         if offer.width() + 3 <= room {
@@ -4116,6 +4136,8 @@ fn editable(state: &UiState) -> bool {
 
 struct DecisionChoice {
     key: &'static str,
+    /// Only a fully displayed approval action can be clicked.
+    action: Option<Choice>,
     label: String,
     description: Option<&'static str>,
 }
@@ -4213,27 +4235,18 @@ pub(crate) fn decision_panel_complete(state: &UiState, area: Rect, notice: Optio
 }
 
 fn approval_panel(state: &UiState, width: usize, palette: Palette) -> DecisionPanel {
-    // Room for the selection marker, key and gap in front of each label.
-    let label_width = width.saturating_sub(5);
-    let fitting = |preferred: String, fallback: &str| {
-        if preferred.width() <= label_width {
-            preferred
-        } else {
-            fallback.to_owned()
-        }
-    };
     let Some(pending) = state.pending_approval.as_ref() else {
         return DecisionPanel {
             title: "Allow tool?".into(),
             tag: None,
             detail: DecisionDetail::Wrapped("Tool details unavailable · args: unavailable".into()),
-            choices: approval_choices("Allow for session".into(), false, None, &fitting),
-            footnote: Some(APPROVAL_FOOTNOTE),
-            confirmable: true,
+            choices: Vec::new(),
+            footnote: None,
+            confirmable: false,
         };
     };
     if !pending.grants_allowed {
-        return confirmation_panel(pending);
+        return confirmation_panel(pending, width);
     }
     let name = bounded_decision_preview(&pending.name);
     let (title, detail) = approval_preview(pending, &name, width, palette);
@@ -4241,20 +4254,8 @@ fn approval_panel(state: &UiState, width: usize, palette: Palette) -> DecisionPa
         title,
         tag: Some(bounded_decision_preview(&pending.safety)),
         detail,
-        choices: approval_choices(
-            fitting(
-                format!("Allow {name} for this session"),
-                "Allow for session",
-            ),
-            pending.session_only_yolo,
-            pending.command_prefix.as_deref(),
-            &fitting,
-        ),
-        footnote: Some(if pending.session_only_yolo {
-            SESSION_ONLY_YOLO_FOOTNOTE
-        } else {
-            APPROVAL_FOOTNOTE
-        }),
+        choices: approval_choices(pending, width),
+        footnote: None,
         confirmable: true,
     }
 }
@@ -4562,34 +4563,15 @@ fn styled_bash_preview_lines(text: &str, width: usize, palette: Palette) -> Vec<
         .collect()
 }
 
-const APPROVAL_FOOTNOTE: &str = "YOLO is saved for this project. Change with /permissions.";
-const SESSION_ONLY_YOLO_FOOTNOTE: &str =
-    "YOLO lasts for this session; it is never saved in this folder.";
-
-/// Choices of a tool that needs a confirmation on every call.
-pub(crate) const CONFIRMATION_CHOICES: usize = 2;
-
-/// A confirm-every-call tool's panel: what exactly it would do, then confirm or
-/// deny. No grant is offered, and the detail is shown whole or not at all.
-fn confirmation_panel(pending: &crate::reducer::PendingApproval) -> DecisionPanel {
+/// A mandatory confirmation is shown whole or not armed at all.
+fn confirmation_panel(pending: &crate::reducer::PendingApproval, width: usize) -> DecisionPanel {
     let unshowable = |title: String| DecisionPanel {
         title,
         tag: Some("confirm".into()),
         detail: DecisionDetail::Complete(
             "This proposal cannot be shown in full, so it cannot be confirmed. Deny it.".into(),
         ),
-        choices: vec![
-            DecisionChoice {
-                key: "1",
-                label: "Confirm".into(),
-                description: None,
-            },
-            DecisionChoice {
-                key: "2",
-                label: "Deny".into(),
-                description: Some("Reject the incomplete proposal."),
-            },
-        ],
+        choices: approval_choices(pending, width),
         footnote: None,
         confirmable: false,
     };
@@ -4710,96 +4692,75 @@ fn confirmation_panel(pending: &crate::reducer::PendingApproval) -> DecisionPane
         title,
         tag: Some("confirm".into()),
         detail: DecisionDetail::Complete(detail),
-        choices: vec![
-            DecisionChoice {
-                key: "1",
-                label: "Confirm".into(),
-                description: Some("Apply this change once; Wisp asks again next time."),
-            },
-            DecisionChoice {
-                key: "2",
-                label: "Deny".into(),
-                description: Some("Cancel without changing saved servers."),
-            },
-        ],
-        footnote: Some("Wisp asks every time; YOLO and session grants never apply."),
+        choices: approval_choices(pending, width),
+        footnote: Some("Wisp asks every time; no grants apply."),
         confirmable: true,
     }
 }
 
 fn approval_choices(
-    tool_session: String,
-    session_only_yolo: bool,
-    command_prefix: Option<&str>,
-    fitting: &dyn Fn(String, &str) -> String,
+    pending: &crate::reducer::PendingApproval,
+    width: usize,
 ) -> Vec<DecisionChoice> {
-    let (yolo, yolo_desc) = if session_only_yolo {
-        (
-            fitting("YOLO for this session".into(), "YOLO (session)"),
-            "Skip prompts for this session; never saved in this folder.",
-        )
-    } else {
-        (
-            fitting("YOLO for this project".into(), "YOLO (saved)"),
-            "Skip prompts in this project; saved via /permissions.",
-        )
-    };
-    if let Some(prefix) = command_prefix {
-        let safe_prefix = bounded_decision_preview(prefix);
-        let prefix_label = fitting(
-            format!("Always allow `{safe_prefix}` (saved)"),
-            "Always allow prefix (saved)",
-        );
-        return vec![
+    // Reserve the selection marker, digit and gap. A saved rule must name the
+    // exact prefix, even on a short screen where descriptions disappear.
+    let room = width.saturating_sub(5);
+    approval::choices(pending)
+        .iter()
+        .enumerate()
+        .map(|(index, &choice)| {
+            let mut action = Some(choice);
+            let (label, description) = match choice {
+                Choice::Once => ("Allow once".into(), "Run only this tool call."),
+                Choice::Confirm => (
+                    "Confirm".into(),
+                    "Apply this change once; Wisp asks again next time.",
+                ),
+                Choice::ToolSession => {
+                    let label = format!(
+                        "Allow {} for this session",
+                        bounded_decision_preview(&pending.name)
+                    );
+                    let label = if label.width() <= room {
+                        label
+                    } else {
+                        "Allow for session".into()
+                    };
+                    (label, "Approve this tool for the rest of this session.")
+                }
+                Choice::SavePrefix => {
+                    let prefix = pending.command_prefix.as_deref().expect("prefix choice");
+                    if prefix.width() + "Always allow `` (saved)".width() <= room {
+                        (
+                            format!("Always allow `{prefix}` (saved)"),
+                            "Save this command prefix for this project via /permissions.",
+                        )
+                    } else if prefix.width() + "Save ``".width() <= room {
+                        (
+                            format!("Save `{prefix}`"),
+                            "Always allow this prefix in this project.",
+                        )
+                    } else {
+                        action = None;
+                        (
+                            "Widen to save rule".into(),
+                            "The full prefix must be visible.",
+                        )
+                    }
+                }
+                Choice::Deny if !pending.grants_allowed => {
+                    ("Deny".into(), "Cancel without changing saved servers.")
+                }
+                Choice::Deny => ("Deny".into(), "Block this tool call and tell the model."),
+            };
             DecisionChoice {
-                key: "1",
-                label: "Allow once".into(),
-                description: Some("Run only this tool call."),
-            },
-            DecisionChoice {
-                key: "2",
-                label: prefix_label,
-                description: Some("Save this command prefix for this project via /permissions."),
-            },
-            DecisionChoice {
-                key: "3",
-                label: tool_session,
-                description: Some("Approve this tool for the rest of this session."),
-            },
-            DecisionChoice {
-                key: "4",
-                label: yolo,
-                description: Some(yolo_desc),
-            },
-            DecisionChoice {
-                key: "5",
-                label: "Deny".into(),
-                description: Some("Block this tool call and tell the model."),
-            },
-        ];
-    }
-    vec![
-        DecisionChoice {
-            key: "1",
-            label: "Allow once".into(),
-            description: Some("Run only this tool call."),
-        },
-        DecisionChoice {
-            key: "2",
-            label: tool_session,
-            description: Some("Approve this tool for the rest of this session."),
-        },
-        DecisionChoice {
-            key: "3",
-            label: yolo,
-            description: Some(yolo_desc),
-        },
-        DecisionChoice {
-            key: "4",
-            label: "Deny".into(),
-            description: Some("Block this tool call and tell the model."),
-        },
-    ]
+                key: approval::digit(index),
+                action,
+                label,
+                description: Some(description),
+            }
+        })
+        .collect()
 }
 
 /// The built-in shell tool (`src/wisp/tools/shell/tool.py`). Other tools may take a
@@ -4843,11 +4804,13 @@ fn trust_panel(state: &UiState) -> DecisionPanel {
         choices: vec![
             DecisionChoice {
                 key: "y",
+                action: None,
                 label: "Trust project".into(),
                 description: Some("Allow project instructions, skills, and tools here."),
             },
             DecisionChoice {
                 key: "n",
+                action: None,
                 label: "Deny".into(),
                 description: Some("Stay untrusted; block project instructions and tools."),
             },
@@ -5058,8 +5021,8 @@ fn render_decision_panel(
     let tag_width = panel.tag.as_ref().map_or(0, |tag| tag.width() + 3);
     let title = decision_row(&panel.title, width.saturating_sub(tag_width + 2));
     let clickable_approval = state.view_status == ViewStatus::WaitingForApproval;
-    let hint = if clickable_approval && width >= 46 {
-        " ↑↓/click select · Enter confirm · Esc deny "
+    let hint = if clickable_approval && width >= 56 {
+        " ↑↓ select · Enter confirms · Click confirms · Esc deny "
     } else if width >= 40 {
         " ↑↓ select · Enter confirm · Esc deny "
     } else {
@@ -5155,22 +5118,19 @@ fn render_decision_panel(
             let mut row_offset = details.len() + usize::from(separator);
             for (index, item) in panel.choices.iter().enumerate() {
                 let selected = choice == Some(index);
-                let choice_key = item.key.chars().next();
-                if clickable_approval
-                    && let Some(key) = choice_key
+                if let Some(action) = item.action
                     && row_offset < height
                 {
                     choice_rows.push(mouse::DecisionChoiceRow {
                         area: Rect::new(inner.x, inner.y + row_offset as u16, inner.width, 1),
-                        key,
+                        action,
                     });
                 }
                 bottom.push(choice_line(item.key, &item.label, selected, width, palette));
                 row_offset += 1;
                 if show_descriptions {
                     if let Some(desc) = item.description {
-                        if clickable_approval
-                            && let Some(key) = choice_key
+                        if let Some(action) = item.action
                             && row_offset < height
                         {
                             choice_rows.push(mouse::DecisionChoiceRow {
@@ -5180,7 +5140,7 @@ fn render_decision_panel(
                                     inner.width,
                                     1,
                                 ),
-                                key,
+                                action,
                             });
                         }
                         let indent_w = item.key.width() + 4;
@@ -6232,8 +6192,19 @@ mod tests {
     fn footer_matches_approval_and_running_workflows() {
         let mut state = UiState::unconfigured();
         state.view_status = ViewStatus::WaitingForApproval;
-        let approval = render_to_string(80, 18, &state, &PromptEditor::default());
+        state.pending_approval = Some(PendingApproval {
+            call_id: "approval".into(),
+            name: "write".into(),
+            arguments: json!({}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            safety: "mutating".into(),
+            grants_allowed: true,
+            session_only_yolo: false,
+            command_prefix: None,
+        });
+        let approval = render_to_string(100, 18, &state, &PromptEditor::default());
         assert!(approval.contains("y once"));
+        assert!(approval.contains("t tool for session"));
         assert!(approval.contains("n deny"));
         assert!(!approval.contains("Enter send"));
 
@@ -6749,13 +6720,8 @@ mod tests {
             approval.contains("cwd") && approval.contains("site"),
             "{approval}"
         );
-        // In the home folder YOLO is a session grant; the panel must not promise
-        // that it is saved for the project.
-        assert!(approval.contains("3  YOLO for this session"), "{approval}");
-        assert!(!approval.contains("for this project"), "{approval}");
-        assert!(
-            approval.contains("YOLO lasts for this session; it is never saved in this folder.")
-        );
+        assert!(!approval.contains("YOLO"), "{approval}");
+        assert!(approval.contains("2  Deny"), "{approval}");
 
         let mut state = UiState::unconfigured();
         state.view_status = ViewStatus::WaitingForApproval;
@@ -6775,9 +6741,9 @@ mod tests {
         assert!(approval.contains(" ask "));
         assert!(approval.contains("$ rm -rf /tmp/example"));
         assert!(approval.contains("1  Allow once"));
-        assert!(approval.contains("2  Allow bash for this session"));
-        assert!(approval.contains("3  YOLO for this project"));
-        assert!(approval.contains("4  Deny"));
+        assert!(!approval.contains("for this session"));
+        assert!(!approval.contains("YOLO"));
+        assert!(approval.contains("2  Deny"));
         assert!(approval.contains("Enter confirm"));
         assert!(approval.contains("y once"));
         // The panel docks in place of the composer instead of covering the transcript.
@@ -6870,16 +6836,11 @@ mod tests {
             command_prefix: None,
         });
         let narrow = render_to_string(30, 14, &state, &PromptEditor::default());
-        assert!(narrow.contains("3  YOLO (saved)"));
+        assert!(narrow.contains("3  Deny"));
         assert!(narrow.contains("2  Allow for session"));
         assert!(narrow.contains("rm -rf"));
         let minimum_approval = render_to_string(30, 8, &state, &PromptEditor::default());
-        for choice in [
-            "1  Allow once",
-            "2  Allow for session",
-            "3  YOLO (saved)",
-            "4  Deny",
-        ] {
+        for choice in ["1  Allow once", "2  Allow for session", "3  Deny"] {
             assert!(minimum_approval.contains(choice), "{minimum_approval}");
         }
         // One detail row fits; a non-shell tool keeps its argument names.
@@ -6899,7 +6860,7 @@ mod tests {
             );
             assert!(compact_notice.contains("Esc/Ctrl-C"));
             assert!(compact_notice.contains("again exits"));
-            assert!(!compact_notice.contains("3  YOLO (saved)"));
+            assert!(!compact_notice.contains("Allow once"));
             assert!(compact_notice.contains("Allow very"));
             assert!(compact_notice.contains("args:"));
         }
@@ -7065,12 +7026,7 @@ mod tests {
             let rendered = render_to_string(80, height, &state, &PromptEditor::default());
             assert!(rendered.contains("Allow bash?"), "{rendered}");
             assert!(rendered.contains("$ rm -rf /tmp/example"), "{rendered}");
-            for choice in [
-                "1  Allow once",
-                "2  Allow bash for this session",
-                "3  YOLO for this project",
-                "4  Deny",
-            ] {
+            for choice in ["1  Allow once", "2  Deny"] {
                 assert!(rendered.contains(choice), "{rendered}");
             }
         }
@@ -10312,11 +10268,12 @@ mod tests {
     #[test]
     fn footer_offers_browse_only_when_there_is_something_to_browse() {
         let mut state = UiState::unconfigured();
-        assert!(!footer_hints(&state, &Bindings::default(), false, 120).contains("browse"));
+        let focus = super::FooterFocus::Composer { menu: false };
+        assert!(!footer_hints(&state, &Bindings::default(), focus, 120).contains("browse"));
         state.transcript.append_prompt("hello".into());
-        assert!(footer_hints(&state, &Bindings::default(), false, 120).contains("F6 browse"));
+        assert!(footer_hints(&state, &Bindings::default(), focus, 120).contains("F6 browse"));
         // It survives the 56-column cap that narrower terminals apply.
-        assert!(footer_hints(&state, &Bindings::default(), false, 56).contains("F6 browse"));
+        assert!(footer_hints(&state, &Bindings::default(), focus, 56).contains("F6 browse"));
 
         // A prompt run with input ready (steering) offers it too, since cards arrive then.
         let mut running = UiState::new("fake".into(), None, None);
@@ -10328,7 +10285,7 @@ mod tests {
         });
         running.transcript.append_prompt("hello".into());
         assert!(running.active_prompt_editable());
-        let hints = footer_hints(&running, &Bindings::default(), false, 200);
+        let hints = footer_hints(&running, &Bindings::default(), focus, 200);
         assert_eq!(hints, "Esc interrupt · F6 browse");
     }
 
@@ -11189,10 +11146,10 @@ mod tests {
         state.view_status = ViewStatus::WaitingForApproval;
         state.pending_approval = Some(PendingApproval {
             call_id: "call-1".into(),
-            name: "bash".into(),
-            arguments: json!({"command": "cargo test"}),
+            name: "edit".into(),
+            arguments: json!({"path": "lib.rs"}),
             detail_source: crate::tool_detail::ToolDetailSource::None,
-            safety: "command".into(),
+            safety: "mutating".into(),
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
@@ -11221,7 +11178,6 @@ mod tests {
         for expected in [
             "Run only this tool call.",
             "Approve this tool for the rest of this session.",
-            "Skip prompts in this project; saved via /permissions.",
             "Block this tool call and tell the model.",
         ] {
             assert!(screen.contains(expected), "{screen}");
@@ -11231,7 +11187,7 @@ mod tests {
                 (0..100)
                     .map(|x| buf[(x, y)].symbol())
                     .collect::<String>()
-                    .contains("› 2  Allow bash for this session")
+                    .contains("› 2  Allow edit for this session")
             })
             .unwrap();
         let desc_row = option_row + 1;
@@ -11247,24 +11203,10 @@ mod tests {
         }
         assert!(!buf[(7, desc_row)].modifier.contains(Modifier::BOLD));
 
-        // session_only_yolo never promises project persistence in its choice explanation.
-        state.pending_approval.as_mut().unwrap().session_only_yolo = true;
-        let yolo_session = render_to_string(100, 28, &state, &PromptEditor::default());
-        assert!(
-            yolo_session.contains("Skip prompts for this session; never saved in this folder.")
-        );
-        assert!(!yolo_session.contains("for this project"));
-
-        // Short screen (30x8) collapses choice descriptions to keep all 4 options + detail visible.
-        state.pending_approval.as_mut().unwrap().session_only_yolo = false;
+        // The minimum screen drops descriptions before choices.
         let compact = render_to_string(30, 8, &state, &PromptEditor::default());
         assert!(!compact.contains("Run only this tool call."));
-        for choice in [
-            "1  Allow once",
-            "2  Allow for session",
-            "3  YOLO (saved)",
-            "4  Deny",
-        ] {
+        for choice in ["1  Allow once", "2  Allow for session", "3  Deny"] {
             assert!(compact.contains(choice), "{compact}");
         }
 
@@ -11462,7 +11404,10 @@ mod tests {
                 .ends_with("\u{e0b6}● approval needed\u{e0b4}"),
             "{approval}"
         );
-        assert!(approval.contains("y once"), "{approval}");
+        assert!(
+            !approval.contains("y once"),
+            "no request to answer: {approval}"
+        );
 
         state.view_status = ViewStatus::Error;
         let mut err_term = Terminal::new(TestBackend::new(140, 20)).unwrap();

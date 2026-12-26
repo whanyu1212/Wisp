@@ -64,8 +64,8 @@ explain the architecture of this repository
 
 - **Approvals stay explicit:** Read-only tools run directly. Edits, writes, and shell commands dock
   an approval panel above the footer with an inline diff or syntax-highlighted `$ command` preview.
-  Approve once (`1`), allow that tool for the session, save a fail-closed command-prefix allow rule
-  for simple `bash` commands inside the project (`2` / `p`), or deny (`Esc`). Manage saved rules and
+  Approve once (`1`) or deny (`Esc`). Some non-shell tools offer a session grant (`2` / `t`).
+  Eligible shell commands offer a saved project prefix (`2` / `p`) instead. Manage saved rules and
   modes anytime in `/permissions`; see [Tools & safety](tools-and-safety.md) for the full policy.
 - **Review changes per turn:** Every editing turn ends with a change summary (`+N −M in K files`).
   Press `Alt+G` (or click the summary row) to open `/diff` filtered to the files touched in that

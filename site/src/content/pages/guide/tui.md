@@ -75,17 +75,17 @@ your draft intact:
 - **Inline previews:** `edit` and `write` approvals render a syntax-highlighted inline diff; `bash`
   approvals render the wrapped syntax-highlighted `$ command`; other tools show their full
   arguments.
-- **Deliberate confirmation (keyboard or mouse):** Press `1` allow once, `2` allow tool for this
-  session, `3` YOLO for this project (session-only in `$HOME` or broader folders), or `4` deny (or
-  the `y`/`t`/`a`/`n` aliases, `↑`/`↓` + `Enter`, `Esc` to deny, or click a painted choice
-  directly). There is no pre-selected default, so a stray `Enter` meant for the composer cannot
-  approve a tool call.
-- **Fail-closed saved command-prefix allow rules:** For eligible simple single `bash` commands
-  inside a project (never shell chaining, pipelines, subshells, redirections, or broad folders), the
-  approval dock offers an extra `2` / `p` choice: **Always allow `<prefix>` (saved)** (shifting
-  tool-session, YOLO, and deny to `3`/`4`/`5`). Inspect or revoke saved rules and switch permission
-  modes (`Ask`, `Auto edits`, macOS `Auto commands`, `YOLO`) in `/permissions`—see
-  [TUI commands: Permissions](./tui/commands.md#permissions).
+- **Allow once or deny:** Press `1` / `y` to allow this call, or `n` / `Esc` to deny. You can
+  also click a choice or select it with `↑` / `↓` and press `Enter`. Nothing is selected by
+  default. `Ctrl+G` shows the keys for the current request.
+- **Non-shell tools:** When offered, `2` / `t` allows the named tool for the rest of the session,
+  not just for the displayed file or arguments. Mandatory confirmations only offer Confirm and Deny.
+- **Shell commands:** Wisp never offers blanket access to `bash` in the prompt. For eligible
+  simple commands, `2` / `p` saves the displayed prefix for this project. Matching commands run
+  without another prompt and outside the sandbox. Widen the terminal if the prefix does not fit.
+  The deny digit is `3` when a grant is offered and `2` otherwise.
+- **Project defaults:** Use `/permissions` to revoke saved prefixes or choose `Ask`, `Auto edits`,
+  macOS `Auto commands`, or `YOLO`. See [TUI commands: Permissions](./tui/commands.md#permissions).
 
 Project trust uses the same docked panel (`y` trust, `n` deny, keyboard-only) and stays separate
 from per-call tool approval.
