@@ -28,6 +28,8 @@ struct RpcScreen {
     run: PromptRun = PromptRun {},
     saved: std.VecDeque<str> = std.VecDeque.new(),
     status: str = "Connecting",
+    provider: str = "unknown",
+    model: str = "unknown",
     disconnected: bool = false,
 }
 
@@ -142,6 +144,12 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
     if done.command != "prompt" || done.id != state.pending { return }
     let cancelled = done.cancelled || state.run.outcome is .Some(.Cancelled)
     let failed = !done.ok || state.run.outcome is .Some(.Failed)
+    if cancelled {
+        // The last visible item is the prompt itself if no text arrived.
+        let last = state.transcript.messages.len() - 1
+        state.transcript.messages[last].cancelled = true
+        state.transcript.indexed = std.num.min(state.transcript.indexed, last)
+    }
     if state.run.unsupported {
         state.status = "Approval or trust unsupported"
         recover_prompt(mut state)
@@ -159,6 +167,10 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
 fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
     if state.disconnected { return .None }
     match move notice {
+        .Identity { provider, model } => {
+            state.provider = move provider
+            state.model = move model
+        },
         .Ready(limit) => {
             state.client_limit = limit
             state.status = "Connected"

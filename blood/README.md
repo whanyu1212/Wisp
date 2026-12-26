@@ -135,11 +135,19 @@ If your prompt needs an interactive trust decision or tool approval, the
 preview requests cancellation. It never sends a trust or approval decision.
 To check connectivity alone, wait for **Connected** and press **Ctrl+D**.
 
+The opening screen shows the provider and model reported by `get_state`.
+The labels follow backend auto-switches and stay above the editor during
+conversation when there are at least five rows. On narrow screens the format
+is `provider / model`, with `~` marking shortened names. Missing or unsafe
+identifiers appear as `unknown`. The offline preview remains labelled **Offline**.
+
 You can edit while connecting or while a reply streams. Enter leaves the draft
 in place until the same-release handshake and `get_state` succeed and the
 previous prompt finishes. Press Enter again when ready to send. Use Up, Down,
 Page Up or Page Down to scroll. **Esc** or **Ctrl+C** requests cancellation and keeps
-the partial reply visible. Ctrl+C quits when idle. **Ctrl+D** always quits.
+the partial reply visible. Once the backend confirms cancellation, **[Cancelled]**
+stays below the partial reply, or below the prompt if no text arrived.
+Ctrl+C quits when idle. **Ctrl+D** always quits.
 
 If the backend rejects a prompt, the editor restores it. If you've already
 started another draft, **Ctrl+R** cycles through it and all recovered prompts.
@@ -197,11 +205,10 @@ The test resizes a real PTY to read complete transcript rows during streaming,
 after completion, after **Esc** and after a follow-up. It checks that **Ctrl+D**
 restores terminal modes and shell input and that the backend PID is gone.
 
-**Usability findings (80×24):** The footer changes from **Esc stop** to
-**Enter send** when the editor is ready again. **Cancelled** confirms the
-interruption, but the next prompt replaces that status. The partial reply
-stays in the transcript without a cancellation label. The opening screen
-also warns that live prompts can run tools without identifying the provider.
+**Usability checks (80×24):** The smoke checks the fake provider and model
+beside the opening tool warning. The footer changes from **Esc stop** to
+**Enter send** when the editor is ready again. After the next prompt replaces
+the footer status, the cancelled reply still carries its label.
 
 ## Verify event decoding
 

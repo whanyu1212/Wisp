@@ -3,6 +3,7 @@ namespace wisp
 struct Message {
     user: bool,
     text: str,
+    cancelled: bool = false,
 }
 
 @derive(Copy)
@@ -10,6 +11,7 @@ struct Line {
     message: u64,
     start: u64,
     end: u64,
+    cancellation: bool = false,
 }
 
 struct Transcript {
@@ -74,6 +76,12 @@ fn reflow(mut log: Transcript, width: u64, height: u64, method: ui.tokens.WidthM
             }
             log.lines.push(Line { message: i, start: line.start, end: line.end })
         }
+        if log.messages[i].cancelled {
+            if anchor is .Some(old) && old.message == i && old.cancellation {
+                log.top = .Some(log.lines.len())
+            }
+            log.lines.push(Line { message: i, start: at, end: at, cancellation: true })
+        }
     }
     log.indexed = log.messages.len()
     if log.top is .Some(top) && top >= bottom(log) { log.top = .None }
@@ -86,6 +94,10 @@ fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, ro
     let theme = v.theme()
     for i in top..std.num.min(top + log.height, log.lines.len()) {
         let line = log.lines[i]
+        if line.cancellation {
+            v.text("[Cancelled]", .{ foreground: v.theme.quiet.foreground })
+            continue
+        }
         let user = log.messages[line.message].user
         v.rich { mut v =>
             if label > 0 {

@@ -141,6 +141,7 @@ enum Outcome { Completed, Failed, Cancelled }
 // backend diagnostics cross into the renderer.
 enum Notice {
     Ready { client_limit: u64 },
+    Identity { provider: str, model: str },
     Started { id: str },
     Turn { turn: u64 },
     Delta { turn: u64, text: str },
@@ -152,6 +153,57 @@ enum Notice {
     Other,
     Disconnected,
     Stopped,
+}
+
+// Reject common credential prefixes, including in namespaced model IDs.
+priv fn credential_label(lower: str) -> bool {
+    for prefix in ["sk-", "sk_live_", "rk_live_", "xai-", "aiza", "akia", "ya29.", "eyj",
+        "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "lin_api_", "npm_", "xox"] {
+        if lower.starts_with(prefix) || lower.contains("/$prefix") { return true }
+    }
+    false
+}
+
+// Allow model versions (gpt-4.1) and tags (org/model:1), but reject
+// hostnames, addresses and host:port/path in the first component.
+priv fn endpoint_label(lower: str) -> bool {
+    let first = lower.split("/")[0]
+    if first == "localhost" || first.starts_with("localhost:") { return true }
+    if first.contains(":") {
+        let parts = first.split(":")
+        if lower.contains("/") || parts.len() != 2 || parts[1].is_empty() { return true }
+        let port: Option<u64> = try std.num.parse_u64(parts[1])
+        if port.is_some() { return true }
+    }
+    if first.contains(".") {
+        if std.text.is_ascii_digit(first.byte(0)) { return true }
+        for i in 1..first.len() {
+            if first.byte(i - 1) == '.' && !std.text.is_ascii_digit(first.byte(i)) { return true }
+        }
+    }
+    false
+}
+
+// Reject malformed labels as a whole instead of turning control sequences
+// or URLs into plausible-looking model names.
+priv fn identity_label(value: str) -> str {
+    if value.is_empty() || value.len() > 128 || value.starts_with("/") || value.contains("//") { return "unknown" }
+    let lower = std.text.ascii_lower_str(value)
+    if credential_label(lower) || endpoint_label(lower) { return "unknown" }
+    for c in value.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' { continue }
+        return "unknown"
+    }
+    value.clone()
+}
+
+fn identity_notice(provider: str, model: str) -> Notice {
+    let name = if !provider.is_empty() && provider.len() <= 64 && std.text.is_ascii_lower(provider.byte(0))
+        && !provider.contains(":") && wire_skill(provider) {
+        identity_label(provider)
+    } else { "unknown" }
+    .Identity { provider: move name, model: identity_label(model) }
 }
 
 fn outcome(value: str) -> Outcome fails { RpcError } {
@@ -170,6 +222,7 @@ fn conversation_turn(turn: i64) -> u64 fails { RpcError } {
 
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
+        .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model),
         .TurnStarted(start) => .Turn(conversation_turn(start.turn)?),
         .MessageDelta(chunk) => {
             let turn = conversation_turn(chunk.turn)?

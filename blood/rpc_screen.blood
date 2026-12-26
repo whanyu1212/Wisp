@@ -1,21 +1,44 @@
 namespace wisp
 
+// Projected identifiers are ASCII. Keep both visible on narrow screens and
+// mark shortened names so a shared prefix cannot look like an exact ID.
+priv fn live_identity(screen: RpcScreen, width: u64) -> str {
+    let provider = screen.provider
+    let model = screen.model
+    let full = "Provider: $provider  Model: $model"
+    if full.len() <= width { return full }
+    if width < 7 { return "RPC" }
+    let available = width - 3
+    let left = std.num.min(provider.len(), available - std.num.min(model.len(), available / 2))
+    let right = available - left
+    let name = if provider.len() > left { "${provider[0..left - 1]}~" } else { provider.clone() }
+    let id = if model.len() > right { "${model[0..right - 1]}~" } else { model.clone() }
+    "$name / $id"
+}
+
 fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     red_theme(mut v.theme)
     let width = v.width()
     let height = v.height()
     if width == 0 || height == 0 { return }
+    let identity = live_identity(screen, width.to_u64())
     v.col(tui.Box.fill()) { mut v =>
         if height > 2 {
             if screen.transcript.messages.is_empty() {
                 v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true })
-                    if height > 3 { v.text("Live prompts can run tools", .{ foreground: v.theme.quiet.foreground }) }
+                    if height > 4 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
+                    v.text(identity, .{ foreground: v.theme.text.foreground })
+                    if height > 3 {
+                        let warning = if width >= 26 { "Live prompts can run tools" } else { "May run tools" }
+                        v.text(warning, .{ foreground: v.theme.quiet.foreground })
+                    }
                 }
             } else {
+                let rows = if height >= 5 { height - 3 } else { height - 2 }
                 v.col(tui.Box.fill()) { mut v =>
-                    draw_transcript(mut screen.transcript, mut v, width, height - 2)
+                    draw_transcript(mut screen.transcript, mut v, width, rows)
                 }
+                if height >= 5 { v.text(identity, .{ foreground: v.theme.quiet.foreground }) }
             }
         }
         screen.draft.sync_scroll_with(width, 1, v.width_method)
