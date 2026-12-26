@@ -88,7 +88,20 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     }
     set pid [exec cat backend.pid]
     exec kill -0 $pid
-    send -- "alpha\r"
+    send -- "/help"
+    see {> /help}
+    send -- "\r"
+    see {Ctrl\+N newline}
+    send -- "\033"
+    see {Type a message}
+    send -- "alpha\020exit"
+    see {> /quit}
+    send -- "\r"
+    see {discard drafts}
+    send -- "\033"
+    see alpha
+    puts "Slash help, command alias and draft restoration passed"
+    send -- "\r"
     see {Streaming  Esc stop}
     set partial [transcript "Streaming  Esc stop  Ctrl+D quit"]
     check_partial $partial {} alpha

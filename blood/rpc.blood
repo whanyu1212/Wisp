@@ -9,6 +9,7 @@ const INSPECT: str = r#"{"type":"get_state","id":"blood-start"}"#
 const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
 
 enum Outgoing {
+    Commands { id: str, text: str },
     Session { kind: SessionOp, text: str },
     Prompt { id: str, text: str },
     Cancel { request: Cancel },
@@ -71,6 +72,7 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
     if conn.phase is .Running {
         let next = commands.try_recv()
         match move next {
+            .Ok(.Commands { text, .. }) => { queue_write(mut conn, text, now)?; return },
             .Ok(.Session { text, .. }) => { queue_write(mut conn, text, now)?; return },
             .Ok(.Prompt { id, text }) => {
                 queue_write(mut conn, text, now)?

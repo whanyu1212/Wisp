@@ -240,6 +240,8 @@ fn session_input(mut screen: RpcScreen, event: terminal.Event, commands: std.syn
     let shortcut = tui.matches_chord(tui.chord('s', terminal.MOD_CTRL), event)
     if !shortcut && !screen.sessions.open { return false }
     if event is .Key { code, mods, kind, .. } {
+        // Holding Enter on /resume must not also select the first result.
+        if code == terminal.KEY_ENTER && kind != terminal.KEY_PRESS { return true }
         if shortcut && kind != terminal.KEY_REPEAT {
             dispatch_rpc(mut screen, .SessionKey('s'), commands)
         } else if mods == 0 && code != 's' {
