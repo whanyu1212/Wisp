@@ -1,5 +1,9 @@
 # Wisp Blood
 
+`wisp-blood` is an experimental client built from source. Use `wisp tui` for
+the supported Ratatui workspace. The [M5 evaluation](../benchmarks/evidence/blood_tui_decision.md)
+compares responsiveness, transcript scaling and the work of maintaining both clients.
+
 `wisp-blood` starts in an offline terminal conversation preview. Type a message and
 press **Enter** to see a simulated reply arrive one word at a time. Try `help`
 for a tour of the keys. You can edit the next draft while a reply streams.
