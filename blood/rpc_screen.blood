@@ -6,6 +6,8 @@ priv fn live_identity(screen: RpcScreen, width: u64) -> str {
     let provider = screen.provider
     let model = screen.model
     let full = "Provider: $provider  Model: $model"
+    let effort = "$full  Effort: ${screen.effort}"
+    if !screen.effort.is_empty() && effort.len() <= width { return effort }
     if full.len() <= width { return full }
     if width < 7 { return "RPC" }
     let available = width - 3
@@ -26,10 +28,16 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         screen.run.approval = .Some(move request)
         return
     }
-    if width == 0 || height == 0 { return }
+    if width == 0 || height == 0 {
+        screen.models.visible = false
+        return
+    }
     if screen.palette.open {
-        let identity = live_identity(screen, width.to_u64())
-        draw_palette(mut screen.palette, mut v, identity)
+        draw_palette(mut screen.palette, mut v)
+        return
+    }
+    if !(screen.models.phase is .Closed) {
+        draw_models(mut screen, mut v)
         return
     }
     if screen.sessions.open {
@@ -53,7 +61,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
                     if body > 3 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
                     if body > 4 && screen.client_limit > 0 {
                         let session = session_caption(screen.sessions)
-                        v.text("Ctrl+S sessions  Ctrl+P commands$session", .{ foreground: v.theme.quiet.foreground })
+                        v.text("Ctrl+S sessions  Ctrl+P commands  Ctrl+O models$session", .{ foreground: v.theme.quiet.foreground })
                     }
                     v.text(identity, .{ foreground: v.theme.text.foreground })
                     if body > 2 {
@@ -77,6 +85,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         if height > 1 {
             let hint = if screen.sessions.history.retry { "  PgUp retry" }
                 else if screen.client_limit == 0 || session_blocks_prompt(screen.sessions) { "" }
+                else if screen.models.blocked { "  Paused: Ctrl+O models" }
                 else if screen.pending.is_empty() { "  Enter send" }
                 else if screen.run.cancel_id.is_empty() { "  Esc stop" }
                 else { "" }
@@ -98,6 +107,8 @@ fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Ch
         .Prompt { id, .. } => .PromptSent(id.clone()),
         .Cancel(request) => .CancelSent(request.id.clone()),
         .Approval { decision, .. } => .DecisionSent(decision.id.clone()),
+        .Model { phase, .. } => .ModelSent(phase),
+        .CancelWake(_) => .WakeCancelSent,
     }
     let result = if commands.try_send(move command).is_ok() { move admitted } else { RpcAction.WriterBusy }
     let _ = reduce_rpc(mut screen, move result)
@@ -107,14 +118,16 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     commands: std.sync.Channel<Outgoing>) -> tui.Action {
     if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
     if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL), event) { return .Quit }
-    if screen.run.approval.is_none() && palette_input(mut screen, event, bytes, commands) { return .Redraw }
-    if screen.pending.is_empty() && !is_interrupt(event) && session_input(mut screen, event, commands) { return .Redraw }
     let interrupt = is_interrupt(event)
     if interrupt && event is .Key { kind, .. } && kind == terminal.KEY_REPEAT { return .Redraw }
     if !interrupt && screen.run.approval.is_some() {
         approval_input(mut screen, event, commands)
         return .Redraw
     }
+    if screen.models.phase is .Closed && screen.run.approval.is_none()
+        && palette_input(mut screen, event, bytes, commands) { return .Redraw }
+    if !interrupt && model_input(mut screen, event, commands) { return .Redraw }
+    if screen.pending.is_empty() && !interrupt && session_input(mut screen, event, commands) { return .Redraw }
     if interrupt || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
         if interrupt && screen.pending.is_empty() { return .Quit }
         dispatch_rpc(mut screen, .Stop, commands)

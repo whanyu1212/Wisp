@@ -101,6 +101,18 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     send -- "\033"
     see alpha
     puts "Slash help, command alias and draft restoration passed"
+    send -- "\020model"
+    see {> /model}
+    send -- "\r"
+    see {Current: fake / fake}
+    see {>\* fake / fake}
+    send -- "\r"
+    see {Default \(no effort levels\)}
+    see {Ctrl\+O apply}
+    send -- "\017"
+    see alpha
+    see {Model applied}
+    puts "Live command catalog and offline model configuration passed"
     send -- "\r"
     see {Streaming  Esc stop}
     set partial [transcript "Streaming  Esc stop  Ctrl+D quit"]

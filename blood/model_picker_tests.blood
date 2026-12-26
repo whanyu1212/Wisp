@@ -1,0 +1,370 @@
+namespace wisp
+
+priv const CURRENT_MODEL: str = r#"{"provider":"local","effective_model":"alias","catalog_model":"basic","model":"alias"}"#
+priv const NEW_MODEL: str = r#"{"provider":"remote","effective_model":"basic","catalog_model":"basic","model":"basic","effort":"HIGH"}"#
+priv const OPTIONS: str = r#"[{"name":"local","display_name":"PRIVATE","default_model":"basic","available":true,"models":[{"id":"basic"}]},{"name":"offline","display_name":"PRIVATE","default_model":"x","available":false,"models":[{"id":"x"}]},{"name":"remote","display_name":"PRIVATE","default_model":"basic","available":true,"models":[{"id":"basic","effort_levels":["LOW","HIGH"],"default_effort":"LOW"}]}]"#
+
+priv fn model_key(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, code: u32) {
+    let mods = if code == 'o' || code == 's' || code == 'r' || code == 'c' { terminal.MOD_CTRL } else { 0 }
+    let event = terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut screen, event, "", commands) is .Redraw
+}
+
+priv fn model_report(mut screen: RpcScreen, selection: str, providers: str) fails { std.json.Bad, RpcError } {
+    let conn = test_connection()
+    conn.phase = .Running
+    let frame = r#"{"type":"rpc.model_catalog","timestamp":"2026-01-02T03:04:05Z","command_id":"ID","catalog":{"selection":SELECTED,"providers":OPTIONS}}"#
+    replay(mut screen, mut conn, frame.replace("ID", screen.models.request_id)
+        .replace("SELECTED", selection).replace("OPTIONS", providers))?
+}
+
+priv fn model_done(mut screen: RpcScreen, command: str, ok: bool) {
+    let done = Completion { command: command.clone(), id: screen.models.request_id.clone(), ok }
+    assert reduce_rpc(mut screen, .Backend(.Finished(move done))).is_none()
+}
+
+priv fn load_models(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    model_key(mut screen, commands, 'o')
+    let .Ok(.Model { text, .. }) = commands.try_recv() else { assert false; return }
+    assert text == "{\"type\":\"get_model_catalog\",\"id\":\"${screen.models.request_id}\"}"
+    assert screen.models.phase is .Loading
+}
+
+priv fn try_edits(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    let keys: Vec<u32> = ['x', 'r', 'o', 's', terminal.KEY_DOWN, terminal.KEY_ENTER, terminal.KEY_PAGE_UP]
+    for code in keys {
+        model_key(mut screen, commands, code)
+    }
+    let raw = "pasted\r"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    assert rpc_input(mut screen, paste, raw, commands) is .Redraw
+    dispatch_rpc(mut screen, .Submit, commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    assert commands.len() == 0 && screen.draft.text() == "unsent"
+}
+
+priv fn select_remote(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) fails { std.json.Bad, RpcError } {
+    load_models(mut screen, commands)
+    model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", true)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+}
+
+test "confirm visible model selection" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(72, 10)
+    screen.draft.set_text("unsent")
+    screen.saved.push_front("recovered")
+    load_models(mut screen, commands)
+    try_edits(mut screen, commands)
+    model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+    assert screen.model == "unknown" && screen.models.phase is .Loading
+    model_done(mut screen, "get_model_catalog", true)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Current: local / alias") && app.contains(">* local / basic")
+    assert app.contains("Unavailable: offline / x") && !app.contains("PRIVATE")
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.status == "Provider unavailable" && screen.models.phase is .Choosing
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("remote / basic") && app.contains("Effort: Default (LOW)") && app.contains("HIGH")
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, 'o')
+    assert commands.len() == 0
+    app.resize(12, 4)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Resize")
+    model_key(mut screen, commands, 'o')
+    app.resize(72, 10)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Effort: HIGH") && app.contains("Ctrl+O apply")
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    let repeat = terminal.Event.Key { code: 'o', mods: terminal.MOD_CTRL, kind: terminal.KEY_REPEAT }
+    let _ = rpc_input(mut screen, repeat, "", commands)
+    assert commands.len() == 0
+    model_key(mut screen, commands, 'o')
+    let conn = test_connection()
+    conn.phase = .Running
+    next_write(mut conn, commands, 1)?
+    let expected = r#"{"type":"configure","id":"blood-model-2","provider":"remote","model":"basic","effort":"HIGH"}"#
+    assert conn.write.to_str()? == "$expected\n"
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    try_edits(mut screen, commands)
+    model_report(mut screen, NEW_MODEL, OPTIONS)?
+    assert screen.provider == "local" && screen.models.phase is .Applying
+    model_done(mut screen, "configure", true)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Provider: remote  Model: basic  Effort: HIGH") && app.contains("Model applied")
+    assert app.contains("unsent") && app.rt.focus.current == tui.Id.root().child("draft")
+    assert screen.saved.len() == 1 && screen.transcript.messages.is_empty()
+}
+
+test "reset effort explicitly" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(60, 8)
+    load_models(mut screen, commands)
+    model_report(mut screen, NEW_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", true)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Effort: HIGH")
+    model_key(mut screen, commands, terminal.KEY_UP)
+    model_key(mut screen, commands, terminal.KEY_UP)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    model_key(mut screen, commands, 'o')
+    let .Ok(.Model { text, .. }) = commands.try_recv() else { assert false; return }
+    assert text == r#"{"type":"configure","id":"blood-model-2","provider":"remote","model":"basic","clear_effort":true}"#
+    model_report(mut screen, NEW_MODEL.replace("\"HIGH\"", "null"), OPTIONS)?
+    model_done(mut screen, "configure", true)
+    assert screen.status == "Model applied" && screen.effort.is_empty()
+    load_models(mut screen, commands)
+    model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", true)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Default (no effort levels)") && !app.contains("LOW")
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.len() == 0 && screen.models.phase is .Closed
+}
+
+test "reject unsafe catalog options" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(80, 10)
+    for bad in [r"bad\u001b[2J", r"bad\u202e", "https://PRIVATE", "sk-PRIVATE", "org/sk-PRIVATE", "api.example.org"] {
+        load_models(mut screen, commands)
+        let providers = OPTIONS.replace("local", bad).replace("HIGH", bad)
+        model_report(mut screen, CURRENT_MODEL.replace("local", bad).replace("alias", bad), providers)?
+        model_done(mut screen, "get_model_catalog", true)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("Some options hidden") && app.contains("Current: unknown / unknown")
+        assert !app.contains("PRIVATE") && !app.contains("remote") && !app.contains(bad)
+        model_key(mut screen, commands, terminal.KEY_ENTER)
+        assert screen.status == "Provider unavailable" && commands.len() == 0
+        model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    }
+    for providers in ["[]", OPTIONS.replace("basic", "sk-PRIVATE").replace("\"x\"", "\"sk-PRIVATE\""),
+        OPTIONS.replace("local", "remote")] {
+        load_models(mut screen, commands)
+        model_report(mut screen, CURRENT_MODEL, providers)?
+        model_done(mut screen, "get_model_catalog", true)
+        assert screen.models.phase is .Closed && commands.len() == 0
+        assert screen.status == "No models listed" || screen.status == "No safe models" || screen.status == "Models unavailable"
+    }
+}
+
+test "correlate fresh model reports" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    load_models(mut screen, commands)
+    let old = screen.models.request_id.clone()
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    load_models(mut screen, commands)
+    let stale = Completion { id: old.clone(), command: "get_model_catalog", ok: true }
+    dispatch_rpc(mut screen, .Backend(.ModelCatalog { id: old.clone(), catalog: ModelCatalog {} }), commands)
+    dispatch_rpc(mut screen, .Backend(.Finished(move stale)), commands)
+    model_done(mut screen, "configure", true)
+    assert screen.models.phase is .Loading && screen.models.report.is_none()
+    model_done(mut screen, "get_model_catalog", true)
+    assert screen.status == "Models unavailable"
+    load_models(mut screen, commands)
+    model_report(mut screen, NEW_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", false)
+    assert screen.status == "Model list failed" && screen.provider == "unknown"
+    select_remote(mut screen, commands)?
+    dispatch_rpc(mut screen, .Backend(identity_notice("other", "fresh", .None)), commands)
+    assert screen.models.phase is .Closed && screen.model == "fresh"
+}
+
+test "pause after ambiguous configuration" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(64, 10)
+    for result in ["missing", "duplicate", "different", "tier", "rejected", "lost", "changed"] {
+        let screen = live_screen()
+        screen.draft.set_text("unsent")
+        select_remote(mut screen, commands)?
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        model_key(mut screen, commands, 'o')
+        assert commands.try_recv() is .Ok(.Model { .. })
+        if result == "lost" {
+            assert update_rpc(mut screen, .Disconnected, commands) is .Redraw
+            assert screen.models.phase is .Closed && screen.model == "unknown" && screen.draft.text() == "unsent"
+            continue
+        }
+        if result == "duplicate" {
+            model_report(mut screen, NEW_MODEL, OPTIONS)?
+            model_report(mut screen, NEW_MODEL, OPTIONS)?
+        }
+        if result == "changed" {
+            dispatch_rpc(mut screen, .Backend(identity_notice("other", "fresh", .None)), commands)
+            model_report(mut screen, NEW_MODEL, OPTIONS)?
+        }
+        if result == "different" { model_report(mut screen, CURRENT_MODEL, OPTIONS)? }
+        if result == "tier" { model_report(mut screen, NEW_MODEL.replace("HIGH", "LOW"), OPTIONS)? }
+        model_done(mut screen, "configure", result != "rejected")
+        if result == "rejected" {
+            assert screen.model == "alias" && !screen.models.blocked && screen.status == "Model change rejected"
+            continue
+        }
+        if result == "tier" { assert screen.effort == "LOW" && screen.status == "Model mismatch" }
+        if result == "missing" || result == "duplicate" || result == "changed" { assert screen.provider == "unknown" }
+        dispatch_rpc(mut screen, .Submit, commands)
+        assert screen.models.blocked && commands.len() == 0 && screen.draft.text() == "unsent"
+        load_models(mut screen, commands)
+        model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+        model_done(mut screen, "get_model_catalog", true)
+        model_key(mut screen, commands, terminal.KEY_ESCAPE)
+        assert !model_blocks_prompt(screen.models)
+    }
+}
+
+test "respect startup process wakes" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let started = r#"{"type":"rpc.command.started","timestamp":"2026-01-02T03:04:05Z","command_id":"wake","command_type":"process_wake"}"#
+    let finished = r#"{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"wake","command_type":"process_wake","ok":true}"#
+    let ready = finished.replace("\"wake\"", "\"blood-start\"").replace("process_wake", "get_state")
+    for early in [true, false] {
+        let conn = test_connection()
+        conn.phase = .Starting
+        let screen = RpcScreen {}
+        replay(mut screen, mut conn, started.clone())?
+        if early { replay(mut screen, mut conn, finished.clone())? }
+        replay(mut screen, mut conn, ready.clone())?
+        if !early {
+            model_key(mut screen, commands, 'o')
+            assert commands.len() == 0
+            replay(mut screen, mut conn, finished.clone())?
+        }
+        load_models(mut screen, commands)
+    }
+}
+
+test "unblock configuration behind wake" {
+    let started = r#"{"type":"rpc.command.started","timestamp":"2026-01-02T03:04:05Z","command_id":"wake","command_type":"process_wake"}"#
+    let finished = r#"{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"wake","command_type":"process_wake","ok":false}"#
+    let approval = r#"{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","name":"read","call_id":"file","safety":"read","arguments":{"path":"file"}}"#
+    let trust = r#"{"type":"trust.requested","timestamp":"2026-01-02T03:04:05Z","request_id":"a","project_path":"fixture.jsonl"}"#
+    for request in [approval, trust] {
+        for crossed in [false, true] {
+            let commands = std.sync.Channel.new<Outgoing>(3)
+            defer std.sync.Channel.release(commands)
+            let screen = live_screen()
+            screen.draft.set_text("kept")
+            let app = tui.TestApp.new<Notice>(60, 8)
+            select_remote(mut screen, commands)?
+            app.draw { mut v => draw_rpc(mut screen, mut v) }
+            model_key(mut screen, commands, 'o')
+            let conn = test_connection()
+            conn.phase = .Running
+            replay(mut screen, mut conn, started.clone())?
+            let .Some(notice) = receive(mut conn, request.clone(), 0)? else { assert false; return }
+            dispatch_rpc(mut screen, .Backend(notice.clone()), commands)
+            dispatch_rpc(mut screen, .Backend(move notice), commands)
+            assert screen.run.approval.is_none() && screen.models.phase is .Applying
+            next_write(mut conn, commands, 0)?
+            assert std.json.Cursor.new(conn.write).field("type")?.as_str()? == "configure"
+            conn.write.clear()
+            if crossed {
+                replay(mut screen, mut conn, finished.clone())?
+                replay(mut screen, mut conn, started.replace("\"wake\"", "\"next\""))?
+            }
+            next_write(mut conn, commands, 1)?
+            if crossed {
+                assert conn.write.is_empty()
+            } else {
+                assert !conn.write.is_empty()
+                assert std.json.Cursor.new(conn.write).field("type")?.as_str()? == "cancel"
+                assert std.json.Cursor.new(conn.write).field("target_id")?.as_str()? == "wake"
+                replay(mut screen, mut conn, finished.clone())?
+            }
+            model_key(mut screen, commands, terminal.KEY_ENTER)
+            assert commands.len() == 0 && screen.draft.text() == "kept"
+            model_report(mut screen, NEW_MODEL, OPTIONS)?
+            model_done(mut screen, "configure", true)
+            assert screen.status == "Model applied" && screen.draft.text() == "kept"
+        }
+    }
+}
+
+test "distinguish literal default effort" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(60, 8)
+    load_models(mut screen, commands)
+    model_report(mut screen, NEW_MODEL, OPTIONS.replace("LOW", "Default").replace("\"default_effort\":\"Default\"", "\"default_effort\":null"))?
+    model_done(mut screen, "get_model_catalog", true)
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    model_key(mut screen, commands, terminal.KEY_UP)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Effort: Default") && app.contains("Default (clear override)")
+    model_key(mut screen, commands, 'o')
+    let .Ok(.Model { text, .. }) = commands.try_recv() else { assert false; return }
+    assert text.contains("\"effort\":\"Default\"") && !text.contains("clear_effort")
+}
+
+test "serialize model commands" {
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(64, 10)
+    send_test_prompt(mut screen, commands, "running")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    screen.run.approval = .Some(Approval { call_id: "id", heading: "Read", detail: "Path" })
+    model_key(mut screen, commands, 'o')
+    assert screen.run.approval.is_some() && commands.len() == 0
+    model_key(mut screen, commands, 'c')
+    model_key(mut screen, commands, 'o')
+    assert commands.try_recv() is .Ok(.Cancel(_)) && screen.models.phase is .Closed
+    finish_test_prompt(mut screen, false)
+    screen.sessions.request_id = "working"
+    open_model_picker(mut screen, commands)
+    screen.sessions.request_id = ""
+    screen.sessions.open = true
+    model_key(mut screen, commands, 'o')
+    screen.sessions.open = false
+    dispatch_rpc(mut screen, .Backend(.WakeStarted("wake")), commands)
+    model_key(mut screen, commands, 'o')
+    assert commands.len() == 0
+    let done = Completion { id: "wake", command: "process_wake", ok: true }
+    dispatch_rpc(mut screen, .Backend(.Finished(done.clone())), commands)
+    screen.client_limit = 16
+    model_key(mut screen, commands, 'o')
+    assert screen.status == "Model request too large" && screen.models.serial == 0
+    screen.client_limit = 1024
+    assert commands.try_send(.Cancel(Cancel { target_id: "busy" })).is_ok()
+    model_key(mut screen, commands, 'o')
+    assert screen.status == "Writer busy" && screen.models.serial == 0
+    assert commands.try_recv() is .Ok(.Cancel(_))
+    select_remote(mut screen, commands)?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    dispatch_rpc(mut screen, .Backend(.WakeStarted("wake")), commands)
+    model_key(mut screen, commands, 'o')
+    assert commands.len() == 0
+    dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+    assert commands.try_send(.Cancel(Cancel { target_id: "busy" })).is_ok()
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    model_key(mut screen, commands, 'o')
+    assert screen.status == "Writer busy" && screen.models.phase is .Review && screen.models.serial == 1
+    assert commands.try_recv() is .Ok(.Cancel(_))
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    model_key(mut screen, commands, 'o')
+    assert commands.try_recv() is .Ok(.Model { .. }) && screen.models.serial == 2
+}

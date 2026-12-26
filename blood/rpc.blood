@@ -14,6 +14,8 @@ enum Outgoing {
     Prompt { id: str, text: str },
     Cancel { request: Cancel },
     Approval { prompt: str, decision: Decision },
+    Model { phase: ModelPhase, text: str },
+    CancelWake { request: Cancel },
 }
 
 @derive(Copy)
@@ -72,11 +74,20 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
     if conn.phase is .Running {
         let next = commands.try_recv()
         match move next {
-            .Ok(.Commands { text, .. }) => { queue_write(mut conn, text, now)?; return },
-            .Ok(.Session { text, .. }) => { queue_write(mut conn, text, now)?; return },
+            .Ok(.Commands { text, .. }) | .Ok(.Session { text, .. }) | .Ok(.Model { text, .. }) => {
+                queue_write(mut conn, text, now)?
+                return
+            },
             .Ok(.Prompt { id, text }) => {
                 queue_write(mut conn, text, now)?
                 conn.active_prompt = .Some(move id)
+                return
+            },
+            .Ok(.CancelWake(request)) => {
+                // A delayed cancellation must never target a later wake.
+                if conn.active_wake is .Some(id) && request.target_id == id {
+                    queue_write(mut conn, std.json.encode(request), now)?
+                }
                 return
             },
             .Ok(.Cancel(request)) => {
@@ -173,7 +184,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
     }
     let event = decode_event(text, conn.seed)?
     if conn.phase is .Starting && event is .RpcStateReported(snapshot) && snapshot.command_id == "blood-start" {
-        return .Some(identity_notice(snapshot.state.provider, snapshot.state.model ?? ""))
+        return .Some(identity_notice(snapshot.state.provider, snapshot.state.model ?? "", snapshot.state.effort))
     }
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
@@ -183,7 +194,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             if id.is_empty() || id.len() > 256 { fail .Invalid }
             if start.command_type == "prompt" { return .Some(.Started(move id)) }
             conn.active_wake = .Some(id.clone())
-            if conn.phase is .Running { return .Some(.WakeStarted(move id)) }
+            if conn.phase is .Running || conn.phase is .Starting { return .Some(.WakeStarted(move id)) }
         }
     }
     if event is .RpcCommandFinished(end) {
@@ -205,6 +216,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             conn.phase = .Running
             return .Some(.Ready(conn.limits.client))
         }
+        if conn.phase is .Starting && done.command == "process_wake" { return .Some(.Finished(move done)) }
         if conn.phase is .AwaitingReply && done.id == "blood-stop" {
             if done.command != "shutdown" || !done.ok { fail .Shutdown }
             conn.write.clear()
@@ -217,6 +229,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         if event is .RpcSessionsReported(page) { return .Some(catalog_notice(page)) }
         if event is .RpcSessionSelected(selected) { return .Some(selected_notice(selected)) }
         if event is .RpcMessagesReported(page) { return .Some(history_notice(page, conn.seed)) }
+        if event is .RpcModelCatalogReported(page) { return .Some(model_notice(page, conn.seed)) }
     }
     if conn.phase is .Starting || conn.phase is .Running {
         let notice = conversation_event(move event)?

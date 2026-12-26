@@ -1,0 +1,286 @@
+namespace wisp
+
+@derive(Copy)
+enum ModelPhase { Closed, Loading, Choosing, Review, Applying }
+
+struct ModelPicker {
+    phase: ModelPhase = .Closed,
+    serial: u64 = 0,
+    request_id: str = "",
+    report: Option<ModelCatalog> = .None,
+    catalog: ModelCatalog = ModelCatalog {},
+    index: u64 = 0,
+    tier: u64 = 0,
+    visible: bool = false,
+    blocked: bool = false,
+}
+
+fn model_blocks_prompt(picker: ModelPicker) -> bool {
+    picker.blocked || !(picker.phase is .Closed)
+}
+
+priv fn model_idle(screen: RpcScreen) -> bool {
+    screen.client_limit > 0 && screen.pending.is_empty() && screen.wake_id.is_empty()
+        && screen.run.approval.is_none() && !screen.palette.open && !session_blocks_prompt(screen.sessions)
+}
+
+priv fn model_id(serial: u64) -> str { "blood-model-$serial" }
+
+priv fn send_model(mut screen: RpcScreen, phase: ModelPhase, move text: str, commands: std.sync.Channel<Outgoing>) {
+    if text.len() > screen.client_limit {
+        screen.status = "Model request too large"
+        return
+    }
+    send_rpc(mut screen, .Model { phase, text: move text }, commands)
+}
+
+// Shared entry point for keyboard and command dispatch. Fetch a fresh catalog
+// on every open; session changes can replace the provider registry.
+fn open_model_picker(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    if !model_idle(screen) || !(screen.models.phase is .Closed) { return }
+    // Dismissed lookups share one slot; keep two free for prompt and cancel.
+    if commands.len() != 0 {
+        screen.status = "Writer busy"
+        return
+    }
+    let id = model_id(screen.models.serial + 1)
+    send_model(mut screen, .Loading, "{\"type\":\"get_model_catalog\",\"id\":\"$id\"}", commands)
+}
+
+priv fn picked_effort(picker: ModelPicker) -> str {
+    if picker.tier == 0 { return "" }
+    picker.catalog.choices[picker.index].levels[picker.tier - 1].clone()
+}
+
+priv fn configure_model(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    if !model_idle(screen) || !screen.models.visible { return }
+    let choice = screen.models.catalog.choices[screen.models.index]
+    let id = model_id(screen.models.serial + 1)
+    let text = "{\"type\":\"configure\",\"id\":\"$id\",\"provider\":${std.json.encode(choice.provider)},\"model\":${std.json.encode(choice.model)}"
+    let effort = picked_effort(screen.models)
+    if effort.is_empty() { text.push(",\"clear_effort\":true}") }
+    else { text.push(",\"effort\":${std.json.encode(effort)}}") }
+    screen.models.visible = false
+    send_model(mut screen, .Applying, move text, commands)
+}
+
+// Only advance the sequence after the writer accepts the frame.
+fn model_sent(mut screen: RpcScreen, phase: ModelPhase) {
+    screen.models.serial += 1
+    screen.models.request_id = model_id(screen.models.serial)
+    screen.models.phase = phase
+    screen.status = if phase is .Loading { "Loading models" } else { "Applying model" }
+}
+
+priv fn close_models(mut screen: RpcScreen, status: str) {
+    screen.models = ModelPicker { serial: screen.models.serial, blocked: screen.models.blocked }
+    screen.status = status.clone()
+}
+
+fn stage_models(mut picker: ModelPicker, id: str, move catalog: ModelCatalog) {
+    if id.is_empty() || id != picker.request_id { return }
+    // Two snapshots for one command are ambiguous, even when the last matches.
+    picker.report = if picker.report.is_none() { .Some(move catalog) } else { .Some(ModelCatalog { valid: false }) }
+}
+
+fn invalidate_models(mut screen: RpcScreen) {
+    if screen.models.phase is .Applying {
+        screen.models.report = .Some(ModelCatalog { valid: false })
+        screen.provider = "unknown"
+        screen.model = "unknown"
+        screen.effort = ""
+    } else if !(screen.models.phase is .Closed) {
+        close_models(mut screen, "Models changed; Ctrl+O reload")
+    }
+}
+
+priv fn confirmed_model(picker: ModelPicker, catalog: ModelCatalog) -> bool {
+    let choice = picker.catalog.choices[picker.index]
+    if !catalog.explicit || choice.provider != catalog.provider || choice.model != catalog.model
+        || picked_effort(picker) != catalog.effort || catalog.choices.is_empty() { return false }
+    let actual = catalog.choices[catalog.index]
+    actual.current && actual.available && actual.model == choice.model
+        && (catalog.effort.is_empty() || actual.levels.contains(catalog.effort))
+}
+
+fn finish_models(mut screen: RpcScreen, done: Completion) {
+    let applying = screen.models.phase is .Applying
+    let expected = if applying { "configure" } else { "get_model_catalog" }
+    if done.command != expected { return }
+    screen.models.request_id = ""
+    let report = std.mem.replace(mut screen.models.report, .None)
+    if !done.ok && (!applying || report.is_none()) {
+        close_models(mut screen, if applying { "Model change rejected" } else { "Model list failed" })
+        return
+    }
+    // Configure can succeed without a catalog. Never infer success from the
+    // requested values, or send another prompt under an unverified identity.
+    if !done.ok || report.is_none() || report is .Some(page) && !page.valid {
+        if applying {
+            invalidate_models(mut screen)
+            screen.models.blocked = true
+        }
+        close_models(mut screen, if applying { "Model unverified" } else { "Models unavailable" })
+        return
+    }
+    let .Some(catalog) = report else { return }
+    screen.provider = catalog.provider.clone()
+    screen.model = catalog.model.clone()
+    screen.effort = catalog.effort.clone()
+    if applying {
+        let matches = confirmed_model(screen.models, catalog)
+        screen.models.blocked = !matches
+        close_models(mut screen, if matches { "Model applied" } else { "Model mismatch" })
+        return
+    }
+    if screen.provider != "unknown" && screen.model != "unknown" && screen.effort != "unknown" {
+        screen.models.blocked = false
+    }
+    if catalog.choices.is_empty() {
+        close_models(mut screen, if catalog.hidden { "No safe models" } else { "No models listed" })
+        return
+    }
+    screen.models.phase = .Choosing
+    screen.models.index = catalog.index
+    screen.models.catalog = move catalog
+    screen.status = "Provider / model"
+}
+
+priv fn review_model(mut screen: RpcScreen) {
+    let choice = screen.models.catalog.choices[screen.models.index]
+    if !choice.available {
+        screen.status = "Provider unavailable"
+        return
+    }
+    let tier: u64 = 0
+    if choice.current {
+        for i in 0..choice.levels.len() {
+            if choice.levels[i] == screen.effort { tier = i + 1 }
+        }
+    }
+    screen.models.tier = tier
+    screen.models.phase = .Review
+    screen.models.visible = false
+    screen.status = "Review model for this run"
+}
+
+priv fn move_model(mut picker: ModelPicker, code: u32) {
+    let review = picker.phase is .Review
+    let index = if review { picker.tier } else { picker.index }
+    let last = if review { picker.catalog.choices[picker.index].levels.len() } else { picker.catalog.choices.len() - 1 }
+    if code == terminal.KEY_DOWN && index < last { index += 1 }
+    if code == terminal.KEY_UP && index > 0 { index -= 1 }
+    if review {
+        picker.tier = index
+        picker.visible = false
+    } else {
+        picker.index = index
+    }
+}
+
+fn model_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.Channel<Outgoing>) -> bool {
+    let shortcut = tui.matches_chord(tui.chord('o', terminal.MOD_CTRL), event)
+    let phase = screen.models.phase
+    if phase is .Closed {
+        if !shortcut { return false }
+        if event is .Key { kind, .. } && kind == terminal.KEY_PRESS { open_model_picker(mut screen, commands) }
+        return true
+    }
+    // While waiting, swallow edits, paste, submits, draft swaps and session
+    // shortcuts. Only the read-only request can safely be abandoned.
+    if phase is .Applying { return true }
+    if event is .Key { code, mods, kind, .. } {
+        if mods == 0 && code == terminal.KEY_ESCAPE && kind == terminal.KEY_PRESS {
+            if phase is .Review {
+                screen.models.phase = .Choosing
+                screen.status = "Provider / model"
+            } else {
+                close_models(mut screen, "Connected")
+            }
+        } else if phase is .Loading {
+            return true
+        } else if mods == 0 && (code == terminal.KEY_DOWN || code == terminal.KEY_UP) {
+            move_model(mut screen.models, code)
+            screen.status = if phase is .Choosing { "Provider / model" } else { "Review model for this run" }
+        } else if kind == terminal.KEY_PRESS && phase is .Choosing && mods == 0 && code == terminal.KEY_ENTER {
+            review_model(mut screen)
+        } else if kind == terminal.KEY_PRESS && phase is .Review && shortcut {
+            configure_model(mut screen, commands)
+        }
+    }
+    true
+}
+
+priv fn effort_title(choice: ModelChoice, index: u64) -> str {
+    if index != 0 { return choice.levels[index - 1].clone() }
+    if choice.levels.is_empty() { return "Default (no effort levels)" }
+    if choice.default_effort.is_empty() { return "Default (clear override)" }
+    "Default (${choice.default_effort})"
+}
+
+priv fn draw_model_review(mut screen: RpcScreen, mut v: tui.View<Notice>) {
+    let picker = screen.models
+    let choice = picker.catalog.choices[picker.index]
+    let pair = "${choice.provider} / ${choice.model}"
+    let effort = "Effort: ${effort_title(choice, picker.tier)}"
+    let hint = if screen.wake_id.is_empty() { "Ctrl+O apply   Esc back" } else { "Wake active   Esc back" }
+    let width = v.width().to_u64()
+    let rows = v.height().to_u64()
+    let fits = rows >= 5 && width >= pair.len() && width >= effort.len() && width >= 26
+    v.col(tui.Box.fill()) { mut v =>
+        if !fits {
+            v.text("Resize to review; Esc back")
+        } else {
+            v.text(screen.status, .{ foreground: v.theme.accent.foreground, bold: true })
+            v.text(pair)
+            v.text(effort, .{ foreground: v.theme.accent.foreground })
+            if !choice.levels.is_empty() {
+                v.text("Up/Down change effort")
+                let count = rows - 5
+                let start = picker.tier + 1 - std.num.min(count, picker.tier + 1)
+                for i in start..std.num.min(start + count, choice.levels.len() + 1) {
+                    let arrow = if i == picker.tier { ">" } else { " " }
+                    v.text("$arrow ${effort_title(choice, i)}")
+                }
+            }
+            v.text(hint, .{ foreground: v.theme.accent.foreground })
+        }
+    }
+    screen.models.visible = fits && screen.wake_id.is_empty()
+}
+
+fn draw_models(mut screen: RpcScreen, mut v: tui.View<Notice>) {
+    if screen.models.phase is .Review {
+        draw_model_review(mut screen, mut v)
+        return
+    }
+    let picker = screen.models
+    let rows = v.height().to_u64()
+    let count = if rows > 3 { rows - 3 } else { 1u64 }
+    let start = picker.index - std.num.min(picker.index, count - 1)
+    let effort = if !screen.effort.is_empty() { screen.effort.clone() }
+        else if !picker.catalog.choices.is_empty() && picker.catalog.choices[picker.catalog.index].current {
+            effort_title(picker.catalog.choices[picker.catalog.index], 0)
+        } else { "Default" }
+    v.col(tui.Box.fill()) { mut v =>
+        if !(picker.phase is .Choosing) {
+            v.text(screen.status, .{ foreground: v.theme.accent.foreground })
+            if picker.phase is .Loading { v.text("Esc back") }
+        } else {
+            if rows > 3 {
+                let hidden = if picker.catalog.hidden { "  Some options hidden" } else { "" }
+                v.text("${screen.status}$hidden", .{ foreground: v.theme.accent.foreground, bold: true })
+            }
+            if rows > 2 { v.text("Current: ${screen.provider} / ${screen.model}  Effort: $effort") }
+            for i in start..std.num.min(start + count, picker.catalog.choices.len()) {
+                let choice = picker.catalog.choices[i]
+                let arrow = if i == picker.index { ">" } else { " " }
+                let mark = if choice.current { "*" } else { " " }
+                let disabled = if choice.available { "" } else { "Unavailable: " }
+                let color = if i == picker.index { v.theme.accent.foreground } else { v.theme.text.foreground }
+                v.text("$arrow$mark $disabled${choice.provider} / ${choice.model}", .{ foreground: color })
+            }
+            if rows > 1 { v.text("Up/Down  Enter review  Esc back", .{ foreground: v.theme.quiet.foreground }) }
+        }
+    }
+}

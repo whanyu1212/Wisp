@@ -1,0 +1,85 @@
+namespace wisp
+
+struct ModelChoice {
+    provider: str,
+    model: str,
+    available: bool,
+    current: bool,
+    levels: Vec<str> = [],
+    default_effort: str = "",
+}
+
+struct ModelCatalog {
+    provider: str = "unknown",
+    model: str = "unknown",
+    effort: str = "",
+    explicit: bool = false,
+    choices: Vec<ModelChoice> = [],
+    index: u64 = 0,
+    hidden: bool = false,
+    valid: bool = true,
+}
+
+// Keep provider-specific case and distinguish an unset override from a
+// literal tier like "none". Never turn a rejected label into a wire value.
+fn effort_label(level: Option<str>) -> str {
+    let .Some(value) = level else { return "" }
+    if value.contains("/") || value.contains(":") || value.contains(".") { return "unknown" }
+    identity_label(value)
+}
+
+priv fn model_choice(provider: str, entry: WireRpcModelCatalogEntry, available: bool, current: bool)
+    -> Option<ModelChoice> {
+    let model = identity_label(entry.id)
+    if model == "unknown" { return .None }
+    let choice = ModelChoice { provider: provider.clone(), model: move model, available, current }
+    for level in entry.effort_levels {
+        if effort_label(.Some(level.clone())) == "unknown" || choice.levels.contains(level) { return .None }
+        choice.levels.push(level.clone())
+    }
+    if entry.default_effort is .Some(level) {
+        if !choice.levels.contains(level) { return .None }
+        choice.default_effort = level.clone()
+    }
+    .Some(move choice)
+}
+
+// The configured name can be an alias, or absent when the provider supplies
+// a default. Mark its canonical row but show the actual effective name.
+priv fn project_models(snapshot: WireRpcModelCatalogSnapshot, seed: std.crypto.SipKey) -> ModelCatalog {
+    let selected = snapshot.selection
+    let effective = selected.effective_model ?? (selected.model ?? "")
+    let canonical = selected.catalog_model ?? effective
+    let catalog = ModelCatalog {
+        provider: provider_label(selected.provider), model: identity_label(effective),
+        effort: effort_label(selected.effort), explicit: selected.model.is_some(),
+    }
+    if selected.model is .Some(name) && name != effective { return ModelCatalog { valid: false } }
+    let providers = std.SecureMap.with_key<str, bool>(seed)
+    for provider in snapshot.providers {
+        let name = provider_label(provider.name)
+        if name == "unknown" {
+            catalog.hidden = true
+            continue
+        }
+        if providers.contains(name) { return ModelCatalog { valid: false } }
+        providers.insert(name.clone(), true)
+        let seen = std.SecureMap.with_key<str, bool>(seed)
+        for entry in provider.models {
+            if seen.contains(entry.id) { return ModelCatalog { valid: false } }
+            seen.insert(entry.id.clone(), true)
+            let current = name == catalog.provider && entry.id == canonical
+            if model_choice(name, entry, provider.available, current) is .Some(choice) {
+                if current { catalog.index = catalog.choices.len() }
+                catalog.choices.push(move choice)
+            } else {
+                catalog.hidden = true
+            }
+        }
+    }
+    catalog
+}
+
+fn model_notice(page: WireRpcModelCatalogReported, seed: std.crypto.SipKey) -> Notice {
+    .ModelCatalog { id: page.command_id.clone(), catalog: project_models(page.catalog, seed) }
+}
