@@ -54,6 +54,56 @@ priv fn select_remote(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing
     model_key(mut screen, commands, terminal.KEY_DOWN)
 }
 
+test "review filtered model explicitly" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    screen.draft.set_text("saved")
+    load_models(mut screen, commands)
+    model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", true)
+    for code in "remote".chars() {
+        let _ = rpc_input(mut screen, .Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", commands)
+    }
+    let app = tui.TestApp.new<Notice>(44, 14)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("remote / basic") && !app.contains("offline") && app.contains("Draft: saved")
+    model_key(mut screen, commands, terminal.KEY_ENTER)
+    model_key(mut screen, commands, 'o')
+    assert commands.len() == 0
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+O apply") && app.contains("remote / basic")
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    model_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.len() == 0 && screen.draft.text() == "saved"
+}
+
+test "require flushed model review" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(92, 24)
+    load_models(mut screen, commands)
+    model_report(mut screen, CURRENT_MODEL, OPTIONS)?
+    model_done(mut screen, "get_model_catalog", true)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    model_key(mut screen, commands, terminal.KEY_DOWN)
+    for code in [terminal.KEY_ENTER, terminal.KEY_DOWN] {
+        let _ = live_input(mut screen, .Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", commands, inbox)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        let apply = terminal.Event.Key { code: 'o', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+        let _ = live_input(mut screen, apply, "", commands, inbox)
+        assert commands.len() == 0 && screen.models.phase is .Review
+        let .Ok(notice) = inbox.try_recv() else { assert false; return }
+        let _ = update_rpc(mut screen, move notice, commands)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+    }
+    model_key(mut screen, commands, 'o')
+    assert commands.try_recv() is .Ok(.Model { phase: .Applying, .. })
+}
+
 test "confirm visible model selection" {
     let screen = live_screen()
     let commands = std.sync.Channel.new<Outgoing>(2)

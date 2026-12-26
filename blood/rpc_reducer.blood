@@ -418,9 +418,15 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                     state.files = FilePicker {}
                     state.run.approval = .Some(move request)
                 },
-                .Resolved(id) => {
-                    if state.run.approval is .Some(request) && id == request.call_id {
+                .Resolved { call_id, name, approved } => {
+                    if state.run.approval is .Some(request) && call_id == request.call_id {
                         state.run.approval = .None
+                        state.run.tool_batch = true
+                        record_tool(mut state.run.tools, ToolUpdate {
+                            call_id: move call_id, name: move name, authorized: approved,
+                            phase: if approved { .Authorized } else { .Finished },
+                            detail: if approved { "awaiting result" } else { "denied" },
+                        })
                     }
                 },
                 .Turn(turn) => {

@@ -63,20 +63,35 @@ case "$SCENARIO" in
     multiline)
         start_prompt 1 '"prompt":"first\nsecond\nthird"'
         finish_prompt 1 "multiline received" ;;
-    allow|deny)
+    allow|deny|stale|refused|review_loss)
         start_prompt 1 question
         echo '{"type":"tool.execution.started","timestamp":"2026-01-02T03:04:05Z","name":"read","call_id":"PRIVATE_ID","arguments":{"path":"PRIVATE_ARGS"}}'
         read -r _ < release
         echo '{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","call_id":"PRIVATE_ID","name":"read","arguments":{"path":"src/main.txt"},"safety":"read"}'
-        IFS= read -r decision
-        approved=false
-        if test "$SCENARIO" = allow; then approved=true; fi
-        test "$decision" = '{"type":"approval","id":"decision-1","call_id":"PRIVATE_ID","approved":'"$approved"'}'
-        echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"decision-1","command_type":"approval","ok":true}'
-        printf '{"type":"tool.approval.resolved","timestamp":"2026-01-02T03:04:05Z","call_id":"PRIVATE_ID","name":"read","approved":%s}\n' "$approved"
-        finish_prompt 1 "decision received"
-        start_prompt 2 draft-kept
-        finish_prompt 2 "follow-up received" ;;
+        case "$SCENARIO" in
+            stale|review_loss)
+                read -r _ < release
+                if test "$SCENARIO" = review_loss; then exit 1; fi
+                echo '{"type":"tool.approval.resolved","timestamp":"2026-01-02T03:04:05Z","call_id":"PRIVATE_ID","name":"read","approved":false}'
+                finish_prompt 1 "approval expired" ;;
+            refused)
+                IFS= read -r decision
+                test "$decision" = '{"type":"approval","id":"decision-1","call_id":"PRIVATE_ID","approved":true}'
+                echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"decision-1","command_type":"approval","ok":false,"error":"PRIVATE_REASON"}'
+                IFS= read -r cancel
+                test "$cancel" = '{"type":"cancel","id":"stop-1","target_id":"blood-prompt-1"}'
+                echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-1","command_type":"prompt","ok":false,"error":"RPC command cancelled: blood-prompt-1"}' ;;
+            allow|deny)
+                IFS= read -r decision
+                approved=false
+                if test "$SCENARIO" = allow; then approved=true; fi
+                test "$decision" = '{"type":"approval","id":"decision-1","call_id":"PRIVATE_ID","approved":'"$approved"'}'
+                echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"decision-1","command_type":"approval","ok":true}'
+                printf '{"type":"tool.approval.resolved","timestamp":"2026-01-02T03:04:05Z","call_id":"PRIVATE_ID","name":"read","approved":%s}\n' "$approved"
+                finish_prompt 1 "decision received"
+                start_prompt 2 draft-kept
+                finish_prompt 2 "follow-up received" ;;
+        esac ;;
     stream|interrupt|approval|lost|lost_signal)
         start_prompt 1 question
         echo '{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"content_kind":"thinking","delta":"PRIVATE_THINKING"}'

@@ -97,12 +97,24 @@ priv fn filter_commands(mut palette: CommandPalette) {
     for i in 0..palette.matches.len() {
         let item = palette.entries[palette.matches[i]]
         if item.title == token || item.shortcut.split(" ").contains(token) {
-            let index = palette.matches[i]
-            palette.matches[i] = palette.matches[0]
-            palette.matches[0] = index
+            // An explicit lookup should explain even an unavailable exact
+            // match. Otherwise keep usable actions ahead of discovery rows.
+            if i > 0 {
+                let index = palette.matches[i]
+                palette.matches[i] = palette.matches[0]
+                palette.matches[0] = index
+            }
             return
         }
     }
+    let enabled: Vec<u64> = []
+    let disabled: Vec<u64> = []
+    for index in palette.matches {
+        if palette_action(palette.entries[index].title) is .Unavailable { disabled.push(index) }
+        else { enabled.push(index) }
+    }
+    enabled.append_move(move disabled)
+    palette.matches = move enabled
 }
 
 fn finish_commands(mut palette: CommandPalette, done: Completion) {
@@ -214,14 +226,23 @@ priv fn command_info(mut v: tui.View<Notice>, action: PaletteAction) {
             v.text("Esc stop   Ctrl+D quit")
         },
         .Quit => v.text("Ctrl+D quit and discard drafts"),
-        .Unavailable => v.text("Unavailable in Blood"),
+        .Unavailable => v.text("Unavailable in Blood · use wisp tui"),
         .Resume | .Models | .Diff | .Context => (),
     }
     v.text("Esc close", .{ foreground: v.theme.quiet.foreground })
 }
 
-fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>) {
-    let rows = v.height().to_u64()
+fn command_search(mut palette: CommandPalette, mut v: tui.View<Notice>) {
+    let width = v.width()
+    let prefix = if palette.slash && width > 2 { "/" } else { "" }
+    palette.query.sync_scroll_with(width - prefix.len().to_u16(), 1, v.width_method)
+    v.row(tui.Box { width: .Fill, height: .fixed(1), background: v.theme.sunken }) { mut v =>
+        if !prefix.is_empty() { v.text(prefix, .{ foreground: v.theme.accent.foreground }) }
+        tui.text_input_themed(mut v, "command-search", mut palette.query, "Search commands", height: .fixed(1))
+    }
+}
+
+fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>, rows: u64, slash: bool) {
     let width = v.width()
     v.col(tui.Box.fill()) { mut v =>
         if palette.detail is .Some(.Context) {
@@ -229,14 +250,13 @@ fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>) {
         } else if palette.detail is .Some(action) {
             command_info(mut v, action)
         } else {
-            if rows >= 4 { v.text("Commands", .{ foreground: v.theme.accent.foreground, bold: true }) }
-            palette.query.sync_scroll_with(width, 1, v.width_method)
-            tui.text_input_themed(mut v, "command-search", mut palette.query, "Search commands", height: .fixed(1))
+            if rows >= 4 || slash { v.text("Commands", .{ foreground: v.theme.accent.foreground, bold: true }) }
+            if !slash { command_search(mut palette, mut v) }
             if !palette.request.is_empty() { v.text("Loading commands") }
             else if !palette.error.is_empty() { v.text(palette.error) }
             else if palette.matches.is_empty() { v.text("No matching commands") }
             else {
-                let count = if rows >= 4 { rows - 3 } else { 1u64 }
+                let count = if slash { rows - 2 } else if rows >= 4 { rows - 3 } else { 1u64 }
                 palette.page_size = count
                 let start = palette.selected - std.num.min(palette.selected, count - 1)
                 for i in start..std.num.min(start + count, palette.matches.len()) {
@@ -248,9 +268,7 @@ fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>) {
                         let label = if width < 40 { "[off]" } else { "[Unavailable]" }
                         "$mark $label ${item.title}$aliases  ${item.hint}"
                     } else { "$mark ${item.title}$aliases  ${item.hint}" }
-                    let color = if active { v.theme.accent.foreground } else { v.theme.text.foreground }
-                    v.text(ui.tokens.fit_with(line, width.to_u64(), .Right, v.width_method),
-                        .{ foreground: color, bold: active })
+                    picker_row(mut v, ui.tokens.fit_with(line, width.to_u64(), .Right, v.width_method), active)
                 }
             }
             if rows >= 3 { v.text("Esc close   Enter choose   Up/Down", .{ foreground: v.theme.quiet.foreground }) }

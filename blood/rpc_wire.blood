@@ -184,7 +184,7 @@ enum Notice {
     Ended { outcome: Outcome, output: Option<i64>, duration_ms: Option<i64> },
     Unsupported,
     Approval { request: Approval },
-    Resolved { call_id: str },
+    Resolved { call_id: str, name: str, approved: bool },
     Tool { update: ToolUpdate },
     Finished { done: Completion },
     Other,
@@ -281,9 +281,11 @@ fn conversation_turn(turn: i64) -> u64 fails { RpcError } {
     turn.to_u64()
 }
 
-priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes: u64, truncated: bool) -> str {
+priv fn tool_result(name: str, error: bool, code: Option<str>, process: Option<str>, bytes: u64, truncated: bool) -> str {
     if process is .Some(status) && status == "cancelled" { return "cancelled" }
-    let result = if error { "failed: ${code ?? "error"}" } else { "done" }
+    if code is .Some(reason) && reason == "approval_denied" { return "denied" }
+    let result = if error { "failed: ${code ?? "error"}" }
+        else if name == "edit" || name == "write" { "applied" } else { "done" }
     let suffix = if truncated { " (truncated)" } else { "" }
     "$result · $bytes bytes$suffix"
 }
@@ -345,17 +347,19 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .ToolExecutionProgress(p) => tool_notice(p.call_id, p.name, .Progress,
             "${p.elapsed_ms} ms · out ${p.stdout_bytes} B · err ${p.stderr_bytes} B", p.sequence),
         .ToolExecutionEnded(call) => finished_tool(call.call_id, call.name,
-            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+            tool_result(call.name, call.is_error, call.failure_code, call.process_state, call.output.len(),
                 call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
         .ToolResultReady(call) => finished_tool(call.call_id, call.name,
-            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+            tool_result(call.name, call.is_error, call.failure_code, call.process_state, call.output.len(),
                 call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
         .ToolNestedCallStarted(call) => tool_notice(call.call_id, call.name, .Running,
             "", 0, .Some(call.parent_call_id.clone())),
         .ToolNestedCallEnded(end) => tool_notice(end.call.call_id, end.call.name, .Finished,
             if end.call.is_error { "failed" } else { "done" }, 0, .Some(end.parent_call_id.clone())),
         .ToolApprovalRequested(request) => approval_notice(request),
-        .ToolApprovalResolved(result) => .Resolved(result.call_id.clone()),
+        .ToolApprovalResolved(result) => .Resolved {
+            call_id: result.call_id.clone(), name: tool_label(result.name), approved: result.approved,
+        },
         .TrustRequested(_) => .Unsupported,
         .RpcGitDiffReported(report) => diff_notice(report),
         _ => .Other,

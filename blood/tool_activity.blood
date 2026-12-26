@@ -3,7 +3,7 @@ namespace wisp
 // Only public metadata crosses into the UI. In particular, a tool's output,
 // summary, arguments, stderr and error message may all contain credentials.
 @derive(Copy)
-enum ToolPhase { Requested, Running, Progress, Finished }
+enum ToolPhase { Requested, Authorized, Running, Progress, Finished }
 
 struct ChildResult {
     id: str,
@@ -20,16 +20,18 @@ struct ToolUpdate {
     detail: str = "",
     parent_number: u64 = 0,
     children: Vec<ChildResult> = [],
+    authorized: bool = false,
 }
 
 struct ToolLog {
     calls: Vec<ToolUpdate> = [],
     latest: u64 = 0,
     omitted: bool = false,
+    overflow_name: str = "",
     turn_start: u64 = 0,
 }
 
-priv fn tool_label(name: str) -> str {
+fn tool_label(name: str) -> str {
     match name {
         "read" | "write" | "edit" | "bash" | "grep" | "find" | "ls" | "read_output"
         | "spawn_agent" | "mcp_call" | "tool_search" | "tool_describe" | "codemode" => name.clone(),
@@ -73,13 +75,19 @@ priv fn record_call(mut log: ToolLog, move update: ToolUpdate) {
         }
         if old.call_id != update.call_id || old.parent != update.parent { continue }
         if old.phase is .Finished || update.phase is .Requested { return }
-        if update.phase is .Running && !(old.phase is .Requested) { return }
+        if update.phase is .Running && !(old.phase is .Requested || old.phase is .Authorized) { return }
         if update.phase is .Progress && update.sequence <= old.sequence { return }
+        update.authorized = old.authorized || update.authorized
         log.calls[i] = move update
         log.latest = i
+        log.overflow_name = ""
         return
     }
-    if log.calls.len() >= 32 { log.omitted = true; return }
+    if log.calls.len() >= 32 {
+        log.omitted = true
+        log.overflow_name = if update.parent.is_some() { "nested ${update.name}" } else { update.name.clone() }
+        return
+    }
     log.latest = log.calls.len()
     log.calls.push(move update)
 }
@@ -91,6 +99,7 @@ fn record_tool(mut log: ToolLog, move update: ToolUpdate) {
     // Nested events are best effort. The parent result also contains calls
     // whose individual start or end never arrived.
     let latest = log.latest
+    let overflow = log.overflow_name.clone()
     for child in children {
         record_call(mut log, ToolUpdate {
             parent: .Some(parent.clone()), call_id: child.id.clone(), name: child.name.clone(),
@@ -98,6 +107,7 @@ fn record_tool(mut log: ToolLog, move update: ToolUpdate) {
         })
     }
     log.latest = latest
+    log.overflow_name = move overflow
 }
 
 priv fn tool_summary(log: ToolLog, index: u64, unfinished: str) -> str {
@@ -111,15 +121,17 @@ priv fn tool_summary(log: ToolLog, index: u64, unfinished: str) -> str {
         else if call.phase is .Requested { "requested" }
         else if call.phase is .Running { "running" }
         else { call.detail.clone() }
-    "$prefix#${index + 1} ${call.name} · $detail"
+    let approval = if call.authorized { "authorized · " } else { "" }
+    "$prefix#${index + 1} ${call.name} · $approval$detail"
 }
 
 // Show the latest update in a fixed-height strip so progress never pushes
 // the reader away from a pinned row. Keep one final summary per call.
 fn tool_strip(log: ToolLog, width: u16, method: ui.tokens.WidthMethod) -> str {
-    if log.omitted { return "32+ tool calls; details limited" }
+    if !log.overflow_name.is_empty() { return "Tool ${log.overflow_name} · 32+ calls; omitted" }
     let summary = tool_summary(log, log.latest, "")
-    ui.tokens.fit_with("Tool $summary  (${log.calls.len()})", width.to_u64(), .Right, method)
+    let count = if log.omitted { "32+" } else { "${log.calls.len()}" }
+    ui.tokens.fit_with("Tool $summary  ($count)", width.to_u64(), .Right, method)
 }
 
 fn finish_tools(mut state: RpcScreen, unfinished: str) {

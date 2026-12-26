@@ -10,6 +10,7 @@ struct ModelPicker {
     report: Option<ModelCatalog> = .None,
     catalog: ModelCatalog = ModelCatalog {},
     index: u64 = 0,
+    search: PickerSearch = PickerSearch {},
     tier: u64 = 0,
     visible: bool = false,
     blocked: bool = false,
@@ -53,7 +54,7 @@ priv fn picked_effort(picker: ModelPicker) -> str {
 }
 
 priv fn configure_model(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
-    if !model_idle(screen) || !screen.models.visible { return }
+    if !model_idle(screen) || !screen.models.visible || screen.layout_only { return }
     let choice = screen.models.catalog.choices[screen.models.index]
     let id = model_id(screen.models.serial + 1)
     let text = "{\"type\":\"configure\",\"id\":\"$id\",\"provider\":${std.json.encode(choice.provider)},\"model\":${std.json.encode(choice.model)}"
@@ -146,6 +147,7 @@ fn finish_models(mut screen: RpcScreen, done: Completion) {
     }
     screen.models.phase = .Choosing
     screen.models.index = catalog.index
+    screen.models.search.position = catalog.index
     screen.models.catalog = move catalog
     screen.status = "Provider / model"
 }
@@ -170,15 +172,18 @@ priv fn review_model(mut screen: RpcScreen) {
 
 priv fn move_model(mut picker: ModelPicker, code: u32) {
     let review = picker.phase is .Review
-    let index = if review { picker.tier } else { picker.index }
-    let last = if review { picker.catalog.choices[picker.index].levels.len() } else { picker.catalog.choices.len() - 1 }
+    if search_empty(picker.search) { return }
+    let index = if review { picker.tier } else { picker.search.position }
+    let last = if review { picker.catalog.choices[picker.index].levels.len() }
+        else { search_count(picker.search, picker.catalog.choices.len()) - 1 }
     if code == terminal.KEY_DOWN && index < last { index += 1 }
     if code == terminal.KEY_UP && index > 0 { index -= 1 }
     if review {
         picker.tier = index
         picker.visible = false
     } else {
-        picker.index = index
+        picker.search.position = index
+        picker.index = search_index(picker.search, index)
     }
 }
 
@@ -194,7 +199,7 @@ fn model_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.
     // shortcuts. Only the read-only request can safely be abandoned.
     if phase is .Applying { return true }
     if event is .Key { code, mods, kind, .. } {
-        if mods == 0 && code == terminal.KEY_ESCAPE && kind == terminal.KEY_PRESS {
+        if (is_interrupt(event) || (mods == 0 && code == terminal.KEY_ESCAPE)) && kind == terminal.KEY_PRESS {
             if phase is .Review {
                 screen.models.phase = .Choosing
                 screen.status = "Provider / model"
@@ -207,9 +212,16 @@ fn model_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.
             move_model(mut screen.models, code)
             screen.status = if phase is .Choosing { "Provider / model" } else { "Review model for this run" }
         } else if kind == terminal.KEY_PRESS && phase is .Choosing && mods == 0 && code == terminal.KEY_ENTER {
-            review_model(mut screen)
+            if !search_empty(screen.models.search) { review_model(mut screen) }
         } else if kind == terminal.KEY_PRESS && phase is .Review && shortcut {
             configure_model(mut screen, commands)
+        } else if phase is .Choosing {
+            let choices = screen.models.catalog.choices
+            if edit_search(mut screen.models.search, event, choices.len(), { i =>
+                "${choices[i].provider} / ${choices[i].model}"
+            }) && !search_empty(screen.models.search) {
+                screen.models.index = search_index(screen.models.search, 0)
+            }
         }
     }
     true
@@ -222,14 +234,13 @@ priv fn effort_title(choice: ModelChoice, index: u64) -> str {
     "Default (${choice.default_effort})"
 }
 
-priv fn draw_model_review(mut screen: RpcScreen, mut v: tui.View<Notice>) {
+priv fn draw_model_review(mut screen: RpcScreen, mut v: tui.View<Notice>, rows: u64) {
     let picker = screen.models
     let choice = picker.catalog.choices[picker.index]
     let pair = "${choice.provider} / ${choice.model}"
     let effort = "Effort: ${effort_title(choice, picker.tier)}"
     let hint = if screen.wake_id.is_empty() { "Ctrl+O apply   Esc back" } else { "Wake active   Esc back" }
     let width = v.width().to_u64()
-    let rows = v.height().to_u64()
     let fits = rows >= 5 && width >= pair.len() && width >= effort.len() && width >= 26
     v.col(tui.Box.fill()) { mut v =>
         if !fits {
@@ -253,15 +264,14 @@ priv fn draw_model_review(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     screen.models.visible = fits && screen.wake_id.is_empty()
 }
 
-fn draw_models(mut screen: RpcScreen, mut v: tui.View<Notice>) {
+fn draw_models(mut screen: RpcScreen, mut v: tui.View<Notice>, rows: u64) {
     if screen.models.phase is .Review {
-        draw_model_review(mut screen, mut v)
+        draw_model_review(mut screen, mut v, rows)
         return
     }
     let picker = screen.models
-    let rows = v.height().to_u64()
     let count = if rows > 3 { rows - 3 } else { 1u64 }
-    let start = picker.index - std.num.min(picker.index, count - 1)
+    let start = picker.search.position - std.num.min(picker.search.position, count - 1)
     let effort = if !screen.effort.is_empty() { screen.effort.clone() }
         else if !picker.catalog.choices.is_empty() && picker.catalog.choices[picker.catalog.index].current {
             effort_title(picker.catalog.choices[picker.catalog.index], 0)
@@ -273,18 +283,19 @@ fn draw_models(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         } else {
             if rows > 3 {
                 let hidden = if picker.catalog.hidden { "  Some options hidden" } else { "" }
-                v.text("${screen.status}$hidden", .{ foreground: v.theme.accent.foreground, bold: true })
+                v.text(search_heading("${screen.status}$hidden", picker.search), .{ foreground: v.theme.accent.foreground, bold: true })
             }
             if rows > 2 { v.text("Current: ${screen.provider} / ${screen.model}  Effort: $effort") }
-            for i in start..std.num.min(start + count, picker.catalog.choices.len()) {
+            if search_empty(picker.search) { v.text("No matches") }
+            for pos in start..std.num.min(start + count, search_count(picker.search, picker.catalog.choices.len())) {
+                let i = search_index(picker.search, pos)
                 let choice = picker.catalog.choices[i]
                 let arrow = if i == picker.index { ">" } else { " " }
                 let mark = if choice.current { "*" } else { " " }
                 let disabled = if choice.available { "" } else { "Unavailable: " }
-                let color = if i == picker.index { v.theme.accent.foreground } else { v.theme.text.foreground }
-                v.text("$arrow$mark $disabled${choice.provider} / ${choice.model}", .{ foreground: color })
+                picker_row(mut v, "$arrow$mark $disabled${choice.provider} / ${choice.model}", i == picker.index)
             }
-            if rows > 1 { v.text("Up/Down  Enter review  Esc back", .{ foreground: v.theme.quiet.foreground }) }
+            if rows > 1 { v.text("Up/Down  Enter review  Esc back  Type filter", .{ foreground: v.theme.quiet.foreground }) }
         }
     }
 }

@@ -39,7 +39,7 @@ proc run_case {scenario diagnostic} {
     set env(SCENARIO) $scenario
     file delete backend.pid descendant.pid release ready
     if {$scenario in {success pending}} { exec mkfifo release ready }
-    if {$scenario in {lost lost_signal allow deny}} { exec mkfifo release }
+    if {$scenario in {lost lost_signal allow deny stale refused review_loss}} { exec mkfifo release }
     if {$scenario eq "cancel"} { exec mkfifo ready }
     spawn sh -ec {
         before=$(stty -g)
@@ -95,7 +95,7 @@ proc run_case {scenario diagnostic} {
             send -- "\004"
             set rc 0
         }
-        allow - deny {
+        allow - deny - stale - refused - review_loss {
             see "Connected"
             send -- "question\r"
             see "Tool #1 read"
@@ -105,21 +105,46 @@ proc run_case {scenario diagnostic} {
             puts $gate go
             flush $gate
             see "src/main.txt"
-            close $gate
             send -- "\033\[200~\007\031yes\r\033\[201~"
-            if {$scenario eq "allow"} {
+            if {$scenario ne "deny"} {
                 send -- "\007"
                 see "allow once"
+                exec stty rows 6 columns 20 < $spawn_out(slave,name)
+                see Resize
                 send -- "\031"
+                exec stty rows 14 columns 44 < $spawn_out(slave,name)
+                see {Ctrl\+G review}
+                send -- "\007"
+                see "allow once"
+                if {$scenario in {stale review_loss}} {
+                    puts $gate go
+                    flush $gate
+                } else {
+                    send -- "\031"
+                }
             } else {
                 send -- "\033"
             }
-            see Completed
-            send -- "-kept\r"
-            see "follow-up received"
-            see Completed
+            close $gate
+            if {$scenario eq "review_loss"} {
+                see Disconnected
+                send -- "-kept"
+                see kept
+            } elseif {$scenario eq "refused"} {
+                see unsupported
+                see {Ctrl\+R}
+            } elseif {$scenario eq "stale"} {
+                see {approval expired}
+                see denied
+                send -- "\031"
+            } else {
+                see Completed
+                send -- "-kept\r"
+                see "follow-up received"
+                see Completed
+            }
             send -- "\004"
-            set rc 0
+            if {$scenario ne "review_loss"} { set rc 0 }
         }
         stream - interrupt - approval - lost - lost_signal {
             see "Connected"
@@ -218,6 +243,9 @@ set failed [catch {
     run_case approval ""
     run_case allow ""
     run_case deny ""
+    run_case stale ""
+    run_case refused ""
+    run_case review_loss "ended unexpectedly"
     run_case lost "ended unexpectedly"
     run_case lost_signal ""
     run_case queued ""

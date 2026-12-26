@@ -3,6 +3,7 @@ namespace wisp
 // This detail belongs to one palette opening. Closing it also discards an
 // outstanding report; a new opening has a new command sequence number.
 struct StatsView {
+    search: PickerSearch = PickerSearch {},
     request: str = "",
     rows: Vec<str> = [],
     offset: u64 = 0,
@@ -48,11 +49,19 @@ fn finish_stats(mut palette: CommandPalette, done: Completion) {
 fn scroll_stats(mut stats: StatsView, event: terminal.Event) {
     if !stats.request.is_empty() { return }
     if event is .Key { code, mods, .. } && mods == 0 {
-        let limit = stats.rows.len() - std.num.min(stats.page, stats.rows.len())
+        let rows = stats.rows
+        if rows.len() > 1 && edit_search(mut stats.search, event, rows.len(), { i => rows[i].clone() }) {
+            stats.offset = 0
+            return
+        }
+        let count = search_count(stats.search, rows.len())
+        let limit = count - std.num.min(stats.page, count)
         if code == terminal.KEY_HOME { stats.offset = 0 }
         if code == terminal.KEY_END { stats.offset = limit }
         if code == terminal.KEY_UP && stats.offset > 0 { stats.offset -= 1 }
         if code == terminal.KEY_DOWN && stats.offset < limit { stats.offset += 1 }
+        if code == terminal.KEY_PAGE_UP { stats.offset -= std.num.min(stats.offset, stats.page) }
+        if code == terminal.KEY_PAGE_DOWN { stats.offset = std.num.min(stats.offset + stats.page, limit) }
     }
 }
 
@@ -62,13 +71,15 @@ fn draw_stats(mut stats: StatsView, mut v: tui.View<Notice>, width: u64, height:
     if !stats.request.is_empty() {
         v.text("Loading context")
     } else {
-        let limit = stats.rows.len() - std.num.min(stats.page, stats.rows.len())
+        let count = search_count(stats.search, stats.rows.len())
+        if count == 0 { v.text("No matches") }
+        let limit = count - std.num.min(stats.page, count)
         stats.offset = std.num.min(stats.offset, limit)
-        for i in stats.offset..std.num.min(stats.offset + stats.page, stats.rows.len()) {
-            let row = stats.rows[i]
+        for i in stats.offset..std.num.min(stats.offset + stats.page, count) {
+            let row = stats.rows[search_index(stats.search, i)]
             v.text(if row.len() <= width { row.clone() } else { "Widen terminal" })
         }
     }
     let hint = if stats.rows.len() > stats.page { "Esc close  Up/Down scroll" } else { "Esc close" }
-    v.text(hint, .{ foreground: v.theme.accent.foreground })
+    v.text(search_heading(hint, stats.search), .{ foreground: v.theme.accent.foreground })
 }

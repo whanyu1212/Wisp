@@ -257,7 +257,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             }
             conn.awaiting_decision = request.call_id.clone()
             conn.requested.push(request.call_id.clone())
-        } else if notice is .Resolved(id) && conn.awaiting_decision == id {
+        } else if notice is .Resolved { call_id, .. } && conn.awaiting_decision == call_id {
             revoke_decision(mut conn)?
         } else if notice is .Ended { .. } || notice is .Unsupported {
             revoke_decision(mut conn)?

@@ -114,7 +114,8 @@ priv fn filter_files(mut picker: FilePicker, draft: tui.TextInputState) {
         }
     } else {
         let text = draft.text()
-        let query = text[picker.start + 1..draft.caret()]
+        let raw = text[picker.start + 1..draft.caret()]
+        let query = if raw.starts_with("\"") { raw[1..raw.len()].clone().replace("\"", "") } else { raw.clone() }
         tui.filter_commands(picker.entries, query, mut picker.matches)
     }
 }
@@ -205,7 +206,8 @@ fn file_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8]) -> bool
             && (code == terminal.KEY_BACKSPACE || (code >= 32 && code <= 0x10ffff && caret > at))
         // Right and End also advance the caret without inserting anything.
         if !typing || screen.draft.rev() == rev || caret <= screen.files.start || caret - screen.files.start > 257
-            || (caret > at && file_boundary(screen.draft.text(), caret)) {
+            || (caret > at && file_boundary(screen.draft.text(), caret)
+                && screen.draft.text().byte(screen.files.start + 1) != '"') {
             screen.files = FilePicker {}
         } else {
             screen.files.browse = false
@@ -220,7 +222,7 @@ fn draw_files(mut picker: FilePicker, mut v: tui.View<Notice>, rows: u64) {
     let header = rows >= 2
     let count = if header { rows - 1 } else { rows }
     picker.page = count
-    v.col(tui.Box.fill()) { mut v =>
+    v.col(tui.Box { width: .Fill, height: .fixed(rows.to_u16()), background: v.theme.raised }) { mut v =>
         if header {
             let mode = if picker.browse { "Folder: /${picker.folder}" } else { "Project files" }
             let limit = if picker.truncated { "Partial · " } else { "" }
@@ -236,8 +238,7 @@ fn draw_files(mut picker: FilePicker, mut v: tui.View<Notice>, rows: u64) {
                 let mark = if active { ">" } else { " " }
                 let path = picker.entries[picker.matches[i]].title
                 let label = ui.tokens.fit_with("$mark $path", width, .Middle, v.width_method)
-                let color = if active { v.theme.accent.foreground } else { v.theme.text.foreground }
-                v.text(label, .{ foreground: color, bold: active })
+                picker_row(mut v, label, active)
             }
             picker.painted = width >= 5
         }
