@@ -1,0 +1,81 @@
+namespace wisp
+
+// Soft breaks are display-only. Keep editing, undo and submission on the
+// original document so reflow never changes a prompt's bytes.
+struct DraftView {
+    rows: u16 = 1,
+    text: str = "",
+    col: u32 = 0,
+    row: u32 = 0,
+}
+
+// Unlike prose wrapping, every space in an editor needs a caret position.
+priv fn draft_row_end(text: str, start: u64, width: u64, method: ui.tokens.WidthMethod) -> u64 {
+    let at = start
+    let cells: u64 = 0
+    while at < text.len() && text.byte(at) != '\n' {
+        let end = std.text.cluster_bounded(text, at, text.len()).end
+        let size = ui.tokens.cluster_width_with(text, at, end, method)
+        if at > start && cells + size > width { break }
+        cells += size
+        at = end
+    }
+    at
+}
+
+// Even without soft wrapping, earlier lines cannot fit above the caret.
+priv fn draft_start(text: str, caret: u64, limit: u64) -> u64 {
+    let before = caret
+    for i in 0..limit {
+        let .Some(index) = std.bytes.rfind_byte(text[0..before], '\n') else { return 0 }
+        if i + 1 == limit { return index + 1 }
+        before = index
+    }
+    0
+}
+
+fn draft_view(mut draft: tui.TextInputState, cols: u16, height: u16, method: ui.tokens.WidthMethod) -> DraftView {
+    draft.set_width_method(method)
+    // Leave space for the transcript, status and live identity. On very
+    // small terminals use the widget's single-row scrolling viewport.
+    if height < 5 || cols < 3 || draft.is_empty() { return DraftView {} }
+    let limit = std.num.min(6u64, height.to_u64() - 3)
+    let text = draft.text()
+    let caret = draft.caret()
+    let visible = std.VecDeque.new<(u64, u64)>()
+    let cursor: Option<u32> = .None
+    let col: u32 = 0
+    let start = draft_start(text, caret, limit)
+    while start <= text.len() {
+        if visible.len() == limit {
+            if cursor.is_some() { break }
+            let _ = visible.pop_front()
+        }
+        // Reserve a cell after the last grapheme for the insertion cursor.
+        let end = draft_row_end(text, start, cols.to_u64() - 1, method)
+        let hard = end == text.len() || text.byte(end) == '\n'
+        if caret >= start && (caret < end || (caret == end && hard)) {
+            cursor = .Some(visible.len().to_u32())
+            col = ui.tokens.str_width_range_with(text, start, caret, method, 0).to_u32()
+            // A single grapheme can exceed the viewport under wcwidth.
+            // Use the widget's horizontal scroll rather than split it.
+            if col >= cols.to_u32() { return DraftView {} }
+        }
+        visible.push_back((start, end))
+        start = if hard { end + 1 } else { end }
+    }
+    let lines: Vec<str> = []
+    while visible.pop_front() is .Some((from, to)) { lines.push(text[from..to].clone()) }
+    DraftView { rows: lines.len().to_u16(), text: std.text.join(lines, "\n"), col, row: cursor ?? 0 }
+}
+
+fn draw_draft<Msg>(mut v: tui.View<Msg>, mut draft: tui.TextInputState, layout: DraftView, cols: u16) {
+    if layout.rows == 1 {
+        draft.sync_scroll_with(cols, 1, v.width_method)
+        tui.text_input_themed(mut v, "draft", mut draft, "Type a message", height: .fixed(1))
+    } else {
+        v.input_box("draft", layout.text, height: .fixed(layout.rows), multiline: true,
+            foreground: v.theme.text.foreground, background: v.theme.sunken,
+            cursor_col: layout.col, cursor_row: layout.row)
+    }
+}

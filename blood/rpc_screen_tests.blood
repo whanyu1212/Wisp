@@ -7,9 +7,10 @@ priv fn type_keys(mut app: tui.TestApp<Notice>, mut screen: RpcScreen,
     }
 }
 
-priv fn check_editor(mut app: tui.TestApp<Notice>, mut screen: RpcScreen, row: u64, text: str) {
+priv fn check_editor(mut app: tui.TestApp<Notice>, mut screen: RpcScreen, row: u64, text: str)
+    needs { std.r#test.Asserts } {
     app.draw { mut v => draw_rpc(mut screen, mut v) }
-    assert app.row(row) == text
+    std.r#test.assert_eq("editor row $row", app.row(row), text)
     assert app.rt.focus.current == tui.Id.root().child("draft")
     assert tui.audit_focus(app.rt).is_empty()
 }
@@ -21,7 +22,7 @@ test "show live model changes" {
     let snapshot = std.json.Cursor.new(bundle).field("x-wisp-conformance-fixtures")?.field("rpc.state")?
     let raw = std.text.from_utf8_slice(snapshot.raw()?)?
     let app = tui.TestApp.new<Notice>(64, 7)
-    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    let screen = RpcScreen {}
     let conn = test_connection()
     conn.phase = .Starting
     replay(mut screen, mut conn, raw.clone())?
@@ -119,4 +120,67 @@ test "history keeps editor focus" {
     check_editor(mut app, mut screen, 2, "draft")
     assert app.row(0).trim() == "middle"
     assert app.row(1).trim() == "end"
+}
+
+test "send and recover multiline" {
+    let app = tui.TestApp.new<Notice>(40, 10)
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let raw = "  first\r\n界\u{1b}[2J\rthird\u{4}"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    assert rpc_input(mut screen, paste, raw, commands) is .Redraw
+    type_keys(mut app, mut screen, commands, "\u{e}last  ")
+    let prompt = "  first\n界\nthird\nlast  "
+    assert commands.len() == 0 && screen.draft.text() == prompt
+    check_editor(mut app, mut screen, 6, "界")
+    type_keys(mut app, mut screen, commands, "\r")
+    let .Ok(.Prompt { text, .. }) = commands.try_recv() else { assert false; return }
+    assert std.json.Cursor.new(text).field("prompt")?.as_str()? == prompt
+    assert screen.transcript.messages[0].text == prompt
+    finish_test_prompt(mut screen, false)
+    assert screen.draft.text() == prompt
+    send_test_prompt(mut screen, commands, prompt)
+    type_keys(mut app, mut screen, commands, "next\u{e}draft")
+    assert update_rpc(mut screen, .Disconnected, commands) is .Redraw
+    assert screen.draft.text() == "next\ndraft"
+    dispatch_rpc(mut screen, .SwapDraft, commands)
+    assert screen.draft.text() == prompt
+}
+
+test "resize streaming multiline draft" {
+    let app = tui.TestApp.new<Notice>(30, 8)
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    type_keys(mut app, mut screen, commands, "one\u{e}two\u{e}three\u{e}four\r")
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "reply" }), commands)
+    check_editor(mut app, mut screen, 6, "four")
+    assert app.rt.grid.cursor_visible && app.rt.grid.cursor_row == 6
+    app.resize(20, 5)
+    check_editor(mut app, mut screen, 3, "four")
+    type_keys(mut app, mut screen, commands, "\u{1b}[A\u{1b}[A\u{1b}[5~")
+    check_editor(mut app, mut screen, 3, "two")
+    assert app.row(2) == "one" && app.rt.grid.cursor_row == 3
+    assert app.row(0) == "You   ask" && app.rt.grid.cursor_visible
+    assert screen.draft.text() == "one\ntwo\nthree\nfour" && commands.len() == 0
+}
+
+test "caret after oversized grapheme" {
+    let app = tui.TestApp.new<Notice>(24, 6)
+    let screen = live_screen()
+    let prompt = "a\n👨‍👩‍👧‍👦"
+    assert screen.draft.insert(prompt)
+    for width in [24u16, 8u16, 24u16] {
+        app.resize(width, 6)
+        app.draw { mut v =>
+            v.width_method = .Wcwidth
+            draw_rpc(mut screen, mut v)
+        }
+        assert app.rt.grid.cursor_visible && app.rt.grid.cursor_col < width.to_u64()
+        assert screen.draft.text() == prompt
+    }
 }

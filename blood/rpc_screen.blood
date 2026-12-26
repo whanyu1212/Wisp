@@ -22,27 +22,28 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     let height = v.height()
     if width == 0 || height == 0 { return }
     let identity = live_identity(screen, width.to_u64())
+    let layout = draft_view(mut screen.draft, width, height, v.width_method)
+    let body = height - layout.rows
     v.col(tui.Box.fill()) { mut v =>
-        if height > 2 {
+        if body > 1 {
             if screen.transcript.messages.is_empty() {
                 v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    if height > 4 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
+                    if body > 3 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
                     v.text(identity, .{ foreground: v.theme.text.foreground })
-                    if height > 3 {
+                    if body > 2 {
                         let warning = if width >= 26 { "Live prompts can run tools" } else { "May run tools" }
                         v.text(warning, .{ foreground: v.theme.quiet.foreground })
                     }
                 }
             } else {
-                let rows = if height >= 5 { height - 3 } else { height - 2 }
+                let rows = if height >= 5 { body - 2 } else { body - 1 }
                 v.col(tui.Box.fill()) { mut v =>
                     draw_transcript(mut screen.transcript, mut v, width, rows)
                 }
                 if height >= 5 { v.text(identity, .{ foreground: v.theme.quiet.foreground }) }
             }
         }
-        screen.draft.sync_scroll_with(width, 1, v.width_method)
-        tui.text_input_themed(mut v, "draft", mut screen.draft, "Type a message", height: .fixed(1))
+        draw_draft(mut v, mut screen.draft, layout, width)
         if height > 1 {
             let hint = if screen.client_limit == 0 { "" }
                 else if screen.pending.is_empty() { "  Enter send" }
@@ -79,8 +80,7 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
         dispatch_rpc(mut screen, .SwapDraft, commands)
         return .Redraw
     }
-    if event is .Key { code, .. } && (code == terminal.KEY_UP || code == terminal.KEY_DOWN
-        || code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN) {
+    if event is .Key { code, .. } && scrolls_history(screen.draft, code) {
         dispatch_rpc(mut screen, .Scroll(code), commands)
         return .Redraw
     }
@@ -170,7 +170,7 @@ fn rpc_main(program: str) -> u8 needs {
     defer std.sync.Channel.release(commands)
     let inbox = std.sync.Channel.new<Notice>(1)
     defer std.sync.Channel.release(inbox)
-    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    let screen = RpcScreen {}
     let (status, outcome) = scope {
         let worker = fork {
             let result = provide { std.sys.Signals.Live } {

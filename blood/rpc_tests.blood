@@ -68,7 +68,7 @@ test "retain backpressured events" {
 test "preserve unsent draft" {
     let commands = std.sync.Channel.new<Outgoing>(1)
     defer std.sync.Channel.release(commands)
-    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    let screen = RpcScreen {}
     assert screen.draft.insert("界")
     dispatch_rpc(mut screen, .Submit, commands)
     assert commands.len() == 0 && screen.draft.text() == "界"
@@ -89,7 +89,7 @@ test "preserve unsent draft" {
 test "require cancellation capacity" {
     let commands = std.sync.Channel.new<Outgoing>(1)
     defer std.sync.Channel.release(commands)
-    let screen = RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 60 }
+    let screen = RpcScreen { client_limit: 60 }
     assert screen.draft.insert("x")
     let id = "blood-prompt-1"
     let prompt = std.json.encode(Prompt { id: id.clone(), prompt: "x" })
@@ -105,7 +105,7 @@ test "require cancellation capacity" {
 test "drain prompt before shutdown" {
     let commands = std.sync.Channel.new<Outgoing>(1)
     defer std.sync.Channel.release(commands)
-    let screen = RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 1024 }
+    let screen = live_screen()
     assert screen.draft.insert("hello")
     dispatch_rpc(mut screen, .Submit, commands)
     commands.close()

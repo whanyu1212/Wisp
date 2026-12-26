@@ -19,7 +19,7 @@ struct PromptRun {
 }
 
 struct RpcScreen {
-    draft: tui.TextInputState,
+    draft: tui.TextInputState = tui.TextInputState.multiline(),
     transcript: Transcript = Transcript { messages: [], lines: [] },
     client_limit: u64 = 0,
     sent: u64 = 0,
@@ -46,8 +46,8 @@ enum RpcAction {
 
 fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
     if state.client_limit == 0 || !state.pending.is_empty() { return .None }
-    let prompt = state.draft.text().trim()
-    if prompt.is_empty() { return .None }
+    let prompt = state.draft.text()
+    if prompt.trim().is_empty() { return .None }
     let id = "blood-prompt-${state.sent + 1}"
     let text = std.json.encode(Prompt { id: id.clone(), prompt: move prompt })
     if text.len() > state.client_limit {
@@ -230,7 +230,7 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             state.sent += 1
             state.pending = move id
             state.run = PromptRun { original: state.draft.text().clone() }
-            state.transcript.messages.push(Message { user: true, text: state.run.original.trim() })
+            state.transcript.messages.push(Message { user: true, text: state.run.original.clone() })
             state.transcript.top = .None
             state.draft.clear()
             state.status = "Sent"

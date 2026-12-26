@@ -64,7 +64,7 @@ fn status_line(state: Conversation, mut v: tui.View<bool>, cols: u16, rows: u16)
         if !status_hint(mut v, mut space, hint) && busy && !state.info {
             let _ = status_hint(mut v, mut space, "  Esc")
         }
-        if cols >= 56 { let _ = status_hint(mut v, mut space, "  ↑↓ scroll") }
+        if cols >= 56 { let _ = status_hint(mut v, mut space, "  Ctrl+N newline") }
         if cols >= 72 && !state.info { let _ = status_hint(mut v, mut space, "  Ctrl+G info") }
         if !status_hint(mut v, mut space, "  Ctrl+D quit") {
             let _ = status_hint(mut v, mut space, "  ^D quit")
@@ -79,20 +79,21 @@ fn draw(mut state: Conversation, mut v: tui.View<bool>) {
     let rows = v.height()
     if cols == 0 || rows == 0 { return }
     let prefix: u16 = if cols >= 4 { 2 } else { 0 }
+    let layout = draft_view(mut state.draft, cols - prefix, rows, v.width_method)
+    let history_rows = rows - layout.rows
     v.col(tui.Box { width: .Fill, height: .Fill, background: theme.base }) { mut v =>
-        if rows > 2 {
+        if history_rows > 1 {
             if state.transcript.messages.is_empty() {
-                welcome(mut v, cols, rows - 2, state.frame)
+                welcome(mut v, cols, history_rows - 1, state.frame)
             } else {
                 v.col(tui.Box.fill()) { mut v =>
-                    draw_transcript(mut state.transcript, mut v, cols, rows - 2)
+                    draw_transcript(mut state.transcript, mut v, cols, history_rows - 1)
                 }
             }
         }
-        v.row(tui.Box { width: .Fill, height: .fixed(1), background: theme.sunken }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .fixed(layout.rows), background: theme.sunken }) { mut v =>
             if prefix > 0 { v.text("> ", .{ foreground: theme.accent.foreground, bold: true }) }
-            state.draft.sync_scroll_with(cols - prefix, 1, v.width_method)
-            tui.text_input_themed(mut v, "draft", mut state.draft, "Type a message", height: .fixed(1))
+            draw_draft(mut v, mut state.draft, layout, cols - prefix)
         }
         if rows >= 2 { status_line(state, mut v, cols, rows) }
     }
