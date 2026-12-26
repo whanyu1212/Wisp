@@ -124,8 +124,8 @@ fn flush(mut child: std.sys.IoChild, mut conn: Connection, now: u64) -> bool
 
 fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
     fails { std.json.Bad, RpcError } {
-    let doc = rpc_object(text, conn.seed)?
     if conn.phase is .Handshake {
+        let doc = rpc_object(text, conn.seed)?
         if !conn.write.is_empty() { fail .Invalid }
         conn.limits = negotiate(doc)?
         // Wisp negotiates before it constructs the runtime. Require a successful
@@ -134,21 +134,19 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         queue_write(mut conn, INSPECT, now)?
         return .None
     }
-    let tag = doc.field("type")?.as_str()?
-    if tag.is_empty() || tag.starts_with("rpc.handshake.") { fail .Invalid }
+    let event = decode_event(text, conn.seed)?
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
-    if tag == "rpc.command.started" {
-        let command = doc.field("command_type")?.as_str()?
-        if command == "process_wake" {
-            conn.active_wake = .Some(started_id(doc)?)
-        }
-        if command == "prompt" && conn.phase is .Running {
-            return .Some(.Started(started_id(doc)?))
+    if event is .RpcCommandStarted(start) {
+        if start.command_type == "process_wake" || (start.command_type == "prompt" && conn.phase is .Running) {
+            let id = start.command_id.clone()
+            if id.is_empty() || id.len() > 256 { fail .Invalid }
+            if start.command_type == "prompt" { return .Some(.Started(move id)) }
+            conn.active_wake = .Some(move id)
         }
     }
-    if tag == "rpc.command.finished" {
-        let done = completion(doc)?
+    if event is .RpcCommandFinished(end) {
+        let done = completion(end)
         if done.command == "prompt" && conn.active_prompt is .Some(id) && id == done.id {
             conn.active_prompt = .None
             conn.cancelling = .None
@@ -173,7 +171,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         if conn.phase is .Running { return .Some(.Finished(move done)) }
     }
     if conn.phase is .Starting || conn.phase is .Running {
-        return .Some(conversation_event(doc, tag)?)
+        return .Some(conversation_event(move event)?)
     }
     .None
 }

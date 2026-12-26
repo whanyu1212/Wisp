@@ -31,6 +31,7 @@ and its build remain independent of Blood.
 Use Git, an interactive terminal and the [Blood 0.0.22 release](https://github.com/anomalyco/blood/releases/tag/v0.0.22).
 On Apple Silicon, use macOS 15+ and Xcode Command Line Tools. On Linux, Blood
 requires glibc 2.27+ and Clang 16+ on a supported x86-64 or arm64 CPU.
+Generating the event reader uses Python 3.11+ with only the standard library.
 The first fetch needs access to GitHub. Run `sh prepare-logo.sh` on a fresh checkout
 and whenever the shared artwork in `rust/wisp-tui/src/startup_logo/` changes.
 It uses `awk` to embed all three sizes in the binary.
@@ -42,9 +43,10 @@ cd blood
 blood --version
 blood pkg fetch
 sh prepare-logo.sh
+python3 generate_events.py
 blood check
 blood lint
-blood test
+BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 12
 blood build wisp.main -o ./wisp-blood
 ./wisp-blood
 ```
@@ -99,7 +101,8 @@ On connection loss, the preview stays open if there's input to recover. Copy it
 before quitting. A disconnected prompt may already have run; check the
 session before resending. The client never retries automatically.
 
-`rpc_wire.blood` projects the conversation events used by `rpc_reducer.blood`.
+`decode_event` validates every application frame before the connection or
+conversation changes. `rpc_wire.blood` projects the conversation events used by `rpc_reducer.blood`.
 The reducer tracks one prompt at a time, collects assistant text in wire order
 and replaces the streamed text with the final message. Thinking, tool details
 and backend diagnostics stay out of the transcript. `rpc_screen.blood` passes
@@ -128,6 +131,44 @@ real handshake and shutdown in a temporary home without sending a prompt:
 
 ```sh
 expect rpc_smoke.exp ./wisp-blood "$(command -v wisp)"
+```
+
+## Verify event decoding
+
+Use the backend, [event schema](../schemas/live-rpc/events.schema.json)
+and [shared verdicts](../tests/fixtures/event_decoding_conformance.json)
+from one checkout. From `blood/` after the package setup above:
+
+```sh
+python3 generate_events.py &&
+  BLOOD_NO_VERDICT_CACHE=1 blood test event_conformance_tests.blood event_fields_tests.blood --engine native --timeout 12
+```
+
+Regenerate the ignored `event_records.blood` before building after a schema
+or generator change. It contains the `LiveEvent` variants, nested records,
+field readers and cross-field checks. The generator stops on unsupported
+schema shapes. `event_fields.blood` handles wire-specific string constraints
+and strict Unicode escapes. Tool arguments remain opaque JSON objects after
+syntax, duplicate-key and number validation. The executable reads no schema
+or fixture files.
+
+The test accepts every canonical event, then applies each removal or addition
+at its exact object or array path. It checks coverage and reports mismatches
+by event, operation and path without printing the payload. At merged revision
+`9484c75a` all 81 tags and 1,046 cases are covered. Of those, 962 match
+Python directly. As in [Rust](../rust/wisp-protocol/tests/event_decoding_conformance.rs),
+the other 84 must be accepted by Python and rejected by Blood: 81 timestamps,
+`session.stats` → `stats.cost` and two `effective_tokens` omissions. Only
+literal schema defaults are filled, and explicit nulls require a nullable field.
+Typed integers use signed 64-bit values, JSON numbers must fit a finite `f64`,
+and timestamps must fit Blood's RFC 3339 parser. The fixture measures field
+presence, not every numeric or date representation Python can parse.
+
+To check the upstream inputs from the repository root with the Wisp development environment:
+
+```sh
+uv run python -m wisp.rpc.protocol_schema --check
+UPDATE_EVENT_DECODING_FIXTURE=0 uv run pytest tests/rpc/test_event_decoding_conformance.py
 ```
 
 ## Update Blood

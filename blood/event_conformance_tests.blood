@@ -1,0 +1,131 @@
+namespace wisp
+
+@derive(std.Json)
+struct EventCase {
+    event: str,
+    operation: str,
+    path: Vec<std.json.Value>,
+    accepted: bool,
+}
+
+fn accepts_event(text: str) -> bool {
+    let result: Option<LiveEvent> = try decode_event(text, std.crypto.SipKey.from_bytes([0; 16]))
+    result.is_some()
+}
+
+// Rebuild only the containers on the path. Keep sibling values verbatim,
+// including decimal numbers, and require each operation to change the input.
+fn changed_event(doc: std.json.Cursor, change: EventCase, at: u64, unknown: str)
+    -> str fails { std.json.Bad, std.Malformed, RpcError } {
+    let parts: Vec<str> = []
+    let items = doc
+    let path = change.path
+    if doc.kind()? is .Array {
+        if at >= path.len() { fail .Invalid }
+        let .Some(index) = path[at].as_u64() else { fail .Invalid }
+        while items.next_elem()? is .Some(item) {
+            if parts.len() == index {
+                parts.push(changed_event(item, change, at + 1, unknown)?)
+            } else {
+                parts.push(std.text.from_utf8_slice(item.raw()?)?)
+            }
+        }
+        if index >= parts.len() { fail .Invalid }
+        return "[${std.text.join(parts, ",")}]"
+    }
+    let adding = at == path.len()
+    let target = unknown.clone()
+    if adding {
+        if change.operation != "add_unknown" { fail .Invalid }
+    } else {
+        let .Some(key) = path[at].as_str() else { fail .Invalid }
+        target = move key
+    }
+    let found = false
+    while items.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        if name != target {
+            let value = std.text.from_utf8_slice(field.value.raw()?)?
+            parts.push("${std.json.encode(name)}:$value")
+            continue
+        }
+        if adding || (at == 0 && name == "type") { fail .Invalid }
+        found = true
+        if change.operation == "remove" && at + 1 == path.len() { continue }
+        let value = changed_event(field.value, change, at + 1, unknown)?
+        parts.push("${std.json.encode(name)}:$value")
+    }
+    if adding { parts.push("${std.json.encode(unknown)}:null") }
+    else if !found { fail .Invalid }
+    "{${std.text.join(parts, ",")}}"
+}
+
+// Each object contributes one addition plus one removal per member.
+fn variant_count(doc: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let count: u64 = 0
+    let items = doc
+    match doc.kind()? {
+        .Object => {
+            count += 1
+            while items.next_field()? is .Some(field) { count += 1 + variant_count(field.value)? }
+        },
+        .Array => while items.next_elem()? is .Some(item) { count += variant_count(item)? },
+        _ => (),
+    }
+    count
+}
+
+fn computed_omission(change: EventCase, path: str) -> bool {
+    if change.operation != "remove" { return false }
+    path == r#"["timestamp"]"#
+        || (change.event == "session.stats" && (path == r#"["stats","cost"]"#
+            || path == r#"["stats","context","effective_tokens"]"#))
+        || (change.event == "context.estimated" && path == r#"["budget","effective_tokens"]"#)
+}
+
+test "live event conformance" {
+    let (schema, fixture) = provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+        let fixture = std.sys.Fs.read_text("../tests/fixtures/event_decoding_conformance.json")?
+        (schema, fixture)
+    }
+    let root = std.json.Cursor.new(fixture)
+    assert root.field("version")?.as_u64()? == 1
+    let unknown = root.field("unknown_field")?.as_str()?
+    let examples = std.json.Cursor.new(schema).field("x-wisp-conformance-fixtures")?
+    let events = examples
+    let expected: u64 = 0
+    let canonical: u64 = 0
+    while events.next_field()? is .Some(example) {
+        let tag = example.key_str()?
+        let text = std.text.from_utf8_slice(example.value.raw()?)?
+        std.r#test.assert_eq("$tag canonical", accepts_event(text), true)
+        expected += variant_count(example.value)? - 1 // never remove the root discriminator
+        canonical += 1
+    }
+    let cases = root.field("cases")?
+    let seen: Set<str> = Set.new()
+    let computed: u64 = 0
+    while cases.next_elem()? is .Some(item) {
+        let change = item.decode<EventCase>()?
+        let path = std.json.encode(change.path)
+        let id = "${change.event} ${change.operation} $path"
+        std.r#test.assert_eq("duplicate case: $id", seen.insert(id.clone()), true)
+        let .Some(example) = examples.get_field(change.event)? else {
+            std.r#test.fail_msg("unsupported case: $id")
+            return
+        }
+        let variant: Option<str> = try changed_event(example, change, 0, unknown)
+        let .Some(text) = variant else { std.r#test.fail_msg("unsupported case: $id"); return }
+        let accepted = accepts_event(text)
+        if computed_omission(change, path) {
+            std.r#test.assert_eq("$id computed: Python must accept", change.accepted, true)
+            std.r#test.assert_eq("$id computed: Blood must reject", accepted, false)
+            computed += 1
+        } else {
+            std.r#test.assert_eq("$id Python=${change.accepted} Blood=$accepted", accepted, change.accepted)
+        }
+    }
+    assert canonical > 0 && seen.len() == expected
+    assert computed == canonical + 3
+}

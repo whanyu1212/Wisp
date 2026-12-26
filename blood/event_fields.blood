@@ -1,0 +1,134 @@
+namespace wisp
+
+fn decode_event(text: str, seed: std.crypto.SipKey) -> LiveEvent fails { std.json.Bad, RpcError } {
+    // Cursor replaces unpaired surrogates. Reject them before unescaping any
+    // keys or values, including strings in otherwise opaque tool arguments.
+    if text.contains(r"\u") {
+        let strict = std.json.Pull.with_surrogates(text, .Reject)
+        strict.skip_value()?
+    }
+    read_event(rpc_object(text, seed)?)?
+}
+
+// Leaf readers for generate_events.py. The whole record has already passed
+// rpc_object, including duplicate-key and number checks inside tool arguments.
+struct WireArguments { json: str }
+
+fn wire_arguments(doc: std.json.Cursor) -> WireArguments fails { std.json.Bad, RpcError } {
+    if !(doc.kind()? is .Object) { fail .Invalid }
+    let raw = doc.raw()?
+    let json = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .Invalid }
+    WireArguments { json }
+}
+
+struct WireBinding { name: str, keys: Vec<str> }
+
+fn wire_bindings(doc: std.json.Cursor) -> Vec<WireBinding> fails { std.json.Bad } {
+    let fields = doc
+    let bindings: Vec<WireBinding> = []
+    while fields.next_field()? is .Some(item) {
+        bindings.push(WireBinding { name: item.key_str()?, keys: item.value.decode<Vec<str>>()? })
+    }
+    bindings
+}
+
+fn wire_timestamp(doc: std.json.Cursor) -> std.time.Timestamp fails { std.json.Bad, RpcError } {
+    let stamp = doc.as_str()?
+    std.time.parse_rfc3339(stamp) catch { std.Malformed { .. } => fail .Invalid }
+}
+
+// JSON Schema counts Unicode scalar values, not UTF-8 bytes.
+fn wire_length(value: str) -> u64 {
+    let size: u64 = 0
+    for _ in value.chars() { size += 1 }
+    size
+}
+
+fn wire_path(value: str) -> bool {
+    let dots: u64 = 0
+    let other = false
+    for c in value.chars() {
+        if c == '\\' || c < 32 || (c >= 127 && c <= 159)
+            || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false }
+        if c == '/' {
+            if !other && dots <= 2 { return false }
+            dots = 0
+            other = false
+        } else if c == '.' {
+            dots += 1
+        } else {
+            other = true
+        }
+    }
+    other || dots > 2
+}
+
+fn wire_digest(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for c in value.chars() {
+        if !(c >= 'a' && c <= 'f') && !(c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+fn wire_setting(value: str) -> bool {
+    for c in value.chars() {
+        if !(c >= 'a' && c <= 'z') && c != '_' { return false }
+    }
+    !value.is_empty()
+}
+
+fn wire_skill(value: str) -> bool {
+    let segment = false
+    let qualified = false
+    for c in value.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            segment = true
+        } else if segment && (c == '-' || (c == ':' && !qualified)) {
+            if c == ':' { qualified = true }
+            segment = false
+        } else {
+            return false
+        }
+    }
+    segment
+}
+
+// Cost strings preserve decimal precision. Only a zero mantissa may be negative.
+fn wire_decimal(value: str) -> bool {
+    let negative = value.starts_with("-")
+    let i: u64 = if negative || value.starts_with("+") { 1 } else { 0 }
+    let digit = false
+    let point = false
+    while i < value.len() {
+        let c = value.byte(i)
+        if c == 'e' || c == 'E' { break }
+        if c == '.' && !point && (!negative || digit) {
+            point = true
+        } else if c >= '0' && c <= '9' && (!negative || c == '0') {
+            digit = true
+        } else {
+            return false
+        }
+        i += 1
+    }
+    if !digit || i == value.len() { return digit }
+    i += 1
+    if i < value.len() && (value.byte(i) == '+' || value.byte(i) == '-') { i += 1 }
+    if i == value.len() { return false }
+    while i < value.len() {
+        if value.byte(i) < '0' || value.byte(i) > '9' { return false }
+        i += 1
+    }
+    true
+}
+
+fn unique_entry_ids(nodes: Vec<WireRpcSessionTreeNode>) -> bool {
+    let ids: Vec<str> = []
+    for node in nodes { ids.push(node.entry_id.clone()) }
+    ids.sort()
+    for i in 1..ids.len() {
+        if ids[i - 1] == ids[i] { return false }
+    }
+    true
+}
