@@ -17,16 +17,12 @@ import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
-
-from typing_extensions import TypeAliasType
+from typing import TYPE_CHECKING
 
 from scripts.smoke_installed_rust_tui import _seed_history
 
 if TYPE_CHECKING:
     import psutil
-
-Renderer = TypeAliasType("Renderer", Literal["rust"])
 
 START_TOKEN = "WISP_E2E_START_7F3A"
 HISTORY_READY = "RC2 saved history ready"
@@ -82,13 +78,15 @@ def seed_history(session_dir: Path, count: int) -> int:
 def build_child_environment(
     rust_binary: Path | None,
     *,
-    renderer: Renderer,
     home: Path,
 ) -> dict[str, str]:
     """Configure a disposable home and the fake provider for the source CLI."""
 
-    child_environment = {
+    if rust_binary is None:
+        raise ValueError("Rust binary disappeared after configuration validation")
+    return {
         **os.environ,
+        "WISP_RUST_TUI_BINARY": str(rust_binary),
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_CACHE_HOME": str(home / ".cache"),
@@ -102,13 +100,6 @@ def build_child_environment(
         "WISP_TRUST": "1",
         "WISP_TUI_MOUSE": "0",
     }
-    if renderer == "rust":
-        if rust_binary is None:
-            raise ValueError("Rust binary disappeared after configuration validation")
-        child_environment["WISP_RUST_TUI_BINARY"] = str(rust_binary)
-    else:
-        child_environment.pop("WISP_RUST_TUI_BINARY", None)
-    return child_environment
 
 
 @dataclass(frozen=True)

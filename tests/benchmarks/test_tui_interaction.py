@@ -18,18 +18,16 @@ from benchmarks.rust_tui_interaction import (
     summarize_samples,
     validate_config,
 )
-from benchmarks.rust_tui_pty import PaintedScreen, Renderer
+from benchmarks.rust_tui_pty import PaintedScreen
 
 pytestmark = pytest.mark.benchmark
 
 
-def _sample(renderer: Renderer, history_messages: int, latency: float) -> SessionSample:
+def _sample(history_messages: int, latency: float) -> SessionSample:
     return SessionSample(
-        renderer=renderer,
         history_messages=history_messages,
         history_bytes=history_messages * 100,
         run=1,
-        order=1,
         launch_to_ready_ms=latency + 1,
         submit_to_first_response_ms=latency + 2,
         submit_to_final_response_ms=latency + 3,
@@ -53,22 +51,33 @@ def _sample(renderer: Renderer, history_messages: int, latency: float) -> Sessio
 
 def test_summary_keeps_conditions_and_raw_probe_phases() -> None:
     samples = (
-        _sample("rust", 0, 10),
-        _sample("rust", 0, 30),
-        _sample("rust", 8, 50),
+        _sample(8, 50),
+        _sample(0, 10),
+        _sample(0, 30),
+        _sample(8, 70),
     )
 
-    fresh_rust, long_rust = summarize_samples(samples)
+    summaries = summarize_samples(samples)
+    seeded, fresh = summaries
 
-    assert fresh_rust.sessions == 2
-    assert fresh_rust.idle_input_visible_ms.median == 20
-    assert fresh_rust.streaming_input_visible_ms.median == 30
-    assert fresh_rust.page_up_output_activity_ms.median == 40
-    assert fresh_rust.page_down_output_activity_ms.median == 50
-    assert long_rust.history_messages == 8
-    report = BenchmarkReport(BenchmarkConfig(renderers=("rust",)), {}, samples, (fresh_rust,))
+    assert fresh.history_messages == 0
+    assert fresh.sessions == 2
+    assert fresh.idle_input_visible_ms.median == 20
+    assert fresh.streaming_input_visible_ms.median == 30
+    assert fresh.page_up_output_activity_ms.median == 40
+    assert fresh.page_down_output_activity_ms.median == 50
+    assert seeded.history_messages == 8
+    assert seeded.idle_input_visible_ms.median == 60
+
+    report = BenchmarkReport(
+        BenchmarkConfig(runs=2, history_messages=(8, 0)), {}, samples, summaries
+    )
     payload = json.loads(report.to_json())
     assert payload["config"]["rust_binary"] is False
+    assert "renderers" not in payload["config"]
+    assert {"renderer", "order"}.isdisjoint(payload["samples"][0])
+    assert "renderer" not in payload["summaries"][0]
+    assert [row["history_messages"] for row in payload["summaries"]] == [8, 0]
     assert payload["samples"][0]["probes"][1]["phase"] == "streaming"
 
 
@@ -90,8 +99,6 @@ def test_config_rejects_unusable_stream_and_history() -> None:
                 input_probes=100,
             )
         )
-    with pytest.raises(ValueError, match="unknown renderers"):
-        validate_config(BenchmarkConfig(renderers=("textual",)))  # type: ignore[arg-type]
 
 
 def test_probe_markers_do_not_reuse_a_predictable_phase_prefix(
@@ -144,30 +151,23 @@ def test_screen_joins_split_marker(output: bytes, split: int, shown: bool) -> No
 def test_run_order_alternates_histories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observed: list[tuple[int, int, Renderer]] = []
+    observed: list[tuple[int, int]] = []
 
     def record_sample(
         _config: BenchmarkConfig,
         *,
-        renderer: Renderer,
         history_messages: int,
         run: int,
-        order: int,
     ) -> SessionSample:
-        observed.append((run, history_messages, renderer))
-        return _sample(renderer, history_messages, 10.0)
+        observed.append((run, history_messages))
+        return _sample(history_messages, 10.0)
 
     monkeypatch.setattr(rust_tui_interaction, "validate_config", lambda _config: None)
     monkeypatch.setattr(rust_tui_interaction, "_run_sample", record_sample)
 
     run_benchmark(BenchmarkConfig(runs=2, history_messages=(0, 8)))
 
-    assert observed == [
-        (1, 0, "rust"),
-        (1, 8, "rust"),
-        (2, 8, "rust"),
-        (2, 0, "rust"),
-    ]
+    assert observed == [(1, 0), (1, 8), (2, 8), (2, 0)]
 
 
 @pytest.mark.process
@@ -190,10 +190,8 @@ def test_post_fork_setup_failure_reaps_the_child(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(OSError, match="injected resize failure"):
         rust_tui_interaction._run_sample(
             BenchmarkConfig(rust_binary=Path(sys.executable), runs=1),
-            renderer="rust",
             history_messages=0,
             run=1,
-            order=1,
         )
 
     assert len(child_pids) == 1
@@ -220,10 +218,7 @@ def test_source_cli_interaction_completes_both_histories() -> None:
         )
     )
 
-    assert {(s.renderer, s.history_messages) for s in report.samples} == {
-        ("rust", 0),
-        ("rust", 8),
-    }
+    assert [sample.history_messages for sample in report.samples] == [0, 8]
     for sample in report.samples:
         if sample.history_messages:
             assert sample.history_bytes > 0

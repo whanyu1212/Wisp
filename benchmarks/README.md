@@ -61,6 +61,7 @@ Build the Rust frontend, then run the source CLI through a real POSIX PTY with a
 fake-provider prompt:
 
 ```bash
+mkdir -p profiles
 cargo +1.88.0 build --release -p wisp-tui
 uv run python -m benchmarks.rust_tui_e2e \
   --rust-binary "$PWD/target/release/wisp-tui" \
@@ -70,6 +71,18 @@ uv run python -m benchmarks.rust_tui_interaction \
   --runs 3 --history-messages 0,10000 \
   --output profiles/rust-tui-interaction.json
 ```
+
+The end-to-end report has one `summary` object across all runs. The interaction report has a
+`summaries` array with one entry per history size, in the order first tested. Both reports keep
+the raw `samples` with one-based run numbers.
+
+For older reports from either benchmark, select the `summaries` entries with `renderer == "rust"`.
+Match interaction entries by `history_messages`. The scripts no longer accept `--renderers` or
+emit `config.renderers`, `renderer`, or the per-renderer `order` field.
+
+The end-to-end benchmark now defaults to 100 columns by 32 rows. At the previous 24 rows,
+the first reply marker could scroll out of view before the default 64-word reply was painted.
+Use the same terminal dimensions when comparing timings.
 
 These scripts measure PTY-output timing, terminal restoration, and process-tree resource samples.
 PTY output is a paint proxy rather than a display-photon measurement. Samples are comparable only

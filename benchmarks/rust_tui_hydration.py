@@ -219,7 +219,6 @@ def validate_config(config: BenchmarkConfig) -> None:
     validate_e2e(
         E2EConfig(
             rust_binary=config.rust_binary,
-            renderers=("rust",),
             runs=config.runs,
             width=config.width,
             height=config.height,
@@ -578,7 +577,7 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
         ):
             directory.mkdir(parents=True, exist_ok=True)
         history_bytes = seed_history(session_dir, history_messages)
-        child_env = build_child_environment(config.rust_binary, renderer="rust", home=home)
+        child_env = build_child_environment(config.rust_binary, home=home)
         if config.profile:
             child_env["WISP_HYDRATION_PROFILE_DIR"] = str(profile_dir)
         else:
