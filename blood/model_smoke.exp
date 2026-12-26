@@ -1,0 +1,114 @@
+# From blood/: expect model_smoke.exp ./wisp-blood
+if {$argc != 1} { error "usage: expect model_smoke.exp binary" }
+set binary [file normalize [lindex $argv 0]]
+set backend [file normalize [file join [file dirname [info script]] probes/model_backend.sh]]
+set timeout 8
+set stty_init "rows 12 columns 80"
+log_user 0
+match_max -d 65536
+
+proc see {pattern} {
+    global spawn_id
+    expect {
+        -re $pattern {}
+        -re {Disconnected|SHELL_ERROR|Model mismatch|Model unverified} { error "RPC failed before $pattern" }
+        timeout { error "timeout waiting for $pattern" }
+        eof { error "unexpected exit waiting for $pattern" }
+    }
+    if {[regexp {PRIVATE|\x1b\](0|1|2|52);|\u202e} $expect_out(buffer)]} { error "unsafe terminal output" }
+}
+
+proc run_models {} {
+    global spawn_id binary backend dir
+    exec mkfifo load apply
+    set load [open load r+]
+    set apply [open apply r+]
+    spawn env -i PATH=/usr/bin:/bin TERM=xterm-256color HOME=$dir sh -ec {
+        before=$(stty -g)
+        "$1" --rpc "$2" || { echo SHELL_ERROR; exit 1; }
+        echo SHELL_READY
+        read -r line
+        test "$line" = typing
+        test "$before" = "$(stty -g)"
+        echo RESTORED
+    } sh $binary $backend
+    see {Enter send}
+    set pid [exec cat backend.pid]
+    send -- "kept draft\020provider"
+    see {> /provider}
+    send -- "\rjunk\r\023"
+    see {Loading models}
+    puts $load go
+    flush $load
+    see {Current: local / basic}
+    see {Unavailable: offline / basic}
+    send -- "\033\[B\r"
+    # The renderer can retain the unchanged "Provider " prefix.
+    see {unavailable  Some options hidden}
+    send -- "\033\[B\r"
+    see {Effort: Default \(LOW\)}
+    see {Ctrl\+O apply}
+    send -- "\033\[B\033\[B"
+    see {HIGH}
+    send -- "\017junk\r\023"
+    see {Applying model}
+    puts $apply go
+    flush $apply
+    see {Provider: remote  Model: basic  Effort: HIGH}
+    see {kept draft}
+    see {Model applied}
+    close $load
+    close $apply
+
+    send -- "\017"
+    see {Current: remote / basic  Effort: HIGH}
+    send -- "\r"
+    see {Ctrl\+O apply}
+    send -- "\033\[A\033\[A"
+    see {Default \(LOW\)}
+    send -- "\017"
+    see {Model applied}
+    send -- "\017"
+    see {Current: remote / basic  Effort: Default}
+    send -- "\033\[A\033\[A\r"
+    see {Default \(no effort levels\)}
+    see {Ctrl\+O apply}
+    send -- "\017"
+    see {Provider: remote  Model: basic}
+    see {Model change rejected}
+    send -- "\r"
+    see {Completed}
+    puts "Model selection, effort reset, rejected change and retained draft passed"
+
+    send -- "\004"
+    see {\x1b\[\?2004l}
+    see {\x1b\[\?25h}
+    see {\x1b\[\?1049l}
+    see SHELL_READY
+    send -- "typing\r"
+    see RESTORED
+    expect {
+        eof {}
+        timeout { error "shell did not exit" }
+    }
+    if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
+    if {![catch {exec env LC_ALL=C kill -0 $pid} reason] ||
+        ![string match -nocase "*no such process*" $reason]} {
+        error "could not confirm backend exited"
+    }
+    puts "Clean shutdown and terminal restoration passed"
+}
+
+set dir [file normalize [exec mktemp -d]]
+set failed [catch {
+    cd $dir
+    run_models
+} message]
+if {$failed && [info exists spawn_id]} {
+    catch {send -- "\004"}
+    catch {expect eof}
+    catch {close}
+}
+cd /
+file delete -force $dir
+if {$failed} { error $message }

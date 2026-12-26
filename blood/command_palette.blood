@@ -3,7 +3,7 @@ namespace wisp
 // Catalog metadata is for discovery only. Only these local actions can run;
 // neither an alias nor a backend command name becomes an RPC command type.
 @derive(Copy)
-enum PaletteAction { Help, Resume, Identity, Quit, Unavailable }
+enum PaletteAction { Help, Resume, Models, Quit, Unavailable }
 
 struct CommandPalette {
     open: bool = false,
@@ -38,7 +38,7 @@ priv fn palette_action(command: str) -> PaletteAction {
     match command {
         "/help" => .Help,
         "/resume" => .Resume,
-        "/model" | "/provider" => .Identity,
+        "/model" | "/provider" => .Models,
         "/quit" => .Quit,
         _ => .Unavailable,
     }
@@ -64,7 +64,7 @@ fn command_items(report: WireRpcCommandsReported) -> Vec<tui.CommandSpec> {
         let hint = match action {
             .Help => "Show available commands and shortcuts",
             .Resume => "Browse saved sessions",
-            .Identity => "Show active provider and model",
+            .Models => "Choose provider, model and effort",
             .Quit => "Show quit shortcut",
             .Unavailable => description.clone(),
         }
@@ -137,6 +137,9 @@ priv fn choose_command(mut screen: RpcScreen, commands: std.sync.Channel<Outgoin
     if action is .Resume {
         screen.palette = CommandPalette {}
         dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    } else if action is .Models {
+        screen.palette = CommandPalette {}
+        open_model_picker(mut screen, commands)
     } else {
         screen.palette.detail = .Some(action)
     }
@@ -189,28 +192,28 @@ fn palette_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     true
 }
 
-priv fn command_info(mut v: tui.View<Notice>, action: PaletteAction, identity: str) {
+priv fn command_info(mut v: tui.View<Notice>, action: PaletteAction) {
     match action {
         .Help => {
             v.text("Ctrl+P commands   Ctrl+S sessions")
+            v.text("Ctrl+O models and effort")
             v.text("Enter send   Ctrl+N newline")
             v.text("PgUp/PgDn history   Ctrl+R drafts")
             v.text("Esc stop   Ctrl+D quit")
         },
-        .Identity => v.text(identity),
         .Quit => v.text("Ctrl+D quit and discard drafts"),
         .Unavailable => v.text("Unavailable in Blood"),
-        .Resume => (),
+        .Resume | .Models => (),
     }
     v.text("Esc close", .{ foreground: v.theme.quiet.foreground })
 }
 
-fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>, identity: str) {
+fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>) {
     let rows = v.height().to_u64()
     let width = v.width()
     v.col(tui.Box.fill()) { mut v =>
         if palette.detail is .Some(action) {
-            command_info(mut v, action, identity)
+            command_info(mut v, action)
         } else {
             if rows >= 4 { v.text("Commands", .{ foreground: v.theme.accent.foreground, bold: true }) }
             palette.query.sync_scroll_with(width, 1, v.width_method)

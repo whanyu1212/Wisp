@@ -277,7 +277,7 @@ title or description. Use **Up/Down** or **Page Up/Page Down** to move and
 
 - `/help` shows the keyboard shortcuts.
 - `/resume` opens the saved session list.
-- `/model` and `/provider` show the active selection.
+- `/model` and `/provider` open the model and effort picker.
 - `/quit` (also `/exit` or `:q`) shows how to quit with **Ctrl+D**.
 
 Commands marked **Unavailable** (`[off]` on narrow screens) are listed for discovery. Choosing one
@@ -318,6 +318,36 @@ This uses a disposable home, workspace and session store with the fake
 provider. It checks three pages, terminal-safe text, a filename matching a
 session ID, a session removed after listing, draft recovery, paging after a
 persisted follow-up and clean shutdown.
+
+## Choose a model and effort
+
+In RPC mode, press **Ctrl+O** while idle or choose `/model` or `/provider`
+in the command palette to fetch `get_model_catalog`.
+**Current** shows the effective model, including a provider default or alias.
+`*` marks its catalog entry when present. **Up/Down** moves through provider
+and model pairs. Unavailable providers stay visible. Wisp reports which
+providers are registered; the picker does not test credentials or account
+access. Unsafe options are hidden.
+
+Press **Enter** to review the exact pair. Use **Up/Down** to choose a supported
+effort or **Default** to clear the override. A level in parentheses is the
+documented default. Models without levels offer only the reset. **Ctrl+O**
+on the review screen applies the displayed pair and effort for this run.
+This selects the named model explicitly, even when the current choice came
+from an alias or provider default. It does not save user defaults. Enlarge
+the terminal if the details don't fit. **Esc** backs out before applying.
+
+Drafts stay in place. Editing, sending and session switching pause while
+the picker is open or a change is in flight. If `configure` succeeds without
+a matching catalog, sending stays paused. Press **Ctrl+O** to check the
+backend selection again or choose another model. If a background wake starts
+while a change is being sent and requests approval or trust, Blood cancels
+that wake so Wisp can process the queued change.
+
+From `blood/`, run `expect model_smoke.exp ./wisp-blood` after building.
+The synthetic backend checks every client frame, including the effort
+reset, rejected switch, retained draft and shutdown. The smoke also checks
+terminal restoration. It needs no provider, network or credentials.
 
 ## Verify event decoding
 

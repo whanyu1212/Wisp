@@ -25,6 +25,7 @@ struct RpcScreen {
     command_count: u64 = 0,
     sessions: SessionState = SessionState {},
     wake_id: str = "",
+    wake_cancel_sent: bool = false,
     draft: tui.TextInputState = tui.TextInputState.multiline(),
     transcript: Transcript = Transcript {},
     client_limit: u64 = 0,
@@ -38,6 +39,8 @@ struct RpcScreen {
     model: str = "unknown",
     disconnected: bool = false,
     decisions: u64 = 0,
+    effort: str = "",
+    models: ModelPicker = ModelPicker {},
 }
 
 enum RpcAction {
@@ -53,11 +56,13 @@ enum RpcAction {
     DecisionSent { id: str },
     WriterBusy,
     Backend { notice: Notice },
+    ModelSent { phase: ModelPhase },
+    WakeCancelSent,
 }
 
 fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
     if state.palette.open { return .None }
-    if session_blocks_prompt(state.sessions) { return .None }
+    if session_blocks_prompt(state.sessions) || model_blocks_prompt(state.models) { return .None }
     if state.client_limit == 0 || !state.pending.is_empty() { return .None }
     let prompt = state.draft.text()
     if prompt.trim().is_empty() { return .None }
@@ -208,10 +213,16 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 state.sessions.warning = true
             }
         },
-        .WakeStarted(id) => state.wake_id = move id,
-        .Identity { provider, model } => {
+        .WakeStarted(id) => {
+            state.wake_id = move id
+            state.wake_cancel_sent = false
+        },
+        .ModelCatalog { id, catalog } => stage_models(mut state.models, id, move catalog),
+        .Identity { provider, model, effort } => {
+            invalidate_models(mut state)
             state.provider = move provider
             state.model = move model
+            state.effort = move effort
         },
         .Ready(limit) => {
             state.client_limit = limit
@@ -219,6 +230,8 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         },
         .Disconnected => {
             state.palette = CommandPalette {}
+            invalidate_models(mut state)
+            state.models = ModelPicker {}
             state.sessions = SessionState {}
             recover_prompt(mut state)
             finish_tools(mut state, "disconnected")
@@ -240,6 +253,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 return .None
             }
             if done.command == "process_wake" && done.id == state.wake_id { state.wake_id = "" }
+            if !state.models.request_id.is_empty() && done.id == state.models.request_id {
+                finish_models(mut state, done)
+                return .None
+            }
             if !state.sessions.request_id.is_empty() && done.id == state.sessions.request_id {
                 return finish_session(mut state, done)
             }
@@ -251,6 +268,18 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             finish_rpc(mut state, done)
         },
         .Unsupported => {
+            // Configure waits behind an active wake. If the wake crossed our
+            // request and needs a decision we cannot show, unblock the queue
+            // without granting it or releasing the model interlock.
+            if state.models.phase is .Applying && !state.wake_id.is_empty() {
+                if state.wake_cancel_sent { return .None }
+                let request = Cancel { id: "stop-${state.cancels + 1}", target_id: state.wake_id.clone() }
+                if std.json.encode(request).len() <= state.client_limit {
+                    return .Some(.CancelWake(move request))
+                }
+                state.status = "Limit too small to cancel wake"
+                return .None
+            }
             if state.run.started && state.run.outcome.is_none() {
                 return unsupported_request(mut state)
             }
@@ -314,7 +343,14 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             state.command_count += 1
             state.palette.request = move id
         },
-        .SessionKey(code) => return session_key(mut state, code),
+        .ModelSent(phase) => model_sent(mut state, phase),
+        .WakeCancelSent => {
+            state.cancels += 1
+            state.wake_cancel_sent = true
+        },
+        .SessionKey(code) => if !state.palette.open && state.models.phase is .Closed {
+            return session_key(mut state, code)
+        },
         .SessionSent(kind) => session_sent(mut state, kind),
         .Submit => return prepare_prompt(mut state),
         .Stop => return prepare_cancel(mut state),
@@ -352,7 +388,7 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
         },
         .Scroll(code) => {
             scroll(mut state.transcript, code)
-            if code == terminal.KEY_PAGE_UP { return older_at_top(mut state) }
+            if code == terminal.KEY_PAGE_UP && state.models.phase is .Closed { return older_at_top(mut state) }
         },
     }
     .None

@@ -147,7 +147,7 @@ enum Notice {
     SavedReply { turn: u64, text: str, entry: str },
     WakeStarted { id: str },
     Ready { client_limit: u64 },
-    Identity { provider: str, model: str },
+    Identity { provider: str, model: str, effort: str },
     Started { id: str },
     Turn { turn: u64 },
     Delta { turn: u64, text: str },
@@ -162,6 +162,7 @@ enum Notice {
     Other,
     Disconnected,
     Stopped,
+    ModelCatalog { id: str, catalog: ModelCatalog },
 }
 
 // Reject common credential prefixes, including in namespaced model IDs.
@@ -195,7 +196,7 @@ priv fn endpoint_label(lower: str) -> bool {
 
 // Reject malformed labels as a whole instead of turning control sequences
 // or URLs into plausible-looking model names.
-priv fn identity_label(value: str) -> str {
+fn identity_label(value: str) -> str {
     if value.is_empty() || value.len() > 128 || value.starts_with("/") || value.contains("//") { return "unknown" }
     let lower = std.text.ascii_lower_str(value)
     if credential_label(lower) || endpoint_label(lower) { return "unknown" }
@@ -207,12 +208,15 @@ priv fn identity_label(value: str) -> str {
     value.clone()
 }
 
-fn identity_notice(provider: str, model: str) -> Notice {
-    let name = if !provider.is_empty() && provider.len() <= 64 && std.text.is_ascii_lower(provider.byte(0))
+fn provider_label(provider: str) -> str {
+    if !provider.is_empty() && provider.len() <= 64 && std.text.is_ascii_lower(provider.byte(0))
         && !provider.contains(":") && wire_skill(provider) {
         identity_label(provider)
     } else { "unknown" }
-    .Identity { provider: move name, model: identity_label(model) }
+}
+
+fn identity_notice(provider: str, model: str, effort: Option<str>) -> Notice {
+    .Identity { provider: provider_label(provider), model: identity_label(model), effort: effort_label(effort) }
 }
 
 fn outcome(value: str) -> Outcome fails { RpcError } {
@@ -239,8 +243,8 @@ priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes:
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
         .RpcCommandsReported(report) => .Commands { id: report.command_id.clone(), items: command_items(report) },
-        .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model),
-        .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? ""),
+        .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model, .None),
+        .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? "", change.effort),
         .RpcWorkspaceReported(report) => .Workspace(terminal.sanitize(report.cwd).replace("\n", " ")),
         .ErrorEvent(_) => .RestoreWarning,
         .TurnStarted(start) => .Turn(conversation_turn(start.turn)?),

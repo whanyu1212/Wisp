@@ -92,7 +92,35 @@ test "describe local command actions" {
     palette_ready(mut screen, commands, COMMAND_LIST.replace("resume", "model")
         .replace("Browse sessions", "Switch to a new model"))?
     app.draw { mut v => draw_rpc(mut screen, mut v) }
-    assert app.contains("/model  Show active provider and model") && !app.contains("Switch to a new model")
+    assert app.contains("/model  Choose provider, model and effort") && !app.contains("Switch to a new model")
+}
+
+test "open models from commands" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    for name in ["model", "provider"] {
+        let screen = live_screen()
+        screen.draft.set_text("kept")
+        palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+        palette_ready(mut screen, commands, COMMAND_LIST.replace("resume", name))?
+        palette_key(mut screen, commands, 'o', terminal.MOD_CTRL)
+        assert screen.palette.open && commands.len() == 0
+        for c in name.chars() { palette_key(mut screen, commands, c) }
+        palette_key(mut screen, commands, terminal.KEY_ENTER)
+        assert !screen.palette.open && screen.models.phase is .Loading
+        palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+        palette_key(mut screen, commands, '/')
+        assert !screen.palette.open && screen.models.phase is .Loading
+        palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+        assert screen.draft.text() == "kept"
+        palette_key(mut screen, commands, 'o', terminal.MOD_CTRL)
+        assert screen.status == "Writer busy" && screen.models.phase is .Closed
+        palette_key(mut screen, commands, terminal.KEY_ENTER)
+        palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+        assert commands.try_recv() is .Ok(.Model { phase: .Loading, .. })
+        assert commands.try_recv() is .Ok(.Prompt { .. })
+        assert commands.try_recv() is .Ok(.Cancel(_))
+    }
 }
 
 test "keep command metadata inert" {
