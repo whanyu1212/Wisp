@@ -17,16 +17,13 @@ from benchmarks.rust_tui_e2e import (
     summarize_samples,
     validate_config,
 )
-from benchmarks.rust_tui_pty import Renderer
 
 pytestmark = pytest.mark.benchmark
 
 
-def _sample(renderer: Renderer, run: int, value: float) -> BenchmarkSample:
+def _sample(run: int, value: float) -> BenchmarkSample:
     return BenchmarkSample(
-        renderer=renderer,
         run=run,
-        order=1,
         launch_to_ready_ms=value,
         submit_to_prompt_echo_ms=value + 1,
         submit_to_first_response_ms=value + 2,
@@ -45,59 +42,57 @@ def _sample(renderer: Renderer, run: int, value: float) -> BenchmarkSample:
 
 
 def test_summarize_samples_retains_raw_distribution_extremes() -> None:
-    samples = (
-        _sample("rust", 1, 10),
-        _sample("rust", 2, 30),
-    )
+    samples = (_sample(1, 10), _sample(2, 30))
 
-    (rust,) = summarize_samples(samples)
+    summary = summarize_samples(samples)
 
-    assert rust.renderer == "rust"
-    assert rust.samples == 2
-    assert rust.launch_to_ready_ms.median == 20
-    assert rust.launch_to_ready_ms.p95 == 29
-    assert rust.launch_to_ready_ms.max == 30
-    assert rust.terminal_output_bytes is not None
-    assert rust.terminal_output_bytes.median == 2_000
-    assert rust.child_max_rss_bytes is not None
-    assert rust.child_max_rss_bytes.max == 30_000
+    assert summary.samples == 2
+    assert summary.launch_to_ready_ms.median == 20
+    assert summary.launch_to_ready_ms.p95 == 29
+    assert summary.launch_to_ready_ms.max == 30
+    assert summary.terminal_output_bytes is not None
+    assert summary.terminal_output_bytes.median == 2_000
+    assert summary.child_max_rss_bytes is not None
+    assert summary.child_max_rss_bytes.max == 30_000
 
 
 def test_summary_leaves_repainted_samples_out_of_distorted_times() -> None:
-    repainted = replace(_sample("rust", 2, 30), submit_to_settled_ms=None, idle_repainted=True)
+    repainted = replace(_sample(2, 30), submit_to_settled_ms=None, idle_repainted=True)
 
-    (rust,) = summarize_samples((_sample("rust", 1, 10), repainted))
+    summary = summarize_samples((_sample(1, 10), repainted))
 
-    assert rust.samples == 2
-    assert rust.idle_repainted_samples == 1
-    assert rust.launch_to_ready_ms.max == 30
-    assert rust.submit_to_settled_ms is not None and rust.submit_to_settled_ms.max == 14
-    assert rust.total_ms is not None and rust.total_ms.max == 15
-    assert rust.terminal_output_bytes is not None
-    assert rust.terminal_output_bytes.max == 1_000
+    assert summary.samples == 2
+    assert summary.idle_repainted_samples == 1
+    assert summary.launch_to_ready_ms.max == 30
+    assert summary.submit_to_settled_ms is not None and summary.submit_to_settled_ms.max == 14
+    assert summary.total_ms is not None and summary.total_ms.max == 15
+    assert summary.terminal_output_bytes is not None
+    assert summary.terminal_output_bytes.max == 1_000
 
 
-def test_report_json_includes_samples_and_summaries() -> None:
-    samples = (_sample("rust", 1, 10),)
+def test_report_json_has_one_summary_for_all_runs() -> None:
+    samples = (_sample(1, 10),)
     report = BenchmarkReport(
         config=BenchmarkConfig(runs=1),
         environment={"platform": "test", "python": "3.12"},
         samples=samples,
-        summaries=summarize_samples(samples),
+        summary=summarize_samples(samples),
     )
 
     payload = json.loads(report.to_json())
 
     assert payload["config"]["rust_binary"] is None
-    assert payload["samples"][0]["renderer"] == "rust"
-    assert payload["summaries"][0]["launch_to_ready_ms"]["median"] == 10
+    assert set(payload) == {"config", "environment", "samples", "summary"}
+    assert "renderers" not in payload["config"]
+    assert payload["samples"][0]["run"] == 1
+    assert {"renderer", "order"}.isdisjoint(payload["samples"][0])
+    assert "renderer" not in payload["summary"]
+    assert payload["summary"]["launch_to_ready_ms"]["median"] == 10
 
 
 def test_validate_config_rejects_invalid_dimensions_and_missing_binary() -> None:
     with pytest.raises(ValueError, match="at least 60 columns"):
         validate_config(BenchmarkConfig(width=59))
-    with pytest.raises(ValueError, match="unknown renderers"):
-        validate_config(BenchmarkConfig(renderers=("textual",)))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="rust-binary is required"):
         validate_config(BenchmarkConfig())
     with pytest.raises(ValueError, match="absolute path"):
@@ -212,9 +207,7 @@ def test_post_fork_setup_failure_reaps_the_blocked_child(
     with pytest.raises(OSError, match="injected resize failure"):
         rust_tui_e2e._run_sample(
             BenchmarkConfig(rust_binary=Path(sys.executable), runs=1),
-            renderer="rust",
             run=1,
-            order=1,
         )
 
     assert len(child_pids) == 1
@@ -223,23 +216,16 @@ def test_post_fork_setup_failure_reaps_the_blocked_child(
 
 
 @pytest.mark.process
-def test_source_cli_benchmark_completes_rust_renderer() -> None:
+def test_source_cli_completes_each_run_with_default_prompt_and_terminal() -> None:
     binary_value = os.environ.get("RUST_TUI_BINARY_UNDER_TEST")
     if binary_value is None:
         pytest.skip("set RUST_TUI_BINARY_UNDER_TEST to a built wisp-tui binary")
     binary = Path(binary_value).resolve(strict=True)
 
-    report = run_benchmark(
-        replace(
-            BenchmarkConfig(),
-            rust_binary=binary,
-            runs=1,
-            prompt_words=8,
-        )
-    )
+    report = run_benchmark(BenchmarkConfig(rust_binary=binary, runs=2))
 
-    assert [sample.renderer for sample in report.samples] == ["rust"]
-    assert [summary.renderer for summary in report.summaries] == ["rust"]
+    assert [sample.run for sample in report.samples] == [1, 2]
+    assert report.summary.samples == 2
     for sample in report.samples:
         assert sample.launch_to_ready_ms >= 0
         assert sample.submit_to_prompt_echo_ms >= 0

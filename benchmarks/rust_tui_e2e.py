@@ -29,7 +29,6 @@ from benchmarks.rust_tui_pty import (
     START_TOKEN,
     Distribution,
     PaintedScreen,
-    Renderer,
     WaitResult,
     build_child_environment,
     diagnostic_tail,
@@ -48,7 +47,6 @@ from benchmarks.support import environment
 
 FINAL_TOKEN = "WISP_E2E_FINAL_9C2D"
 _FAKE_RESPONSE_PREFIX = "fake response to: "
-_VALID_RENDERERS = frozenset(("rust",))
 # A fake reply can finish before "working" is painted. The idle footer then never changes, so a
 # repaint of only changed cells never writes "idle" again; one resize repaints the whole frame.
 # That only confirms the run settled. The wait and the redraw distort the sample's settle time,
@@ -58,14 +56,14 @@ _IDLE_REPAINT_AFTER_NS = 250_000_000
 
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """Configuration for terminal-backed Rust renderer runs."""
+    """Configuration for terminal-backed Rust TUI runs."""
 
     rust_binary: Path | None = None
-    renderers: tuple[Renderer, ...] = ("rust",)
     runs: int = 3
     prompt_words: int = 64
     width: int = 100
-    height: int = 24
+    # Keep both reply markers visible even when the full response paints in one frame.
+    height: int = 32
     timeout_seconds: float = 30.0
 
 
@@ -78,9 +76,7 @@ class BenchmarkSample:
     Such a sample's ``total_ms`` and ``terminal_output_bytes`` include the wait and the redraw.
     """
 
-    renderer: Renderer
     run: int
-    order: int
     launch_to_ready_ms: float
     submit_to_prompt_echo_ms: float
     submit_to_first_response_ms: float
@@ -98,10 +94,9 @@ class BenchmarkSample:
 
 
 @dataclass(frozen=True)
-class RendererSummary:
-    """Aggregate distributions for one renderer."""
+class BenchmarkSummary:
+    """Aggregate distributions across all runs."""
 
-    renderer: Renderer
     samples: int
     idle_repainted_samples: int
     launch_to_ready_ms: Distribution
@@ -118,12 +113,12 @@ class RendererSummary:
 
 @dataclass(frozen=True)
 class BenchmarkReport:
-    """Serializable raw samples and per-renderer summaries."""
+    """Serializable raw samples and their aggregate summary."""
 
     config: BenchmarkConfig
     environment: dict[str, str]
     samples: tuple[BenchmarkSample, ...]
-    summaries: tuple[RendererSummary, ...]
+    summary: BenchmarkSummary
 
     def to_json(self) -> str:
         """Serialize the report as stable, human-readable JSON.
@@ -152,13 +147,6 @@ def validate_config(config: BenchmarkConfig) -> None:
 
     if os.name != "posix":
         raise RuntimeError("the end-to-end TUI benchmark requires a POSIX PTY")
-    if not config.renderers:
-        raise ValueError("at least one renderer is required")
-    if len(set(config.renderers)) != len(config.renderers):
-        raise ValueError("renderers must not contain duplicates")
-    invalid = set(config.renderers) - _VALID_RENDERERS
-    if invalid:
-        raise ValueError(f"unknown renderers: {', '.join(sorted(invalid))}")
     if config.runs < 1 or config.prompt_words < 1:
         raise ValueError("runs and prompt words must be positive")
     if config.width < 60 or config.height < 12:
@@ -167,7 +155,7 @@ def validate_config(config: BenchmarkConfig) -> None:
         raise ValueError("timeout seconds must be a positive finite number")
     binary = config.rust_binary
     if binary is None:
-        raise ValueError("--rust-binary is required when benchmarking the Rust renderer")
+        raise ValueError("--rust-binary is required")
     if not binary.is_absolute():
         raise ValueError("--rust-binary must be an absolute path")
     if not binary.is_file():
@@ -176,14 +164,14 @@ def validate_config(config: BenchmarkConfig) -> None:
         raise ValueError(f"Rust TUI binary is not executable: {binary}")
 
 
-def summarize_samples(samples: Sequence[BenchmarkSample]) -> tuple[RendererSummary, ...]:
-    """Aggregate samples into stable per-renderer distributions.
+def summarize_samples(samples: Sequence[BenchmarkSample]) -> BenchmarkSummary:
+    """Aggregate all runs of one benchmark configuration.
 
     Args:
         samples: Completed samples from one benchmark configuration.
 
     Returns:
-        Summaries in first-observed renderer order.
+        Measurement distributions and the number of forced idle repaints.
 
     Raises:
         ValueError: If no samples are supplied.
@@ -191,57 +179,47 @@ def summarize_samples(samples: Sequence[BenchmarkSample]) -> tuple[RendererSumma
 
     if not samples:
         raise ValueError("at least one sample is required")
-    renderer_order = tuple(dict.fromkeys(sample.renderer for sample in samples))
-    summaries = []
-    for renderer in renderer_order:
-        selected = tuple(sample for sample in samples if sample.renderer == renderer)
-        # A forced idle repaint distorts these three measurements; see BenchmarkSample.
-        measured = tuple(sample for sample in selected if not sample.idle_repainted)
-        summaries.append(
-            RendererSummary(
-                renderer=renderer,
-                samples=len(selected),
-                idle_repainted_samples=len(selected) - len(measured),
-                launch_to_ready_ms=distribution(
-                    tuple(sample.launch_to_ready_ms for sample in selected)
-                ),
-                submit_to_prompt_echo_ms=distribution(
-                    tuple(sample.submit_to_prompt_echo_ms for sample in selected)
-                ),
-                submit_to_first_response_ms=distribution(
-                    tuple(sample.submit_to_first_response_ms for sample in selected)
-                ),
-                submit_to_final_response_ms=distribution(
-                    tuple(sample.submit_to_final_response_ms for sample in selected)
-                ),
-                submit_to_settled_ms=optional_distribution(
-                    tuple(sample.submit_to_settled_ms for sample in measured)
-                ),
-                total_ms=optional_distribution(tuple(sample.total_ms for sample in measured)),
-                terminal_output_bytes=optional_distribution(
-                    tuple(float(sample.terminal_output_bytes) for sample in measured)
-                ),
-                child_user_cpu_ms=optional_distribution(
-                    tuple(sample.child_user_cpu_ms for sample in selected)
-                ),
-                child_system_cpu_ms=optional_distribution(
-                    tuple(sample.child_system_cpu_ms for sample in selected)
-                ),
-                child_max_rss_bytes=optional_distribution(
-                    tuple(
-                        float(sample.child_max_rss_bytes)
-                        if sample.child_max_rss_bytes is not None
-                        else None
-                        for sample in selected
-                    )
-                ),
+    # A forced idle repaint distorts these three measurements. See BenchmarkSample.
+    measured = tuple(sample for sample in samples if not sample.idle_repainted)
+    return BenchmarkSummary(
+        samples=len(samples),
+        idle_repainted_samples=len(samples) - len(measured),
+        launch_to_ready_ms=distribution(tuple(sample.launch_to_ready_ms for sample in samples)),
+        submit_to_prompt_echo_ms=distribution(
+            tuple(sample.submit_to_prompt_echo_ms for sample in samples)
+        ),
+        submit_to_first_response_ms=distribution(
+            tuple(sample.submit_to_first_response_ms for sample in samples)
+        ),
+        submit_to_final_response_ms=distribution(
+            tuple(sample.submit_to_final_response_ms for sample in samples)
+        ),
+        submit_to_settled_ms=optional_distribution(
+            tuple(sample.submit_to_settled_ms for sample in measured)
+        ),
+        total_ms=optional_distribution(tuple(sample.total_ms for sample in measured)),
+        terminal_output_bytes=optional_distribution(
+            tuple(float(sample.terminal_output_bytes) for sample in measured)
+        ),
+        child_user_cpu_ms=optional_distribution(
+            tuple(sample.child_user_cpu_ms for sample in samples)
+        ),
+        child_system_cpu_ms=optional_distribution(
+            tuple(sample.child_system_cpu_ms for sample in samples)
+        ),
+        child_max_rss_bytes=optional_distribution(
+            tuple(
+                float(sample.child_max_rss_bytes)
+                if sample.child_max_rss_bytes is not None
+                else None
+                for sample in samples
             )
-        )
-    return tuple(summaries)
+        ),
+    )
 
 
 def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
-    """Run paired renderer workloads through fresh PTYs and session directories.
+    """Run each workload in a fresh PTY and session directory.
 
     Args:
         config: Benchmark configuration. Defaults to :class:`BenchmarkConfig`.
@@ -250,46 +228,26 @@ def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
         Raw samples and aggregate distributions.
 
     Raises:
-        RuntimeError: If a renderer times out, exits unsuccessfully, fails to
+        RuntimeError: If the Rust TUI times out, exits unsuccessfully, fails to
             display an exact marker, or fails to restore its terminal.
         ValueError: If the configuration is invalid.
     """
 
     selected = config or BenchmarkConfig()
     validate_config(selected)
-    samples: list[BenchmarkSample] = []
-    for run_index in range(selected.runs):
-        renderers = (
-            selected.renderers if run_index % 2 == 0 else tuple(reversed(selected.renderers))
-        )
-        for order, renderer in enumerate(renderers, start=1):
-            samples.append(
-                _run_sample(
-                    selected,
-                    renderer=renderer,
-                    run=run_index + 1,
-                    order=order,
-                )
-            )
-    completed = tuple(samples)
+    samples = tuple(_run_sample(selected, run=run) for run in range(1, selected.runs + 1))
     return BenchmarkReport(
         config=selected,
         environment=environment(),
-        samples=completed,
-        summaries=summarize_samples(completed),
+        samples=samples,
+        summary=summarize_samples(samples),
     )
 
 
-def _run_sample(
-    config: BenchmarkConfig,
-    *,
-    renderer: Renderer,
-    run: int,
-    order: int,
-) -> BenchmarkSample:
+def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
     prompt = " ".join((START_TOKEN, *("payload" for _ in range(config.prompt_words)), FINAL_TOKEN))
 
-    with tempfile.TemporaryDirectory(prefix=f"wisp-tui-e2e-{renderer}-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="wisp-tui-e2e-") as temporary:
         root = Path(temporary)
         home = root / "home"
         project_dir = root / "project"
@@ -303,9 +261,7 @@ def _run_sample(
             session_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-        child_environment = build_child_environment(
-            config.rust_binary, renderer=renderer, home=home
-        )
+        child_environment = build_child_environment(config.rust_binary, home=home)
         command = (
             sys.executable,
             "-m",
@@ -446,8 +402,7 @@ def _run_sample(
                     reply.settled_ns,
                 )
                 raise RuntimeError(
-                    f"{renderer} TUI timed out during {phase}; "
-                    f"terminal tail={diagnostic_tail(output)!r}"
+                    f"Rust TUI timed out during {phase}; terminal tail={diagnostic_tail(output)!r}"
                 )
         finally:
             if start_writer_open:
@@ -466,11 +421,11 @@ def _run_sample(
 
         completed_ns = time.perf_counter_ns()
         if wait_result is None:
-            raise RuntimeError(f"failed to collect {renderer} TUI process status")
+            raise RuntimeError("failed to collect Rust TUI process status")
         exit_code = os.waitstatus_to_exitcode(wait_result.status)
         if exit_code != 0:
             raise RuntimeError(
-                f"{renderer} TUI exited with status {exit_code}; "
+                f"Rust TUI exited with status {exit_code}; "
                 f"terminal tail={diagnostic_tail(output)!r}"
             )
         milestones = (
@@ -482,16 +437,14 @@ def _run_sample(
             reply.settled_ns,
         )
         if any(value is None for value in milestones):
-            raise RuntimeError(f"{renderer} TUI exited before every exact marker became visible")
+            raise RuntimeError("Rust TUI exited before every exact marker became visible")
         if not restored:
-            raise RuntimeError(f"{renderer} TUI did not restore the terminal")
+            raise RuntimeError("Rust TUI did not restore the terminal")
         ready, submitted, prompt_echo, first_response, final_response, settled = cast(
             tuple[int, int, int, int, int, int], milestones
         )
         return BenchmarkSample(
-            renderer=renderer,
             run=run,
-            order=order,
             launch_to_ready_ms=elapsed_ms(launched_ns, ready),
             submit_to_prompt_echo_ms=elapsed_ms(submitted, prompt_echo),
             submit_to_first_response_ms=elapsed_ms(submitted, first_response),
@@ -592,19 +545,9 @@ def _phase_name(
     return "clean exit"
 
 
-def _parse_renderers(value: str) -> tuple[Renderer, ...]:
-    renderers = tuple(part.strip() for part in value.split(",") if part.strip())
-    invalid = set(renderers) - _VALID_RENDERERS
-    if not renderers or invalid:
-        allowed = ",".join(sorted(_VALID_RENDERERS))
-        raise argparse.ArgumentTypeError(f"renderers must be a comma-separated subset of {allowed}")
-    return cast(tuple[Renderer, ...], renderers)
-
-
 def _parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-binary", type=Path)
-    parser.add_argument("--renderers", type=_parse_renderers, default=("rust",))
     parser.add_argument("--runs", type=int, default=BenchmarkConfig.runs)
     parser.add_argument("--prompt-words", type=int, default=BenchmarkConfig.prompt_words)
     parser.add_argument("--width", type=int, default=BenchmarkConfig.width)
@@ -625,7 +568,6 @@ def main(arguments: Sequence[str] | None = None) -> None:
     report = run_benchmark(
         BenchmarkConfig(
             rust_binary=parsed.rust_binary,
-            renderers=parsed.renderers,
             runs=parsed.runs,
             prompt_words=parsed.prompt_words,
             width=parsed.width,

@@ -35,7 +35,6 @@ from benchmarks.rust_tui_pty import (
     START_TOKEN,
     Distribution,
     PaintedScreen,
-    Renderer,
     TreeObserver,
     build_child_environment,
     diagnostic_tail,
@@ -61,10 +60,9 @@ _RESPONSE_PREFIX = "WISP_INTERACTION_RESPONSE_BEGIN_A7C8D9E01234"
 
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """Rust renderer conditions and controlled fake-provider stream settings."""
+    """History sizes and controlled fake-provider stream settings."""
 
     rust_binary: Path | None = None
-    renderers: tuple[Renderer, ...] = ("rust",)
     runs: int = 3
     history_messages: tuple[int, ...] = (0, 10_000)
     response_words: int = 400
@@ -94,13 +92,11 @@ class NavigationSample:
 
 @dataclass(frozen=True)
 class SessionSample:
-    """One renderer process and its paired typing probes."""
+    """One Rust TUI session and its typing probes."""
 
-    renderer: Renderer
     history_messages: int
     history_bytes: int
     run: int
-    order: int
     launch_to_ready_ms: float
     submit_to_first_response_ms: float
     submit_to_final_response_ms: float
@@ -117,9 +113,8 @@ class SessionSample:
 
 @dataclass(frozen=True)
 class ConditionSummary:
-    """Distributions for a renderer and history-size condition."""
+    """Distributions for one history size."""
 
-    renderer: Renderer
     history_messages: int
     sessions: int
     idle_input_visible_ms: Distribution
@@ -156,7 +151,7 @@ def validate_config(config: BenchmarkConfig) -> None:
     """Reject invalid or misleading benchmark configurations.
 
     Args:
-        config: Requested paired-workload settings.
+        config: Requested workload settings.
 
     Raises:
         ValueError: If the requested workload cannot support the probes.
@@ -169,7 +164,6 @@ def validate_config(config: BenchmarkConfig) -> None:
     validate_e2e(
         E2EConfig(
             rust_binary=config.rust_binary,
-            renderers=config.renderers,
             runs=config.runs,
             prompt_words=config.response_words,
             width=config.width,
@@ -188,7 +182,7 @@ def validate_config(config: BenchmarkConfig) -> None:
     if config.response_words * config.stream_interval_ms < 5_000:
         raise ValueError("the fake response must stream for at least five seconds")
     # Each streaming probe waits 100 ms before the next one. Leave additional
-    # room for paint, two navigation keys, and renderer scheduling variance.
+    # room for paint, two navigation keys, and TUI scheduling variance.
     if config.response_words * config.stream_interval_ms < 3_000 + 150 * config.input_probes:
         raise ValueError("the fake response is too short for the configured input probes")
     if not math.isfinite(config.timeout_seconds):
@@ -196,7 +190,7 @@ def validate_config(config: BenchmarkConfig) -> None:
 
 
 def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummary, ...]:
-    """Summarize per-renderer and per-history distributions.
+    """Summarize interaction measurements for each history size.
 
     Args:
         samples: Complete session observations.
@@ -207,17 +201,13 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
 
     if not samples:
         raise ValueError("at least one session sample is required")
-    conditions = tuple(dict.fromkeys((s.renderer, s.history_messages) for s in samples))
+    by_history: dict[int, list[SessionSample]] = {}
+    for sample in samples:
+        by_history.setdefault(sample.history_messages, []).append(sample)
     result = []
-    for renderer, history_messages in conditions:
-        selected = tuple(
-            sample
-            for sample in samples
-            if sample.renderer == renderer and sample.history_messages == history_messages
-        )
+    for history_messages, selected in by_history.items():
         result.append(
             ConditionSummary(
-                renderer=renderer,
                 history_messages=history_messages,
                 sessions=len(selected),
                 idle_input_visible_ms=distribution(
@@ -255,7 +245,7 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
 
 
 def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
-    """Run fresh and seeded-history sessions in alternating renderer order.
+    """Run fresh and seeded-history sessions in alternating history order.
 
     Args:
         config: Workload settings, or defaults when omitted.
@@ -278,19 +268,9 @@ def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
             else tuple(reversed(selected.history_messages))
         )
         for history_messages in histories:
-            renderers = (
-                selected.renderers if run_index % 2 == 0 else tuple(reversed(selected.renderers))
+            samples.append(
+                _run_sample(selected, history_messages=history_messages, run=run_index + 1)
             )
-            for order, renderer in enumerate(renderers, start=1):
-                samples.append(
-                    _run_sample(
-                        selected,
-                        renderer=renderer,
-                        history_messages=history_messages,
-                        run=run_index + 1,
-                        order=order,
-                    )
-                )
     completed = tuple(samples)
     return BenchmarkReport(
         config=selected,
@@ -303,10 +283,8 @@ def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
 def _run_sample(
     config: BenchmarkConfig,
     *,
-    renderer: Renderer,
     history_messages: int,
     run: int,
-    order: int,
 ) -> SessionSample:
     prompt = START_TOKEN
     with tempfile.TemporaryDirectory(prefix="wisp-tui-interaction-") as temporary:
@@ -322,9 +300,7 @@ def _run_sample(
         ):
             directory.mkdir(parents=True, exist_ok=True)
         history_bytes = seed_history(session_dir, history_messages)
-        child_environment = build_child_environment(
-            config.rust_binary, renderer=renderer, home=home
-        )
+        child_environment = build_child_environment(config.rust_binary, home=home)
         child_environment["WISP_FAKE_STREAM_INTERVAL_MS"] = str(config.stream_interval_ms)
         child_environment["WISP_FAKE_RESPONSE_WORDS"] = str(config.response_words)
         child_environment["WISP_FAKE_RESPONSE_PREFIX"] = _RESPONSE_PREFIX
@@ -415,7 +391,7 @@ def _run_sample(
                 if pending_navigation is not None and chunk:
                     direction, sent_ns = pending_navigation
                     if response_screen.shows(_RESPONSE_SUFFIX):
-                        raise RuntimeError(f"{renderer} stream ended before {direction} output")
+                        raise RuntimeError(f"Rust TUI stream ended before {direction} output")
                     navigation.append(NavigationSample(direction, elapsed_ms(sent_ns, now_ns)))
                     pending_navigation = None
                     next_navigation_after_ns = now_ns + 50_000_000
@@ -450,7 +426,7 @@ def _run_sample(
                         if screen.shows(marker):
                             if phase == "streaming" and response_screen.shows(_RESPONSE_SUFFIX):
                                 raise RuntimeError(
-                                    f"{renderer} stream completed before probe {index} was visible"
+                                    f"Rust TUI stream completed before probe {index} was visible"
                                 )
                             probes.append(ProbeSample(phase, index, elapsed_ms(sent_ns, now_ns)))
                             os.write(terminal_fd, b"\x7f" * len(marker))
@@ -548,7 +524,7 @@ def _run_sample(
                     select.select([terminal_fd], [], [], 0.005)
             if wait_result is None:
                 raise RuntimeError(
-                    f"{renderer} history={history_messages} timed out; "
+                    f"Rust TUI history={history_messages} timed out; "
                     f"ready={ready_ns is not None} submitted={submitted_ns is not None} "
                     f"first={first_response_ns is not None} final={final_response_ns is not None} "
                     f"settled={settled_ns is not None} probes={len(probes)} "
@@ -579,7 +555,7 @@ def _run_sample(
         exit_code = os.waitstatus_to_exitcode(wait_result.status)
         if exit_code != 0:
             raise RuntimeError(
-                f"{renderer} history={history_messages} exited {exit_code}; "
+                f"Rust TUI history={history_messages} exited {exit_code}; "
                 f"terminal tail={diagnostic_tail(output)!r}"
             )
         if any(
@@ -587,28 +563,26 @@ def _run_sample(
             for value in (ready_ns, submitted_ns, first_response_ns, final_response_ns, settled_ns)
         ):
             raise RuntimeError(
-                f"{renderer} exited before response and settlement markers were visible"
+                "Rust TUI exited before response and settlement markers were visible"
             )
         if len(probes) != config.input_probes * 2:
-            raise RuntimeError(f"{renderer} exited before every typing probe was visible")
+            raise RuntimeError("Rust TUI exited before every typing probe was visible")
         if len(navigation) != 2:
-            raise RuntimeError(f"{renderer} exited before both navigation keys produced output")
+            raise RuntimeError("Rust TUI exited before both navigation keys produced output")
         if observer is None or observer.observations == 0 or observer.rss_peak_bytes == 0:
-            raise RuntimeError(f"{renderer} process-tree sampling produced no resource evidence")
+            raise RuntimeError("Rust TUI process-tree sampling produced no resource evidence")
         if observer.error is not None:
-            raise RuntimeError(f"{renderer} process-tree sampling failed") from observer.error
+            raise RuntimeError("Rust TUI process-tree sampling failed") from observer.error
         if not restored:
-            raise RuntimeError(f"{renderer} did not restore the terminal")
+            raise RuntimeError("Rust TUI did not restore the terminal")
         ready, submitted, first, final = cast(
             tuple[int, int, int, int],
             (ready_ns, submitted_ns, first_response_ns, final_response_ns),
         )
         return SessionSample(
-            renderer=renderer,
             history_messages=history_messages,
             history_bytes=history_bytes,
             run=run,
-            order=order,
             launch_to_ready_ms=elapsed_ms(launched_ns, ready),
             submit_to_first_response_ms=elapsed_ms(submitted, first),
             submit_to_final_response_ms=elapsed_ms(submitted, final),
@@ -648,13 +622,6 @@ def _send_navigation(
     return direction, sent_ns
 
 
-def _parse_renderers(value: str) -> tuple[Renderer, ...]:
-    selected = tuple(part.strip() for part in value.split(",") if part.strip())
-    if not selected or any(part != "rust" for part in selected):
-        raise argparse.ArgumentTypeError("renderers must be rust")
-    return cast(tuple[Renderer, ...], selected)
-
-
 def main(arguments: Sequence[str] | None = None) -> None:
     """Run the benchmark and write its JSON result.
 
@@ -664,7 +631,6 @@ def main(arguments: Sequence[str] | None = None) -> None:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-binary", type=Path)
-    parser.add_argument("--renderers", type=_parse_renderers, default=("rust",))
     parser.add_argument("--runs", type=int, default=BenchmarkConfig.runs)
     parser.add_argument("--history-messages", type=parse_history, default=(0, 10_000))
     parser.add_argument("--response-words", type=int, default=BenchmarkConfig.response_words)
@@ -680,7 +646,6 @@ def main(arguments: Sequence[str] | None = None) -> None:
     report = run_benchmark(
         BenchmarkConfig(
             rust_binary=parsed.rust_binary,
-            renderers=parsed.renderers,
             runs=parsed.runs,
             history_messages=parsed.history_messages,
             response_words=parsed.response_words,
