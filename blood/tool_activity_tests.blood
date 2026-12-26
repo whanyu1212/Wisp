@@ -1,0 +1,121 @@
+namespace wisp
+
+test "interleave nested tool activity" {
+    let bundle = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+    }
+    let fixtures = std.json.Cursor.new(bundle).field("x-wisp-conformance-fixtures")?
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(65, 9)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "a\nb\nc\nd\ne\nf\ng" }), commands)
+    screen.draft.set_text("unsent")
+    let start = std.text.from_utf8_slice(fixtures.field("tool.execution.started")?.raw()?)?
+    replay(mut screen, mut conn, start.clone())?
+    replay(mut screen, mut conn, start.replace("call-1", "call-2").replace("read", "bash"))?
+    let nested = std.text.from_utf8_slice(fixtures.field("tool.nested.started")?.raw()?)?
+    replay(mut screen, mut conn, nested.clone())?
+    replay(mut screen, mut conn, nested.replace("call-1", "call-2"))?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Tool #2 > #4 read") && app.contains("unsent")
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_UP), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    let top = app.row(0)
+    let progress = std.text.from_utf8_slice(fixtures.field("tool.execution.progress")?.raw()?)?
+        .replace("call-1", "call-2").replace("fixture", r"PRIVATE\u001b[2J")
+    replay(mut screen, mut conn, progress.replace(r#""sequence": 1"#, r#""sequence": 2"#).replace("500", "700"))?
+    assert screen.run.tools.calls[1].sequence == 2
+    replay(mut screen, mut conn, progress.clone())?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == top && app.rt.focus.current == tui.Id.root().child("draft")
+    assert app.contains("700 ms") && app.contains("out 7 B") && !app.contains("PRIVATE")
+    let end = std.text.from_utf8_slice(fixtures.field("tool.execution.ended")?.raw()?)?
+    replay(mut screen, mut conn, end.replace(r#""output": """#, r#""output":"PRIVATE""#)
+        .replace(r#""truncated": false"#, r#""truncated":true"#))?
+    replay(mut screen, mut conn, end.replace("call-1", "call-2").replace("read", "bash")
+        .replace(r#""is_error": false"#, r#""is_error":true"#))?
+    replay(mut screen, mut conn, move progress)?
+    replay(mut screen, mut conn, std.text.from_utf8_slice(fixtures.field("tool.result")?.raw()?)?)?
+    replay(mut screen, mut conn, std.text.from_utf8_slice(fixtures.field("tool.nested.ended")?.raw()?)?)?
+    dispatch_rpc(mut screen, .Backend(.Ended(.Cancelled)), commands)
+    finish_test_prompt(mut screen, false)
+    assert screen.transcript.messages.len() == 3 && screen.transcript.messages[1].cancelled
+    let summary = screen.transcript.messages[2].text
+    assert summary.lines().len() == 4 && !summary.contains("PRIVATE")
+    std.r#test.assert_eq("first tool", summary.lines()[0], "#1 read · done · 7 bytes (truncated)")
+    assert summary.contains("#2 bash · failed")
+    assert summary.contains("#1 > #3 read · done") && summary.contains("#2 > #4 read · cancelled")
+}
+
+test "cap tool activity summaries" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    for i in 0..48 {
+        dispatch_rpc(mut screen, .Backend(tool_notice("PRIVATE-$i", "PRIVATE", .Running)), commands)
+    }
+    assert screen.run.tools.calls.len() == 32 && screen.run.tools.omitted
+    finish_test_prompt(mut screen, true)
+    let summary = screen.transcript.messages[1].text
+    assert summary.contains("external tool") && !summary.contains("PRIVATE") && summary.contains("omitted")
+}
+
+test "reuse calls across turns" {
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    let start = r#"{"type":"tool.execution.started","timestamp":"2026-01-02T03:04:05Z","call_id":"same","name":"codemode","arguments":{}}"#
+    let end = r#"{"type":"tool.execution.ended","timestamp":"2026-01-02T03:04:05Z","call_id":"same","name":"codemode","output":"","is_error":false,"nested_calls":[{"call_id":"child","name":"read","duration_ms":4,"started_at":"2026-01-02T03:04:05Z"}],"nested_calls_omitted":2}"#
+    for turn in 1..=2 {
+        dispatch_rpc(mut screen, .Backend(.Turn(turn)), commands)
+        replay(mut screen, mut conn, start.clone())?
+        replay(mut screen, mut conn, end.clone())?
+        replay(mut screen, mut conn, end.replace("tool.execution.ended", "tool.result"))?
+    }
+    finish_test_prompt(mut screen, true)
+    let summary = screen.transcript.messages[1].text
+    assert summary.contains("#1 > #2 read · done") && summary.contains("#3 > #4 read · done")
+    assert summary.contains("2 nested omitted") && summary.lines().len() == 4
+}
+
+test "identify interrupted tool results" {
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    let end = r#"{"type":"tool.execution.ended","timestamp":"2026-01-02T03:04:05Z","call_id":"call","name":"bash","output":"PRIVATE","is_error":true,"failure_code":"internal_error","retryable":true,"process_state":"cancelled"}"#
+    replay(mut screen, mut conn, end.clone())?
+    replay(mut screen, mut conn, end.replace("tool.execution.ended", "tool.result"))?
+    dispatch_rpc(mut screen, .Backend(.Ended(.Cancelled)), commands)
+    finish_test_prompt(mut screen, false)
+    assert screen.transcript.messages[1].text == "#1 bash · cancelled"
+}
+
+test "settle tools during cancellation" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    dispatch_rpc(mut screen, .Backend(tool_notice("a", "read", .Running)), commands)
+    dispatch_rpc(mut screen, .Backend(.Unsupported), commands)
+    dispatch_rpc(mut screen, .Backend(tool_notice("a", "read", .Finished, "done")), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended(.Cancelled)), commands)
+    finish_test_prompt(mut screen, false)
+    assert screen.transcript.messages[1].text == "#1 read · done"
+}

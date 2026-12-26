@@ -1,0 +1,225 @@
+namespace wisp
+
+priv const ASK_READ: str = r#"{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","name":"read","safety":"read","call_id":"file-1","arguments":{"path":"src/main.txt"}}"#
+priv const RESOLVE_READ: str = r#"{"type":"tool.approval.resolved","timestamp":"2026-01-02T03:04:05Z","name":"read","call_id":"file-1","approved":true}"#
+
+priv fn review_screen(mut conn: Connection, commands: std.sync.Channel<Outgoing>) -> RpcScreen fails { RpcError, std.json.Bad } {
+    let screen = live_screen()
+    send_test_prompt(mut screen, commands, "ask")
+    conn.phase = .Running
+    conn.active_prompt = .Some(screen.pending.clone())
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    screen.draft.set_text("unsent")
+    replay(mut screen, mut conn, ASK_READ.clone())?
+    screen
+}
+
+priv fn control(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, key: u32) {
+    let event = terminal.Event.Key { code: key, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut screen, event, "", commands) is .Redraw
+}
+
+test "require visible explicit approval" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = review_screen(mut conn, commands)?
+    let app = tui.TestApp.new<Notice>(54, 6)
+    control(mut screen, commands, 'g')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("read (read)") && app.contains("src/main.txt") && app.contains("Ctrl+G")
+    assert !app.contains("unsent") && !app.rt.grid.cursor_visible
+    control(mut screen, commands, 'y')
+    let raw = "\u{7}\u{19}\r"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    assert rpc_input(mut screen, paste, raw, commands) is .Redraw
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'g')
+    control(mut screen, commands, 'y')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+G") && commands.len() == 0
+    control(mut screen, commands, 'g')
+    app.resize(12, 3)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Resize")
+    control(mut screen, commands, 'y')
+    app.resize(54, 6)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'g')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+Y allow once")
+    let repeat = terminal.Event.Key { code: 'y', mods: terminal.MOD_CTRL, kind: terminal.KEY_REPEAT }
+    let _ = rpc_input(mut screen, repeat, "", commands)
+    assert commands.len() == 0
+    control(mut screen, commands, 'y')
+    control(mut screen, commands, 'y')
+    assert commands.len() == 1
+    next_write(mut conn, commands, 1)?
+    let expected = r#"{"type":"approval","id":"decision-1","call_id":"file-1","approved":true}"#
+    assert conn.write.to_str()? == "$expected\n"
+    replay(mut screen, mut conn, RESOLVE_READ.replace("file-1", "other"))?
+    assert screen.run.approval.is_some()
+    replay(mut screen, mut conn, RESOLVE_READ.clone())?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("unsent") && app.rt.focus.current == tui.Id.root().child("draft")
+}
+
+test "discard stale queued approval" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = review_screen(mut conn, commands)?
+    let app = tui.TestApp.new<Notice>(60, 6)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'g')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'y')
+    assert commands.len() == 1
+    replay(mut screen, mut conn, RESOLVE_READ.clone())?
+    replay(mut screen, mut conn, ASK_READ.replace("file-1", "next"))?
+    next_write(mut conn, commands, 1)?
+    assert conn.write.is_empty() && conn.awaiting_decision == "next"
+    let escape = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = rpc_input(mut screen, escape, "", commands)
+    next_write(mut conn, commands, 2)?
+    assert conn.write.to_str()?.trim() == r#"{"type":"approval","id":"decision-2","call_id":"next","approved":false}"#
+    let failure = Completion { id: "decision-2", command: "approval", ok: false }
+    dispatch_rpc(mut screen, .Backend(.Finished(move failure)), commands)
+    assert commands.try_recv() is .Ok(.Cancel(_)) && screen.run.approval.is_none()
+}
+
+test "bound decision frame size" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    screen.client_limit = 96
+    conn.phase = .Running
+    let long = ASK_READ.replace("file-1", "too-long-for-the-negotiated-frame-limit")
+    let .Some(request) = receive(mut conn, move long, 0)? else { assert false; return }
+    dispatch_rpc(mut screen, .Backend(move request), commands)
+    assert commands.try_recv() is .Ok(.Cancel(_)) && screen.run.approval.is_none()
+}
+
+test "revoke stalled approval frames" {
+    for bytes in [0u64, 1u64] {
+        let conn = test_connection()
+        let commands = std.sync.Channel.new<Outgoing>(2)
+        defer std.sync.Channel.release(commands)
+        let screen = review_screen(mut conn, commands)?
+        let app = tui.TestApp.new<Notice>(60, 6)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        control(mut screen, commands, 'g')
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        control(mut screen, commands, 'y')
+        next_write(mut conn, commands, 1)?
+        assert !conn.write.is_empty()
+        conn.written = bytes
+        if bytes == 0 {
+            replay(mut screen, mut conn, RESOLVE_READ.clone())?
+            assert conn.write.is_empty()
+        } else {
+            let accepted: Option<Option<Notice>> = try receive(mut conn, RESOLVE_READ.clone(), 0)
+            assert accepted.is_none()
+        }
+    }
+}
+
+test "cancel before approval flush" {
+    for stage in ["queued", "buffered", "partial"] {
+        let conn = test_connection()
+        let commands = std.sync.Channel.new<Outgoing>(2)
+        defer std.sync.Channel.release(commands)
+        let screen = review_screen(mut conn, commands)?
+        let app = tui.TestApp.new<Notice>(60, 6)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        control(mut screen, commands, 'g')
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        control(mut screen, commands, 'y')
+        if stage != "queued" {
+            next_write(mut conn, commands, 1)?
+            assert conn.write.to_str()?.contains("approval")
+            if stage == "partial" { conn.written = 1 }
+        }
+        control(mut screen, commands, 'c')
+        if stage == "partial" {
+            assert (try next_write(mut conn, commands, 2)) is .Err(.Invalid)
+        } else {
+            next_write(mut conn, commands, 2)?
+            if conn.write.is_empty() { next_write(mut conn, commands, 3)? }
+            assert conn.write.to_str()?.contains("cancel") && !conn.write.to_str()?.contains("approval")
+        }
+    }
+}
+
+test "isolate wake approval IDs" {
+    let conn = test_connection()
+    conn.phase = .Running
+    conn.active_wake = .Some("wake")
+    let _ = receive(mut conn, ASK_READ.clone(), 0)?
+    let _ = receive(mut conn, RESOLVE_READ.clone(), 0)?
+    conn.active_wake = .None
+    conn.active_prompt = .Some("next")
+    assert receive(mut conn, ASK_READ.clone(), 0)? is .Some(.Approval(_))
+}
+
+test "review again after backpressure" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let screen = review_screen(mut conn, commands)?
+    let app = tui.TestApp.new<Notice>(60, 6)
+    assert commands.try_send(.Cancel(Cancel { target_id: "other" })).is_ok()
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'g')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'y')
+    assert commands.try_recv() is .Ok(.Cancel(_)) && screen.decisions == 0
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+G")
+    control(mut screen, commands, 'y')
+    assert commands.len() == 0
+}
+
+test "close interrupted approval prompts" {
+    for reason in ["overlap", "duplicate", "cancel", "disconnect", "ended"] {
+        let conn = test_connection()
+        let commands = std.sync.Channel.new<Outgoing>(2)
+        defer std.sync.Channel.release(commands)
+        let screen = review_screen(mut conn, commands)?
+        let app = tui.TestApp.new<Notice>(60, 6)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        control(mut screen, commands, 'g')
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        match reason {
+            "disconnect" => dispatch_rpc(mut screen, .Backend(.Disconnected), commands),
+            "ended" => dispatch_rpc(mut screen, .Backend(.Ended(.Completed)), commands),
+            "cancel" => control(mut screen, commands, 'c'),
+            _ => {
+                let id = if reason == "duplicate" { "file-1" } else { "file-2" }
+                let .Some(notice) = receive(mut conn, ASK_READ.replace("file-1", id), 0)? else { assert false; return }
+                dispatch_rpc(mut screen, .Backend(move notice), commands)
+            },
+        }
+        assert screen.run.approval.is_none()
+        if reason != "disconnect" && reason != "ended" { assert commands.try_recv() is .Ok(.Cancel(_)) }
+        assert commands.len() == 0 && screen.draft.text() == "unsent"
+    }
+}
+
+test "reject unsafe approval context" {
+    let conn = test_connection()
+    conn.phase = .Running
+    conn.active_prompt = .Some("prompt")
+    for bad in [r"a\u001b[2J", r"b\u202ec", r"a\nb", "../x", "x/.env", "sk-example", "a//b", ""] {
+        assert receive(mut conn, ASK_READ.replace("src/main.txt", bad), 0)? is .Some(.Unsupported)
+    }
+    let shell = ASK_READ.replace(r#""read","safety":"read""#, r#""bash","safety":"command""#)
+        .replace(r#""path":"src/main.txt""#, r#""command":"git status""#)
+    for bad in ["git status; pwd", "git status ", r"git status\n", r#"git status","cwd":"hidden"#] {
+        assert receive(mut conn, shell.replace("git status", bad), 0)? is .Some(.Unsupported)
+    }
+    assert receive(mut conn, move shell, 0)? is .Some(.Approval(request)) && request.detail == "Command: git status"
+}
