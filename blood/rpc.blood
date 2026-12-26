@@ -9,6 +9,7 @@ const INSPECT: str = r#"{"type":"get_state","id":"blood-start"}"#
 const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
 
 enum Outgoing {
+    Session { kind: SessionOp, text: str },
     Prompt { id: str, text: str },
     Cancel { request: Cancel },
     Approval { prompt: str, decision: Decision },
@@ -70,6 +71,7 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
     if conn.phase is .Running {
         let next = commands.try_recv()
         match move next {
+            .Ok(.Session { text, .. }) => { queue_write(mut conn, text, now)?; return },
             .Ok(.Prompt { id, text }) => {
                 queue_write(mut conn, text, now)?
                 conn.active_prompt = .Some(move id)
@@ -178,7 +180,8 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             let id = start.command_id.clone()
             if id.is_empty() || id.len() > 256 { fail .Invalid }
             if start.command_type == "prompt" { return .Some(.Started(move id)) }
-            conn.active_wake = .Some(move id)
+            conn.active_wake = .Some(id.clone())
+            if conn.phase is .Running { return .Some(.WakeStarted(move id)) }
         }
     }
     if event is .RpcCommandFinished(end) {
@@ -207,6 +210,11 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             conn.deadline += EXIT_NS - REPLY_NS
         }
         if conn.phase is .Running { return .Some(.Finished(move done)) }
+    }
+    if conn.phase is .Running {
+        if event is .RpcSessionsReported(page) { return .Some(catalog_notice(page)) }
+        if event is .RpcSessionSelected(selected) { return .Some(selected_notice(selected)) }
+        if event is .RpcMessagesReported(page) { return .Some(history_notice(page, conn.seed)) }
     }
     if conn.phase is .Starting || conn.phase is .Running {
         let notice = conversation_event(move event)?

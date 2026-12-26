@@ -263,6 +263,42 @@ beside the opening tool warning. The footer changes from **Esc stop** to
 **Enter send** when the editor is ready again. After the next prompt replaces
 the footer status, the cancelled reply still carries its label.
 
+## Resume a saved session
+
+In RPC mode, press **Ctrl+S** while idle to list saved sessions. Use **Up/Down**
+to highlight one, **Page Up/Page Down** to change catalog pages, **Enter** to
+select, or **Esc** to return. `*` marks the current session. Each row shows
+the short ID, name if available, UTC update time and entry count. If you have
+an unsent or recovered draft, **Ctrl+S** in the picker confirms that you want
+to bring the drafts with you. Enter does nothing in the picker in that case.
+Switching never sends a draft.
+
+Wisp owns the session files and active branch. The client calls `get_sessions`
+in read-only mode, passes the exact catalog path back to `select_session`
+and checks the path, ID and active branch with `get_messages`. It shows up to
+32 recent entries in order. **Page Up** at the top loads one older page,
+keeping your place. Scroll up again to read it. Tool records, wake prompts
+and provider-only skill expansions stay hidden. Reselecting a session replaces
+the transcript with its latest saved page.
+
+Switching waits for the current prompt and its tools to finish. Sending is
+paused during session requests. A rejected switch keeps the previous
+conversation. Check the provider, model and working folder after switching.
+If Wisp reports a restore warning, or if the selected history or branch
+cannot be verified, sending stays paused. Use **Ctrl+S** to select again.
+If an older page fails to load, **Page Up** at the top retries the request.
+
+From `blood/`, with the same prerequisites as the fake conversation smoke:
+
+```sh
+expect sessions_smoke.exp ./wisp-blood ../.venv/bin/python
+```
+
+This uses a disposable home, workspace and session store with the fake
+provider. It checks three pages, terminal-safe text, a filename matching a
+session ID, a session removed after listing, draft recovery, paging after a
+persisted follow-up and clean shutdown.
+
 ## Verify event decoding
 
 Use the backend, [event schema](../schemas/live-rpc/events.schema.json)

@@ -1,0 +1,272 @@
+namespace wisp
+
+@derive(Copy)
+enum SessionOp { Catalog, Select, Latest, Verify, VerifyTail, Older }
+
+struct SessionChoice {
+    id: str,
+    path: str,
+    label: str,
+    details: str,
+    current: bool,
+}
+
+struct SessionCatalog {
+    choices: Vec<SessionChoice> = [],
+    previous: str = "",
+    next: str = "",
+}
+
+enum SessionReport {
+    Catalog { page: SessionCatalog },
+    Selected { session: str, path: str, leaf: Option<str> },
+    Messages { page: HistoryPage },
+    Unavailable,
+}
+
+struct SessionState {
+    open: bool = false,
+    catalog: SessionCatalog = SessionCatalog {},
+    index: u64 = 0,
+    serial: u64 = 0,
+    request_id: str = "",
+    kind: SessionOp = .Catalog,
+    report: Option<SessionReport> = .None,
+    history: SessionHistory = SessionHistory {},
+    workspace: str = "",
+    warning: bool = false,
+    // Selection changes the backend before the first history page arrives.
+    // Only a verified snapshot can release this interlock.
+    blocked: bool = false,
+}
+
+fn session_blocks_prompt(s: SessionState) -> bool {
+    s.open || s.blocked || !s.request_id.is_empty()
+}
+
+fn session_caption(s: SessionState) -> str {
+    let older = if s.history.before.is_empty() { "" } else { "  PgUp older" }
+    if s.history.label.is_empty() { "" } else { "$older  ${s.history.label}  cwd: ${s.history.cwd}" }
+}
+
+fn catalog_notice(page: WireRpcSessionsReported) -> Notice {
+    let list = SessionCatalog {
+        previous: (page.previous_cursor ?? "").clone(), next: (page.next_cursor ?? "").clone(),
+    }
+    for item in page.sessions {
+        let id = item.session_id
+        let short = terminal.sanitize(id).replace("\n", " ")
+        let prefix = short[0..short.floor_char_boundary(std.num.min(short.len(), 8))]
+        let name = terminal.sanitize(item.name ?? "").replace("\n", " ").trim()
+        let label = if name.is_empty() { prefix.clone() } else { "$prefix  $name" }
+        let stamp = std.time.format_rfc3339(item.updated_at)
+        let details = "${stamp[0..10]} ${stamp[11..16]} UTC  ${item.entry_count} entries"
+        let current = page.selected_session_id is .Some(active) && id == active
+            && page.selected_session_path is .Some(path) && item.session_path == path
+        list.choices.push(SessionChoice {
+            id: id.clone(), path: item.session_path.clone(), label: move label, details: move details, current,
+        })
+    }
+    .Session { id: page.command_id.clone(), report: .Catalog(move list) }
+}
+
+fn selected_notice(selected: WireRpcSessionSelected) -> Notice {
+    let report = SessionReport.Selected {
+        session: selected.session_id.clone(), path: selected.session_path.clone(), leaf: selected.active_leaf_id.clone(),
+    }
+    .Session { id: selected.command_id.clone(), report: move report }
+}
+
+priv fn session_command(kind: SessionOp) -> str {
+    match kind {
+        .Catalog => "get_sessions",
+        .Select => "select_session",
+        _ => "get_messages",
+    }
+}
+
+priv fn request_id(serial: u64) -> str { "blood-session-$serial" }
+
+// The command schema forbids null cursors. Omit them on the first page.
+fn session_request(mut state: RpcScreen, kind: SessionOp, cursor: str) -> Option<Outgoing> {
+    if state.client_limit == 0 || !state.pending.is_empty() || !state.wake_id.is_empty()
+        || !state.sessions.request_id.is_empty() { return .None }
+    let s = state.sessions
+    let id = request_id(s.serial + 1)
+    let command = session_command(kind)
+    let text = "{\"id\":\"$id\",\"type\":\"$command\""
+    match kind {
+        .Catalog => {
+            text.push(",\"limit\":32,\"read_only\":true")
+            if !cursor.is_empty() { text.push(",\"cursor\":${std.json.encode(cursor)}") }
+        },
+        .Select => {
+            // The backend resolves bare IDs as working-directory files first.
+            // Round-trip only the absolute path from its read-only catalog.
+            let target = s.catalog.choices[s.index].path
+            if !std.path.OsPath.from_str(target).is_absolute() || !target.ends_with(".jsonl")
+                || target.contains("\n") || terminal.sanitize(target) != target {
+                state.status = "Session unavailable"
+                return .None
+            }
+            text.push(",\"session_id\":${std.json.encode(target)}")
+        },
+        .VerifyTail => {
+            text.push(",\"entry_ids\":[${std.json.encode(s.history.tail)}]")
+        },
+        _ => {
+            // Read the selected session, so Wisp also refreshes its replay.
+            let limit = if kind is .Verify { 1u64 } else { 32u64 }
+            text.push(",\"limit\":$limit,\"complete_structure\":true")
+            if kind is .Older {
+                text.push(",\"before_entry_id\":${std.json.encode(s.history.before)}")
+            }
+        },
+    }
+    text.push("}")
+    if text.len() > state.client_limit {
+        state.status = "Session request too large"
+        return .None
+    }
+    .Some(.Session { kind, text: move text })
+}
+
+fn session_sent(mut state: RpcScreen, kind: SessionOp) {
+    if kind is .Select {
+        state.sessions.workspace = ""
+        state.sessions.warning = false
+    }
+    state.sessions.serial += 1
+    state.sessions.request_id = request_id(state.sessions.serial)
+    state.sessions.kind = kind
+    state.status = match kind {
+        .Catalog => "Loading sessions",
+        .Select => "Switching session",
+        .Latest => "Loading history",
+        .Verify | .VerifyTail => "Checking history",
+        .Older => "Loading older messages",
+    }
+}
+
+fn stage_session(mut s: SessionState, id: str, move report: SessionReport) {
+    if !id.is_empty() && id == s.request_id && s.report.is_none() {
+        s.report = .Some(move report)
+    }
+}
+
+fn finish_session(mut state: RpcScreen, done: Completion) -> Option<Outgoing> {
+    let kind = state.sessions.kind
+    if done.command != session_command(kind) { return .None }
+    state.sessions.request_id = ""
+    let report = std.mem.replace(mut state.sessions.report, .None)
+    if kind is .Catalog {
+        state.sessions.open = false
+        state.status = if done.ok { "Sessions unavailable" } else { "Session list failed" }
+        if done.ok && report is .Some(.Catalog(page)) {
+            if page.choices.is_empty() {
+                state.status = "No saved sessions"
+            } else {
+                state.sessions.catalog = move page
+                state.sessions.index = 0
+                state.sessions.open = true
+                state.status = "Saved sessions"
+            }
+        }
+    } else if kind is .Select {
+        state.sessions.open = false
+        if !done.ok && report.is_none() {
+            state.status = "Switch failed"
+            return .None
+        }
+        // Even a missing or inconsistent success report may mean Wisp switched.
+        state.sessions.blocked = true
+        state.sessions.history = SessionHistory {}
+        state.transcript = Transcript {}
+        state.status = "Session unavailable"
+        let choice = state.sessions.catalog.choices[state.sessions.index]
+        if state.sessions.warning {
+            state.status = "Session restore warning"
+        } else if done.ok && report is .Some(.Selected { session, path, leaf })
+            && session == choice.id && path == choice.path && !state.sessions.workspace.is_empty() {
+            state.sessions.history = SessionHistory {
+                id: move session, path: move path, leaf: move leaf, label: choice.label.clone(),
+                cwd: state.sessions.workspace.clone(),
+            }
+            return session_request(mut state, .Latest, "")
+        }
+    } else {
+        // Reading can refresh Wisp's branch. Only release the interlock after
+        // confirming that the history on screen still belongs to that branch.
+        state.sessions.blocked = true
+        state.sessions.history.retry = !done.ok && kind is .Older
+        state.status = if done.ok { "History unavailable" } else { "History load failed" }
+        if done.ok && report is .Some(.Messages(page)) {
+            if kind is .Verify || kind is .VerifyTail { return verify_history(mut state, page, kind) }
+            install_history(mut state, move page, kind is .Latest)
+        }
+    }
+    .None
+}
+
+priv fn has_drafts(screen: RpcScreen) -> bool {
+    !screen.draft.is_empty() || !screen.saved.is_empty()
+}
+
+fn session_key(mut state: RpcScreen, code: u32) -> Option<Outgoing> {
+    if !state.sessions.request_id.is_empty() { return .None }
+    if !state.sessions.open {
+        if code == 's' { return session_request(mut state, .Catalog, "") }
+        return .None
+    }
+    if code == terminal.KEY_ESCAPE {
+        state.sessions.open = false
+        state.status = if state.sessions.blocked { "History unavailable" } else { "Connected" }
+    } else if code == terminal.KEY_UP {
+        if state.sessions.index > 0 { state.sessions.index -= 1 }
+    } else if code == terminal.KEY_DOWN {
+        if state.sessions.index + 1 < state.sessions.catalog.choices.len() { state.sessions.index += 1 }
+    } else if code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN {
+        let cursor = if code == terminal.KEY_PAGE_UP {
+            state.sessions.catalog.previous.clone()
+        } else { state.sessions.catalog.next.clone() }
+        if !cursor.is_empty() { return session_request(mut state, .Catalog, cursor) }
+    } else if (code == terminal.KEY_ENTER && !has_drafts(state)) || (code == 's' && has_drafts(state)) {
+        return session_request(mut state, .Select, "")
+    }
+    .None
+}
+
+fn session_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.Channel<Outgoing>) -> bool {
+    let shortcut = tui.matches_chord(tui.chord('s', terminal.MOD_CTRL), event)
+    if !shortcut && !screen.sessions.open { return false }
+    if event is .Key { code, mods, kind, .. } {
+        if shortcut && kind != terminal.KEY_REPEAT {
+            dispatch_rpc(mut screen, .SessionKey('s'), commands)
+        } else if mods == 0 && code != 's' {
+            dispatch_rpc(mut screen, .SessionKey(code), commands)
+        }
+    }
+    true
+}
+
+fn draw_sessions(screen: RpcScreen, mut v: tui.View<Notice>) {
+    let s = screen.sessions
+    let rows = v.height().to_u64()
+    let count = if rows > 2 { rows - 2 } else { 1u64 }
+    let start = s.index - std.num.min(s.index, count - 1)
+    let select = if has_drafts(screen) { "Ctrl+S switch with drafts" } else { "Enter select" }
+    let pages = if s.catalog.previous.is_empty() && s.catalog.next.is_empty() { "" } else { "  PgUp/PgDn pages" }
+    v.col(tui.Box.fill()) { mut v =>
+        if rows > 2 { v.text(screen.status, .{ foreground: v.theme.accent.foreground, bold: true }) }
+        for i in start..std.num.min(start + count, s.catalog.choices.len()) {
+            let choice = s.catalog.choices[i]
+            let arrow = if s.index == i { ">" } else { " " }
+            let mark = if choice.current { "*" } else { " " }
+            let color = if s.index == i { v.theme.accent.foreground } else { v.theme.text.foreground }
+            v.text("$arrow$mark ${choice.label}  ${choice.details}", .{ foreground: color, bold: s.index == i })
+        }
+        if rows > 1 {
+            v.text("$select  Esc back  Up/Down$pages", .{ foreground: v.theme.quiet.foreground })
+        }
+    }
+}

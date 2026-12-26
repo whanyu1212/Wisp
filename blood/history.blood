@@ -1,0 +1,143 @@
+namespace wisp
+
+struct SessionHistory {
+    id: str = "",
+    path: str = "",
+    cwd: str = "",
+    label: str = "",
+    leaf: Option<str> = .None,
+    tail: str = "",
+    live_entry: str = "",
+    retry: bool = false,
+    before: str = "",
+    seen: Option<std.SecureMap<str, bool>> = .None,
+}
+
+struct HistoryEntry {
+    id: str,
+    message: Option<Message>,
+}
+
+struct HistoryPage {
+    session: str,
+    path: str,
+    leaf: Option<str>,
+    before: str,
+    entries: Vec<HistoryEntry>,
+    seed: std.crypto.SipKey,
+}
+
+// The snapshot's content can be a provider-only expansion of a skill.
+// Restore the original request, and never surface wake prompts or tool data.
+priv fn history_message(item: WireRpcMessageSnapshot) -> Option<Message> {
+    let user = item.role == "user"
+    if item.process_wake || (!user && item.role != "assistant") { return .None }
+    let text = ""
+    let clipped = item.content_truncated
+    if item.skill_invocation is .Some(skill) {
+        text = terminal.sanitize(skill.original_content)
+        clipped = skill.original_content_truncated
+    } else {
+        text = terminal.sanitize(item.content)
+    }
+    if clipped { text.push(" [truncated]") }
+    if user && !item.images.is_empty() { text.push(" [images]") }
+    let cancelled = item.run_completed is .Some(run) && run.outcome == "cancelled"
+    if text.is_empty() && !cancelled { return .None }
+    .Some(Message { user, text: move text, cancelled })
+}
+
+fn history_notice(page: WireRpcMessagesReported, seed: std.crypto.SipKey) -> Notice {
+    let id = page.command_id.clone()
+    let before = (page.next_before_entry_id ?? "").clone()
+    if page.next_after_entry_id.is_some() || page.stream_before_entry_id.is_some()
+        || page.truncated != !before.is_empty()
+        || (page.truncated && (page.messages.is_empty() || page.messages[0].entry_id != before)) {
+        return .Session { id: move id, report: .Unavailable }
+    }
+    let entries: Vec<HistoryEntry> = []
+    for item in page.messages {
+        if item.entry_id.is_empty() { return .Session { id: move id, report: .Unavailable } }
+        entries.push(HistoryEntry { id: item.entry_id.clone(), message: history_message(item) })
+    }
+    let result = HistoryPage {
+        session: (page.session_id ?? "").clone(), path: (page.session_path ?? "").clone(),
+        leaf: page.active_leaf_id.clone(),
+        before: move before, entries: move entries, seed,
+    }
+    .Session { id: move id, report: .Messages(move result) }
+}
+
+// A follow-up can advance the leaf or run on a different branch. Check
+// that our reply is latest and the previously displayed tail is still on
+// that exact active path. Both reads and the older page must agree on leaf.
+fn verify_history(mut state: RpcScreen, page: HistoryPage, kind: SessionOp) -> Option<Outgoing> {
+    let history = state.sessions.history
+    if page.session != history.id || page.path != history.path || page.leaf.is_none()
+        || page.entries.len() != 1 {
+        return .None
+    }
+    if kind is .Verify {
+        if page.entries[0].id != history.live_entry || history.tail.is_empty() { return .None }
+        state.sessions.history.leaf = page.leaf.clone()
+        return session_request(mut state, .VerifyTail, "")
+    }
+    if page.leaf != history.leaf || page.entries[0].id != history.tail {
+        return .None
+    }
+    state.sessions.history.tail = history.live_entry.clone()
+    state.sessions.history.live_entry = ""
+    session_request(mut state, .Older, "")
+}
+
+fn install_history(mut state: RpcScreen, move page: HistoryPage, latest: bool) {
+    let history = state.sessions.history
+    if page.session != history.id || page.path != history.path || page.leaf != history.leaf
+        || (!page.entries.is_empty() && page.leaf.is_none())
+        || (!page.before.is_empty() && history.seen is .Some(ids) && ids.contains(page.before)) {
+        state.status = "History unavailable"
+        return
+    }
+    let seen = std.mem.replace(mut state.sessions.history.seen, .None)
+        .unwrap_or(std.SecureMap.with_key<str, bool>(page.seed))
+    let rows: Vec<Message> = []
+    for entry in mut page.entries {
+        if seen.contains(entry.id) { continue }
+        seen.insert(entry.id.clone(), true)
+        if std.mem.replace(mut entry.message, .None) is .Some(message) { rows.push(move message) }
+    }
+    state.sessions.history.seen = .Some(move seen)
+    state.sessions.history.before = move page.before
+    state.sessions.history.leaf = move page.leaf
+    state.sessions.blocked = false
+    if latest {
+        if !page.entries.is_empty() {
+            state.sessions.history.tail = page.entries[page.entries.len() - 1].id.clone()
+        }
+        state.transcript = Transcript { messages: move rows }
+        state.status = if page.entries.is_empty() { "Empty session" }
+            else if state.transcript.messages.is_empty() { "No conversation text" }
+            else { "Restored" }
+    } else {
+        if !rows.is_empty() {
+            // A short page can still be following the tail. Pin its visible
+            // first row just before prepending, including after a resize.
+            if state.transcript.top.is_none() && state.transcript.lines.get(state.transcript.first) is .Some(row) {
+                state.transcript.top = .Some(row.pos)
+            }
+            prepend_messages(mut state.transcript, move rows)
+        }
+        state.status = if state.sessions.history.before.is_empty() { "Start of history" } else { "Older messages loaded" }
+    }
+}
+
+fn older_at_top(mut state: RpcScreen) -> Option<Outgoing> {
+    if state.sessions.history.before.is_empty() || state.sessions.open
+        || (state.sessions.blocked && !state.sessions.history.retry) { return .None }
+    if !state.transcript.messages.is_empty() {
+        let .Some(row) = state.transcript.lines.get(state.transcript.first) else { return .None }
+        if row.pos.message != 0 || row.pos.start != 0 { return .None }
+    }
+    let op = if state.sessions.history.live_entry.is_empty() { SessionOp.Older } else { SessionOp.Verify }
+    session_request(mut state, op, "")
+}
