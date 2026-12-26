@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from wisp.agent.context_budget import observe_context
+from wisp.agent.context_budget import RequestContextCache, observe_context
 from wisp.events import MessageCompleted, TokenUsage, ToolCallSnapshot, UsageCost
 from wisp.messages import Message
 from wisp.providers.base import provider_supports_prompt_cache_key
@@ -143,6 +143,7 @@ def project_completed_response(
     *,
     turn: int,
     request_messages: Sequence[Message],
+    context_cache: RequestContextCache,
 ) -> CompletedResponseProjection:
     """Prepare public completion metadata and isolated continuation tool snapshots.
 
@@ -151,6 +152,7 @@ def project_completed_response(
         completed (CompletedProviderResponse): Validated successful response.
         turn (int): Turn number attached to the public completion event.
         request_messages (Sequence[Message]): Exact portable context used for observation.
+        context_cache (RequestContextCache): Measurements from this loop’s requests.
 
     Returns:
         CompletedResponseProjection: Public event and deep-copied continuation tool
@@ -160,7 +162,8 @@ def project_completed_response(
         Preserve tool arguments across a consumer-controlled yield boundary::
 
             projection = project_completed_response(
-                config, completed, turn=turn, request_messages=request_messages
+                config, completed, turn=turn,
+                request_messages=request_messages, context_cache=context_cache,
             )
             yield projection.event
             continuation = projection.to_continuation_message()
@@ -191,6 +194,7 @@ def project_completed_response(
             config.tools,
             provider=config.provider.name,
             model=config.selected_model,
+            cache=context_cache,
             input_tokens=(
                 response.usage.context_input_tokens
                 if response.usage is not None and response.usage.context_input_tokens is not None

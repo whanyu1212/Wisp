@@ -8,6 +8,7 @@ from hashlib import sha256
 from unittest.mock import Mock
 
 import pytest
+from pydantic import BaseModel, ConfigDict, Field
 
 from wisp.agent import context_budget
 from wisp.agent.context_budget import (
@@ -19,7 +20,7 @@ from wisp.agent.context_budget import (
     message_tokens,
     observe_context,
 )
-from wisp.events import ImagePart, ToolCallSnapshot
+from wisp.events import ContextBudget, ContextObservation, ImagePart, ToolCallSnapshot
 from wisp.messages import Message, NativeOutput
 from wisp.providers.base import ToolSpec
 
@@ -137,7 +138,7 @@ def test_batch_boundaries_preserve_array_bytes(
 @pytest.mark.parametrize("prefix_size", [0, 1, 2, 3, 4, 5])
 def test_budget_matches_canonical_arrays_across_prefixes(prefix_size: int) -> None:
     image = _image("a", 1000, 1000)
-    call = ToolCallSnapshot(call_id="1", name="read", arguments={"z": "🌏", "a": [1, 2]})
+    call = ToolCallSnapshot(call_id="1", name="read", arguments={"z": "🌏", "a": [1, 2, 1e-7]})
     messages = (
         Message(role="user", content="look", images=(image,)),
         Message(role="system", content="policy"),
@@ -450,3 +451,180 @@ def test_single_message_sizes_match_canonical_json(padding: int) -> None:
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         size = len(canonical.encode("utf-8", errors="backslashreplace"))
         assert message_tokens(message) == math.ceil(size / 4)
+
+
+def test_loop_cache_matches_fresh_measurements_across_boundaries() -> None:
+    cache = context_budget.RequestContextCache()
+    image = _image("b", 1100, 500)
+    history = (
+        Message(role="system", content="a"),
+        Message(role="user", content="hello", images=(image,)),
+        Message(role="system", content="more"),
+        Message(role="assistant", content="reply"),
+        Message(role="user", content="next", images=(image,)),
+    )
+    tools = (ToolSpec(name="read", description="Read", input_schema={"type": "object"}),)
+
+    def budget(
+        messages: tuple[Message, ...],
+        observation: ContextObservation,
+        active: context_budget.RequestContextCache | None,
+    ) -> ContextBudget:
+        return estimate_context_budget(
+            messages,
+            tools,
+            context_window=4000,
+            reserve_tokens=12,
+            observation=observation,
+            provider="p",
+            model="m",
+            cache=active,
+        )
+
+    # Append after a response without usage, then move the observation back,
+    # replace an equally long history and finally truncate it.
+    for messages, cut in [
+        (history[:3], 2),
+        (history, 2),
+        (history, 1),
+        (history, 0),
+        (history, 5),
+        (history[::-1], 4),
+        (history[:1], 4),
+        ((), 0),
+    ]:
+        observation = observe_context(
+            history[:cut], tools, provider="p", model="m", input_tokens=42
+        )
+
+        assert budget(messages, observation, cache) == budget(messages, observation, None)
+
+    with pytest.raises(ValueError, match="complete request"):
+        estimate_context_budget(
+            history,
+            context_window=None,
+            reserve_tokens=0,
+            prefix=context_budget.ContextPrefix(),
+            cache=cache,
+        )
+
+
+def test_loop_cache_rechecks_mutable_arguments_and_schemas() -> None:
+    cache = context_budget.RequestContextCache()
+    call = ToolCallSnapshot(call_id="1", name="lookup", arguments={"values": [1, {"nested": 0.0}]})
+    messages = (Message(role="assistant", content="", tool_calls=(call,)),)
+    tools = (ToolSpec(name="lookup", description="Lookup", input_schema={"type": "object"}),)
+
+    def capture() -> ContextObservation:
+        return observe_context(
+            messages, tools, provider="p", model="m", input_tokens=42, cache=cache
+        )
+
+    initial = capture()
+
+    class OptionalValue(BaseModel):
+        model_config = ConfigDict(serialize_by_alias=True)
+        field: str | None = Field(default=None, serialization_alias="value")
+
+    class Measurement(BaseModel):
+        model_config = ConfigDict(ser_json_inf_nan="strings")
+        x: float
+
+    for value in [
+        Measurement(x=math.inf),
+        {"x": "Infinity"},
+        True,
+        1.0,
+        "longer text",
+        OptionalValue(),
+        {"field": None},
+        OptionalValue(field="text"),
+        {"field": "text"},
+        "\ud800",
+        "\ud801",
+        77,
+    ]:
+        # Change the same nested list, including values that compare equal in Python.
+        values = call.arguments["values"]
+        assert isinstance(values, list)
+        values[0] = value
+        budget = estimate_context_budget(
+            messages, tools, context_window=1000, reserve_tokens=0, cache=cache
+        )
+        assert budget.estimate == estimate_context(messages, tools)
+        current = capture()
+        assert current.context_fingerprint == context_fingerprint(messages, tools)
+        assert current.context_fingerprint != initial.context_fingerprint
+
+    tools[0].input_schema["properties"] = {"value": {"type": "integer"}}
+    budget = estimate_context_budget(
+        messages,
+        tools,
+        context_window=1000,
+        reserve_tokens=0,
+        observation=current,
+        provider="p",
+        model="m",
+        cache=cache,
+    )
+    assert not budget.observed_is_current
+    assert budget.estimate == estimate_context(messages, tools)
+    assert capture().context_fingerprint == context_fingerprint(messages, tools)
+
+
+def test_flat_call_encoding_matches_sorted_json_at_batch_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_budget, "_MESSAGE_BATCH_SIZE", 2)
+    text = "".join(chr(i) for i in range(128)) + "🦀\u2028"
+    call = ToolCallSnapshot(
+        call_id="c",
+        name="read",
+        arguments={"z": text, "a": "α"},
+        provider_call_id="private",
+        parse_error="⚠",
+    )
+    messages = (
+        Message(role="user", content=text, images=(_image("a", 200, 200),)),
+        Message(role="assistant", content=text, tool_calls=(call,)),
+        Message(role="tool", content=text, tool_call_id="c", tool_name="read"),
+    )
+    payloads = [
+        {"role": "user", "content": text, "images": ["a" * 64]},
+        {
+            "role": "assistant",
+            "content": text,
+            "tool_calls": [call.model_dump(mode="json", exclude_none=True)],
+        },
+        {"role": "tool", "content": text, "tool_call_id": "c", "tool_name": "read"},
+    ]
+    canonical = json.dumps(
+        {"messages": payloads, "tools": []},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert context_fingerprint(messages) == sha256(canonical.encode()).hexdigest()
+
+
+def test_extended_calls_keep_sorted_fields_and_recheck_mutable_data() -> None:
+    class ExtendedCall(ToolCallSnapshot):
+        details: dict[str, str]
+
+    call = ExtendedCall(call_id="1", name="read", arguments={}, details={"z": "x", "a": "y"})
+    messages = (Message(role="assistant", content="", tool_calls=(call,)),)
+    cache = context_budget.RequestContextCache()
+    for value in ("x", "changed"):
+        call.details["z"] = value
+        payload = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [call.model_dump(mode="json", exclude_none=True)],
+        }
+        encoded = json.dumps(
+            {"messages": [payload], "tools": []}, sort_keys=True, separators=(",", ":")
+        )
+        observation = observe_context(
+            messages, provider="p", model=None, input_tokens=1, cache=cache
+        )
+        assert observation.context_fingerprint == sha256(encoded.encode()).hexdigest()

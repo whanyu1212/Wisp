@@ -317,10 +317,18 @@ uv run python -m benchmarks.context_estimation
 uv run python -m benchmarks.context_estimation --messages 100,1000 --iterations 5
 ```
 
-Fixture construction is outside the measured operations. The combined measurement represents the
-two production scans occurring together.
+Fixture construction is outside the measured operations. The combined measurement runs both
+standalone operations without sharing work.
 
-Running the module directly also reports `accuracy` samples measuring fallback-estimator error
+To measure reuse across provider requests, run `uv run python -m benchmarks.context_turns`.
+It runs five independent loops per fixture with a scripted provider and local tool results.
+Each loop reports the first request and the median of four subsequent requests, timed from
+`TurnStarted` through `MessageCompleted` including context estimation and usage observation.
+The digest covers all five budgets and observation fingerprints for comparison across revisions.
+The 1,000 and 5,000 message histories use 16 KiB tool results. The 50,000 message stress case
+uses 256-byte results.
+
+`benchmarks.context_estimation` also reports `accuracy` samples measuring fallback-estimator error
 against checked-in `cl100k_base` token counts across representative workloads (source code, JSON
 schema, large tool results, CJK, emoji, and mixed conversation).
 

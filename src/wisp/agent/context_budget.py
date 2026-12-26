@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import groupby, islice
 from json.encoder import encode_basestring
+from operator import is_
+
+from pydantic import TypeAdapter
+from pydantic_core import PydanticSerializationError, to_json
 
 from wisp.events import (
     ContextAccountingMethod,
@@ -16,6 +20,7 @@ from wisp.events import (
     ContextEstimate,
     ContextObservation,
     ImagePart,
+    ToolCallSnapshot,
 )
 from wisp.messages import Message
 from wisp.providers.base import ToolSpec
@@ -55,6 +60,18 @@ class _MessageSizes:
         self.message_bytes = _joined_size(self.message_bytes, other.message_bytes)
         self.image_tokens += other.image_tokens
 
+    def after(self, prefix: _MessageSizes) -> _MessageSizes:
+        # Undo _joined_size before rounding. A nonempty tail after a nonempty
+        # prefix needs its opening bracket back in place of the separator.
+        def remaining(total: int, before: int) -> int:
+            return total - before + int(0 < before < total)
+
+        return _MessageSizes(
+            system_bytes=remaining(self.system_bytes, prefix.system_bytes),
+            message_bytes=remaining(self.message_bytes, prefix.message_bytes),
+            image_tokens=self.image_tokens - prefix.image_tokens,
+        )
+
     def estimate(self, schemas: bytes = b"[]") -> ContextEstimate:
         system = math.ceil(self.system_bytes / 4)
         conversation = math.ceil(self.message_bytes / 4) + self.image_tokens
@@ -68,12 +85,47 @@ class _MessageSizes:
         )
 
 
+def _order_flat_calls(snapshots: tuple[ToolCallSnapshot, ...], payload: dict[str, object]) -> bool:
+    """Sort flat string arguments in place, declining more complex call shapes."""
+
+    calls = payload["tool_calls"]
+    assert isinstance(calls, list)
+    for index, snapshot in enumerate(snapshots):
+        if type(snapshot) is not ToolCallSnapshot:
+            return False
+        call = calls[index]
+        arguments = call["arguments"]
+        if not all(type(value) is str for value in arguments.values()):
+            return False
+        if len(arguments) > 1:
+            call["arguments"] = dict(sorted(arguments.items()))
+        calls[index] = dict(sorted(call.items()))
+    return True
+
+
+def _encode_batch(batch: list[Message]) -> bytes:
+    payloads = [_message_payload(message) for message in batch]
+    # _message_payload emits top-level keys in canonical order. Use one
+    # native encoding pass when we can order the tool arguments cheaply.
+    try:
+        for message, payload in zip(batch, payloads, strict=True):
+            if message.tool_calls and not _order_flat_calls(message.tool_calls, payload):
+                # Keep sorted JSON and exact float spellings for arbitrary
+                # calls without slowing down large tool outputs beside them.
+                rows = (_json_bytes(p) if "tool_calls" in p else to_json(p) for p in payloads)
+                return b"[" + b",".join(rows) + b"]"
+        return to_json(payloads)
+    except PydanticSerializationError:
+        # JSON escapes lone surrogates that cannot be encoded as UTF-8.
+        return _json_bytes(payloads)
+
+
 def _encoded_batches(messages: Iterable[Message]) -> Iterator[tuple[list[Message], bytes]]:
     """Keep request order and split at system boundaries for separate byte counts."""
 
     for _, group in groupby(messages, key=lambda message: message.role == "system"):
         while batch := list(islice(group, _MESSAGE_BATCH_SIZE)):
-            yield batch, _json_bytes([_message_payload(message) for message in batch])
+            yield batch, _encode_batch(batch)
 
 
 def _measure_messages(messages: Iterable[Message]) -> _MessageSizes:
@@ -109,6 +161,7 @@ def observe_context(
     model: str | None,
     input_tokens: int,
     prompt_cache_key: str | None = None,
+    cache: RequestContextCache | None = None,
 ) -> ContextObservation:
     """Capture provider-reported input usage for one exact request context.
 
@@ -119,18 +172,24 @@ def observe_context(
         model (str | None): Model the usage applies to.
         input_tokens (int): Provider-reported input tokens for the request.
         prompt_cache_key (str | None): Cache key the request carried, if any.
+        cache (RequestContextCache | None): Measurements owned by the current loop.
 
     Returns:
         ContextObservation: Usage keyed by a fingerprint of the messages and tools, so a
             later request can reuse it only while that prefix is unchanged.
     """
 
+    if cache is None:
+        fingerprint = context_fingerprint(messages, tools)
+    else:
+        measured, _ = cache._measure(messages)
+        fingerprint = measured.fingerprint(_encoded_tools(tools))
     return ContextObservation(
         provider=provider,
         model=model,
         input_tokens=input_tokens,
         message_count=len(messages),
-        context_fingerprint=context_fingerprint(messages, tools),
+        context_fingerprint=fingerprint,
         prompt_cache_key=prompt_cache_key,
     )
 
@@ -253,6 +312,96 @@ class ContextPrefix:
         return sizes.estimate(schemas)
 
 
+class RequestContextCache:
+    """Measure successive normalized requests within one agent loop.
+
+    Keep only the most recent request and two digest checkpoints. One is
+    at its end for the next append or usage report. The other is at the
+    observed boundary, which can stay behind if a response omits usage.
+    Tool schemas are always read afresh.
+    """
+
+    def __init__(self) -> None:
+        self._messages: tuple[Message, ...] = ()
+        self._arguments: tuple[object, ...] = ()
+        self._argument_digest: bytes | None = b""
+        self._full = ContextPrefix()
+        self._observed = self._full
+
+    def _matches(self, current: tuple[Message, ...]) -> bool:
+        # Equality can miss JSON changes such as 1 -> True. Require the same
+        # frozen rows in order, then recheck their mutable argument dictionaries.
+        return (
+            self._argument_digest is not None
+            and len(current) >= len(self._messages)
+            and (current is self._messages or all(map(is_, self._messages, current)))
+            and self._argument_digest == _argument_digest(self._arguments)
+        )
+
+    def _measure(
+        self, messages: Sequence[Message], split: int | None = None
+    ) -> tuple[ContextPrefix, _MessageSizes]:
+        """Return a measured prefix and the unrounded costs after it."""
+
+        current = tuple(messages)
+        end = len(current) if split is None else split
+        # A new observation inside the previous request needs a different
+        # intermediate digest. Rebuild on replacement, truncation or mutation.
+        known_boundary = end >= self._full.count or end == self._observed.count
+        reuse = known_boundary and self._matches(current)
+        previous = self._full if reuse else ContextPrefix()
+        arguments = self._arguments if reuse else ()
+        added = current[previous.count :]
+        if added:
+            arguments += tuple(
+                # Extension types can add their own mutable fields.
+                call.arguments if type(call) is ToolCallSnapshot else call
+                for row in added
+                if row.tool_calls
+                for call in row.tool_calls
+            )
+
+        if end < previous.count:
+            observed = self._observed
+            full = previous.extended(added)
+        else:
+            cut = end - previous.count
+            observed = previous.extended(added[:cut]) if cut else previous
+            full = observed.extended(added[cut:]) if cut < len(added) else observed
+
+        if not reuse or len(arguments) != len(self._arguments):
+            self._argument_digest = _argument_digest(arguments)
+        self._arguments = arguments
+        self._messages = current
+        self._full = full
+        self._observed = observed
+        return observed, full._sizes.after(observed._sizes)
+
+
+# Preserve each nested model’s serialization settings, including field aliases.
+_ARGUMENTS = TypeAdapter(tuple[object, ...])
+
+
+def _argument_digest(arguments: tuple[object, ...]) -> bytes | None:
+    """Check mutable inputs without retaining copies or encoding tool results."""
+
+    if not arguments:
+        return b""
+    digest = sha256()
+    for start in range(0, len(arguments), _MESSAGE_BATCH_SIZE):
+        # Match model_dump before converting to bytes. Direct dump_json can
+        # map a nested model’s nonfinite float to the literal string "Infinity".
+        batch = arguments[start : start + _MESSAGE_BATCH_SIZE]
+        values = _ARGUMENTS.dump_python(batch, mode="json", exclude_none=True)
+        try:
+            digest.update(to_json(values))
+        except PydanticSerializationError:
+            # Inputs such as lone surrogates still work with the canonical
+            # encoder. Never reuse a prefix whose arguments we cannot check.
+            return None
+    return digest.digest()
+
+
 def estimate_context_budget(
     messages: Sequence[Message],
     tools: Sequence[ToolSpec] = (),
@@ -263,6 +412,7 @@ def estimate_context_budget(
     provider: str | None = None,
     model: str | None = None,
     prefix: ContextPrefix | None = None,
+    cache: RequestContextCache | None = None,
 ) -> ContextBudget:
     """Build a budget, anchoring a valid prefix to provider-reported input usage.
 
@@ -276,15 +426,20 @@ def estimate_context_budget(
         model (str | None): Model for the next request.
         prefix (ContextPrefix | None): Already measured messages preceding
             ``messages``, ending no later than the observation being checked.
+        cache (RequestContextCache | None): Loop-local cache for a complete request.
+            Mutually exclusive with an externally measured prefix.
 
     Returns:
         ContextBudget: Observed usage plus a trailing estimate when the observation
             matches this provider, model, and history prefix; otherwise a full estimate.
 
     Raises:
-        ValueError: The reserve is negative or the prefix extends past the observation.
+        ValueError: The reserve is negative, the prefix extends past the observation,
+            or both a prefix and a request cache were supplied.
     """
 
+    if prefix is not None and cache is not None:
+        raise ValueError("A request cache requires the complete request")
     prefix = prefix or ContextPrefix()
     if observation is not None and observation.message_count < prefix.count:
         raise ValueError("Measured prefix extends past the observed request")
@@ -298,11 +453,16 @@ def estimate_context_budget(
     ):
         # The full estimate is reported even if the observation is current.
         # Consume the prefix and suffix once, sharing the prefix with the fingerprint.
-        history = iter(messages)
-        prefix = prefix.extended(islice(history, observation.message_count - prefix.count))
-        suffix = _measure_messages(history)
+        if cache is not None:
+            prefix, suffix = cache._measure(messages, observation.message_count)
+        else:
+            history = iter(messages)
+            prefix = prefix.extended(islice(history, observation.message_count - prefix.count))
+            suffix = _measure_messages(history)
         if prefix.fingerprint(schemas) == observation.context_fingerprint:
             trailing = suffix.estimate()
+    elif cache is not None:
+        prefix, suffix = cache._measure(messages)
     else:
         suffix = _measure_messages(messages)
     estimate = prefix.combined_estimate(suffix, schemas)
@@ -511,19 +671,21 @@ def _message_image_tokens(message: Message) -> int:
 
 
 def _message_payload(message: Message) -> dict[str, object]:
-    payload: dict[str, object] = {"role": message.role, "content": message.content}
+    # Keep keys lexicographically ordered for the direct UTF-8 encoder.
+    payload: dict[str, object] = {"content": message.content}
     if message.images:
         # Image identity, so the fingerprint changes when an image does; their
         # cost is counted separately from these few characters.
         payload["images"] = [image.sha256 for image in message.images]
+    payload["role"] = message.role
     if message.tool_call_id is not None:
         payload["tool_call_id"] = message.tool_call_id
-    if message.tool_name is not None:
-        payload["tool_name"] = message.tool_name
     if message.tool_calls:
         payload["tool_calls"] = [
             call.model_dump(mode="json", exclude_none=True) for call in message.tool_calls
         ]
+    if message.tool_name is not None:
+        payload["tool_name"] = message.tool_name
     return payload
 
 
