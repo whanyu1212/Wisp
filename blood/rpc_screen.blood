@@ -46,6 +46,10 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         draw_sessions(screen, mut v)
         return
     }
+    if screen.diff.open {
+        draw_diff(mut screen.diff, mut v)
+        return
+    }
     let identity = live_identity(screen, width.to_u64())
     if !screen.transcript.messages.is_empty() { identity.push(session_caption(screen.sessions)) }
     let layout = draft_view(mut screen.draft, width, height, v.width_method)
@@ -118,6 +122,7 @@ fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Ch
         .Approval { decision, .. } => .DecisionSent(decision.id.clone()),
         .Model { phase, .. } => .ModelSent(phase),
         .CancelWake(_) => .WakeCancelSent,
+        .Diff { id, .. } => .DiffSent(id.clone()),
     }
     let result = if commands.try_send(move command).is_ok() { move admitted } else { RpcAction.WriterBusy }
     let _ = reduce_rpc(mut screen, move result)
@@ -137,6 +142,7 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     if event is .Key { kind, .. } && kind == terminal.KEY_REPEAT
         && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) { return .Redraw }
     if file_input(mut screen, event, bytes) { return .Redraw }
+    if diff_input(mut screen, event, commands) { return .Redraw }
     if screen.models.phase is .Closed && screen.run.approval.is_none()
         && palette_input(mut screen, event, bytes, commands) { return .Redraw }
     if !interrupt && model_input(mut screen, event, commands) { return .Redraw }
@@ -172,7 +178,8 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
 fn live_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     commands: std.sync.Channel<Outgoing>, inbox: std.sync.Channel<Notice>) -> tui.Action {
     let action = rpc_input(mut screen, event, bytes, commands)
-    if screen.files.open && !screen.files.painted && !screen.layout_only {
+    let reviewing = screen.run.approval is .Some(request) && request.armed
+    if !screen.layout_only && (reviewing || (screen.files.open && !screen.files.painted)) {
         screen.layout_only = true
         let _ = inbox.try_send(.InputBoundary)
     }

@@ -166,13 +166,14 @@ enum Notice {
     Disconnected,
     Stopped,
     ModelCatalog { id: str, catalog: ModelCatalog },
+    Diff { id: str, snapshot: DiffSnapshot },
 }
 
 // Reject common credential prefixes, including in namespaced model IDs.
-fn credential_label(lower: str) -> bool {
+fn credential_label(lower: str, embedded: bool = false) -> bool {
     for prefix in ["sk-", "sk_live_", "rk_live_", "xai-", "aiza", "akia", "ya29.", "eyj",
         "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "lin_api_", "npm_", "xox"] {
-        if lower.starts_with(prefix) || lower.contains("/$prefix") { return true }
+        if lower.starts_with(prefix) || lower.contains("/$prefix") || (embedded && lower.contains(prefix)) { return true }
     }
     false
 }
@@ -285,6 +286,7 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .ToolApprovalRequested(request) => approval_notice(request),
         .ToolApprovalResolved(result) => .Resolved(result.call_id.clone()),
         .TrustRequested(_) => .Unsupported,
+        .RpcGitDiffReported(report) => diff_notice(report),
         _ => .Other,
     }
 }

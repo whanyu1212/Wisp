@@ -232,10 +232,24 @@ An approval pauses draft editing. Check the tool, safety class and target.
 Press **Ctrl+G**, then **Ctrl+Y** when **allow once** appears. **Esc** denies
 the call, **Ctrl+C** cancels the prompt and **Ctrl+D** quits. Enter and paste
 cannot approve. If the full details don't fit, enlarge the terminal or deny.
-Wisp enforces the decision. The client never requests a lasting grant.
+Wait until **allow once** appears before pressing **Ctrl+Y**. Two keys in
+the same input batch cannot grant approval. Wisp enforces the decision.
+The client never requests a lasting grant.
 
 For `read`, `write` and `edit`, the preview shows a simple workspace-relative
-ASCII path. It does not show proposed file contents. For `bash`, only `pwd`,
+ASCII path. For small `edit` requests, check each numbered replacement:
+`-` shows the requested match and `+` its replacement. For `write`, check
+the proposed contents and whether the file may be overwritten. These are
+the proposed arguments; Blood never opens the target. Quoted lines preserve
+spaces, blank lines and `\n`. An empty string appears as `""`.
+
+Previews require printable ASCII and LF, recognized arguments, at most
+2,048 bytes of argument JSON and at most 12 preview rows of 96 columns.
+Common credential patterns also suppress the preview. This filter cannot
+identify every secret. **Path (changes hidden)** means the entire proposal
+is withheld. Deny with **Esc** if you cannot verify it.
+
+For `bash`, only `pwd`,
 `ls`, `ls -la`, `git status`, `git status --short` and `git diff` with no
 other arguments or options in the request are supported. Other tools, unsafe
 details, overlapping decisions and reused approval IDs within a prompt
@@ -278,6 +292,7 @@ title or description. Use **Up/Down** or **Page Up/Page Down** to move and
 - `/help` shows the keyboard shortcuts.
 - `/resume` opens the saved session list.
 - `/model` and `/provider` open the model and effort picker.
+- `/diff` opens the Git diff viewer.
 - `/quit` (also `/exit` or `:q`) shows how to quit with **Ctrl+D**.
 
 Commands marked **Unavailable** (`[off]` on narrow screens) are listed for discovery. Choosing one
@@ -301,6 +316,31 @@ Blood asks Wisp for `get_project_files` each time. The backend applies
 the project's protected-path policy. A **Partial** header indicates that
 some entries were omitted. The picker inserts only the path; it never reads
 file contents. Review the draft and press **Enter** again to send.
+
+## Review Git changes
+
+While idle in RPC mode, choose `/diff` or press **Ctrl+V** if your terminal
+forwards that key. Bracketed paste still inserts text into the composer.
+Use **Left/Right** to change files, **Up/Down** or **Page Up/Page Down**
+to scroll, and **Home/End** to jump to either end. **Esc** or **Ctrl+C**
+returns to the unchanged draft. Reopen to refresh.
+
+Wisp supplies a read-only `get_git_diff` snapshot of the working tree
+against HEAD. Blood shows removed (`-`) and added (`+`) lines with their
+original or new line numbers. Unchanged lines are skipped. Control characters,
+line endings and backslashes are escaped. Trailing spaces at the end of an
+unterminated line appear as `\x20`. An ellipsis marks text clipped to
+the terminal width; widen the terminal to see more. File contents may be
+sensitive. Untracked and unavailable files show notices only.
+
+**TRUNCATED** means files may be missing. The viewer retains up to 900,000
+bytes of file paths, notices and text. It reports when a comparison exceeds
+4,096 lines per side or 262,144 alignment cells after removing matching
+prefixes and suffixes. A project policy change clears stale results.
+
+From `blood/`, run `expect diff_smoke.exp ./wisp-blood` after building.
+The synthetic peer checks the request frames, navigation, invalidation,
+draft preservation, approval decisions, shutdown and terminal restoration.
 
 ## Resume a saved session
 
