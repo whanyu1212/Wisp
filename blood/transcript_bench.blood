@@ -1,0 +1,61 @@
+namespace wisp.bench
+
+// Standalone release entry point. Keep fixture construction, screen checks and
+// reporting outside the timed regions. TestApp encodes ANSI without writing it.
+priv fn bench_screen() -> wisp.RpcScreen {
+    let screen = wisp.RpcScreen {
+        draft: tui.TextInputState.single_line(), client_limit: 1024, status: "Completed",
+    }
+    for i in 0..1000 {
+        screen.transcript.messages.push(wisp.Message { user: true, text: "Question $i" })
+        screen.transcript.messages.push(wisp.Message {
+            user: false,
+            text: "Answer $i: The editor keeps the draft while a reply streams. Scroll up to read earlier messages.",
+        })
+    }
+    screen
+}
+
+priv fn scroll_batch(mut app: tui.TestApp<wisp.Notice>, mut screen: wisp.RpcScreen, key: u32)
+    -> u64 needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    for _ in 0..100 {
+        wisp.scroll(mut screen.transcript, key)
+        app.draw { mut v => wisp.draw_rpc(mut screen, mut v) }
+    }
+    timer.elapsed_ns()
+}
+
+priv fn bench_sample(sample: u64) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = tui.TestApp.new<wisp.Notice>(80, 24)
+    let screen = bench_screen()
+    let first = std.time.Timer.start()
+    app.draw { mut v => wisp.draw_rpc(mut screen, mut v) }
+    let first_ns = first.elapsed_ns()
+    assert app.contains("Question 999")
+
+    let redraw = std.time.Timer.start()
+    for _ in 0..200 { app.draw { mut v => wisp.draw_rpc(mut screen, mut v) } }
+    let redraw_ns = redraw.elapsed_ns()
+
+    let up_ns = scroll_batch(mut app, mut screen, terminal.KEY_UP)
+    assert app.contains("Question 960") && !app.contains("Question 999")
+    let down_ns = scroll_batch(mut app, mut screen, terminal.KEY_DOWN)
+    assert app.contains("Question 999")
+    if sample > 0 {
+        std.sys.Stdio.write_out("$sample $first_ns ${redraw_ns / 200} ${(up_ns + down_ns) / 200}\n")?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if (try std.sys.Stdio.write_out("sample first_ns redraw_ns scroll_ns\n")).is_err() { return 1 }
+        for _ in 0..10 {
+            if (try bench_sample(0)).is_err() { return 1 }
+        }
+        for sample in 1..=5 {
+            if (try bench_sample(sample)).is_err() { return 1 }
+        }
+        0
+    }
+}
