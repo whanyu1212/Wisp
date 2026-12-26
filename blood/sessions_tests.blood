@@ -1,0 +1,198 @@
+namespace wisp
+
+priv const CATALOG_FRAME: str = r#"{"type":"rpc.sessions","timestamp":"2026-01-02T03:04:05Z","command_id":"request","next_cursor":"next\"page","sessions":[{"session_id":"other","name":"First","session_path":"/PRIVATE/other.jsonl","entry_count":1,"updated_at":"2026-01-02T03:04:05Z"},{"session_id":"target","name":"\u001b]0;PRIVATE\u0007Note\n\u202ebook","session_path":"/PRIVATE/target.jsonl","entry_count":2,"updated_at":"2026-01-02T03:04:05Z"}]}"#
+priv const SELECT_FRAME: str = r#"{"type":"rpc.session.selected","timestamp":"2026-01-02T03:04:05Z","command_id":"request","session_id":"target","session_path":"/PRIVATE/target.jsonl","entry_count":2,"active_leaf_id":"leaf"}"#
+priv const WORKSPACE_FRAME: str = r#"{"type":"rpc.workspace","timestamp":"2026-01-02T03:04:05Z","cwd":"/workspace"}"#
+
+fn take_session(commands: std.sync.Channel<Outgoing>, command: str) -> str fails { std.json.Bad } {
+    let .Ok(.Session { text, .. }) = commands.try_recv() else { assert false; return "" }
+    assert std.json.Cursor.new(text).field("type")?.as_str()? == command
+    text.clone()
+}
+
+fn session_finish(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, command: str, ok: bool) {
+    let done = Completion { command: command.clone(), id: screen.sessions.request_id.clone(), ok }
+    dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+}
+
+fn session_frame(mut screen: RpcScreen, frame: str) fails { std.json.Bad, RpcError } {
+    let conn = test_connection()
+    conn.phase = .Running
+    let text = frame.replace("request", screen.sessions.request_id)
+    replay(mut screen, mut conn, move text)?
+}
+
+fn open_sessions(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) fails { std.json.Bad, RpcError } {
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    let frame = take_session(commands, "get_sessions")?
+    assert std.json.Cursor.new(frame).field("read_only")?.as_bool()?
+    assert !frame.contains("cursor")
+    session_frame(mut screen, CATALOG_FRAME)?
+    assert !screen.sessions.open
+    session_finish(mut screen, commands, "get_sessions", true)
+    assert screen.sessions.open
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_DOWN), commands)
+}
+
+fn select_target(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) fails { std.json.Bad, RpcError } {
+    open_sessions(mut screen, commands)?
+    let key = if screen.draft.is_empty() && screen.saved.is_empty() { terminal.KEY_ENTER } else { 's' }
+    dispatch_rpc(mut screen, .SessionKey(key), commands)
+    let frame = take_session(commands, "select_session")?
+    assert std.json.Cursor.new(frame).field("session_id")?.as_str()? == "/PRIVATE/target.jsonl"
+    session_frame(mut screen, WORKSPACE_FRAME)?
+    session_frame(mut screen, SELECT_FRAME)?
+    session_finish(mut screen, commands, "select_session", true)
+    let latest = take_session(commands, "get_messages")?
+    assert !latest.contains("before_entry_id") && !latest.contains("session_id")
+    assert screen.sessions.blocked && !screen.sessions.open
+}
+
+test "catalog page and escape" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(60, 6)
+    screen.draft.set_text("unfinished")
+    open_sessions(mut screen, commands)?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Note book") && !app.contains("PRIVATE")
+    assert app.contains("switch with drafts")
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert commands.len() == 0
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_PAGE_DOWN), commands)
+    let frame = take_session(commands, "get_sessions")?
+    assert std.json.Cursor.new(frame).field("cursor")?.as_str()? == "next\"page"
+    session_frame(mut screen, CATALOG_FRAME.replace("next_cursor", "previous_cursor"))?
+    session_finish(mut screen, commands, "get_sessions", true)
+    assert screen.sessions.index == 0 && !screen.sessions.catalog.previous.is_empty()
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ESCAPE), commands)
+    assert !screen.sessions.open && screen.draft.text() == "unfinished"
+}
+
+test "distinguish copied session files" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    let _ = take_session(commands, "get_sessions")?
+    let frame = CATALOG_FRAME.replace("\"other\"", "\"target\"").replace("\"sessions\":",
+        r#""selected_session_id":"target","selected_session_path":"/PRIVATE/target.jsonl","sessions":"#)
+    session_frame(mut screen, frame)?
+    session_finish(mut screen, commands, "get_sessions", true)
+    assert !screen.sessions.catalog.choices[0].current && screen.sessions.catalog.choices[1].current
+}
+
+test "empty unavailable failed catalog" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    for status in ["No saved sessions", "Sessions unavailable", "Session list failed"] {
+        dispatch_rpc(mut screen, .SessionKey('s'), commands)
+        let _ = take_session(commands, "get_sessions")?
+        if status == "No saved sessions" {
+            session_frame(mut screen, r#"{"type":"rpc.sessions","timestamp":"2026-01-02T03:04:05Z","command_id":"request"}"#)?
+        }
+        session_finish(mut screen, commands, "get_sessions", status != "Session list failed")
+        assert screen.status == status && !session_blocks_prompt(screen.sessions)
+    }
+}
+
+test "preserve drafts on failure" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    screen.transcript.messages.push(Message { user: true, text: "previous" })
+    screen.draft.set_text("unsent")
+    screen.saved.push_front("recovered")
+    open_sessions(mut screen, commands)?
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    let _ = take_session(commands, "select_session")?
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert commands.len() == 0
+    session_finish(mut screen, commands, "select_session", false)
+    assert screen.status == "Switch failed" && screen.transcript.messages[0].text == "previous"
+    assert !session_blocks_prompt(screen.sessions)
+    select_target(mut screen, commands)?
+    session_finish(mut screen, commands, "get_messages", false)
+    assert screen.status == "History load failed" && screen.transcript.messages.is_empty()
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert screen.draft.text() == "unsent" && commands.len() == 0
+    dispatch_rpc(mut screen, .SwapDraft, commands)
+    assert screen.draft.text() == "recovered"
+    open_sessions(mut screen, commands)?
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ESCAPE), commands)
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert commands.len() == 0
+}
+
+test "serialize sessions with runs" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "running")
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    assert commands.len() == 0 && screen.sessions.request_id.is_empty()
+    finish_test_prompt(mut screen, true)
+    dispatch_rpc(mut screen, .Backend(.WakeStarted("wake")), commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    assert commands.len() == 0
+    let done = Completion { command: "process_wake", id: "wake", ok: true }
+    dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    screen.draft.set_text("next")
+    dispatch_rpc(mut screen, .Submit, commands)
+    let _ = take_session(commands, "get_sessions")?
+    assert screen.pending.is_empty() && screen.draft.text() == "next"
+}
+
+test "block ambiguous switch success" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    for selection in ["missing", "wrong", "path", "busy"] {
+        open_sessions(mut screen, commands)?
+        dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+        let _ = take_session(commands, "select_session")?
+        session_frame(mut screen, WORKSPACE_FRAME)?
+        if selection == "wrong" {
+            session_frame(mut screen, SELECT_FRAME.replace("target", "other"))?
+        } else if selection == "path" {
+            session_frame(mut screen, SELECT_FRAME.replace("PRIVATE", "unexpected"))?
+        } else if selection == "busy" {
+            session_frame(mut screen, SELECT_FRAME)?
+            assert commands.try_send(.Cancel(Cancel { target_id: "busy" })).is_ok()
+        }
+        session_finish(mut screen, commands, "select_session", true)
+        if selection == "busy" {
+            assert commands.try_recv() is .Ok(.Cancel(_))
+            assert screen.status == "Writer busy"
+        }
+        screen.draft.set_text("protected")
+        dispatch_rpc(mut screen, .Submit, commands)
+        assert screen.sessions.blocked && commands.len() == 0 && screen.draft.text() == "protected"
+        screen.draft.clear()
+    }
+}
+
+test "surface workspace restore warnings" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    open_sessions(mut screen, commands)?
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+    let _ = take_session(commands, "select_session")?
+    session_frame(mut screen, r#"{"type":"error","timestamp":"2026-01-02T03:04:05Z","message":"PRIVATE"}"#)?
+    session_frame(mut screen, r#"{"type":"project.config.applied","timestamp":"2026-01-02T03:04:05Z","provider":"local","model":"new","auth_path":"PRIVATE"}"#)?
+    session_frame(mut screen, WORKSPACE_FRAME)?
+    session_frame(mut screen, SELECT_FRAME)?
+    session_finish(mut screen, commands, "select_session", true)
+    let app = tui.TestApp.new<Notice>(72, 8)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert screen.sessions.blocked && screen.provider == "local" && screen.model == "new"
+    assert app.contains("/workspace") && app.contains("warning") && !app.contains("PRIVATE")
+    assert commands.len() == 0
+}

@@ -21,14 +21,29 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     let width = v.width()
     let height = v.height()
     if width == 0 || height == 0 { return }
+    if screen.sessions.open {
+        draw_sessions(screen, mut v)
+        return
+    }
     let identity = live_identity(screen, width.to_u64())
+    if !screen.transcript.messages.is_empty() { identity.push(session_caption(screen.sessions)) }
     let layout = draft_view(mut screen.draft, width, height, v.width_method)
     let body = height - layout.rows
     v.col(tui.Box.fill()) { mut v =>
         if body > 1 {
-            if screen.transcript.messages.is_empty() {
+            if screen.sessions.blocked && !screen.sessions.history.retry && screen.sessions.request_id.is_empty() {
+                v.col(tui.Box.fill()) { mut v =>
+                    v.text("Sending paused. Ctrl+S to select again.", .{ foreground: v.theme.accent.foreground })
+                    v.text(identity, .{ foreground: v.theme.text.foreground })
+                    v.text("cwd: ${screen.sessions.workspace}", .{ foreground: v.theme.quiet.foreground })
+                }
+            } else if screen.transcript.messages.is_empty() {
                 v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center }) { mut v =>
                     if body > 3 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
+                    if body > 4 && screen.client_limit > 0 {
+                        let session = session_caption(screen.sessions)
+                        v.text("Ctrl+S sessions$session", .{ foreground: v.theme.quiet.foreground })
+                    }
                     v.text(identity, .{ foreground: v.theme.text.foreground })
                     if body > 2 {
                         let warning = if width >= 26 { "Live prompts can run tools" } else { "May run tools" }
@@ -45,7 +60,8 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         }
         draw_draft(mut v, mut screen.draft, layout, width)
         if height > 1 {
-            let hint = if screen.client_limit == 0 { "" }
+            let hint = if screen.sessions.history.retry { "  PgUp retry" }
+                else if screen.client_limit == 0 || session_blocks_prompt(screen.sessions) { "" }
                 else if screen.pending.is_empty() { "  Enter send" }
                 else if screen.run.cancel_id.is_empty() { "  Esc stop" }
                 else { "" }
@@ -58,6 +74,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
 fn dispatch_rpc(mut screen: RpcScreen, move action: RpcAction, commands: std.sync.Channel<Outgoing>) {
     let .Some(command) = reduce_rpc(mut screen, move action) else { return }
     let admitted: RpcAction = match command {
+        .Session { kind, .. } => .SessionSent(kind),
         .Prompt { id, .. } => .PromptSent(id.clone()),
         .Cancel(request) => .CancelSent(request.id.clone()),
     }
@@ -69,6 +86,7 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     commands: std.sync.Channel<Outgoing>) -> tui.Action {
     if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
     if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL), event) { return .Quit }
+    if screen.pending.is_empty() && !is_interrupt(event) && session_input(mut screen, event, commands) { return .Redraw }
     let interrupt = is_interrupt(event)
     if interrupt && event is .Key { kind, .. } && kind == terminal.KEY_REPEAT { return .Redraw }
     if interrupt || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {

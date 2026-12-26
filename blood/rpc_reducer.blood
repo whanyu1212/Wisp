@@ -19,6 +19,8 @@ struct PromptRun {
 }
 
 struct RpcScreen {
+    sessions: SessionState = SessionState {},
+    wake_id: str = "",
     draft: tui.TextInputState = tui.TextInputState.multiline(),
     transcript: Transcript = Transcript {},
     client_limit: u64 = 0,
@@ -34,6 +36,8 @@ struct RpcScreen {
 }
 
 enum RpcAction {
+    SessionKey { code: u32 },
+    SessionSent { kind: SessionOp },
     Submit,
     Stop,
     SwapDraft,
@@ -45,6 +49,7 @@ enum RpcAction {
 }
 
 fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
+    if session_blocks_prompt(state.sessions) { return .None }
     if state.client_limit == 0 || !state.pending.is_empty() { return .None }
     let prompt = state.draft.text()
     if prompt.trim().is_empty() { return .None }
@@ -165,6 +170,18 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
 fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
     if state.disconnected { return .None }
     match move notice {
+        .Session { id, report } => stage_session(mut state.sessions, id, move report),
+        .Workspace(cwd) => {
+            if state.sessions.kind is .Select && !state.sessions.request_id.is_empty() {
+                state.sessions.workspace = move cwd
+            }
+        },
+        .RestoreWarning => {
+            if state.sessions.kind is .Select && !state.sessions.request_id.is_empty() {
+                state.sessions.warning = true
+            }
+        },
+        .WakeStarted(id) => state.wake_id = move id,
         .Identity { provider, model } => {
             state.provider = move provider
             state.model = move model
@@ -174,6 +191,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             state.status = "Connected"
         },
         .Disconnected => {
+            state.sessions = SessionState {}
             recover_prompt(mut state)
             state.run = PromptRun {}
             state.pending = ""
@@ -187,7 +205,18 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 if state.run.cancel_id.is_empty() { state.status = "Running" }
             }
         },
-        .Finished(done) => finish_rpc(mut state, done),
+        .Finished(done) => {
+            if done.command == "process_wake" && done.id == state.wake_id { state.wake_id = "" }
+            if !state.sessions.request_id.is_empty() && done.id == state.sessions.request_id {
+                return finish_session(mut state, done)
+            }
+            if done.command == "prompt" && done.id == state.pending
+                && (!done.ok || done.cancelled || state.run.outcome is .Some(.Failed)
+                    || state.run.outcome is .Some(.Cancelled)) {
+                state.sessions.history.live_entry = ""
+            }
+            finish_rpc(mut state, done)
+        },
         .Unsupported => {
             if state.run.started && state.run.outcome.is_none() {
                 state.run.unsupported = true
@@ -209,6 +238,12 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 },
                 .Delta { turn, text } => reply_text(mut state, turn, text, false),
                 .Reply { turn, text } => reply_text(mut state, turn, text, true),
+                .SavedReply { turn, text, entry } => {
+                    if turn == state.run.turn && (state.run.phase is .Open || state.run.phase is .Streaming) {
+                        state.sessions.history.live_entry = move entry
+                    }
+                    reply_text(mut state, turn, text, true)
+                },
                 .TurnEnded(turn) => if turn == state.run.turn { state.run.phase = .Closed },
                 _ => (),
             }
@@ -221,10 +256,13 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
 // draft, transcript and command sequence untouched.
 fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> {
     match move action {
+        .SessionKey(code) => return session_key(mut state, code),
+        .SessionSent(kind) => session_sent(mut state, kind),
         .Submit => return prepare_prompt(mut state),
         .Stop => return prepare_cancel(mut state),
         .Backend(notice) => return apply_notice(mut state, move notice),
         .PromptSent(id) => {
+            state.sessions.history.live_entry = ""
             state.sent += 1
             state.pending = move id
             state.run = PromptRun { original: state.draft.text().clone() }
@@ -243,7 +281,10 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
                 state.draft.set_text(move other)
             }
         },
-        .Scroll(code) => scroll(mut state.transcript, code),
+        .Scroll(code) => {
+            scroll(mut state.transcript, code)
+            if code == terminal.KEY_PAGE_UP { return older_at_top(mut state) }
+        },
     }
     .None
 }

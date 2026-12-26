@@ -1,0 +1,185 @@
+# From blood/: expect sessions_smoke.exp ./wisp-blood /path/to/venv/bin/python
+if {$argc != 2} { error "usage: expect sessions_smoke.exp binary python" }
+set binary [file normalize [lindex $argv 0]]
+set python [file normalize [lindex $argv 1]]
+set source_root [file normalize [file join [file dirname [info script]] ../src]]
+if {![file isfile $source_root/wisp/__main__.py]} { error "missing Wisp source checkout" }
+set timeout 12
+set columns 90
+set stty_init "rows 11 columns $columns"
+log_user 0
+match_max -d 65536
+
+proc see {pattern} {
+    global spawn_id
+    expect {
+        -re $pattern {
+            if {[regexp {PRIVATE|\x1b\](0|1|2|52);|\u202e} $expect_out(buffer)]} {
+                error "unsafe terminal output"
+            }
+            return $expect_out(buffer)
+        }
+        -re {Disconnected|Prompt failed|History unavailable|History load failed} {
+            error "RPC failed: $expect_out(0,string)"
+        }
+        timeout { error "timeout waiting for $pattern" }
+        eof { error "unexpected exit waiting for $pattern" }
+    }
+}
+
+# Force a full repaint so we compare complete visible rows, including repeats.
+proc check_rows {start end {extra {}}} {
+    global columns slave
+    exec stty columns [incr columns] < $slave
+    see {\x1b\[H}
+    set frame [see {Ctrl\+D quit}]
+    regsub -all {\x1b\[[0-9;]*[mK]} $frame "" frame
+    set rows {}
+    foreach line [split $frame "\n"] {
+        set line [string trim $line]
+        if {[regexp {^(You|Wisp) } $line]} { lappend rows $line }
+    }
+    set expected {}
+    for {set n $start} {$n <= $end} {incr n} {
+        lappend expected "You   question-$n" "Wisp  answer-$n"
+    }
+    lappend expected {*}$extra
+    if {$rows ne $expected} { error "expected $expected, saw $rows" }
+}
+
+proc restore {} {
+    global binary python source_root dir spawn_id spawn_out slave
+    set clean [list env -i PATH=/usr/bin:/bin TERM=xterm-256color HOME=$dir/home \
+        PYTHON=$python PYTHONPATH=$source_root WISP_TRUST=0]
+    set fixtures [exec {*}$clean $python -BsP -c {
+from pathlib import Path
+
+import anyio
+
+from wisp.messages import Message
+from wisp.sessions.jsonl import JsonlSessionStore
+
+
+async def seed() -> None:
+    store = JsonlSessionStore(Path("sessions").resolve())
+    gone = store.create()
+    await gone.set_name("Vanishing")
+    print(gone.path)
+    session = store.create()
+    await session.set_name("Notebook")
+    # A bare session ID is also a legal working-directory filename.
+    Path(session.session_id).write_text("unrelated file", encoding="utf-8")
+    print(session.session_id)
+    for n in range(1, 36):
+        await session.append_message(Message(role="user", content=f"question-{n}"))
+        await session.append_message(
+            Message(
+                role="assistant",
+                content=f"\x1b]0;PRIVATE\x07answer-\u202e{n}",
+                finish_reason="stop",
+            )
+        )
+
+
+anyio.run(seed)
+    }]
+    lassign [split $fixtures "\n"] missing collision
+    set launcher [open backend w]
+    puts $launcher {#!/bin/sh
+set -eu
+echo $$ > backend.pid
+exec "$PYTHON" -BsP -m wisp "$@" --provider fake --session-dir "$PWD/sessions"}
+    close $launcher
+    file attributes backend -permissions 0700
+    spawn {*}$clean sh -ec {
+        before=$(stty -g)
+        "$1" --rpc ./backend
+        echo SHELL_READY
+        read -r line
+        test "$line" = typing
+        test "$before" = "$(stty -g)"
+        echo RESTORED
+    } sh $binary
+    set slave $spawn_out(slave,name)
+    see {Enter send}
+    set pid [exec cat backend.pid]
+    send -- "\023"
+    see Notebook
+    see Vanishing
+    send -- "\r"
+    see Restored
+    if {[exec cat $collision] ne "unrelated file"} { error "same-named file changed" }
+    check_rows 32 35
+    send -- [string repeat "\033\[5~" 3]
+    see {Older messages loaded}
+    check_rows 20 23
+    send -- [string repeat "\033\[5~" 4]
+    see {Start of history}
+    check_rows 4 7
+    send -- "\033\[5~"
+    check_rows 1 4
+    puts "Latest page, two anchored prepends and terminal-safe text passed"
+
+    send -- "follow-up\023"
+    see Vanishing
+    see {switch with drafts}
+    # Delete only the disposable fixture after Wisp has listed it.
+    file delete $missing
+    send -- "\033\[B\023"
+    see {Switch failed}
+    check_rows 1 4
+    send -- [string repeat "\033\[6~" 8]
+    check_rows 32 35
+    # Reselect with the retained draft, then exercise the changed active leaf.
+    send -- "\023"
+    see {switch with drafts}
+    send -- "\023"
+    see Restored
+    check_rows 32 35
+    send -- "\r"
+    see {Completed}
+    set reply [list "You   follow-up" "Wisp  fake response to: follow-up"]
+    check_rows 33 35 $reply
+    send -- [string repeat "\033\[5~" 4]
+    see {Older messages loaded}
+    check_rows 20 23
+    send -- "\023"
+    see Notebook
+    send -- "\r"
+    see Restored
+    check_rows 33 35 $reply
+    puts "Failed switch, retained draft and exactly one persisted follow-up passed"
+
+    send -- "\004"
+    see {\x1b\[\?2004l}
+    see {\x1b\[\?25h}
+    see {\x1b\[\?1049l}
+    see SHELL_READY
+    send -- "typing\r"
+    see RESTORED
+    expect {
+        eof {}
+        timeout { error "shell did not exit" }
+    }
+    if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
+    if {![catch {exec env LC_ALL=C kill -0 $pid} reason] ||
+        ![string match -nocase "*no such process*" $reason]} {
+        error "could not confirm backend $pid exited: $reason"
+    }
+    puts "Clean shutdown and terminal restoration passed"
+}
+
+set dir [file normalize [exec mktemp -d]]
+set failed [catch {
+    file mkdir $dir/home $dir/work
+    cd $dir/work
+    restore
+} message]
+if {$failed && [info exists spawn_id]} {
+    catch {send -- "\004"}
+    catch {expect eof}
+    catch {close}
+}
+cd /
+file delete -force $dir
+if {$failed} { error $message }

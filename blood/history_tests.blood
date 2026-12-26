@@ -1,0 +1,189 @@
+namespace wisp
+
+priv const EMPTY_HISTORY: str = r#"{"type":"rpc.messages","timestamp":"2026-01-02T03:04:05Z","command_id":"request","session_id":"target","session_path":"/PRIVATE/target.jsonl","active_leaf_id":"leaf","messages":[]}"#
+priv const HISTORY_ITEM: str = r#"{"created_at":"2026-01-02T03:04:05Z","entry_id":"id","content":"body","content_original_bytes":4,"role":"assistant"}"#
+
+priv fn history_frame(first: u64, last: u64, more: bool) -> str {
+    let entries: Vec<str> = []
+    for n in first..=last {
+        entries.push(HISTORY_ITEM.replace("\"id\"", "\"entry-$n\"").replace("body", "answer-$n"))
+    }
+    let cursor = if more { ",\"truncated\":true,\"next_before_entry_id\":\"entry-$first\"" } else { "" }
+    EMPTY_HISTORY.replace("[]", "[${std.text.join(entries, ",")}]$cursor")
+}
+
+test "require matching history report" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    screen.draft.set_text("pending")
+    for frame in [EMPTY_HISTORY.replace("target", "other"), EMPTY_HISTORY.replace("leaf\"", "stale\""),
+        EMPTY_HISTORY.replace("PRIVATE", "wrong"), EMPTY_HISTORY.replace("request", "old")] {
+        select_target(mut screen, commands)?
+        session_frame(mut screen, frame)?
+        session_finish(mut screen, commands, "get_messages", true)
+        assert screen.status == "History unavailable"
+        dispatch_rpc(mut screen, .Submit, commands)
+        assert commands.len() == 0 && screen.draft.text() == "pending"
+    }
+    select_target(mut screen, commands)?
+    session_frame(mut screen, EMPTY_HISTORY)?
+    session_finish(mut screen, commands, "get_messages", true)
+    assert screen.status == "Empty session" && !session_blocks_prompt(screen.sessions)
+    assert screen.draft.text() == "pending"
+}
+
+test "sanitize restored conversation text" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    let user = HISTORY_ITEM.replace("assistant", "user").replace("body", r"hello\u001b]0;PRIVATE\u0007")
+    let answer = HISTORY_ITEM.replace("\"id\"", "\"a\"").replace("body", r"\u202eanswer")
+    let tool = HISTORY_ITEM.replace("\"id\"", "\"t\"").replace("assistant", "tool").replace("body", "PRIVATE")
+    let wake = user.replace("\"id\"", "\"w\"").replace("hello", "PRIVATE").replace("}", ",\"process_wake\":true}")
+    session_frame(mut screen, EMPTY_HISTORY.replace("[]", "[$user,$tool,$wake,$answer,$answer]"))?
+    assert screen.transcript.messages.is_empty()
+    session_finish(mut screen, commands, "get_messages", true)
+    assert screen.transcript.messages.len() == 2
+    let app = tui.TestApp.new<Notice>(70, 7)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "You   hello" && app.row(1) == "Wisp  answer"
+    assert !app.contains("PRIVATE")
+}
+
+test "anchor deduplicated older pages" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    let latest = screen.sessions.request_id.clone()
+    session_frame(mut screen, history_frame(5, 7, true))?
+    session_finish(mut screen, commands, "get_messages", true)
+    let app = tui.TestApp.new<Notice>(72, 6)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  answer-5"
+    for n in [5u64, 3] {
+        dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+        let frame = take_session(commands, "get_messages")?
+        assert std.json.Cursor.new(frame).field("before_entry_id")?.as_str()? == "entry-$n"
+        dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+        assert commands.len() == 0
+        session_frame(mut screen, history_frame(99, 100, false).replace("request", latest))?
+        let stale = Completion { command: "get_messages", id: latest.clone(), ok: true }
+        dispatch_rpc(mut screen, .Backend(.Finished(move stale)), commands)
+        assert !screen.sessions.request_id.is_empty()
+        session_frame(mut screen, history_frame(n - 2, n, n > 3))?
+        session_finish(mut screen, commands, "get_messages", true)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.row(0) == "Wisp  answer-$n"
+    }
+    assert screen.transcript.messages.len() == 7
+    for i in 0..7 { assert screen.transcript.messages[i].text == "answer-${i + 1}" }
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  answer-1" && commands.len() == 0
+}
+
+test "live reply survives paging" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    session_frame(mut screen, history_frame(2, 3, true))?
+    session_finish(mut screen, commands, "get_messages", true)
+    send_test_prompt(mut screen, commands, "follow-up")
+    dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "partial" }), commands)
+    session_frame(mut screen, r#"{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"answer-3","finish_reason":"stop","message_entry_id":"entry-5"}"#)?
+    finish_test_prompt(mut screen, true)
+    reflow(mut screen.transcript, 40, 3, .Unicode)
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    let verify = take_session(commands, "get_messages")?
+    assert !verify.contains("before_entry_id")
+    session_frame(mut screen, history_frame(5, 5, false).replace("leaf\"", "advanced\""))?
+    session_finish(mut screen, commands, "get_messages", true)
+    let tail = take_session(commands, "get_messages")?
+    assert tail.contains("entry_ids") && tail.contains("entry-3")
+    session_frame(mut screen, history_frame(3, 3, false).replace("leaf\"", "advanced\""))?
+    session_finish(mut screen, commands, "get_messages", true)
+    let older = take_session(commands, "get_messages")?
+    assert older.contains("before_entry_id")
+    session_finish(mut screen, commands, "get_messages", false)
+    assert screen.transcript.messages.len() == 4 && screen.sessions.history.before == "entry-2"
+    assert session_blocks_prompt(screen.sessions)
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    let _ = take_session(commands, "get_messages")?
+    session_frame(mut screen, history_frame(1, 1, false).replace("leaf\"", "advanced\""))?
+    session_finish(mut screen, commands, "get_messages", true)
+    assert screen.transcript.messages.len() == 5
+    assert screen.transcript.messages[2].text == "answer-3"
+    assert screen.transcript.messages[3].text == "follow-up"
+    assert screen.transcript.messages[4].text == "answer-3"
+}
+
+test "reject forked live history" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    session_frame(mut screen, history_frame(2, 3, true))?
+    session_finish(mut screen, commands, "get_messages", true)
+    send_test_prompt(mut screen, commands, "follow-up")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    session_frame(mut screen, r#"{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"new","finish_reason":"stop","message_entry_id":"entry-5"}"#)?
+    finish_test_prompt(mut screen, true)
+    reflow(mut screen.transcript, 40, 6, .Unicode)
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    let _ = take_session(commands, "get_messages")?
+    session_frame(mut screen, history_frame(5, 5, false).replace("leaf\"", "fork\""))?
+    session_finish(mut screen, commands, "get_messages", true)
+    let _ = take_session(commands, "get_messages")?
+    // The new reply exists but the end of the restored page is off this path.
+    session_finish(mut screen, commands, "get_messages", false)
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    screen.draft.set_text("keep")
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert commands.len() == 0 && screen.sessions.blocked && screen.draft.text() == "keep"
+}
+
+test "block divergent older pages" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    session_frame(mut screen, history_frame(2, 3, true))?
+    session_finish(mut screen, commands, "get_messages", true)
+    send_test_prompt(mut screen, commands, "failed")
+    finish_test_prompt(mut screen, false)
+    reflow(mut screen.transcript, 40, 5, .Unicode)
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    let _ = take_session(commands, "get_messages")?
+    session_frame(mut screen, history_frame(1, 1, false).replace("leaf\"", "unrelated\""))?
+    session_finish(mut screen, commands, "get_messages", true)
+    dispatch_rpc(mut screen, .Submit, commands)
+    assert screen.sessions.blocked && commands.len() == 0 && screen.draft.text() == "failed"
+}
+
+test "preserve short page anchor" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    select_target(mut screen, commands)?
+    session_frame(mut screen, history_frame(2, 3, true))?
+    session_finish(mut screen, commands, "get_messages", true)
+    let app = tui.TestApp.new<Notice>(62, 10)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    let _ = take_session(commands, "get_messages")?
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_UP), commands)
+    session_frame(mut screen, history_frame(1, 1, false))?
+    session_finish(mut screen, commands, "get_messages", true)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  answer-2"
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_UP), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  answer-1"
+}

@@ -140,6 +140,11 @@ enum Outcome { Completed, Failed, Cancelled }
 // Project just the conversation fields. No raw event, tool arguments or
 // backend diagnostics cross into the renderer.
 enum Notice {
+    Session { id: str, report: SessionReport },
+    Workspace { cwd: str },
+    RestoreWarning,
+    SavedReply { turn: u64, text: str, entry: str },
+    WakeStarted { id: str },
     Ready { client_limit: u64 },
     Identity { provider: str, model: str },
     Started { id: str },
@@ -223,6 +228,9 @@ fn conversation_turn(turn: i64) -> u64 fails { RpcError } {
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
         .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model),
+        .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? ""),
+        .RpcWorkspaceReported(report) => .Workspace(terminal.sanitize(report.cwd).replace("\n", " ")),
+        .ErrorEvent(_) => .RestoreWarning,
         .TurnStarted(start) => .Turn(conversation_turn(start.turn)?),
         .MessageDelta(chunk) => {
             let turn = conversation_turn(chunk.turn)?
@@ -232,6 +240,9 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .MessageCompleted(reply) => {
             let turn = conversation_turn(reply.turn)?
             if reply.role != "assistant" { return .Other }
+            if reply.message_entry_id is .Some(entry) {
+                return .SavedReply { turn, entry: entry.clone(), text: std.mem.take(mut reply.content) }
+            }
             .Reply { turn, text: std.mem.take(mut reply.content) }
         },
         .TurnCompleted(end) => .TurnEnded(conversation_turn(end.turn)?),
