@@ -85,6 +85,7 @@ fn stage_models(mut picker: ModelPicker, id: str, move catalog: ModelCatalog) {
 
 fn invalidate_models(mut screen: RpcScreen) {
     if screen.models.phase is .Applying {
+        screen.meter = TurnMeter {}
         screen.models.report = .Some(ModelCatalog { valid: false })
         screen.provider = "unknown"
         screen.model = "unknown"
@@ -124,6 +125,9 @@ fn finish_models(mut screen: RpcScreen, done: Completion) {
         return
     }
     let .Some(catalog) = report else { return }
+    if applying || screen.provider != catalog.provider || screen.model != catalog.model || screen.effort != catalog.effort {
+        screen.meter = TurnMeter {}
+    }
     screen.provider = catalog.provider.clone()
     screen.model = catalog.model.clone()
     screen.effort = catalog.effort.clone()

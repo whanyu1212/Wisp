@@ -3,7 +3,7 @@ namespace wisp
 // Catalog metadata is for discovery only. Only these local actions can run;
 // neither an alias nor a backend command name becomes an RPC command type.
 @derive(Copy)
-enum PaletteAction { Help, Resume, Models, Diff, Quit, Unavailable }
+enum PaletteAction { Help, Resume, Models, Diff, Context, Quit, Unavailable }
 
 struct CommandPalette {
     open: bool = false,
@@ -14,6 +14,7 @@ struct CommandPalette {
     matches: Vec<u64> = [],
     selected: u64 = 0,
     detail: Option<PaletteAction> = .None,
+    stats: StatsView = StatsView {},
     error: str = "",
     slash: bool = false,
     page_size: u64 = 1,
@@ -40,6 +41,7 @@ priv fn palette_action(command: str) -> PaletteAction {
         "/resume" => .Resume,
         "/model" | "/provider" => .Models,
         "/diff" => .Diff,
+        "/context" => .Context,
         "/quit" => .Quit,
         _ => .Unavailable,
     }
@@ -67,6 +69,7 @@ fn command_items(report: WireRpcCommandsReported) -> Vec<tui.CommandSpec> {
             .Resume => "Browse saved sessions",
             .Models => "Choose provider, model and effort",
             .Diff => "Review Git changes against HEAD",
+            .Context => "Inspect context and session tokens",
             .Quit => "Show quit shortcut",
             .Unavailable => description.clone(),
         }
@@ -145,6 +148,8 @@ priv fn choose_command(mut screen: RpcScreen, commands: std.sync.Channel<Outgoin
     } else if action is .Diff {
         screen.palette = CommandPalette {}
         open_diff(mut screen, commands)
+    } else if action is .Context {
+        open_stats(mut screen, commands)
     } else {
         screen.palette.detail = .Some(action)
     }
@@ -168,6 +173,7 @@ fn palette_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
         screen.palette = CommandPalette {}
         return true
     }
+    if screen.palette.detail is .Some(.Context) { scroll_stats(mut screen.palette.stats, event) }
     if screen.palette.detail.is_some() { return true }
     if slash && screen.palette.slash && screen.palette.query.is_empty() {
         // A second slash starts a literal absolute path in the composer.
@@ -202,14 +208,14 @@ priv fn command_info(mut v: tui.View<Notice>, action: PaletteAction) {
         .Help => {
             v.text("Ctrl+P commands   Ctrl+S sessions")
             v.text("Ctrl+O models and effort")
-            v.text("Ctrl+V Git diff")
+            v.text("Ctrl+V Git diff   /context usage")
             v.text("Enter send   Ctrl+N newline")
             v.text("PgUp/PgDn history   Ctrl+R drafts")
             v.text("Esc stop   Ctrl+D quit")
         },
         .Quit => v.text("Ctrl+D quit and discard drafts"),
         .Unavailable => v.text("Unavailable in Blood"),
-        .Resume | .Models | .Diff => (),
+        .Resume | .Models | .Diff | .Context => (),
     }
     v.text("Esc close", .{ foreground: v.theme.quiet.foreground })
 }
@@ -218,7 +224,9 @@ fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>) {
     let rows = v.height().to_u64()
     let width = v.width()
     v.col(tui.Box.fill()) { mut v =>
-        if palette.detail is .Some(action) {
+        if palette.detail is .Some(.Context) {
+            draw_stats(mut palette.stats, mut v, width.to_u64(), rows)
+        } else if palette.detail is .Some(action) {
             command_info(mut v, action)
         } else {
             if rows >= 4 { v.text("Commands", .{ foreground: v.theme.accent.foreground, bold: true }) }

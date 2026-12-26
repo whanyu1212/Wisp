@@ -117,9 +117,9 @@ priv fn tool_summary(log: ToolLog, index: u64, unfinished: str) -> str {
 // Show the latest update in a fixed-height strip so progress never pushes
 // the reader away from a pinned row. Keep one final summary per call.
 fn tool_strip(log: ToolLog, width: u16, method: ui.tokens.WidthMethod) -> str {
+    if log.omitted { return "32+ tool calls; details limited" }
     let summary = tool_summary(log, log.latest, "")
-    let count = if log.omitted { "32+" } else { "${log.calls.len()}" }
-    ui.tokens.fit_with("Tool $summary  ($count)", width.to_u64(), .Right, method)
+    ui.tokens.fit_with("Tool $summary  (${log.calls.len()})", width.to_u64(), .Right, method)
 }
 
 fn finish_tools(mut state: RpcScreen, unfinished: str) {

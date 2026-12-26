@@ -101,7 +101,9 @@ test "confirm visible model selection" {
     try_edits(mut screen, commands)
     model_report(mut screen, NEW_MODEL, OPTIONS)?
     assert screen.provider == "local" && screen.models.phase is .Applying
+    screen.meter = TurnMeter { turn: 1, run_output: .Some(100) }
     model_done(mut screen, "configure", true)
+    assert screen.meter.turn == 0
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.contains("Provider: remote  Model: basic  Effort: HIGH") && app.contains("Model applied")
     assert app.contains("unsent") && app.rt.focus.current == tui.Id.root().child("draft")

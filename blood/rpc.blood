@@ -11,6 +11,7 @@ const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
 enum Outgoing {
     Files { id: str, text: str },
     Commands { id: str, text: str },
+    Stats { id: str, text: str },
     Session { kind: SessionOp, text: str },
     Prompt { id: str, text: str },
     Cancel { request: Cancel },
@@ -77,7 +78,7 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
         let next = commands.try_recv()
         match move next {
             .Ok(.Commands { text, .. }) | .Ok(.Session { text, .. }) | .Ok(.Model { text, .. })
-                | .Ok(.Files { text, .. }) | .Ok(.Diff { text, .. }) => {
+                | .Ok(.Files { text, .. }) | .Ok(.Diff { text, .. }) | .Ok(.Stats { text, .. }) => {
                 queue_write(mut conn, text, now)?
                 return
             },
@@ -247,7 +248,7 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
             conn.requested.push(request.call_id.clone())
         } else if notice is .Resolved(id) && conn.awaiting_decision == id {
             revoke_decision(mut conn)?
-        } else if notice is .Ended(_) || notice is .Unsupported {
+        } else if notice is .Ended { .. } || notice is .Unsupported {
             revoke_decision(mut conn)?
         }
         return .Some(move notice)

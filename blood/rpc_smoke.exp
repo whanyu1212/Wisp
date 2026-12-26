@@ -126,6 +126,8 @@ proc run_case {scenario diagnostic} {
             switch $scenario {
                 stream {
                     see "first reply"
+                    see {In 121  Out 17}
+                    see {Run out 17}
                     see Completed
                     send -- "follow-up\r"
                     see "second reply"

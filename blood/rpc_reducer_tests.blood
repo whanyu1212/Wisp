@@ -72,11 +72,11 @@ test "isolate turns and wakes" {
     defer std.sync.Channel.release(commands)
     send_test_prompt(mut state, commands, "question")
     let events: Vec<Notice> = [
-        .Started("old"), .Turn(1), .Delta { turn: 1, text: "wake" }, .Ended(.Completed),
+        .Started("old"), .Turn(1), .Delta { turn: 1, text: "wake" }, .Ended { outcome: .Completed, output: .None },
         .Started("blood-prompt-1"), .Delta { turn: 1, text: "late" }, .Turn(1),
-        .Reply { turn: 1, text: "checking" }, .Delta { turn: 1, text: "closed" }, .TurnEnded(1),
-        .Turn(2), .Turn(1), .Reply { turn: 1, text: "old" }, .Delta { turn: 2, text: "correct" },
-        .TurnEnded(2), .Delta { turn: 2, text: "late" }, .Ended(.Failed),
+        .Reply(Reply { turn: 1, text: "checking" }), .Delta { turn: 1, text: "closed" }, .TurnEnded(1),
+        .Turn(2), .Turn(1), .Reply(Reply { turn: 1, text: "old" }), .Delta { turn: 2, text: "correct" },
+        .TurnEnded(2), .Delta { turn: 2, text: "late" }, .Ended { outcome: .Failed, output: .None },
     ]
     for event in events { dispatch_rpc(mut state, .Backend(event.clone()), commands) }
     finish_test_prompt(mut state, true)
@@ -107,7 +107,7 @@ test "cancel waits for prompt" {
     dispatch_rpc(mut state, .Submit, commands)
     assert state.status == "Cancelling" && commands.len() == 0
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "late" }), commands)
-    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "overwrite" }), commands)
+    dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: "overwrite" })), commands)
     let cancelled = Completion { command: "prompt", id: "blood-prompt-1", ok: false, cancelled: true }
     dispatch_rpc(mut state, .Backend(.Finished(cancelled.clone())), commands)
     assert state.status == "Cancelled" && state.draft.text() == "next"
@@ -115,7 +115,7 @@ test "cancel waits for prompt" {
     assert state.transcript.messages[1].cancelled
     dispatch_rpc(mut state, .Submit, commands)
     dispatch_rpc(mut state, .Backend(.Finished(move cancelled)), commands)
-    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "old" }), commands)
+    dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: "old" })), commands)
     assert state.pending == "blood-prompt-2" && state.transcript.messages.len() == 3
     assert state.transcript.messages[1].cancelled && !state.transcript.messages[2].cancelled
 }
@@ -151,8 +151,8 @@ test "completion beats queued cancellation" {
     dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "part" }), commands)
     dispatch_rpc(mut state, .Stop, commands)
-    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "final" }), commands)
-    dispatch_rpc(mut state, .Backend(.Ended(.Completed)), commands)
+    dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: "final" })), commands)
+    dispatch_rpc(mut state, .Backend(.Ended { outcome: .Completed, output: .None }), commands)
     assert state.transcript.messages[1].text == "part"
     finish_test_prompt(mut state, true)
     assert state.status == "Completed" && state.transcript.messages.len() == 2
@@ -247,6 +247,6 @@ test "sanitize live message text" {
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: text.clone() }), commands)
     app.draw { mut v => draw_rpc(mut state, mut v) }
     assert app.contains("Wisp  safe") && !app.ansi_str().contains("]52;")
-    dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: move text }), commands)
+    dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: move text })), commands)
     assert state.transcript.messages[1].text == "safe\n界"
 }

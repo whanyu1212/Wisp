@@ -153,7 +153,7 @@ test "stay pinned through submission" {
     paint_log(mut screen.transcript, mut app)
     assert screen.transcript.top.is_none() && app.row(1) == "      six"
     let before = screen.transcript.wraps
-    let _ = apply_notice(mut screen, .Reply { turn: 1, text: "first\nsecond\nthird\nfourth\nlast" })
+    let _ = apply_notice(mut screen, .Reply(Reply { turn: 1, text: "first\nsecond\nthird\nfourth\nlast" }))
     paint_log(mut screen.transcript, mut app)
     assert screen.transcript.wraps == before + 2
     assert app.row(0) == "      fourth" && app.row(1) == "      last"

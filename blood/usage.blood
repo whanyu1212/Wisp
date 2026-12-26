@@ -1,0 +1,125 @@
+namespace wisp
+
+// A request budget can include an estimate after the last observed prefix.
+// Keep it distinct from the tokens the provider reports for a response.
+struct RequestBudget {
+    count: i64,
+    window: Option<i64>,
+    source: str,
+    over: bool,
+}
+
+@derive(Copy)
+struct Tokens {
+    input: i64,
+    output: i64,
+    total: i64,
+}
+
+struct TurnMeter {
+    turn: u64 = 0,
+    budget: Option<RequestBudget> = .None,
+    warning: str = "",
+    response: Option<Tokens> = .None,
+    run_output: Option<i64> = .None,
+}
+
+fn agent_status(screen: RpcScreen, width: u64) -> str {
+    let run = screen.run
+    if !run.started || !run.cancel_id.is_empty() || run.unsupported
+        || (screen.status != "Running" && screen.status != "Streaming") { return screen.status.clone() }
+    if run.outcome.is_some() { return "Finishing" }
+    if run.compacting { return if width >= 20 { "Compacting" } else { "Compact" } }
+    if run.tool_batch { return if width >= 21 { "Using tools" } else { "Tools" } }
+    if run.phase is .Open {
+        if !run.model_activity.is_empty() {
+            return if run.model_activity.len() + 10 <= width { run.model_activity.clone() } else { "Working" }
+        }
+        return if width >= 27 { "Waiting for model" } else { "Waiting" }
+    }
+    if run.phase is .Streaming { "Streaming" } else { "Running" }
+}
+
+fn request_budget(budget: WireContextBudget) -> RequestBudget {
+    let source = match budget.accounting_method {
+        "provider_observed" => "observed",
+        "provider_observed_plus_estimate" => "mixed",
+        _ => "estimated",
+    }
+    RequestBudget {
+        count: budget.effective_tokens, window: budget.context_window,
+        source, over: budget.over_budget ?? false,
+    }
+}
+
+fn reported_tokens(usage: WireTokenUsage) -> Tokens {
+    Tokens { input: usage.input_tokens, output: usage.output_tokens, total: usage.total_tokens }
+}
+
+priv fn budget_text(budget: RequestBudget) -> str {
+    let count = "${budget.count}"
+    if budget.window is .Some(limit) { count.push("/$limit") }
+    "$count ${budget.source}"
+}
+
+fn turn_meter(meter: TurnMeter, idle: bool, width: u64) -> str {
+    if meter.turn == 0 { return "" }
+    let turn = if idle { "Last turn ${meter.turn}" } else { "Turn ${meter.turn}" }
+    let warning = if !meter.warning.is_empty() { meter.warning.clone() }
+        else if meter.budget is .Some(budget) && budget.over { "Over budget" } else { "" }
+    let context = "Ctx ?"
+    if meter.budget is .Some(budget) {
+        context = "Ctx ${budget_text(budget)}"
+        let prefix = if warning.is_empty() { 0u64 } else { warning.len() + 2 }
+        if prefix + turn.len() + 2 + context.len() > width {
+            let mark = if budget.source == "observed" { "" } else if budget.source == "mixed" { "+~" } else { "~" }
+            context = "Ctx $mark${budget.count}"
+        }
+    }
+    let tokens = if meter.response is .Some(n) { "In ${n.input}  Out ${n.output}" } else { "Tokens ?" }
+    let line = ""
+    // Drop entire fields on small screens. Clipping a count can change its value.
+    for part in [warning, turn, context, tokens] {
+        if part.is_empty() { continue }
+        if line.is_empty() {
+            if part.len() > width { return "" }
+            line = part.clone()
+        } else if line.len() + 2 + part.len() <= width { line.push("  $part") }
+    }
+    if meter.run_output is .Some(n) {
+        let suffix = "  Run out $n"
+        if line.len() + suffix.len() <= width { line.push(suffix) }
+    }
+    line
+}
+
+// Only the projected rows and a correlation key leave the worker. Session
+// reports can also contain message snippets, paths, skill names and costs.
+struct SessionUsage {
+    session: str,
+    rows: Vec<str>,
+}
+
+fn session_usage(stats: WireSessionStats) -> SessionUsage {
+    let budget = request_budget(stats.context)
+    let rows: Vec<str> = ["Context ${budget.count} ${budget.source}"]
+    if budget.over { rows.push("Over budget") }
+    if budget.window is .Some(limit) { rows.push("Window $limit") }
+    else { rows.push("Window unknown") }
+    rows.push("Reserve ${stats.context.reserve_tokens}")
+    if stats.context.remaining_tokens is .Some(n) { rows.push("Remaining $n") }
+    if stats.compaction is .Some(policy) {
+        let mode = if policy.auto_compaction_enabled { "on" } else { "off" }
+        rows.push("Auto compaction $mode")
+    }
+    if stats.usage_record_count == 0 {
+        rows.push("No reported tokens")
+    } else {
+        let n = reported_tokens(stats.usage)
+        rows.push("Session tokens")
+        rows.push("Input ${n.input}")
+        rows.push("Output ${n.output}")
+        rows.push("Total ${n.total}")
+    }
+    SessionUsage { session: (stats.session_id ?? "").clone(), rows: move rows }
+}

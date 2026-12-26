@@ -48,7 +48,8 @@ start_prompt() {
     echo '{"type":"turn.started","timestamp":"2026-01-02T03:04:05Z","turn":1}'
 }
 finish_prompt() {
-    printf '{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"%s","finish_reason":"stop"}\n' "$2"
+    printf '{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"%s","finish_reason":"stop","usage":{"input_tokens":121,"output_tokens":17,"total_tokens":138}}\n' "$2"
+    echo '{"type":"agent.completed","timestamp":"2026-01-02T03:04:05Z","session_id":"PRIVATE_SESSION","turns":1,"outcome":"completed","output_tokens":17}'
     printf '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-prompt-%s","command_type":"prompt","ok":true}\n' "$1"
 }
 case "$SCENARIO" in

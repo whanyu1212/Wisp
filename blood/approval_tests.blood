@@ -195,7 +195,7 @@ test "close interrupted approval prompts" {
         app.draw { mut v => draw_rpc(mut screen, mut v) }
         match reason {
             "disconnect" => dispatch_rpc(mut screen, .Backend(.Disconnected), commands),
-            "ended" => dispatch_rpc(mut screen, .Backend(.Ended(.Completed)), commands),
+            "ended" => dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Completed, output: .None }), commands),
             "cancel" => control(mut screen, commands, 'c'),
             _ => {
                 let id = if reason == "duplicate" { "file-1" } else { "file-2" }

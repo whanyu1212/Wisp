@@ -56,7 +56,7 @@ test "cancel before first token" {
     defer std.sync.Channel.release(commands)
     send_test_prompt(mut screen, commands, "question")
     dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
-    dispatch_rpc(mut screen, .Backend(.Ended(.Cancelled)), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None }), commands)
     finish_test_prompt(mut screen, true)
     send_test_prompt(mut screen, commands, "next")
     check_editor(mut app, mut screen, 5, "Type a message")
