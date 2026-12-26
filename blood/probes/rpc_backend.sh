@@ -57,6 +57,9 @@ case "$SCENARIO" in
     truncated) printf '{"type":"PRIVATE_TAIL'; exit 0 ;;
     oversized) printf '%0513d' 1; exec sleep 30 ;;
     signal|hang) wait; exit 1 ;;
+    multiline)
+        start_prompt 1 '"prompt":"first\nsecond\nthird"'
+        finish_prompt 1 "multiline received" ;;
     stream|interrupt|approval|lost|lost_signal)
         start_prompt 1 question
         echo '{"type":"message.delta","timestamp":"2026-01-02T03:04:05Z","turn":1,"content_kind":"thinking","delta":"PRIVATE_THINKING"}'

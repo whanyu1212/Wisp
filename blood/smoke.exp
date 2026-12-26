@@ -68,7 +68,8 @@ require_output "Offline"
 # Blood aborts a paste containing ETX and drains it, including the trailing quit key.
 send -- "\033\[200~discard\003\004\033\[201~"
 send -- "\033\[200~q\u754c\ne\u0301\033\]52;c;YQ==\007\033\[2J\u202e\u2066!\004\033\[201~"
-require_output "q\u754c e\u0301"
+require_output "q\u754c"
+require_output "e\u0301"
 # The encoder may reposition the cursor after the combining accent.
 require_output "!"
 send -- "\r"

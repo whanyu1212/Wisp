@@ -1,7 +1,7 @@
 namespace wisp
 
 fn live_screen() -> RpcScreen {
-    RpcScreen { draft: tui.TextInputState.single_line(), client_limit: 1024 }
+    RpcScreen { client_limit: 1024 }
 }
 
 fn send_test_prompt(mut state: RpcScreen, commands: std.sync.Channel<Outgoing>, prompt: str) {

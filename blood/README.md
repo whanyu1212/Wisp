@@ -7,15 +7,25 @@ Enter keeps that draft in place until the reply finishes or you stop it.
 
 | Keys | Action |
 | --- | --- |
-| Left / Right, Home / End | Move within the single-line draft. |
+| Enter | Send the draft when idle. Whitespace alone stays in the editor. |
+| Ctrl+N | Insert a newline in the draft. |
+| Left / Right, Home / End | Move by grapheme or to the start or end of the current line. |
 | Backspace / Delete | Remove the previous or next grapheme. |
-| Up / Down, Page Up / Page Down | Scroll by row or page. Return to the bottom to follow new text. |
+| Up / Down | Move between lines of a multiline draft. With a single logical line, scroll history by row. |
+| Page Up / Page Down | Scroll history while editing any draft. Return to the bottom to follow new text. |
 | Esc or Ctrl+C | Stop the current reply and keep the partial text. Ctrl+C quits when idle. |
 | Ctrl+G | Toggle terminal dimensions and color depth. |
 | Ctrl+D | Quit at any time. |
 
-Bracketed paste inserts text as one edit. Line feeds become spaces; escape
-sequences and bidi controls are stripped. Blood 0.0.22 discards an entire
+Both modes wrap the draft to fit the terminal, growing to six rows when space
+allows. Soft wraps are only for display. **Ctrl+N** works in legacy terminals
+where Ctrl+J can send the same bytes as Enter. Shift+Enter and Alt+Enter also
+insert newlines when the terminal reports those modifiers.
+
+Bracketed paste inserts text as one edit without submitting. Line breaks
+become LF, tabs become spaces, and escape sequences and bidi controls are
+stripped. Submission preserves indentation, blank lines and trailing spaces.
+Blood 0.0.22 discards an entire
 bracketed paste containing Ctrl+C or exceeding 1 MiB.
 
 The default accent is red (`#ff5058` in truecolor), with indexed red fallbacks.
@@ -143,8 +153,9 @@ identifiers appear as `unknown`. The offline preview remains labelled **Offline*
 
 You can edit while connecting or while a reply streams. Enter leaves the draft
 in place until the same-release handshake and `get_state` succeed and the
-previous prompt finishes. Press Enter again when ready to send. Use Up, Down,
-Page Up or Page Down to scroll. **Esc** or **Ctrl+C** requests cancellation and keeps
+previous prompt finishes. Press Enter again when ready to send. Use **Ctrl+N**
+to insert a line and Page Up or Page Down to scroll the transcript.
+**Esc** or **Ctrl+C** requests cancellation and keeps
 the partial reply visible. Once the backend confirms cancellation, **[Cancelled]**
 stays below the partial reply, or below the prompt if no text arrived.
 Ctrl+C quits when idle. **Ctrl+D** always quits.
