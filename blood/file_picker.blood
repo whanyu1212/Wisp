@@ -1,0 +1,245 @@
+namespace wisp
+
+// The query lives in the composer. Only Enter replaces it, so Escape leaves
+// literal text alone and undo restores the exact query as one edit.
+struct FilePicker {
+    open: bool = false,
+    start: u64 = 0,
+    request: str = "",
+    received: bool = false,
+    truncated: bool = false,
+    error: str = "",
+    entries: Vec<tui.CommandSpec> = [],
+    matches: Vec<u64> = [],
+    selected: u64 = 0,
+    page: u64 = 1,
+    painted: bool = false,
+    review: bool = false,
+    browse: bool = false,
+    folder: str = "",
+}
+
+fn file_reference(path: str) -> str {
+    for c in path.chars() {
+        if c == '"' || std.text.is_whitespace(std.text.Char(c)) { return "@${std.json.encode(path)}" }
+    }
+    "@$path"
+}
+
+priv fn file_boundary(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let previous = text.floor_char_boundary(at - 1)
+    std.text.is_whitespace(std.text.Char(std.text.decode_char(text, previous).c))
+}
+
+fn start_files(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    let caret = screen.draft.caret()
+    if caret == 0 || screen.client_limit == 0 || session_blocks_prompt(screen.sessions) { return }
+    let text = screen.draft.text()
+    if text.byte(caret - 1) != '@' || !file_boundary(text, caret - 1) { return }
+    screen.files = FilePicker { open: true, start: caret - 1 }
+    let id = "blood-files-${screen.file_count + 1}"
+    let frame = "{\"type\":\"get_project_files\",\"id\":\"$id\"}"
+    // A dismissed read can still occupy a writer slot. Leave space for a
+    // prompt and an immediate stop, including during a streaming reply.
+    if commands.len() != 0 {
+        screen.files.error = "Writer busy"
+    } else if frame.len() > screen.client_limit {
+        screen.files.error = "File request too large"
+    } else {
+        send_rpc(mut screen, .Files { id: move id, text: move frame }, commands)
+    }
+}
+
+fn invalidate_files(mut picker: FilePicker) {
+    if picker.open {
+        picker = FilePicker { open: true, start: picker.start, error: "Files changed; Esc to close" }
+    }
+}
+
+// Project the bounded catalog on the worker, outside the input/paint loop.
+struct FileCatalog {
+    id: str,
+    generation: u64,
+    complete: bool,
+    truncated: bool,
+    entries: Vec<tui.CommandSpec> = [],
+}
+
+fn file_catalog(report: WireRpcProjectFilesReported) -> FileCatalog {
+    let catalog = FileCatalog {
+        id: report.command_id.clone(), generation: report.generation.to_u64(),
+        complete: report.directory.is_none() && !report.in_progress, truncated: report.truncated,
+    }
+    for entry in report.entries {
+        // wire_path checks the relative path. Reject extra terminal hazards
+        // rather than inserting a different name from the one on screen.
+        if terminal.has_term_hazard(entry.path) {
+            catalog.truncated = true
+            continue
+        }
+        let path = if entry.kind == "directory" { "${entry.path}/" } else { entry.path.clone() }
+        catalog.entries.push(tui.CommandSpec {
+            id: catalog.entries.len().to_u32(), title: move path, hint: "", shortcut: "", group: "",
+        })
+    }
+    catalog
+}
+
+fn stage_files(mut screen: RpcScreen, move catalog: FileCatalog) {
+    if screen.files.request.is_empty() || catalog.id != screen.files.request { return }
+    // A full, non-progressive lookup produces exactly one complete snapshot.
+    if screen.files.received || !catalog.complete || catalog.generation < screen.project_generation {
+        invalidate_files(mut screen.files)
+        return
+    }
+    screen.project_generation = catalog.generation
+    screen.files.received = true
+    screen.files.truncated = catalog.truncated
+    screen.files.entries = move catalog.entries
+}
+
+priv fn filter_files(mut picker: FilePicker, draft: tui.TextInputState) {
+    picker.painted = false
+    picker.review = false
+    picker.selected = 0
+    if !picker.request.is_empty() || !picker.error.is_empty() { return }
+    if picker.browse {
+        picker.matches.clear()
+        for i in 0..picker.entries.len() {
+            let path = picker.entries[i].title
+            let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+            if end > picker.folder.len() && path.starts_with(picker.folder)
+                && !path[picker.folder.len()..end].contains("/") { picker.matches.push(i) }
+        }
+    } else {
+        let text = draft.text()
+        let query = text[picker.start + 1..draft.caret()]
+        tui.filter_commands(picker.entries, query, mut picker.matches)
+    }
+}
+
+fn finish_files(mut screen: RpcScreen, done: Completion) {
+    if screen.files.request.is_empty() || done.id != screen.files.request { return }
+    screen.files.request = ""
+    if !done.ok || !screen.files.received {
+        screen.files.entries.clear()
+        screen.files.error = "Files unavailable"
+        return
+    }
+    filter_files(mut screen.files, screen.draft)
+}
+
+priv fn choose_file(mut screen: RpcScreen) {
+    if !screen.files.painted { return }
+    // A resize can share a host poll with Enter. If the last viewport hid
+    // the list, require one frame to review the newly revealed selection.
+    if screen.files.review {
+        screen.files.review = false
+        screen.files.painted = false
+        return
+    }
+    let path = screen.files.entries[screen.files.matches[screen.files.selected]].title
+    let ref_text = file_reference(path)
+    let end = screen.draft.caret()
+    let text = screen.draft.text()
+    if end == text.len() || !std.text.is_whitespace(std.text.Char(std.text.decode_char(text, end).c)) {
+        ref_text.push(" ")
+    }
+    let _ = screen.draft.replace_range(screen.files.start, end, ref_text)
+    screen.files = FilePicker {}
+}
+
+priv fn browse_files(mut picker: FilePicker, draft: tui.TextInputState, code: u32) {
+    if code == terminal.KEY_TAB {
+        picker.browse = !picker.browse
+        picker.folder = ""
+    } else if code == terminal.KEY_LEFT && !picker.folder.is_empty() {
+        let path = picker.folder[0..picker.folder.len() - 1]
+        let slash = std.bytes.rfind_byte(path, '/')
+        picker.folder = if slash is .Some(i) { path[0..i + 1].clone() } else { "" }
+    } else if code == terminal.KEY_RIGHT && picker.painted {
+        let path = picker.entries[picker.matches[picker.selected]].title
+        if !path.ends_with("/") { return }
+        picker.folder = path.clone()
+    } else { return }
+    filter_files(mut picker, draft)
+}
+
+fn file_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8]) -> bool {
+    if !screen.files.open { return false }
+    if is_interrupt(event) || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
+        screen.files = FilePicker {}
+        return !is_interrupt(event) || screen.pending.is_empty()
+    }
+    if event is .Key { code, mods, kind, .. } && (mods & tui.engine.KEY_MOD_MASK) == 0 {
+        if code == terminal.KEY_ENTER {
+            if kind == terminal.KEY_PRESS && !screen.layout_only { choose_file(mut screen) }
+            return true
+        }
+        if code == terminal.KEY_TAB || (screen.files.browse && (code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT)) {
+            if kind == terminal.KEY_PRESS { browse_files(mut screen.files, screen.draft, code) }
+            return true
+        }
+        let count = screen.files.matches.len()
+        if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
+            let step = if code == terminal.KEY_UP { 1u64 } else { screen.files.page }
+            screen.files.selected -= std.num.min(step, screen.files.selected)
+            screen.files.painted = false
+            screen.files.review = false
+            return true
+        }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN {
+            let step = if code == terminal.KEY_DOWN { 1u64 } else { screen.files.page }
+            if count > 0 { screen.files.selected = std.num.min(screen.files.selected + step, count - 1) }
+            screen.files.painted = false
+            screen.files.review = false
+            return true
+        }
+    }
+    let at = screen.draft.caret()
+    let rev = screen.draft.rev()
+    if edit_draft(mut screen.draft, event, bytes) is .Changed {
+        let caret = screen.draft.caret()
+        let typing = event is .Key { code, mods, .. } && (mods & tui.engine.KEY_MOD_MASK & ~terminal.MOD_SHIFT) == 0
+            && (code == terminal.KEY_BACKSPACE || (code >= 32 && code <= 0x10ffff && caret > at))
+        // Right and End also advance the caret without inserting anything.
+        if !typing || screen.draft.rev() == rev || caret <= screen.files.start || caret - screen.files.start > 257
+            || (caret > at && file_boundary(screen.draft.text(), caret)) {
+            screen.files = FilePicker {}
+        } else {
+            screen.files.browse = false
+            filter_files(mut screen.files, screen.draft)
+        }
+    }
+    true
+}
+
+fn draw_files(mut picker: FilePicker, mut v: tui.View<Notice>, rows: u64) {
+    let width = v.width().to_u64()
+    let header = rows >= 2
+    let count = if header { rows - 1 } else { rows }
+    picker.page = count
+    v.col(tui.Box.fill()) { mut v =>
+        if header {
+            let mode = if picker.browse { "Folder: /${picker.folder}" } else { "Project files" }
+            let limit = if picker.truncated { "Partial · " } else { "" }
+            v.text("$limit$mode", .{ foreground: v.theme.accent.foreground, bold: true })
+        }
+        if !picker.request.is_empty() { v.text("Loading files") }
+        else if !picker.error.is_empty() { v.text(picker.error) }
+        else if picker.matches.is_empty() { v.text("No matches") }
+        else {
+            let start = picker.selected - std.num.min(picker.selected, count - 1)
+            for i in start..std.num.min(start + count, picker.matches.len()) {
+                let active = i == picker.selected
+                let mark = if active { ">" } else { " " }
+                let path = picker.entries[picker.matches[i]].title
+                let label = ui.tokens.fit_with("$mark $path", width, .Middle, v.width_method)
+                let color = if active { v.theme.accent.foreground } else { v.theme.text.foreground }
+                v.text(label, .{ foreground: color, bold: active })
+            }
+            picker.painted = width >= 5
+        }
+    }
+}

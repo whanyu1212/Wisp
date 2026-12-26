@@ -283,6 +283,25 @@ title or description. Use **Up/Down** or **Page Up/Page Down** to move and
 Commands marked **Unavailable** (`[off]` on narrow screens) are listed for discovery. Choosing one
 never runs it or submits it as a prompt. The palette takes no inline arguments.
 
+## Complete a file reference
+
+Type **@** at the start of a draft or after whitespace in RPC mode, even
+while a reply is streaming. Type part of a path to filter the list. Use
+**Up/Down** or **Page Up/Page Down** to move. **Tab** switches between
+search and folder browsing; **Right** opens a folder and **Left** goes up.
+
+Press **Enter** once the selection appears to replace the query with
+`@src/main.py`, `@"src/example file.py"` or a directory such as `@src/`.
+**Ctrl+Z** undoes the insertion. **Esc** leaves the typed text in place.
+If a resize hid the list, **Enter review** lets you check the selection first.
+Pasting and typing email addresses keep `@` literal. **Ctrl+C** stops a
+running reply even during lookup. An approval takes priority over the list.
+
+Blood asks Wisp for `get_project_files` each time. The backend applies
+the project's protected-path policy. A **Partial** header indicates that
+some entries were omitted. The picker inserts only the path; it never reads
+file contents. Review the draft and press **Enter** again to send.
+
 ## Resume a saved session
 
 In RPC mode, press **Ctrl+S** while idle to list saved sessions. Use **Up/Down**
