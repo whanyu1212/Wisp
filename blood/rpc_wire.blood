@@ -149,6 +149,9 @@ enum Notice {
     TurnEnded { turn: u64 },
     Ended { outcome: Outcome },
     Unsupported,
+    Approval { request: Approval },
+    Resolved { call_id: str },
+    Tool { update: ToolUpdate },
     Finished { done: Completion },
     Other,
     Disconnected,
@@ -156,7 +159,7 @@ enum Notice {
 }
 
 // Reject common credential prefixes, including in namespaced model IDs.
-priv fn credential_label(lower: str) -> bool {
+fn credential_label(lower: str) -> bool {
     for prefix in ["sk-", "sk_live_", "rk_live_", "xai-", "aiza", "akia", "ya29.", "eyj",
         "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "lin_api_", "npm_", "xox"] {
         if lower.starts_with(prefix) || lower.contains("/$prefix") { return true }
@@ -220,6 +223,13 @@ fn conversation_turn(turn: i64) -> u64 fails { RpcError } {
     turn.to_u64()
 }
 
+priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes: u64, truncated: bool) -> str {
+    if process is .Some(status) && status == "cancelled" { return "cancelled" }
+    let result = if error { "failed: ${code ?? "error"}" } else { "done" }
+    let suffix = if truncated { " (truncated)" } else { "" }
+    "$result · $bytes bytes$suffix"
+}
+
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
         .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model),
@@ -236,7 +246,22 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         },
         .TurnCompleted(end) => .TurnEnded(conversation_turn(end.turn)?),
         .AgentCompleted(end) => .Ended(outcome(end.outcome)?),
-        .ToolApprovalRequested(_) => .Unsupported,
+        .ToolCallRequested(call) => tool_notice(call.call_id, call.name, .Requested),
+        .ToolExecutionStarted(call) => tool_notice(call.call_id, call.name, .Running),
+        .ToolExecutionProgress(p) => tool_notice(p.call_id, p.name, .Progress,
+            "${p.elapsed_ms} ms · out ${p.stdout_bytes} B · err ${p.stderr_bytes} B", p.sequence),
+        .ToolExecutionEnded(call) => finished_tool(call.call_id, call.name,
+            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+                call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
+        .ToolResultReady(call) => finished_tool(call.call_id, call.name,
+            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+                call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
+        .ToolNestedCallStarted(call) => tool_notice(call.call_id, call.name, .Running,
+            "", 0, .Some(call.parent_call_id.clone())),
+        .ToolNestedCallEnded(end) => tool_notice(end.call.call_id, end.call.name, .Finished,
+            if end.call.is_error { "failed" } else { "done" }, 0, .Some(end.parent_call_id.clone())),
+        .ToolApprovalRequested(request) => approval_notice(request),
+        .ToolApprovalResolved(result) => .Resolved(result.call_id.clone()),
         .TrustRequested(_) => .Unsupported,
         _ => .Other,
     }

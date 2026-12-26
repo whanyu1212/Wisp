@@ -1,0 +1,132 @@
+namespace wisp
+
+// Only public metadata crosses into the UI. In particular, a tool's output,
+// summary, arguments, stderr and error message may all contain credentials.
+@derive(Copy)
+enum ToolPhase { Requested, Running, Progress, Finished }
+
+struct ChildResult {
+    id: str,
+    name: str,
+    failed: bool,
+}
+
+struct ToolUpdate {
+    call_id: str,
+    parent: Option<str> = .None,
+    name: str,
+    phase: ToolPhase,
+    sequence: i64 = 0,
+    detail: str = "",
+    parent_number: u64 = 0,
+    children: Vec<ChildResult> = [],
+}
+
+struct ToolLog {
+    calls: Vec<ToolUpdate> = [],
+    latest: u64 = 0,
+    omitted: bool = false,
+    turn_start: u64 = 0,
+}
+
+priv fn tool_label(name: str) -> str {
+    match name {
+        "read" | "write" | "edit" | "bash" | "grep" | "find" | "ls" | "read_output"
+        | "spawn_agent" | "mcp_call" | "tool_search" | "tool_describe" | "codemode" => name.clone(),
+        _ => "external tool",
+    }
+}
+
+fn tool_notice(id: str, name: str, phase: ToolPhase, detail: str = "", sequence: i64 = 0,
+    parent: Option<str> = .None) -> Notice {
+    if id.is_empty() || id.len() > 256 { return .Other }
+    if parent is .Some(key) && (key.is_empty() || key.len() > 256) { return .Other }
+    .Tool(ToolUpdate {
+        call_id: id.clone(), parent: parent.clone(), name: tool_label(name),
+        phase, sequence, detail: detail.clone(),
+    })
+}
+
+fn finished_tool(id: str, name: str, move detail: str, nested: Vec<WireNestedToolCall>, omitted: i64) -> Notice {
+    if id.is_empty() || id.len() > 256 { return .Other }
+    let children: Vec<ChildResult> = []
+    let skipped = omitted.to_u64()
+    for child in nested {
+        if children.len() >= 32 || child.call_id.is_empty() || child.call_id.len() > 256 {
+            skipped += 1
+            continue
+        }
+        children.push(ChildResult { id: child.call_id.clone(), name: tool_label(child.name), failed: child.is_error })
+    }
+    if skipped > 0 { detail.push(" · $skipped nested omitted") }
+    .Tool(ToolUpdate {
+        call_id: id.clone(), name: tool_label(name), phase: .Finished, detail: move detail, children: move children,
+    })
+}
+
+priv fn record_call(mut log: ToolLog, move update: ToolUpdate) {
+    // Providers may reuse an ID in the next model response.
+    for i in log.turn_start..log.calls.len() {
+        let old = log.calls[i]
+        if old.parent.is_none() && update.parent is .Some(id) && old.call_id == id {
+            update.parent_number = i + 1
+        }
+        if old.call_id != update.call_id || old.parent != update.parent { continue }
+        if old.phase is .Finished || update.phase is .Requested { return }
+        if update.phase is .Running && !(old.phase is .Requested) { return }
+        if update.phase is .Progress && update.sequence <= old.sequence { return }
+        log.calls[i] = move update
+        log.latest = i
+        return
+    }
+    if log.calls.len() >= 32 { log.omitted = true; return }
+    log.latest = log.calls.len()
+    log.calls.push(move update)
+}
+
+fn record_tool(mut log: ToolLog, move update: ToolUpdate) {
+    let children = std.mem.take(mut update.children)
+    let parent = update.call_id.clone()
+    record_call(mut log, move update)
+    // Nested events are best effort. The parent result also contains calls
+    // whose individual start or end never arrived.
+    let latest = log.latest
+    for child in children {
+        record_call(mut log, ToolUpdate {
+            parent: .Some(parent.clone()), call_id: child.id.clone(), name: child.name.clone(),
+            phase: .Finished, detail: if child.failed { "failed" } else { "done" },
+        })
+    }
+    log.latest = latest
+}
+
+priv fn tool_summary(log: ToolLog, index: u64, unfinished: str) -> str {
+    let call = log.calls[index]
+    let prefix = ""
+    if call.parent.is_some() {
+        prefix = if call.parent_number > 0 { "#${call.parent_number} > " } else { "nested " }
+    }
+    let detail = if call.phase is .Finished { call.detail.clone() }
+        else if !unfinished.is_empty() { unfinished.clone() }
+        else if call.phase is .Requested { "requested" }
+        else if call.phase is .Running { "running" }
+        else { call.detail.clone() }
+    "$prefix#${index + 1} ${call.name} · $detail"
+}
+
+// Show the latest update in a fixed-height strip so progress never pushes
+// the reader away from a pinned row. Keep one final summary per call.
+fn tool_strip(log: ToolLog, width: u16, method: ui.tokens.WidthMethod) -> str {
+    let summary = tool_summary(log, log.latest, "")
+    let count = if log.omitted { "32+" } else { "${log.calls.len()}" }
+    ui.tokens.fit_with("Tool $summary  ($count)", width.to_u64(), .Right, method)
+}
+
+fn finish_tools(mut state: RpcScreen, unfinished: str) {
+    let log = state.run.tools
+    if log.calls.is_empty() { return }
+    let lines: Vec<str> = []
+    for i in 0..log.calls.len() { lines.push(tool_summary(log, i, unfinished)) }
+    if log.omitted { lines.push("More tool calls omitted (truncated)") }
+    state.transcript.messages.push(Message { user: false, tool: true, text: std.text.join(lines, "\n") })
+}
