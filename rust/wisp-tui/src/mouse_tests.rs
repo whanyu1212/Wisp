@@ -1153,7 +1153,7 @@ async fn approval_click_on_painted_choice_confirms_and_outside_clicks_stay_inert
         .conversation
         .decision_choices
         .iter()
-        .find(|row| row.key == '2')
+        .find(|row| row.action == crate::approval::Choice::SavePrefix)
         .copied()
         .expect("choice 2 painted");
     ui.handle_input(
