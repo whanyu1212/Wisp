@@ -16,7 +16,7 @@ from typing import Literal
 
 import anyio
 
-from benchmarks.process_output import DEFAULT_WORKLOADS, _workload_bytes
+from benchmarks.process_output import DEFAULT_WORKLOADS, workload_bytes
 from benchmarks.support import Measurement, environment, measure_async
 from wisp.tools.shell.supervisor import (
     DEFAULT_MAX_RETAINED_BYTES,
@@ -102,7 +102,7 @@ async def run_benchmark_async(config: BenchmarkConfig | None = None) -> Benchmar
         for workload in selected.workloads:
             for sample_size in selected.sample_sizes:
                 payload = root / f"{workload}-{sample_size}.bin"
-                payload.write_bytes(_workload_bytes(workload, sample_size))
+                payload.write_bytes(workload_bytes(workload, sample_size))
                 samples.append(await _run_sample(payload, workload, sample_size, selected))
     return BenchmarkReport(config=selected, environment=environment(), samples=tuple(samples))
 

@@ -8,70 +8,52 @@ launched CLI process; in particular, maximum RSS is not whole-process-tree RSS.
 from __future__ import annotations
 
 import argparse
-import errno
 import fcntl
 import json
 import math
 import os
 import pty
-import re
 import select
-import signal
-import statistics
 import struct
 import sys
 import tempfile
 import termios
 import time
-import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
-from typing_extensions import TypeAliasType
-
+from benchmarks.rust_tui_pty import (
+    FRAME_END,
+    START_TOKEN,
+    Distribution,
+    PaintedScreen,
+    Renderer,
+    WaitResult,
+    build_child_environment,
+    diagnostic_tail,
+    distribution,
+    drain_available,
+    elapsed_ms,
+    footer_idle,
+    kill_process_group,
+    optional_distribution,
+    plain_text,
+    read_available,
+    wait_for_child,
+    welcome_ready,
+)
 from benchmarks.support import environment
 
-Renderer = TypeAliasType("Renderer", Literal["rust"])
-
-START_TOKEN = "WISP_E2E_START_7F3A"
 FINAL_TOKEN = "WISP_E2E_FINAL_9C2D"
 _FAKE_RESPONSE_PREFIX = "fake response to: "
 _VALID_RENDERERS = frozenset(("rust",))
-_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-_SOURCE_ROOT = _REPOSITORY_ROOT / "src"
-
-_CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
-_OSC = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_DCS = re.compile(rb"\x1bP.*?\x1b\\", re.DOTALL)
-# The TUI wraps every frame in a synchronized update; output up to the last end
-# marker holds only complete frames, so no escape or character is cut in half.
-_FRAME_END = b"\x1b[?2026l"
-_CSI_COMMAND = re.compile(rb"\x1b\[([0-?]*)[ -/]*([@-~])")
-_OTHER_ESCAPE = re.compile(rb"\x1b[ -/]*[0-~]")
 # A fake reply can finish before "working" is painted. The idle footer then never changes, so a
 # repaint of only changed cells never writes "idle" again; one resize repaints the whole frame.
 # That only confirms the run settled. The wait and the redraw distort the sample's settle time,
 # total time, and output bytes, so summaries leave such samples out of those three.
 _IDLE_REPAINT_AFTER_NS = 250_000_000
-_READY_MARKERS = (
-    "AskWispanything",
-    "Browsecommands",
-    "Typeapromptor/forcommands.",
-)
-_CONTEXT_READING = re.compile(r"\bctx (?:[▰▱]+ )?~?\d")
-_WIDE_ACTIVITY = re.compile(
-    r"(?:^| {2,})[◖\ue0b6]"
-    r"(• idle|[●✗] (?:working|configuring|compacting|error|(?:approval|trust) needed))[◗\ue0b4]"
-)
-_COMPACT_IDLE = re.compile(
-    r"^\s*(?:[◖\ue0b6]• idle[◗\ue0b4]|idle (?:.*\bctx ~?(?:\d|[?…])|"
-    r"(?:Ask|Auto \((?:commands|edits)(?:, session)?\)|YOLO(?: \(session\)|/session)?|"
-    r"(?:auto )?(?:cmds|edits)(?:/session)?)(?: |$)))"
-)
-_WIDE_CONTEXT_PREFIXES = ("◖ctx ", "\ue0b6ctx ")
-_FAKE_MODEL = re.compile(r"^\s*fake(?= \(| · | ?[▶❯›\ue0b0]| {2,})")
 
 
 @dataclass(frozen=True)
@@ -116,15 +98,6 @@ class BenchmarkSample:
 
 
 @dataclass(frozen=True)
-class Distribution:
-    """Median, 95th percentile, and maximum for one numeric measurement."""
-
-    median: float
-    p95: float
-    max: float
-
-
-@dataclass(frozen=True)
 class RendererSummary:
     """Aggregate distributions for one renderer."""
 
@@ -164,14 +137,6 @@ class BenchmarkReport:
             str(self.config.rust_binary) if self.config.rust_binary is not None else None
         )
         return json.dumps(payload, indent=2, sort_keys=True)
-
-
-@dataclass(frozen=True)
-class _WaitResult:
-    status: int
-    user_cpu_ms: float | None
-    system_cpu_ms: float | None
-    max_rss_bytes: int | None
 
 
 def validate_config(config: BenchmarkConfig) -> None:
@@ -237,32 +202,32 @@ def summarize_samples(samples: Sequence[BenchmarkSample]) -> tuple[RendererSumma
                 renderer=renderer,
                 samples=len(selected),
                 idle_repainted_samples=len(selected) - len(measured),
-                launch_to_ready_ms=_distribution(
+                launch_to_ready_ms=distribution(
                     tuple(sample.launch_to_ready_ms for sample in selected)
                 ),
-                submit_to_prompt_echo_ms=_distribution(
+                submit_to_prompt_echo_ms=distribution(
                     tuple(sample.submit_to_prompt_echo_ms for sample in selected)
                 ),
-                submit_to_first_response_ms=_distribution(
+                submit_to_first_response_ms=distribution(
                     tuple(sample.submit_to_first_response_ms for sample in selected)
                 ),
-                submit_to_final_response_ms=_distribution(
+                submit_to_final_response_ms=distribution(
                     tuple(sample.submit_to_final_response_ms for sample in selected)
                 ),
-                submit_to_settled_ms=_optional_distribution(
+                submit_to_settled_ms=optional_distribution(
                     tuple(sample.submit_to_settled_ms for sample in measured)
                 ),
-                total_ms=_optional_distribution(tuple(sample.total_ms for sample in measured)),
-                terminal_output_bytes=_optional_distribution(
+                total_ms=optional_distribution(tuple(sample.total_ms for sample in measured)),
+                terminal_output_bytes=optional_distribution(
                     tuple(float(sample.terminal_output_bytes) for sample in measured)
                 ),
-                child_user_cpu_ms=_optional_distribution(
+                child_user_cpu_ms=optional_distribution(
                     tuple(sample.child_user_cpu_ms for sample in selected)
                 ),
-                child_system_cpu_ms=_optional_distribution(
+                child_system_cpu_ms=optional_distribution(
                     tuple(sample.child_system_cpu_ms for sample in selected)
                 ),
-                child_max_rss_bytes=_optional_distribution(
+                child_max_rss_bytes=optional_distribution(
                     tuple(
                         float(sample.child_max_rss_bytes)
                         if sample.child_max_rss_bytes is not None
@@ -338,7 +303,9 @@ def _run_sample(
             session_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-        child_environment = _child_environment(config, renderer=renderer, home=home)
+        child_environment = build_child_environment(
+            config.rust_binary, renderer=renderer, home=home
+        )
         command = (
             sys.executable,
             "-m",
@@ -375,7 +342,7 @@ def _run_sample(
 
         os.close(start_reader)
         output = bytearray()
-        screen = _PaintedScreen()
+        screen = PaintedScreen()
         phase_output = bytearray()
         terminal_output_bytes = 0
         context_redrawn = False
@@ -385,7 +352,7 @@ def _run_sample(
         reply = _ReplyProgress()
         idle_repaint_requested = False
         quit_sent = False
-        wait_result: _WaitResult | None = None
+        wait_result: WaitResult | None = None
         initial_terminal: list[int | list[bytes]] | None = None
         start_writer_open = True
         deadline = time.monotonic() + config.timeout_seconds
@@ -400,7 +367,7 @@ def _run_sample(
             os.close(start_writer)
             start_writer_open = False
             while time.monotonic() < deadline:
-                chunk = _read_available(terminal_fd)
+                chunk = read_available(terminal_fd)
                 now_ns = time.perf_counter_ns()
                 if chunk:
                     terminal_output_bytes += len(chunk)
@@ -412,7 +379,7 @@ def _run_sample(
                     for _frame in screen.replay(chunk):
                         if submitted_ns is not None:
                             reply.observe(screen.rows(), now_ns)
-                startup_plain = _plain_text(output) if ready_ns is None else ""
+                startup_plain = plain_text(output) if ready_ns is None else ""
                 context_visible = "~" in startup_plain and any(
                     marker in startup_plain for marker in ("ctx", "context", "offline")
                 )
@@ -428,15 +395,15 @@ def _run_sample(
                 if (
                     context_redrawn
                     and ready_ns is None
-                    and _FRAME_END in output
-                    and _ready(screen.rows())
+                    and FRAME_END in output
+                    and welcome_ready(screen.rows())
                 ):
                     ready_ns = now_ns
                     phase_output.clear()
                     submitted_ns = time.perf_counter_ns()
                     os.write(terminal_fd, f"{prompt}\r".encode())
                 elif submitted_ns is not None:
-                    plain = _plain_text(phase_output)
+                    plain = plain_text(phase_output)
                     if prompt_echo_ns is None and START_TOKEN in plain:
                         prompt_echo_ns = now_ns
                     if (
@@ -455,12 +422,12 @@ def _run_sample(
                         os.write(terminal_fd, b"/quit\r")
                         quit_sent = True
 
-                wait_result = _wait_for_child(child_pid, block=False)
+                wait_result = wait_for_child(child_pid, block=False)
                 if wait_result is not None:
                     try:
-                        trailing = _drain_available(terminal_fd)
+                        trailing = drain_available(terminal_fd)
                     except RuntimeError:
-                        _kill_process_group(child_pid, terminal_fd)
+                        kill_process_group(child_pid, terminal_fd)
                         raise
                     terminal_output_bytes += len(trailing)
                     output.extend(trailing)
@@ -480,14 +447,14 @@ def _run_sample(
                 )
                 raise RuntimeError(
                     f"{renderer} TUI timed out during {phase}; "
-                    f"terminal tail={_diagnostic_tail(output)!r}"
+                    f"terminal tail={diagnostic_tail(output)!r}"
                 )
         finally:
             if start_writer_open:
                 os.close(start_writer)
             if wait_result is None:
-                _kill_process_group(child_pid, terminal_fd)
-                wait_result = _wait_for_child(child_pid, block=True)
+                kill_process_group(child_pid, terminal_fd)
+                wait_result = wait_for_child(child_pid, block=True)
             try:
                 restored = (
                     initial_terminal is not None
@@ -504,7 +471,7 @@ def _run_sample(
         if exit_code != 0:
             raise RuntimeError(
                 f"{renderer} TUI exited with status {exit_code}; "
-                f"terminal tail={_diagnostic_tail(output)!r}"
+                f"terminal tail={diagnostic_tail(output)!r}"
             )
         milestones = (
             ready_ns,
@@ -525,14 +492,12 @@ def _run_sample(
             renderer=renderer,
             run=run,
             order=order,
-            launch_to_ready_ms=_elapsed_ms(launched_ns, ready),
-            submit_to_prompt_echo_ms=_elapsed_ms(submitted, prompt_echo),
-            submit_to_first_response_ms=_elapsed_ms(submitted, first_response),
-            submit_to_final_response_ms=_elapsed_ms(submitted, final_response),
-            submit_to_settled_ms=None
-            if idle_repaint_requested
-            else _elapsed_ms(submitted, settled),
-            total_ms=_elapsed_ms(launched_ns, completed_ns),
+            launch_to_ready_ms=elapsed_ms(launched_ns, ready),
+            submit_to_prompt_echo_ms=elapsed_ms(submitted, prompt_echo),
+            submit_to_first_response_ms=elapsed_ms(submitted, first_response),
+            submit_to_final_response_ms=elapsed_ms(submitted, final_response),
+            submit_to_settled_ms=None if idle_repaint_requested else elapsed_ms(submitted, settled),
+            total_ms=elapsed_ms(launched_ns, completed_ns),
             terminal_output_bytes=terminal_output_bytes,
             idle_repainted=idle_repaint_requested,
             child_user_cpu_ms=wait_result.user_cpu_ms,
@@ -542,127 +507,6 @@ def _run_sample(
             clean_exit=True,
             terminal_restored=True,
         )
-
-
-def _child_environment(
-    config: BenchmarkConfig,
-    *,
-    renderer: Renderer,
-    home: Path,
-) -> dict[str, str]:
-    child_environment = {
-        **os.environ,
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "XDG_CACHE_HOME": str(home / ".cache"),
-        "XDG_DATA_HOME": str(home / ".local" / "share"),
-        "PYTHONPATH": os.pathsep.join(
-            value for value in (str(_SOURCE_ROOT), os.environ.get("PYTHONPATH", "")) if value
-        ),
-        "TERM": "xterm-256color",
-        "WISP_PROVIDER": "fake",
-        "WISP_MODEL": "",
-        "WISP_TRUST": "1",
-        "WISP_TUI_MOUSE": "0",
-    }
-    if renderer == "rust":
-        if config.rust_binary is None:
-            raise ValueError("Rust binary disappeared after configuration validation")
-        child_environment["WISP_RUST_TUI_BINARY"] = str(config.rust_binary)
-    else:
-        child_environment.pop("WISP_RUST_TUI_BINARY", None)
-    return child_environment
-
-
-def _read_available(terminal_fd: int) -> bytes:
-    readable, _, _ = select.select([terminal_fd], [], [], 0)
-    if not readable:
-        return b""
-    try:
-        return os.read(terminal_fd, 1 << 20)
-    except OSError as exc:
-        if exc.errno == errno.EIO:
-            return b""
-        raise
-
-
-def _drain_available(terminal_fd: int, *, timeout_seconds: float = 0.1) -> bytes:
-    deadline = time.monotonic() + timeout_seconds
-    chunks = []
-    while chunk := _read_available(terminal_fd):
-        chunks.append(chunk)
-        if time.monotonic() >= deadline:
-            raise RuntimeError("PTY output did not quiesce after the CLI process exited")
-    return b"".join(chunks)
-
-
-def _wait_for_child(child_pid: int, *, block: bool) -> _WaitResult | None:
-    flags = 0 if block else os.WNOHANG
-    if hasattr(os, "wait4"):
-        waited_pid, status, usage = os.wait4(child_pid, flags)
-        if waited_pid == 0:
-            return None
-        return _WaitResult(
-            status=status,
-            user_cpu_ms=usage.ru_utime * 1_000,
-            system_cpu_ms=usage.ru_stime * 1_000,
-            max_rss_bytes=_rss_bytes(usage.ru_maxrss),
-        )
-    waited_pid, status = os.waitpid(child_pid, flags)
-    if waited_pid == 0:
-        return None
-    return _WaitResult(status=status, user_cpu_ms=None, system_cpu_ms=None, max_rss_bytes=None)
-
-
-def _rss_bytes(max_rss: int | float) -> int:
-    value = int(max_rss)
-    return value if sys.platform == "darwin" else value * 1024
-
-
-def _kill_process_group(child_pid: int, terminal_fd: int) -> None:
-    try:
-        foreground = os.tcgetpgrp(terminal_fd)
-        if foreground > 0 and foreground != os.getpgrp():
-            os.killpg(foreground, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
-        pass
-    try:
-        os.killpg(child_pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
-        try:
-            os.kill(child_pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
-
-def _plain_text(output: bytes | bytearray) -> str:
-    data = _DCS.sub(b"", bytes(output))
-    data = _OSC.sub(b"", data)
-    data = _CSI.sub(b"", data)
-    return "".join(
-        character for character in data.decode("utf-8", "ignore") if character.isprintable()
-    )
-
-
-def _ready(rows: Sequence[str]) -> bool:
-    if not _footer_idle(rows) or _CONTEXT_READING.search(rows[-1]) is None:
-        return False
-    # Wide footers always show the fake model once connected. Compact layouts may
-    # omit it, so they rely on the connected welcome screen and resolved context.
-    if rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES) and _FAKE_MODEL.match(rows[-2]) is None:
-        return False
-    if any("Connect a provider" in row or "/connect to add a provider" in row for row in rows):
-        return False
-    return any(marker in "".join(row.split()) for row in rows for marker in _READY_MARKERS)
-
-
-def _footer_idle(rows: Sequence[str]) -> bool:
-    if not rows:
-        return False
-    if len(rows) >= 2 and rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES):
-        badge = _WIDE_ACTIVITY.search(rows[-2])
-        return badge is not None and badge.group(1) == "• idle"
-    return _COMPACT_IDLE.match(rows[-1]) is not None
 
 
 def _response_started(rows: Sequence[str]) -> bool:
@@ -699,7 +543,7 @@ def _response_final_row(rows: Sequence[str]) -> int | None:
 
 def _settled_after_final(rows: Sequence[str]) -> bool:
     final_row = _response_final_row(rows)
-    return final_row is not None and _footer_idle(rows[final_row + 1 :])
+    return final_row is not None and footer_idle(rows[final_row + 1 :])
 
 
 @dataclass
@@ -728,116 +572,6 @@ class _ReplyProgress:
             self.settled_ns = now_ns
 
 
-class _PaintedScreen:
-    """Screen cells replayed from the complete frames the TUI has written.
-
-    Incremental frames repaint only changed cells, so a word revealed across two
-    frames reaches the PTY with other cells (spinner, borders, status) painted
-    between its halves. Placing text at its cursor position joins the halves, which
-    matching the printable byte stream cannot do. Only the sequences the TUI paints
-    with are interpreted: cursor position, clearing the screen or the rest of a
-    line, and text.
-    """
-
-    def __init__(self) -> None:
-        self._cells: dict[tuple[int, int], str] = {}
-        self._row = 1
-        self._column = 1
-        self._unframed = bytearray()
-        self._rows: list[str] | None = []
-
-    def feed(self, chunk: bytes) -> None:
-        """Replay each frame that ``chunk`` completes and keep a partial frame for later.
-
-        Args:
-            chunk: PTY output in the order it was read.
-        """
-
-        for _frame in self.replay(chunk):
-            pass
-
-    def replay(self, chunk: bytes) -> Iterator[None]:
-        """Replay each frame that ``chunk`` completes, pausing after each one.
-
-        One read can hold several frames, and a later frame may scroll away what an
-        earlier one showed, so a caller can inspect ``rows()`` at every pause.
-
-        Args:
-            chunk: PTY output in the order it was read.
-
-        Yields:
-            None: After each complete frame is applied.
-        """
-
-        self._unframed.extend(chunk)
-        while (end := self._unframed.find(_FRAME_END)) >= 0:
-            end += len(_FRAME_END)
-            frame = _OSC.sub(b"", _DCS.sub(b"", bytes(self._unframed[:end])))
-            del self._unframed[:end]
-            self._apply_frame(frame)
-            yield
-
-    def _apply_frame(self, frames: bytes) -> None:
-        self._rows = None
-        position = 0
-        while position < len(frames):
-            command = _CSI_COMMAND.match(frames, position)
-            if command is not None:
-                self._apply(command.group(1), command.group(2))
-                position = command.end()
-                continue
-            escape = _OTHER_ESCAPE.match(frames, position)
-            if escape is not None:
-                position = escape.end()
-                continue
-            text_end = frames.find(b"\x1b", position)
-            text_end = len(frames) if text_end < 0 else text_end
-            self._paint(frames[position:text_end].decode("utf-8", "replace"))
-            position = text_end
-
-    def shows(self, text: str) -> bool:
-        """Return whether one screen row contains ``text``."""
-
-        return any(text in row for row in self.rows())
-
-    def rows(self) -> list[str]:
-        """Return the replayed screen rows from the top."""
-
-        if self._rows is None:
-            self._rows = self._render_rows()
-        return self._rows
-
-    def _apply(self, params: bytes, final: bytes) -> None:
-        if final == b"H":
-            values = [int(value or 1) for value in params.split(b";")] if params else [1]
-            self._row, self._column = values[0], values[1] if len(values) > 1 else 1
-        elif final == b"J" and params == b"2":
-            self._cells.clear()
-        elif final == b"K" and params in (b"", b"0"):
-            erased = [
-                cell for cell in self._cells if cell[0] == self._row and cell[1] >= self._column
-            ]
-            for cell in erased:
-                del self._cells[cell]
-
-    def _paint(self, text: str) -> None:
-        for character in text:
-            # Terminal fonts can paint private-use glyphs such as Powerline caps.
-            if not character.isprintable() and unicodedata.category(character) != "Co":
-                continue
-            self._cells[(self._row, self._column)] = character
-            self._column += 2 if unicodedata.east_asian_width(character) in "WF" else 1
-
-    def _render_rows(self) -> list[str]:
-        columns_by_row: dict[int, dict[int, str]] = {}
-        for (row, column), character in self._cells.items():
-            columns_by_row.setdefault(row, {})[column] = character
-        return [
-            "".join(columns.get(column, " ") for column in range(1, max(columns) + 1))
-            for _row, columns in sorted(columns_by_row.items())
-        ]
-
-
 def _phase_name(
     ready_ns: int | None,
     prompt_echo_ns: int | None,
@@ -856,32 +590,6 @@ def _phase_name(
     if settled_ns is None:
         return "settle"
     return "clean exit"
-
-
-def _diagnostic_tail(output: bytearray) -> str:
-    return _plain_text(output[-4096:])[-1000:]
-
-
-def _elapsed_ms(start_ns: int, end_ns: int) -> float:
-    return (end_ns - start_ns) / 1_000_000
-
-
-def _distribution(values: Sequence[float]) -> Distribution:
-    ordered = sorted(values)
-    if not ordered:
-        raise ValueError("a distribution requires at least one value")
-    position = (len(ordered) - 1) * 0.95
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    p95 = ordered[lower]
-    if upper != lower:
-        p95 += (ordered[upper] - ordered[lower]) * (position - lower)
-    return Distribution(median=float(statistics.median(ordered)), p95=p95, max=ordered[-1])
-
-
-def _optional_distribution(values: Sequence[float | None]) -> Distribution | None:
-    present = tuple(value for value in values if value is not None)
-    return _distribution(present) if present else None
 
 
 def _parse_renderers(value: str) -> tuple[Renderer, ...]:

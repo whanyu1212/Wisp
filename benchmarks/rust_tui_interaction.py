@@ -19,7 +19,6 @@ import struct
 import sys
 import tempfile
 import termios
-import threading
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -29,33 +28,35 @@ from typing import Literal, cast
 import psutil
 from typing_extensions import TypeAliasType
 
-from benchmarks.rust_tui_e2e import (
-    _FRAME_END,
+from benchmarks.rust_tui_pty import (
+    FRAME_END,
+    HISTORY_READY,
+    OUTPUT_TAIL_LIMIT,
     START_TOKEN,
     Distribution,
+    PaintedScreen,
     Renderer,
-    _child_environment,
-    _diagnostic_tail,
-    _distribution,
-    _drain_available,
-    _elapsed_ms,
-    _kill_process_group,
-    _PaintedScreen,
-    _plain_text,
-    _read_available,
-    _ready,
-    _wait_for_child,
+    TreeObserver,
+    build_child_environment,
+    diagnostic_tail,
+    distribution,
+    drain_available,
+    elapsed_ms,
+    history_ready,
+    kill_process_group,
+    parse_history,
+    plain_text,
+    read_available,
+    seed_history,
+    wait_for_child,
+    welcome_ready,
 )
 from benchmarks.support import environment
-from scripts.smoke_installed_rust_tui import _seed_history
 
 ProbePhase = TypeAliasType("ProbePhase", Literal["idle", "streaming"])
 NavigationDirection = TypeAliasType("NavigationDirection", Literal["page_up", "page_down"])
 _RESPONSE_SUFFIX = "WISP_INTERACTION_RESPONSE_DONE_6E2C"
 _RESPONSE_PREFIX = "WISP_INTERACTION_RESPONSE_BEGIN_A7C8D9E01234"
-_HISTORY_READY = "RC2 saved history ready"
-_SAMPLE_INTERVAL_SECONDS = 0.02
-_OUTPUT_TAIL_LIMIT = 65_536
 
 
 @dataclass(frozen=True)
@@ -151,67 +152,6 @@ class BenchmarkReport:
         return json.dumps(payload, indent=2, sort_keys=True)
 
 
-class _TreeObserver:
-    """Sample all currently reachable CLI descendants with psutil."""
-
-    def __init__(self, child_pid: int) -> None:
-        self._root = psutil.Process(child_pid)
-        self._cpu_by_process: dict[tuple[int, float], float] = {}
-        self.rss_peak_bytes = 0
-        self.observations = 0
-        self.error: BaseException | None = None
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def start(self) -> None:
-        """Begin process sampling independently of PTY latency observations."""
-
-        self._thread.start()
-
-    def stop(self) -> None:
-        """Stop and join the resource-sampling thread."""
-
-        self._stop.set()
-        if self._thread.ident is not None:
-            self._thread.join()
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self._sample()
-            except BaseException as exc:
-                self.error = exc
-                return
-            self._stop.wait(_SAMPLE_INTERVAL_SECONDS)
-
-    def _sample(self) -> None:
-        try:
-            processes = (self._root, *self._root.children(recursive=True))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            return
-        rss = 0
-        for process in processes:
-            try:
-                with process.oneshot():
-                    cpu = process.cpu_times()
-                    rss += process.memory_info().rss
-                    identity = (process.pid, process.create_time())
-                cpu_ms = (cpu.user + cpu.system) * 1_000
-                self._cpu_by_process[identity] = max(
-                    cpu_ms, self._cpu_by_process.get(identity, 0.0)
-                )
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-        self.rss_peak_bytes = max(self.rss_peak_bytes, rss)
-        self.observations += 1
-
-    @property
-    def cpu_ms(self) -> float:
-        """Return the sum of the highest observed CPU counter per process."""
-
-        return sum(self._cpu_by_process.values())
-
-
 def validate_config(config: BenchmarkConfig) -> None:
     """Reject invalid or misleading benchmark configurations.
 
@@ -280,13 +220,13 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
                 renderer=renderer,
                 history_messages=history_messages,
                 sessions=len(selected),
-                idle_input_visible_ms=_distribution(
+                idle_input_visible_ms=distribution(
                     [p.visible_ms for s in selected for p in s.probes if p.phase == "idle"]
                 ),
-                streaming_input_visible_ms=_distribution(
+                streaming_input_visible_ms=distribution(
                     [p.visible_ms for s in selected for p in s.probes if p.phase == "streaming"]
                 ),
-                page_up_output_activity_ms=_distribution(
+                page_up_output_activity_ms=distribution(
                     [
                         n.output_activity_ms
                         for s in selected
@@ -294,7 +234,7 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
                         if n.direction == "page_up"
                     ]
                 ),
-                page_down_output_activity_ms=_distribution(
+                page_down_output_activity_ms=distribution(
                     [
                         n.output_activity_ms
                         for s in selected
@@ -302,11 +242,11 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
                         if n.direction == "page_down"
                     ]
                 ),
-                launch_to_ready_ms=_distribution([s.launch_to_ready_ms for s in selected]),
-                observed_process_tree_cpu_ms=_distribution(
+                launch_to_ready_ms=distribution([s.launch_to_ready_ms for s in selected]),
+                observed_process_tree_cpu_ms=distribution(
                     [s.observed_process_tree_cpu_ms for s in selected]
                 ),
-                observed_simultaneous_rss_peak_bytes=_distribution(
+                observed_simultaneous_rss_peak_bytes=distribution(
                     [float(s.observed_simultaneous_rss_peak_bytes) for s in selected]
                 ),
             )
@@ -381,8 +321,10 @@ def _run_sample(
             session_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-        history_bytes = _seed_history(session_dir, history_messages) if history_messages else 0
-        child_environment = _child_environment(config, renderer=renderer, home=home)
+        history_bytes = seed_history(session_dir, history_messages)
+        child_environment = build_child_environment(
+            config.rust_binary, renderer=renderer, home=home
+        )
         child_environment["WISP_FAKE_STREAM_INTERVAL_MS"] = str(config.stream_interval_ms)
         child_environment["WISP_FAKE_RESPONSE_WORDS"] = str(config.response_words)
         child_environment["WISP_FAKE_RESPONSE_PREFIX"] = _RESPONSE_PREFIX
@@ -418,11 +360,11 @@ def _run_sample(
                 os._exit(126)
 
         os.close(start_reader)
-        observer: _TreeObserver | None = None
+        observer: TreeObserver | None = None
         output = bytearray()
-        screen = _PaintedScreen()
+        screen = PaintedScreen()
         response_output = bytearray()
-        response_screen = _PaintedScreen()
+        response_screen = PaintedScreen()
         settled_output = bytearray()
         terminal_output_bytes = 0
         context_redrawn = False
@@ -445,7 +387,7 @@ def _run_sample(
         start_writer_open = True
         deadline = time.monotonic() + config.timeout_seconds
         try:
-            observer = _TreeObserver(child_pid)
+            observer = TreeObserver(psutil.Process(child_pid))
             observer.start()
             fcntl.ioctl(
                 terminal_fd,
@@ -457,12 +399,12 @@ def _run_sample(
             os.close(start_writer)
             start_writer_open = False
             while time.monotonic() < deadline:
-                chunk = _read_available(terminal_fd)
+                chunk = read_available(terminal_fd)
                 if chunk:
                     terminal_output_bytes += len(chunk)
                     output.extend(chunk)
-                    if len(output) > _OUTPUT_TAIL_LIMIT:
-                        del output[:-_OUTPUT_TAIL_LIMIT]
+                    if len(output) > OUTPUT_TAIL_LIMIT:
+                        del output[:-OUTPUT_TAIL_LIMIT]
                     screen.feed(chunk)
                     if submitted_ns is not None:
                         response_output.extend(chunk)
@@ -474,11 +416,11 @@ def _run_sample(
                     direction, sent_ns = pending_navigation
                     if response_screen.shows(_RESPONSE_SUFFIX):
                         raise RuntimeError(f"{renderer} stream ended before {direction} output")
-                    navigation.append(NavigationSample(direction, _elapsed_ms(sent_ns, now_ns)))
+                    navigation.append(NavigationSample(direction, elapsed_ms(sent_ns, now_ns)))
                     pending_navigation = None
                     next_navigation_after_ns = now_ns + 50_000_000
-                startup_plain = _plain_text(output) if ready_ns is None else ""
-                if history_messages and "".join(_HISTORY_READY.split()) in "".join(
+                startup_plain = plain_text(output) if ready_ns is None else ""
+                if history_messages and "".join(HISTORY_READY.split()) in "".join(
                     startup_plain.split()
                 ):
                     history_marker_seen = True
@@ -495,9 +437,9 @@ def _run_sample(
                     output.clear()
                     continue
                 ready_visible = (
-                    _history_ready(startup_plain, renderer, history_marker_seen)
+                    history_ready(startup_plain, history_marker_seen)
                     if history_messages
-                    else _FRAME_END in output and _ready(screen.rows())
+                    else FRAME_END in output and welcome_ready(screen.rows())
                 )
                 if context_redrawn and ready_ns is None and ready_visible:
                     ready_ns = now_ns
@@ -510,7 +452,7 @@ def _run_sample(
                                 raise RuntimeError(
                                     f"{renderer} stream completed before probe {index} was visible"
                                 )
-                            probes.append(ProbeSample(phase, index, _elapsed_ms(sent_ns, now_ns)))
+                            probes.append(ProbeSample(phase, index, elapsed_ms(sent_ns, now_ns)))
                             os.write(terminal_fd, b"\x7f" * len(marker))
                             next_probe_after_ns = now_ns + 100_000_000
                             pending_probe = None
@@ -526,7 +468,7 @@ def _run_sample(
                         else:
                             submitted_ns = time.perf_counter_ns()
                             response_output.clear()
-                            response_screen = _PaintedScreen()
+                            response_screen = PaintedScreen()
                             os.write(terminal_fd, f"{prompt}\r".encode())
                     elif submitted_ns is not None:
                         if first_response_ns is None and response_screen.shows(_RESPONSE_PREFIX):
@@ -584,7 +526,7 @@ def _run_sample(
                             )
                             tail_sent = True
                         if final_response_ns is not None and settled_ns is None:
-                            settled_plain = _plain_text(settled_output)
+                            settled_plain = plain_text(settled_output)
                             if ("idle") in settled_plain:
                                 settled_ns = now_ns
                         if (
@@ -596,9 +538,9 @@ def _run_sample(
                             os.write(terminal_fd, b"/quit\r")
                             quit_sent = True
 
-                wait_result = _wait_for_child(child_pid, block=False)
+                wait_result = wait_for_child(child_pid, block=False)
                 if wait_result is not None:
-                    trailing = _drain_available(terminal_fd)
+                    trailing = drain_available(terminal_fd)
                     terminal_output_bytes += len(trailing)
                     output.extend(trailing)
                     break
@@ -612,8 +554,8 @@ def _run_sample(
                     f"settled={settled_ns is not None} probes={len(probes)} "
                     f"navigation={len(navigation)} "
                     f"pending={pending_probe[:3] if pending_probe is not None else None}; "
-                    f"response output tail={_plain_text(response_output)[-1000:]!r}; "
-                    f"terminal tail={_diagnostic_tail(output)!r}"
+                    f"response output tail={plain_text(response_output)[-1000:]!r}; "
+                    f"terminal tail={diagnostic_tail(output)!r}"
                 )
         finally:
             if observer is not None:
@@ -621,8 +563,8 @@ def _run_sample(
             if start_writer_open:
                 os.close(start_writer)
             if wait_result is None:
-                _kill_process_group(child_pid, terminal_fd)
-                wait_result = _wait_for_child(child_pid, block=True)
+                kill_process_group(child_pid, terminal_fd)
+                wait_result = wait_for_child(child_pid, block=True)
             try:
                 restored = (
                     initial_terminal is not None
@@ -638,7 +580,7 @@ def _run_sample(
         if exit_code != 0:
             raise RuntimeError(
                 f"{renderer} history={history_messages} exited {exit_code}; "
-                f"terminal tail={_diagnostic_tail(output)!r}"
+                f"terminal tail={diagnostic_tail(output)!r}"
             )
         if any(
             value is None
@@ -667,10 +609,10 @@ def _run_sample(
             history_bytes=history_bytes,
             run=run,
             order=order,
-            launch_to_ready_ms=_elapsed_ms(launched_ns, ready),
-            submit_to_first_response_ms=_elapsed_ms(submitted, first),
-            submit_to_final_response_ms=_elapsed_ms(submitted, final),
-            total_ms=_elapsed_ms(launched_ns, completed_ns),
+            launch_to_ready_ms=elapsed_ms(launched_ns, ready),
+            submit_to_first_response_ms=elapsed_ms(submitted, first),
+            submit_to_final_response_ms=elapsed_ms(submitted, final),
+            total_ms=elapsed_ms(launched_ns, completed_ns),
             terminal_output_bytes=terminal_output_bytes,
             observed_process_tree_cpu_ms=observer.cpu_ms,
             observed_simultaneous_rss_peak_bytes=observer.rss_peak_bytes,
@@ -706,29 +648,11 @@ def _send_navigation(
     return direction, sent_ns
 
 
-def _history_ready(output: str, renderer: Renderer, history_marker_seen: bool) -> bool:
-    if not history_marker_seen:
-        return False
-    compact = "".join(output.split())
-    return (
-        "AskWispanything" in compact and "~" in output and ("ctx" in output or "context" in output)
-    )
-
-
 def _parse_renderers(value: str) -> tuple[Renderer, ...]:
     selected = tuple(part.strip() for part in value.split(",") if part.strip())
     if not selected or any(part != "rust" for part in selected):
         raise argparse.ArgumentTypeError("renderers must be rust")
     return cast(tuple[Renderer, ...], selected)
-
-
-def _parse_history(value: str) -> tuple[int, ...]:
-    try:
-        return tuple(int(part.strip()) for part in value.split(","))
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "history messages must be comma-separated integers"
-        ) from exc
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
@@ -742,7 +666,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     parser.add_argument("--rust-binary", type=Path)
     parser.add_argument("--renderers", type=_parse_renderers, default=("rust",))
     parser.add_argument("--runs", type=int, default=BenchmarkConfig.runs)
-    parser.add_argument("--history-messages", type=_parse_history, default=(0, 10_000))
+    parser.add_argument("--history-messages", type=parse_history, default=(0, 10_000))
     parser.add_argument("--response-words", type=int, default=BenchmarkConfig.response_words)
     parser.add_argument(
         "--stream-interval-ms", type=int, default=BenchmarkConfig.stream_interval_ms

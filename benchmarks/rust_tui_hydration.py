@@ -45,33 +45,35 @@ from benchmarks.rust_tui_e2e import (
     BenchmarkConfig as E2EConfig,
 )
 from benchmarks.rust_tui_e2e import (
-    Distribution,
-    _child_environment,
-    _diagnostic_tail,
-    _distribution,
-    _drain_available,
-    _elapsed_ms,
-    _footer_idle,
-    _kill_process_group,
-    _optional_distribution,
-    _PaintedScreen,
-    _plain_text,
-    _read_available,
-    _ready,
-    _wait_for_child,
-)
-from benchmarks.rust_tui_e2e import (
     validate_config as validate_e2e,
 )
-from benchmarks.rust_tui_interaction import _history_ready, _TreeObserver
+from benchmarks.rust_tui_pty import (
+    HISTORY_READY,
+    OUTPUT_TAIL_LIMIT,
+    Distribution,
+    PaintedScreen,
+    TreeObserver,
+    build_child_environment,
+    diagnostic_tail,
+    distribution,
+    drain_available,
+    elapsed_ms,
+    footer_idle,
+    history_ready,
+    kill_process_group,
+    optional_distribution,
+    parse_history,
+    plain_text,
+    read_available,
+    seed_history,
+    wait_for_child,
+    welcome_ready,
+)
 from benchmarks.support import environment
-from scripts.smoke_installed_rust_tui import _seed_history
 
-_HISTORY_READY = "RC2 saved history ready"
 _PROBE_PROMPT = "WispProbe42"
 _PROBE_REPLY = f"fake response to: {_PROBE_PROMPT}"
 _CONTEXT_READING = re.compile(r"\bctx\s+(?:[▰▱]+\s*)?~?[0-9]")
-_OUTPUT_TAIL_LIMIT = 65_536
 _REQUIRED_STAGES = frozenset(
     (
         "python.page_read",
@@ -411,32 +413,32 @@ def summarize_samples(samples: Sequence[SessionSample]) -> tuple[ConditionSummar
             stages.append(
                 StageSummary(
                     stage=stage,
-                    duration_ms=_distribution([t.duration_ms for t in totals]),
-                    records=_distribution([float(t.records) for t in totals]),
-                    count=_distribution([float(t.count) for t in totals]),
-                    bytes=_distribution([float(t.bytes) for t in totals]),
+                    duration_ms=distribution([t.duration_ms for t in totals]),
+                    records=distribution([float(t.records) for t in totals]),
+                    count=distribution([float(t.count) for t in totals]),
+                    bytes=distribution([float(t.bytes) for t in totals]),
                 )
             )
         result.append(
             ConditionSummary(
                 history_messages=history_messages,
                 sessions=len(selected),
-                launch_to_ready_ms=_distribution([s.launch_to_ready_ms for s in selected]),
-                observed_process_tree_cpu_ms=_distribution(
+                launch_to_ready_ms=distribution([s.launch_to_ready_ms for s in selected]),
+                observed_process_tree_cpu_ms=distribution(
                     [s.observed_process_tree_cpu_ms for s in selected]
                 ),
-                observed_simultaneous_rss_peak_bytes=_distribution(
+                observed_simultaneous_rss_peak_bytes=distribution(
                     [float(s.observed_simultaneous_rss_peak_bytes) for s in selected]
                 ),
                 stages=tuple(stages),
-                launch_to_history_visible_ms=_optional_distribution(
+                launch_to_history_visible_ms=optional_distribution(
                     [s.launch_to_history_visible_ms for s in selected]
                 ),
-                launch_to_submit_ms=_optional_distribution(
+                launch_to_submit_ms=optional_distribution(
                     [s.launch_to_submit_ms for s in selected]
                 ),
-                submit_to_reply_ms=_optional_distribution([s.submit_to_reply_ms for s in selected]),
-                launch_to_reply_ms=_optional_distribution([s.launch_to_reply_ms for s in selected]),
+                submit_to_reply_ms=optional_distribution([s.submit_to_reply_ms for s in selected]),
+                launch_to_reply_ms=optional_distribution([s.launch_to_reply_ms for s in selected]),
             )
         )
     return tuple(result)
@@ -493,7 +495,7 @@ class _HydrationPaint:
     def __init__(self, history_messages: int, first_reply: bool) -> None:
         self._awaiting_history = history_messages > 0
         self._first_reply = first_reply
-        self._screen = _PaintedScreen() if history_messages or first_reply else None
+        self._screen = PaintedScreen() if history_messages or first_reply else None
         self.history_visible_ns: int | None = None
         self.context_measured = False
         self.submitted_ns: int | None = None
@@ -512,7 +514,7 @@ class _HydrationPaint:
         if screen is None:
             return
         for _ in screen.replay(chunk):
-            if self._awaiting_history and screen.shows(_HISTORY_READY):
+            if self._awaiting_history and screen.shows(HISTORY_READY):
                 self.history_visible_ns = now_ns
                 self._awaiting_history = False
                 if not self._first_reply:
@@ -524,14 +526,14 @@ class _HydrationPaint:
                     self._screen = None
                     return
 
-    def _observe_prompt(self, screen: _PaintedScreen, now_ns: int) -> None:
+    def _observe_prompt(self, screen: PaintedScreen, now_ns: int) -> None:
         footer = screen.rows()[-2:]
         if self.submitted_ns is None:
             self.context_measured = any(_CONTEXT_READING.search(row) for row in footer)
             return
         if self.reply_ns is None and screen.shows(_PROBE_REPLY):
             self.reply_ns = now_ns
-        if self.reply_ns is not None and _footer_idle(footer):
+        if self.reply_ns is not None and footer_idle(footer):
             self.reply_idle = True
 
     def submit_if_ready(self, terminal_fd: int, profile_dir: Path | None) -> None:
@@ -575,10 +577,8 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
             profile_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-        history_bytes = _seed_history(session_dir, history_messages) if history_messages else 0
-        child_env = _child_environment(
-            E2EConfig(rust_binary=config.rust_binary), renderer="rust", home=home
-        )
+        history_bytes = seed_history(session_dir, history_messages)
+        child_env = build_child_environment(config.rust_binary, renderer="rust", home=home)
         if config.profile:
             child_env["WISP_HYDRATION_PROFILE_DIR"] = str(profile_dir)
         else:
@@ -627,7 +627,7 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
         ready_ns: int | None = None
         context_redrawn = False
         paint = _HydrationPaint(history_messages, config.first_reply)
-        startup_screen = _PaintedScreen() if not history_messages else None
+        startup_screen = PaintedScreen() if not history_messages else None
         quit_sent = False
         settle = _BackendSettle()
         backend: psutil.Process | None = None
@@ -637,10 +637,10 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
         wait_result = None
         initial_terminal = None
         start_writer_open = True
-        observer: _TreeObserver | None = None
+        observer: TreeObserver | None = None
         deadline = time.monotonic() + config.timeout_seconds
         try:
-            observer = _TreeObserver(child_pid)
+            observer = TreeObserver(psutil.Process(child_pid))
             observer.start()
             fcntl.ioctl(
                 terminal_fd,
@@ -652,17 +652,17 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
             os.close(start_writer)
             start_writer_open = False
             while time.monotonic() < deadline:
-                chunk = _read_available(terminal_fd)
+                chunk = read_available(terminal_fd)
                 now_ns = time.perf_counter_ns()
                 if chunk:
                     terminal_output_bytes += len(chunk)
                     output.extend(chunk)
-                    if len(output) > _OUTPUT_TAIL_LIMIT:
-                        del output[:-_OUTPUT_TAIL_LIMIT]
+                    if len(output) > OUTPUT_TAIL_LIMIT:
+                        del output[:-OUTPUT_TAIL_LIMIT]
                     paint.observe(chunk, now_ns)
                     if startup_screen is not None and context_redrawn and ready_ns is None:
                         startup_screen.feed(chunk)
-                startup_plain = _plain_text(output) if ready_ns is None else ""
+                startup_plain = plain_text(output) if ready_ns is None else ""
                 context_visible = "~" in startup_plain and any(
                     marker in startup_plain for marker in ("ctx", "context", "offline")
                 )
@@ -679,11 +679,9 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
                     context_redrawn
                     and ready_ns is None
                     and (
-                        _ready(startup_screen.rows())
+                        welcome_ready(startup_screen.rows())
                         if startup_screen is not None
-                        else _history_ready(
-                            startup_plain, "rust", paint.history_visible_ns is not None
-                        )
+                        else history_ready(startup_plain, paint.history_visible_ns is not None)
                     )
                 ):
                     ready_ns = now_ns
@@ -704,9 +702,9 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
                     ):
                         os.write(terminal_fd, b"/quit\r")
                         quit_sent = True
-                wait_result = _wait_for_child(child_pid, block=False)
+                wait_result = wait_for_child(child_pid, block=False)
                 if wait_result is not None:
-                    terminal_output_bytes += len(_drain_available(terminal_fd))
+                    terminal_output_bytes += len(drain_available(terminal_fd))
                     break
                 if not chunk:
                     select.select([terminal_fd], [], [], 0.005)
@@ -716,7 +714,7 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
                     f"ready={ready_ns is not None} context_measured={paint.context_measured} "
                     f"submitted={paint.submitted_ns is not None} "
                     f"reply={paint.reply_ns is not None} quit={quit_sent}; "
-                    f"terminal tail={_diagnostic_tail(output)!r}"
+                    f"terminal tail={diagnostic_tail(output)!r}"
                 )
         finally:
             if observer is not None:
@@ -724,8 +722,8 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
             if start_writer_open:
                 os.close(start_writer)
             if wait_result is None:
-                _kill_process_group(child_pid, terminal_fd)
-                wait_result = _wait_for_child(child_pid, block=True)
+                kill_process_group(child_pid, terminal_fd)
+                wait_result = wait_for_child(child_pid, block=True)
             try:
                 restored = (
                     initial_terminal is not None
@@ -741,7 +739,7 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
         if exit_code != 0 or ready_ns is None or not quit_sent:
             raise RuntimeError(
                 f"rust history={history_messages} exited {exit_code} before ready/clean exit; "
-                f"terminal tail={_diagnostic_tail(output)!r}"
+                f"terminal tail={diagnostic_tail(output)!r}"
             )
         if observer is not None and observer.error is not None:
             raise RuntimeError("rust process-tree sampling failed") from observer.error
@@ -767,26 +765,26 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
             history_messages=history_messages,
             history_bytes=history_bytes,
             run=run,
-            launch_to_ready_ms=_elapsed_ms(launched_ns, ready_ns),
+            launch_to_ready_ms=elapsed_ms(launched_ns, ready_ns),
             launch_to_history_visible_ms=(
-                _elapsed_ms(launched_ns, paint.history_visible_ns)
+                elapsed_ms(launched_ns, paint.history_visible_ns)
                 if paint.history_visible_ns is not None
                 else None
             ),
             launch_to_submit_ms=(
-                _elapsed_ms(launched_ns, paint.submitted_ns)
+                elapsed_ms(launched_ns, paint.submitted_ns)
                 if paint.submitted_ns is not None
                 else None
             ),
             submit_to_reply_ms=(
-                _elapsed_ms(paint.submitted_ns, paint.reply_ns)
+                elapsed_ms(paint.submitted_ns, paint.reply_ns)
                 if paint.submitted_ns is not None and paint.reply_ns is not None
                 else None
             ),
             launch_to_reply_ms=(
-                _elapsed_ms(launched_ns, paint.reply_ns) if paint.reply_ns is not None else None
+                elapsed_ms(launched_ns, paint.reply_ns) if paint.reply_ns is not None else None
             ),
-            total_ms=_elapsed_ms(launched_ns, completed_ns),
+            total_ms=elapsed_ms(launched_ns, completed_ns),
             terminal_output_bytes=terminal_output_bytes,
             observed_process_tree_cpu_ms=observer.cpu_ms,
             observed_simultaneous_rss_peak_bytes=observer.rss_peak_bytes,
@@ -800,15 +798,6 @@ def _run_sample(config: BenchmarkConfig, history_messages: int, run: int) -> Ses
         )
 
 
-def _parse_history(value: str) -> tuple[int, ...]:
-    try:
-        return tuple(int(part.strip()) for part in value.split(","))
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "history messages must be comma-separated integers"
-        ) from exc
-
-
 def main(arguments: Sequence[str] | None = None) -> None:
     """Run the startup benchmark and write its JSON report.
 
@@ -819,7 +808,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-binary", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=BenchmarkConfig.runs)
-    parser.add_argument("--history-messages", type=_parse_history, default=(0, 10_000))
+    parser.add_argument("--history-messages", type=parse_history, default=(0, 10_000))
     parser.add_argument("--width", type=int, default=BenchmarkConfig.width)
     parser.add_argument("--height", type=int, default=BenchmarkConfig.height)
     parser.add_argument("--timeout-seconds", type=float, default=BenchmarkConfig.timeout_seconds)
