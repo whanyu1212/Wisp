@@ -1,0 +1,67 @@
+namespace wisp
+
+priv fn type_keys(mut app: tui.TestApp<Notice>, mut screen: RpcScreen,
+    commands: std.sync.Channel<Outgoing>, keys: str) {
+    for event in app.feed_bytes(keys) {
+        assert rpc_input(mut screen, event, "", commands) is .Redraw
+    }
+}
+
+priv fn check_editor(mut app: tui.TestApp<Notice>, mut screen: RpcScreen, row: u64, text: str) {
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(row) == text
+    assert app.rt.focus.current == tui.Id.root().child("draft")
+    assert tui.audit_focus(app.rt).is_empty()
+}
+
+test "editing through streamed reflow" {
+    let app = tui.TestApp.new<Notice>(64, 7)
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    check_editor(mut app, mut screen, 5, "Type a message")
+    type_keys(mut app, mut screen, commands, "ask\r")
+    assert commands.try_recv() is .Ok(.Prompt { id, .. }) && id == "blood-prompt-1"
+    assert update_rpc(mut screen, .Started("blood-prompt-1"), commands) is .Redraw
+    assert update_rpc(mut screen, .Turn(1), commands) is .Redraw
+    assert update_rpc(mut screen, .Delta { turn: 1, text: "first" }, commands) is .Redraw
+    type_keys(mut app, mut screen, commands, "nxt\u{1b}[D\u{1b}[D")
+    check_editor(mut app, mut screen, 5, "nxt")
+    assert app.row(0) == "You   ask"
+    assert app.row(1) == "Wisp  first"
+    assert app.row(6).contains("Streaming  Esc stop")
+
+    app.resize(24, 6)
+    assert update_rpc(mut screen, .Delta { turn: 1, text: " second third fourth" }, commands) is .Redraw
+    check_editor(mut app, mut screen, 4, "nxt")
+    assert app.row(1).contains("Wisp  first second")
+    assert app.row(2).contains("fourth")
+    type_keys(mut app, mut screen, commands, "e")
+    finish_test_prompt(mut screen, true)
+    app.resize(64, 7)
+    check_editor(mut app, mut screen, 5, "next")
+    assert app.row(1) == "Wisp  first second third fourth"
+    assert app.row(6).contains("Completed  Enter send")
+}
+
+test "history keeps editor focus" {
+    let app = tui.TestApp.new<Notice>(48, 4)
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "question")
+    assert update_rpc(mut screen, .Started("blood-prompt-1"), commands) is .Redraw
+    assert update_rpc(mut screen, .Turn(1), commands) is .Redraw
+    assert update_rpc(mut screen, .Delta { turn: 1, text: "start\nmiddle" }, commands) is .Redraw
+    check_editor(mut app, mut screen, 2, "Type a message")
+    assert app.row(1).contains("middle")
+    type_keys(mut app, mut screen, commands, "\u{1b}[Adraft")
+    assert update_rpc(mut screen, .Delta { turn: 1, text: "\nend" }, commands) is .Redraw
+    check_editor(mut app, mut screen, 2, "draft")
+    assert app.row(0) == "You   question"
+    assert app.row(1) == "Wisp  start"
+    type_keys(mut app, mut screen, commands, "\u{1b}[6~")
+    check_editor(mut app, mut screen, 2, "draft")
+    assert app.row(0).trim() == "middle"
+    assert app.row(1).trim() == "end"
+}
