@@ -22,6 +22,8 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     red_theme(mut v.theme)
     let width = v.width()
     let height = v.height()
+    screen.files.painted = false
+    if screen.files.open && (width < 5 || height < 3) { screen.files.review = true }
     if screen.run.approval is .Some(current) {
         let request = current.clone()
         draw_approval(mut request, mut v)
@@ -50,7 +52,9 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     let body = height - layout.rows
     v.col(tui.Box.fill()) { mut v =>
         if body > 1 {
-            if screen.sessions.blocked && !screen.sessions.history.retry && screen.sessions.request_id.is_empty() {
+            if screen.files.open {
+                draw_files(mut screen.files, mut v, body.to_u64() - 1)
+            } else if screen.sessions.blocked && !screen.sessions.history.retry && screen.sessions.request_id.is_empty() {
                 v.col(tui.Box.fill()) { mut v =>
                     v.text("Sending paused. Ctrl+S to select again.", .{ foreground: v.theme.accent.foreground })
                     v.text(identity, .{ foreground: v.theme.text.foreground })
@@ -61,7 +65,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
                     if body > 3 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
                     if body > 4 && screen.client_limit > 0 {
                         let session = session_caption(screen.sessions)
-                        v.text("Ctrl+S sessions  Ctrl+P commands  Ctrl+O models$session", .{ foreground: v.theme.quiet.foreground })
+                        v.text("Ctrl+S sessions  Ctrl+P commands  Ctrl+O models  @ files$session", .{ foreground: v.theme.quiet.foreground })
                     }
                     v.text(identity, .{ foreground: v.theme.text.foreground })
                     if body > 2 {
@@ -82,7 +86,11 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
             }
         }
         draw_draft(mut v, mut screen.draft, layout, width)
-        if height > 1 {
+        if screen.files.open && height > 1 {
+            let mode = if screen.files.browse { "Tab search  Left/Right folders" } else { "Tab folders  Up/Down choose" }
+            let enter = if screen.files.review { "review" } else { "insert" }
+            v.text("Esc close  Enter $enter  $mode", .{ foreground: v.theme.accent.foreground })
+        } else if height > 1 {
             let hint = if screen.sessions.history.retry { "  PgUp retry" }
                 else if screen.client_limit == 0 || session_blocks_prompt(screen.sessions) { "" }
                 else if screen.models.blocked { "  Paused: Ctrl+O models" }
@@ -102,6 +110,7 @@ fn dispatch_rpc(mut screen: RpcScreen, move action: RpcAction, commands: std.syn
 
 fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Channel<Outgoing>) {
     let admitted: RpcAction = match command {
+        .Files { id, .. } => .FilesSent(id.clone()),
         .Commands { id, .. } => .CommandsSent(id.clone()),
         .Session { kind, .. } => .SessionSent(kind),
         .Prompt { id, .. } => .PromptSent(id.clone()),
@@ -124,6 +133,10 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
         approval_input(mut screen, event, commands)
         return .Redraw
     }
+    // Holding Enter to accept a reference must not also send the draft.
+    if event is .Key { kind, .. } && kind == terminal.KEY_REPEAT
+        && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) { return .Redraw }
+    if file_input(mut screen, event, bytes) { return .Redraw }
     if screen.models.phase is .Closed && screen.run.approval.is_none()
         && palette_input(mut screen, event, bytes, commands) { return .Redraw }
     if !interrupt && model_input(mut screen, event, commands) { return .Redraw }
@@ -143,13 +156,32 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     }
     match edit_draft(mut screen.draft, event, bytes) {
         .Submit => { dispatch_rpc(mut screen, .Submit, commands); .Redraw },
-        .Changed => .Redraw,
+        .Changed => {
+            if event is .Key { code, kind, .. } && code == '@' && kind == terminal.KEY_PRESS {
+                start_files(mut screen, commands)
+            }
+            .Redraw
+        },
         _ => .None,
     }
 }
 
+// tui.run may rebuild layout between keys in one batch, before flushing any
+// frame. Its inbox drains only between batches, just before painting. A full
+// inbox already guarantees that callback, so no extra wake or blocking send.
+fn live_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
+    commands: std.sync.Channel<Outgoing>, inbox: std.sync.Channel<Notice>) -> tui.Action {
+    let action = rpc_input(mut screen, event, bytes, commands)
+    if screen.files.open && !screen.files.painted && !screen.layout_only {
+        screen.layout_only = true
+        let _ = inbox.try_send(.InputBoundary)
+    }
+    action
+}
+
 fn update_rpc(mut screen: RpcScreen, move notice: Notice, commands: std.sync.Channel<Outgoing>) -> tui.Action {
     if commands.is_closed() || notice is .Stopped { return .Quit }
+    screen.layout_only = false
     dispatch_rpc(mut screen, .Backend(move notice), commands)
     if screen.disconnected && screen.draft.is_empty() && screen.saved.is_empty() { return .Quit }
     .Redraw
@@ -241,7 +273,7 @@ fn rpc_main(program: str) -> u8 needs {
         let status = tui.run(
             mut rt, mut screen, config, wake, inbox, draw_rpc,
             { mut state, move notice => update_rpc(mut state, move notice, commands) },
-            { mut state, event, bytes => rpc_input(mut state, event, bytes, commands) },
+            { mut state, event, bytes => live_input(mut state, event, bytes, commands, inbox) },
         )
         commands.close()
         inbox.close()
