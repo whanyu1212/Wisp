@@ -6,6 +6,7 @@ const STALL_NS: u64 = 5_000_000_000
 const REPLY_NS: u64 = 2_000_000_000
 const EXIT_NS: u64 = 6_000_000_000
 const INSPECT: str = r#"{"type":"get_state","id":"blood-start"}"#
+const PERMISSIONS: str = r#"{"type":"get_permissions","id":"blood-scope"}"#
 const SHUTDOWN: str = r#"{"type":"shutdown","id":"blood-stop"}"#
 
 enum Outgoing {
@@ -188,7 +189,14 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
     }
     let event = decode_event(text, conn.seed)?
     if conn.phase is .Starting && event is .RpcStateReported(snapshot) && snapshot.command_id == "blood-start" {
-        return .Some(identity_notice(snapshot.state.provider, snapshot.state.model ?? "", snapshot.state.effort))
+        let state = snapshot.state
+        let name = session_title(state.session_name ?? "")
+        if name.is_empty() && state.session_id.is_some() { name = "Session" }
+        return .Some(.Startup {
+            provider: provider_label(state.provider), model: identity_label(state.model ?? ""),
+            effort: effort_label(state.effort), mode: state.mode.clone(),
+            name: move name,
+        })
     }
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
@@ -218,6 +226,9 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         if conn.phase is .Starting && done.id == "blood-start" {
             if done.command != "get_state" || !done.ok || !conn.write.is_empty() { fail .Startup }
             conn.phase = .Running
+            // Inspect scope without delaying readiness or occupying a UI
+            // command slot. Unknown scope never implies a permission grant.
+            if PERMISSIONS.len() <= conn.limits.client { queue_write(mut conn, PERMISSIONS, now)? }
             return .Some(.Ready(conn.limits.client))
         }
         if conn.phase is .Starting && done.command == "process_wake" { return .Some(.Finished(move done)) }

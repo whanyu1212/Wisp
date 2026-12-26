@@ -1,0 +1,97 @@
+namespace wisp
+
+@derive(Copy)
+struct Welcome {
+    index: u64 = 0,
+    visible: bool = false,
+}
+
+@derive(Copy)
+enum WelcomeMode { Offline, Live, Disconnected }
+
+fn welcome_key(mut menu: Welcome, event: terminal.Event, count: u64) -> bool {
+    let .Key { code, mods, kind, .. } = event else { return false }
+    if mods != 0 || kind == terminal.KEY_RELEASE { return false }
+    if code == terminal.KEY_UP { menu.index = (menu.index + count - 1) % count }
+    else if code == terminal.KEY_DOWN { menu.index = (menu.index + 1) % count }
+    else { return false }
+    true
+}
+
+fn welcome_ready(screen: RpcScreen) -> bool {
+    screen.client_limit > 0 && screen.pending.is_empty() && screen.wake_id.is_empty()
+        && !session_blocks_prompt(screen.sessions) && !model_blocks_prompt(screen.models)
+        && screen.transcript.messages.is_empty() && screen.saved.is_empty()
+}
+
+fn activate_welcome(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    match screen.welcome.index {
+        0 => dispatch_rpc(mut screen, .SessionKey('s'), commands),
+        1 => open_palette(mut screen, true, commands),
+        _ => if screen.draft.insert("@") { start_files(mut screen, commands) },
+    }
+}
+
+priv fn welcome_action<Msg>(mut v: tui.View<Msg>, label: str, shortcut: str, active: bool, width: u16) {
+    let theme = v.theme()
+    let fg = if active { theme.accent.foreground } else { theme.text.foreground }
+    let bg = if active { theme.selected } else { theme.base }
+    let marker = if !active { "  " } else if theme.depth is .Mono { "> " } else { "› " }
+    let reverse = active && (theme.depth is .Mono || theme.depth is .C16)
+    v.row(tui.Box { width: .fixed(width), height: .fixed(1), background: bg }) { mut v =>
+        v.text("$marker$label", .{ width: .Fill, foreground: fg, bold: active, reverse })
+        v.text(shortcut, .{ foreground: if active { fg } else { theme.quiet.foreground }, bold: active, reverse })
+    }
+}
+
+fn welcome<Msg>(mut v: tui.View<Msg>, mut menu: Welcome, cols: u16, rows: u16,
+    mode: WelcomeMode, enabled: bool, frame: u64) {
+    let theme = v.theme()
+    let offline = mode is .Offline
+    let count: u16 = if offline { 2 } else { 3 }
+    let card = cols >= 36 && rows >= count + 5
+    menu.visible = card && enabled
+    v.col(tui.Box { width: .Fill, height: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if card {
+            let width = std.num.min(cols - 2, 54u16)
+            let extra = rows - count - 5
+            let art = if extra >= 18 { 16u16 } else if extra >= 12 { 10u16 } else if extra >= 7 { 5u16 } else { 0u16 }
+            let pad = if extra >= art + 3 { 1u16 } else { 0u16 }
+            let gap = if extra > art { 1u16 } else { 0u16 }
+            v.col(tui.Box {
+                width: .fixed(width), height: .fixed(count + 4 + art + pad * 2 + gap),
+                align: .Center, justify: .Center, border: .Rounded, border_color: theme.border,
+            }) { mut v =>
+                if art > 0 { draw_logo(mut v, width - 2, art, frame) }
+                v.rich { mut v =>
+                    v.span("Wisp", .{ foreground: theme.accent.foreground, bold: true })
+                    v.span(" $WISP_VERSION", .{ foreground: theme.quiet.foreground })
+                }
+                v.text("A coding agent that stays in sync", .{ foreground: theme.quiet.foreground })
+                if gap > 0 { v.text(" ") }
+                let inner = std.num.min(width - 4, 40u16)
+                if !enabled {
+                    v.text("Type to edit your draft", .{ foreground: theme.quiet.foreground })
+                } else if offline {
+                    welcome_action(mut v, "Prepare a help draft", "help", menu.index == 0, inner)
+                    welcome_action(mut v, "Terminal information", "Ctrl+G", menu.index == 1, inner)
+                } else {
+                    welcome_action(mut v, "Resume a session", "/resume", menu.index == 0, inner)
+                    welcome_action(mut v, "Browse commands", "/", menu.index == 1, inner)
+                    welcome_action(mut v, "Mention a project file", "@", menu.index == 2, inner)
+                }
+            }
+        } else if offline || rows >= 2 {
+            if offline && rows >= 6 { draw_logo(mut v, cols, rows - 1, frame) }
+            v.text("Wisp Blood", .{ foreground: theme.accent.foreground, bold: true })
+        }
+        if mode is .Disconnected {
+            v.text("Copy drafts before quitting", .{ foreground: theme.warn.foreground })
+        } else if !offline {
+            let warning = if cols >= 26 { "Live prompts can run tools" } else { "May run tools" }
+            v.text(warning, .{ foreground: theme.warn.foreground, bold: true })
+        } else if card {
+            v.text("Simulated replies only", .{ foreground: theme.quiet.foreground })
+        }
+    }
+}

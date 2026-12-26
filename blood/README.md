@@ -3,19 +3,22 @@
 `wisp-blood` is an experimental client built from source. Use `wisp tui` for
 the supported Ratatui workspace. The [M5 evaluation](../benchmarks/evidence/blood_tui_decision.md)
 compares responsiveness, transcript scaling and the work of maintaining both clients.
+See [Familiar](FAMILIAR.md) for the layout, keyboard matrix and review examples.
 
 `wisp-blood` starts in an offline terminal conversation preview. Type a message and
 press **Enter** to see a simulated reply arrive one word at a time. Try `help`
 for a tour of the keys. You can edit the next draft while a reply streams.
 Enter keeps that draft in place until the reply finishes or you stop it.
+On the welcome card, use **Up/Down** and **Enter** to prepare the help draft
+or show terminal information. You can start typing immediately.
 
 | Keys | Action |
 | --- | --- |
-| Enter | Send the draft when idle. Whitespace alone stays in the editor. |
+| Enter | Open a selected welcome action or send a nonblank draft when idle. |
 | Ctrl+N | Insert a newline in the draft. |
 | Left / Right, Home / End | Move by grapheme or to the start or end of the current line. |
 | Backspace / Delete | Remove the previous or next grapheme. |
-| Up / Down | Move between lines of a multiline draft. With a single logical line, scroll history by row. |
+| Up / Down | Choose a welcome action, move between draft lines, or scroll history with a single logical line. |
 | Page Up / Page Down | Scroll history while editing any draft. Return to the bottom to follow new text. |
 | Esc or Ctrl+C | Stop the current reply and keep the partial text. Ctrl+C quits when idle. |
 | Ctrl+G | Toggle terminal dimensions and color depth. |
@@ -32,8 +35,9 @@ stripped. Submission preserves indentation, blank lines and trailing spaces.
 Blood 0.0.22 discards an entire
 bracketed paste containing Ctrl+C or exceeding 1 MiB.
 
-The default accent is red (`#ff5058` in truecolor), with indexed red fallbacks.
-The Pearl + Mist logo plays once at startup and adapts to the terminal size.
+Ember uses peach labels (`#fab283`) and coral focus (`#f58b6b`), with indexed fallbacks.
+The Pearl + Mist logo plays once at offline startup. RPC uses a still so
+the welcome screen needs no timer. Smaller cards omit the artwork first.
 Set `WISP_TUI_MOTION=off` to skip the animation or `NO_COLOR=1` for a monochrome still.
 
 The offline transcript lives only in memory. This mode runs without Python,
@@ -164,17 +168,28 @@ trusted executable with `./wisp-blood --rpc /path/to/wisp`. The backend inherits
 the working directory and environment. Use the Wisp release named in
 `rpc_wire.blood`; a test checks it against `src/wisp/__init__.py`.
 
-**Enter sends a real prompt.** It can incur provider charges, run tools and
+**Enter on a nonblank draft sends a real prompt.** It can incur provider charges, run tools and
 save session data. The backend controls trust, permissions and tool execution.
 The preview can send one-time tool decisions. Interactive project trust
 requests cancel the prompt.
 To check connectivity alone, wait for **Connected** and press **Ctrl+D**.
 
-The opening screen shows the provider and model reported by `get_state`.
-The labels follow backend auto-switches and stay above the editor during
-conversation when there are at least five rows. On narrow screens the format
-is `provider / model`, with `~` marking shortened names. Missing or unsafe
-identifiers appear as `unknown`. The offline preview remains labelled **Offline**.
+On the connected welcome card, **Up/Down** selects Resume, Commands or
+Files. **Enter** opens the selection. You can also type `/` for commands or
+`@` to mention a file. During startup these characters enter the draft literally.
+
+The header shows the reported session name when available. The status area
+uses `get_state` for provider, model and mode, and follows model changes.
+A separate read-only `get_permissions` request runs after startup. Its
+result appears only after a matching success. `?` means unconfirmed, including
+after a session switch without a fresh permission report. The folder name
+and Git branch come from `rpc.workspace`. Missing or unsafe model identifiers
+appear as `unknown`; `~` marks a shortened identifier.
+
+At 92×24, two rows below the framed draft show session details, activity,
+usage and keys. At 44×14, the editor loses its frame and one status row
+prioritizes stopping a run, warnings and recovering drafts. Widen the
+terminal to see more detail.
 
 You can edit while connecting or while a reply streams. Enter leaves the draft
 in place until the same-release handshake and `get_state` succeed and the
@@ -252,7 +267,7 @@ Previews require printable ASCII and LF, recognized arguments, at most
 2,048 bytes of argument JSON and at most 12 preview rows of 96 columns.
 Common credential patterns also suppress the preview. This filter cannot
 identify every secret. **Path (changes hidden)** means the entire proposal
-is withheld. Deny with **Esc** if you cannot verify it.
+is withheld. Blood disables approval for these requests. Press **Esc** to deny.
 
 For `bash`, only `pwd`,
 `ls`, `ls -la`, `git status`, `git status --short` and `git diff` with no
@@ -305,7 +320,7 @@ describes the final model request in a two-turn prompt:
   **High context** reflects a provider usage warning. **Overflow** means the
   provider rejected a request that exceeded its window.
 
-Short terminals show only fields that fit after the keyboard shortcuts.
+Short terminals drop whole fields as space runs out.
 Use `/context` while idle for a fresh, read-only `get_session_stats` snapshot.
 It shows the active context, reserve, remaining budget and automatic
 compaction setting where available. Session totals cover recorded usage;
@@ -490,5 +505,5 @@ The terminal host needs native access for input, output and terminal restoration
 1. Verify the new compiler release and update `toolchain` and the release link above.
 2. Run `blood pkg update`, then `blood pkg lock`. Review the changes to commits,
    hashes and capability grants. Keep `package.blood` and `package.lock` together.
-3. Repeat the build steps from a fresh directory. Check both the red and
+3. Repeat the build steps from a fresh directory. Check both the Ember and
    monochrome previews and confirm that quitting restores the terminal.

@@ -152,7 +152,9 @@ enum Notice {
     ProjectInvalidated { generation: u64 },
     Commands { id: str, items: Vec<tui.CommandSpec> },
     Session { id: str, report: SessionReport },
-    Workspace { cwd: str },
+    Workspace { cwd: str, branch: str },
+    Permissions { id: str, label: str },
+    Startup { provider: str, model: str, effort: str, mode: str, name: str },
     RestoreWarning,
     Stats { id: str, snapshot: SessionUsage },
     WakeStarted { id: str },
@@ -236,6 +238,25 @@ fn identity_notice(provider: str, model: str, effort: Option<str>) -> Notice {
     .Identity { provider: provider_label(provider), model: identity_label(model), effort: effort_label(effort) }
 }
 
+fn session_title(value: str) -> str {
+    if value.len() > 256 || value.contains("\n") || terminal.sanitize(value) != value { return "" }
+    let label = value.trim()
+    if label.contains("@") || label.contains("://") || label.starts_with("/") || label.contains("\\")
+        || credential_label(std.text.ascii_lower_str(label), true) { return "" }
+    move label
+}
+
+priv fn permission_label(scope: WirePermissionState) -> str {
+    let name = match scope.mode {
+        "ask" => return "Ask",
+        "auto" => "Auto",
+        "auto_commands" => "Auto commands",
+        "yolo" => "YOLO",
+        _ => return "?",
+    }
+    if scope.session_only_yolo { "$name (session)" } else { move name }
+}
+
 fn outcome(value: str) -> Outcome fails { RpcError } {
     match value {
         "completed" => .Completed,
@@ -264,7 +285,12 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .RpcCommandsReported(report) => .Commands { id: report.command_id.clone(), items: command_items(report) },
         .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model, .None),
         .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? "", change.effort),
-        .RpcWorkspaceReported(report) => .Workspace(terminal.sanitize(report.cwd).replace("\n", " ")),
+        .RpcWorkspaceReported(report) => .Workspace {
+            cwd: terminal.sanitize(report.cwd).replace("\n", " "), branch: session_title(report.git_branch ?? ""),
+        },
+        .RpcPermissionsReported(report) => .Permissions {
+            id: report.command_id.clone(), label: permission_label(report.permissions),
+        },
         .ErrorEvent(_) => .RestoreWarning,
         .TurnStarted(start) => .Turn(conversation_turn(start.turn)?),
         .MessageStarted(start) => {

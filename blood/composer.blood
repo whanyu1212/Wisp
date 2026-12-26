@@ -9,6 +9,45 @@ struct DraftView {
     row: u32 = 0,
 }
 
+struct EditorLayout {
+    draft: DraftView,
+    width: u16,
+    height: u16,
+    framed: bool,
+    prompt: bool,
+    header: bool,
+    status: u16,
+    body: u16,
+}
+
+// Reserve the same cells for measuring, painting and positioning the
+// cursor. Content changes never change the width of the draft.
+fn editor_layout(mut draft: tui.TextInputState, cols: u16, rows: u16, method: ui.tokens.WidthMethod) -> EditorLayout {
+    let framed = cols >= 60 && rows >= 16
+    let header = cols >= 36 && rows >= 12
+    let prompt = cols >= 5
+    let edges: u16 = if framed { 2 } else { 0 }
+    let width = cols - edges - (if prompt { 2u16 } else { 0u16 })
+    let view = draft_view(mut draft, width, rows, method)
+    let height = view.rows + edges
+    let status: u16 = if rows < 2 { 0 } else if cols >= 60 && rows >= 12 { 2 } else { 1 }
+    let body = rows - height - status - (if header { 1u16 } else { 0u16 })
+    EditorLayout { draft: move view, width, height, framed, prompt, header, status, body }
+}
+
+fn composer<Msg>(mut v: tui.View<Msg>, mut draft: tui.TextInputState, layout: EditorLayout) {
+    v.row(tui.Box {
+        width: .Fill, height: .fixed(layout.height), background: v.theme.sunken,
+        border: if layout.framed { .Rounded } else { .None }, border_color: v.theme.border_focus,
+    }) { mut v =>
+        if layout.prompt {
+            let mark = if v.theme.depth is .Mono { "> " } else { "› " }
+            v.text(mark, .{ foreground: v.theme.border_focus, bold: true })
+        }
+        draw_draft(mut v, mut draft, layout.draft, layout.width)
+    }
+}
+
 // Unlike prose wrapping, every space in an editor needs a caret position.
 priv fn draft_row_end(text: str, start: u64, width: u64, method: ui.tokens.WidthMethod) -> u64 {
     let at = start

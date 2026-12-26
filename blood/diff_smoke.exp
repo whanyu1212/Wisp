@@ -62,6 +62,7 @@ proc run_diff {} {
     see {allow once}
     send -- "\031"
     see {changes hidden}
+    see {Cannot review   Esc deny}
     send -- "\033"
     see {Completed}
     puts "Diff, invalidation, rejection, draft and approval frames passed"

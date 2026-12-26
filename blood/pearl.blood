@@ -12,12 +12,12 @@ fn motion_enabled(value: str) -> bool {
 fn pearl_color(key: u8, theme: tui.Theme) -> tui.Color {
     let n = if key <= '9' { key - '0' } else { key - 'a' + 10 }
     if theme.depth is .C256 {
-        let reds: [u8; 9] = [52, 88, 124, 160, 196, 203, 210, 217, 224]
-        return tui.Color.palette(reds[(n / 4).to_u64()])
+        let shades: [u8; 9] = [236, 95, 173, 209, 216, 222, 223, 230, 255]
+        return tui.Color.palette(shades[(n / 4).to_u64()])
     }
-    let base = tui.Color.hex(0xd01e3b)
+    let base = theme.border_focus
     let middle = theme.accent.foreground
-    let tip = tui.Color.hex(0xffacaa)
+    let tip = tui.Color.hex(0xffd2a8)
     if n <= 10 { return theme.base.tint(base, 59 + 18 * n) }
     if n <= 17 { return base.tint(middle, 7 + 35 * (n - 11)) }
     if n <= 24 { return middle.tint(tip, (255u16 * (n - 18).to_u16() / 6).to_u8()) }
@@ -25,7 +25,7 @@ fn pearl_color(key: u8, theme: tui.Theme) -> tui.Color {
     theme.text.foreground.tint(tip, 20)
 }
 
-fn draw_sheet(mut v: tui.View<bool>, data: str, width: u64, height: u64, frame: u64) {
+fn draw_sheet<Msg>(mut v: tui.View<Msg>, data: str, width: u64, height: u64, frame: u64) {
     let theme = v.theme()
     let flat = theme.depth is .Mono || theme.depth is .C16
     v.col(tui.Box { width: .fixed(width.to_u16()) }) { mut v =>
@@ -49,7 +49,7 @@ fn draw_sheet(mut v: tui.View<bool>, data: str, width: u64, height: u64, frame: 
     }
 }
 
-fn draw_logo(mut v: tui.View<bool>, cols: u16, available: u16, frame: u64) {
+fn draw_logo<Msg>(mut v: tui.View<Msg>, cols: u16, available: u16, frame: u64) {
     if cols >= 34 && available >= 16 {
         draw_sheet(mut v, PEARL_FULL, 34, 16, frame)
     } else if cols >= 20 && available >= 10 {

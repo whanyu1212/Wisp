@@ -32,7 +32,8 @@ proc check_rows {start end {extra {}}} {
     global columns slave
     exec stty columns [incr columns] < $slave
     see {\x1b\[H}
-    set frame [see {Ctrl\+D quit}]
+    # Context warnings can take the space normally used for the quit hint.
+    set frame [see {\x1b\[\?25h}]
     regsub -all {\x1b\[[0-9;]*[mK]} $frame "" frame
     set rows {}
     foreach line [split $frame "\n"] {
@@ -101,7 +102,7 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake --session-dir "$PWD/sessions"}
         echo RESTORED
     } sh $binary
     set slave $spawn_out(slave,name)
-    see {Enter send}
+    see {Enter open}
     set pid [exec cat backend.pid]
     send -- "\023"
     see Notebook

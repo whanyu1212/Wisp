@@ -24,6 +24,14 @@ struct PromptRun {
 }
 
 struct RpcScreen {
+    welcome: Welcome = Welcome {},
+    title: str = "",
+    mode: str = "?",
+    workspace: str = "",
+    branch: str = "",
+    permission: str = "?",
+    pending_permission: str = "?",
+    inspecting_scope: bool = false,
     layout_only: bool = false,
     files: FilePicker = FilePicker {},
     file_count: u64 = 0,
@@ -228,10 +236,26 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .Session { id, report } => stage_session(mut state.sessions, id, move report),
-        .Workspace(cwd) => {
+        .Workspace { cwd, branch } => {
+            let start = if std.bytes.rfind_byte(cwd, '/') is .Some(at) { at + 1 } else { 0u64 }
+            state.workspace = session_title(cwd[start..cwd.len()])
+            state.branch = move branch
             if state.sessions.kind is .Select && !state.sessions.request_id.is_empty() {
                 state.sessions.workspace = move cwd
             }
+        },
+        .Permissions { id, label } => {
+            if (state.inspecting_scope && id == "blood-scope")
+                || (state.sessions.kind is .Select && !id.is_empty() && id == state.sessions.request_id) {
+                state.pending_permission = move label
+            }
+        },
+        .Startup { provider, model, effort, mode, name } => {
+            state.provider = move provider
+            state.model = move model
+            state.effort = move effort
+            state.mode = if mode == "build" || mode == "plan" { move mode } else { "?" }
+            state.title = move name
         },
         .RestoreWarning => {
             if state.sessions.kind is .Select && !state.sessions.request_id.is_empty() {
@@ -255,6 +279,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         },
         .Ready(limit) => {
             state.client_limit = limit
+            state.inspecting_scope = PERMISSIONS.len() <= limit
             state.status = "Connected"
         },
         .Disconnected => {
@@ -270,6 +295,14 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             state.meter = TurnMeter {}
             state.pending = ""
             state.client_limit = 0
+            state.title = ""
+            state.workspace = ""
+            state.branch = ""
+            state.mode = "?"
+            state.permission = "?"
+            state.provider = "unknown"
+            state.model = "unknown"
+            state.effort = ""
             state.disconnected = true
             state.status = "Disconnected"
         },
@@ -280,6 +313,11 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .Finished(done) => {
+            if state.inspecting_scope && done.id == "blood-scope" && done.command == "get_permissions" {
+                state.inspecting_scope = false
+                if done.ok { state.permission = std.mem.replace(mut state.pending_permission, "?") }
+                return .None
+            }
             if done.command == "get_session_stats" {
                 finish_stats(mut state.palette, done)
                 return .None

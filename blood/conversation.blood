@@ -1,6 +1,7 @@
 namespace wisp
 
 struct Conversation {
+    welcome: Welcome = Welcome {},
     draft: tui.TextInputState,
     transcript: Transcript,
     words: Vec<str>,
@@ -110,6 +111,17 @@ fn input(mut state: Conversation, event: terminal.Event, bytes: [u8]) -> tui.Act
     if tui.matches_chord(tui.chord('g', terminal.MOD_CTRL), event) {
         state.info = !state.info
         return .Redraw
+    }
+    if event is .Key { code, kind, .. } && code == terminal.KEY_ENTER && kind == terminal.KEY_REPEAT {
+        return .Redraw
+    }
+    if state.welcome.visible && state.transcript.messages.is_empty() && state.draft.is_empty() {
+        if welcome_key(mut state.welcome, event, 2) { return .Redraw }
+        if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
+            if state.welcome.index == 0 { let _ = state.draft.insert("help") }
+            else { state.info = !state.info }
+            return .Redraw
+        }
     }
     if event is .Key { code, .. } && scrolls_history(state.draft, code) {
         scroll(mut state.transcript, code)

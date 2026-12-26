@@ -62,11 +62,15 @@ priv fn budget_text(budget: RequestBudget) -> str {
     "$count ${budget.source}"
 }
 
+fn context_warning(meter: TurnMeter) -> str {
+    if !meter.warning.is_empty() { meter.warning.clone() }
+        else if meter.budget is .Some(budget) && budget.over { "Over budget" } else { "" }
+}
+
 fn turn_meter(meter: TurnMeter, idle: bool, width: u64) -> str {
     if meter.turn == 0 { return "" }
     let turn = if idle { "Last turn ${meter.turn}" } else { "Turn ${meter.turn}" }
-    let warning = if !meter.warning.is_empty() { meter.warning.clone() }
-        else if meter.budget is .Some(budget) && budget.over { "Over budget" } else { "" }
+    let warning = context_warning(meter)
     let context = "Ctx ?"
     if meter.budget is .Some(budget) {
         context = "Ctx ${budget_text(budget)}"

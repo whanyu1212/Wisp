@@ -15,6 +15,8 @@ frame '{"type":"rpc.handshake.request","frontend_name":"wisp-blood","frontend_ve
 echo '{"type":"rpc.handshake.accepted","backend_package_version":"0.20.0","capabilities":[],"limits":{"max_client_frame_bytes":4096,"max_server_frame_bytes":4096}}'
 frame '{"type":"get_state","id":"blood-start"}'
 done_frame blood-start get_state
+frame '{"type":"get_permissions","id":"blood-scope"}'
+done_frame blood-scope get_permissions
 frame '{"type":"get_commands","id":"blood-commands-1"}'
 echo '{"type":"rpc.commands","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-commands-1","commands":[{"name":"diff","title":"Git diff","description":"Review working tree changes against HEAD","category":"general","order":48,"slash_command":"/diff"}]}'
 done_frame blood-commands-1 get_commands
