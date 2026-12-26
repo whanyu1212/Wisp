@@ -133,6 +133,30 @@ real handshake and shutdown in a temporary home without sending a prompt:
 expect rpc_smoke.exp ./wisp-blood "$(command -v wisp)"
 ```
 
+### Smoke-test a fake conversation
+
+From `blood/`, after building the client above, use Expect and a Python 3.11+
+environment with Wisp's dependencies. With the repository's development environment:
+
+```sh
+expect conversation_smoke.exp ./wisp-blood ../.venv/bin/python
+```
+
+The two paths select the built client and Python interpreter. The smoke runs
+`python -m wisp --mode rpc --provider fake` from this checkout's `src/` in a
+disposable workspace. It starts with an empty environment, a temporary home
+and `WISP_TRUST=0`. It needs no provider credentials or network access.
+
+The test resizes a real PTY to read complete transcript rows during streaming,
+after completion, after **Esc** and after a follow-up. It checks that **Ctrl+D**
+restores terminal modes and shell input and that the backend PID is gone.
+
+**Usability findings (80×24):** The footer changes from **Esc stop** to
+**Enter send** when the editor is ready again. **Cancelled** confirms the
+interruption, but the next prompt replaces that status. The partial reply
+stays in the transcript without a cancellation label. The opening screen
+also warns that live prompts can run tools without identifying the provider.
+
 ## Verify event decoding
 
 Use the backend, [event schema](../schemas/live-rpc/events.schema.json)

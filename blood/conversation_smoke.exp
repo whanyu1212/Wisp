@@ -1,0 +1,138 @@
+# From blood/: expect conversation_smoke.exp ./wisp-blood /path/to/venv/bin/python
+if {$argc != 2} { error "usage: expect conversation_smoke.exp binary python" }
+set binary [file normalize [lindex $argv 0]]
+set python [file normalize [lindex $argv 1]]
+set source_root [file normalize [file join [file dirname [info script]] ../src]]
+if {![file isfile $source_root/wisp/__main__.py]} { error "missing Wisp source checkout" }
+set timeout 10
+set columns 80
+set stty_init "rows 24 columns $columns"
+log_user 0
+match_max -d 65536
+
+proc see {pattern} {
+    global spawn_id
+    expect {
+        -re $pattern { return $expect_out(buffer) }
+        -re {Disconnected|Prompt failed|unsupported} { error "RPC failed: $expect_out(0,string)" }
+        timeout { error "timeout waiting for $pattern" }
+        eof { error "unexpected exit waiting for $pattern" }
+    }
+}
+
+# Normal paints only emit changed cells. Resize for a complete, single-frame
+# snapshot so draft echoes and earlier paints cannot satisfy transcript checks.
+proc transcript {status} {
+    global columns slave
+    exec stty columns [incr columns] < $slave
+    see {\x1b\[H}
+    set frame [see {Ctrl\+D quit}]
+    regsub -all {\x1b\[[0-9;]*[mK]} $frame "" frame
+    set rows {}
+    foreach line [split $frame "\n"] {
+        set line [string trim $line]
+        if {$line ne ""} { lappend rows $line }
+    }
+    if {[lrange $rows end-1 end] ne [list "Type a message" $status]} {
+        error "unexpected editor or status: $rows"
+    }
+    return [lrange $rows 0 end-2]
+}
+
+proc check_idle {status expected} {
+    set actual [transcript "$status  Enter send  Ctrl+D quit"]
+    if {$actual ne $expected} { error "$status: expected $expected, saw $actual" }
+}
+
+proc check_partial {rows history prompt} {
+    set reply [lindex $rows end]
+    set full "Wisp  BEGIN fake response to: $prompt END"
+    if {$rows ne [list {*}$history "You   $prompt" $reply] ||
+        ![string match "Wisp  BEGIN*" $reply] ||
+        [string first $reply $full] != 0 || $reply eq $full} {
+        error "expected a partial reply to $prompt, saw $rows"
+    }
+}
+
+proc conversation {} {
+    global binary python source_root dir spawn_id spawn_out slave
+    # Keep the PID across exec and pin both the provider and the source checkout.
+    set launcher [open $dir/backend w]
+    puts $launcher {#!/bin/sh
+set -eu
+echo $$ > backend.pid
+exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
+    close $launcher
+    file attributes $dir/backend -permissions 0700
+    spawn env -i PATH=/usr/bin:/bin TERM=xterm-256color HOME=$dir/home \
+        PYTHON=$python PYTHONPATH=$source_root WISP_TRUST=0 \
+        WISP_FAKE_STREAM_INTERVAL_MS=250 WISP_FAKE_RESPONSE_PREFIX=BEGIN \
+        WISP_FAKE_RESPONSE_SUFFIX=END sh -ec {
+            before=$(stty -g)
+            "$1" --rpc "$2"
+            echo SHELL_READY
+            read -r line
+            test "$line" = typing
+            test "$before" = "$(stty -g)"
+            echo RESTORED
+        } sh $binary $dir/backend
+    set slave $spawn_out(slave,name)
+    see {Enter send}
+    set pid [exec cat backend.pid]
+    exec kill -0 $pid
+    send -- "alpha\r"
+    see {Streaming  Esc stop}
+    set partial [transcript "Streaming  Esc stop  Ctrl+D quit"]
+    check_partial $partial {} alpha
+    set first [list "You   alpha" "Wisp  BEGIN fake response to: alpha END"]
+    see {END}
+    see {Completed  Enter send}
+    check_idle Completed $first
+    puts "Partial reply, completed transcript and idle passed"
+
+    send -- "interrupt\r"
+    see {BEGIN}
+    see {Streaming  Esc stop}
+    send -- "\033"
+    # Cancelling -> Cancelled may repaint only the suffix.
+    see {Enter send}
+    set stopped [transcript "Cancelled  Enter send  Ctrl+D quit"]
+    check_partial $stopped $first interrupt
+    send -- "omega\r"
+    see {Completed  Enter send}
+    check_idle Completed [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]
+    puts "Cancellation, retained partial reply and follow-up passed"
+
+    send -- "\004"
+    see {\x1b\[\?2004l}
+    see {\x1b\[\?25h}
+    see {\x1b\[\?1049l}
+    see SHELL_READY
+    send -- "typing\r"
+    see RESTORED
+    expect {
+        eof {}
+        timeout { error "shell did not exit" }
+    }
+    if {[lrange [wait] 2 end] ne "0 0"} { error "shell exited abnormally" }
+    if {![catch {exec env LC_ALL=C kill -0 $pid} reason] ||
+        ![string match -nocase "*no such process*" $reason]} {
+        error "could not confirm backend $pid exited: $reason"
+    }
+    puts "Clean exit, terminal restoration and backend termination passed"
+}
+
+set dir [file normalize [exec mktemp -d]]
+set failed [catch {
+    file mkdir $dir/home $dir/work
+    cd $dir/work
+    conversation
+} message]
+if {$failed && [info exists spawn_id]} {
+    catch {send -- "\004"}
+    catch {expect eof}
+    catch {close}
+}
+cd /
+file delete -force $dir
+if {$failed} { error $message }
