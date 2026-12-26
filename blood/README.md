@@ -162,8 +162,8 @@ the working directory and environment. Use the Wisp release named in
 
 **Enter sends a real prompt.** It can incur provider charges, run tools and
 save session data. The backend controls trust, permissions and tool execution.
-If your prompt needs an interactive trust decision or tool approval, the
-preview requests cancellation. It never sends a trust or approval decision.
+The preview can send one-time tool decisions. Interactive project trust
+requests cancel the prompt.
 To check connectivity alone, wait for **Connected** and press **Ctrl+D**.
 
 The opening screen shows the provider and model reported by `get_state`.
@@ -176,7 +176,7 @@ You can edit while connecting or while a reply streams. Enter leaves the draft
 in place until the same-release handshake and `get_state` succeed and the
 previous prompt finishes. Press Enter again when ready to send. Use **Ctrl+N**
 to insert a line and Page Up or Page Down to scroll the transcript.
-**Esc** or **Ctrl+C** requests cancellation and keeps
+Outside a tool approval, **Esc** or **Ctrl+C** requests cancellation and keeps
 the partial reply visible. Once the backend confirms cancellation, **[Cancelled]**
 stays below the partial reply, or below the prompt if no text arrived.
 Ctrl+C quits when idle. **Ctrl+D** always quits.
@@ -190,7 +190,7 @@ session before resending. The client never retries automatically.
 `decode_event` validates every application frame before the connection or
 conversation changes. `rpc_wire.blood` projects the conversation events used by `rpc_reducer.blood`.
 The reducer tracks one prompt at a time, collects assistant text in wire order
-and replaces the streamed text with the final message. Thinking, tool details
+and replaces the streamed text with the final message. Thinking, tool output
 and backend diagnostics stay out of the transcript. `rpc_screen.blood` passes
 commands to the worker separately from drawing the screen.
 
@@ -210,7 +210,7 @@ success and 6 seconds total for clean EOF and exit. It reaps the backend and
 terminates remaining members of its process group on cleanup.
 
 From `blood/`, run `expect rpc_smoke.exp` after building. The synthetic
-backend covers follow-ups, cancellation, unsupported approvals, draft recovery,
+backend covers follow-ups, cancellation, one-time and unsupported approvals, draft recovery,
 input under pipe pressure, startup failures, partial frames, timeouts, signals,
 terminal restoration and process cleanup. To also check a
 real handshake and shutdown in a temporary home without sending a prompt:
@@ -218,6 +218,27 @@ real handshake and shutdown in a temporary home without sending a prompt:
 ```sh
 expect rpc_smoke.exp ./wisp-blood "$(command -v wisp)"
 ```
+
+## Review tools in RPC mode
+
+The activity line shows the latest tool, its call number and progress. A
+parent number before `>` identifies a nested call. When a prompt ends,
+the transcript keeps a summary of up to 32 calls in first-seen order.
+Output size is measured in bytes. Truncated results and omitted calls are
+marked. Raw output, arguments, call IDs and backend error messages stay hidden.
+
+An approval pauses draft editing. Check the tool, safety class and target.
+Press **Ctrl+G**, then **Ctrl+Y** when **allow once** appears. **Esc** denies
+the call, **Ctrl+C** cancels the prompt and **Ctrl+D** quits. Enter and paste
+cannot approve. If the full details don't fit, enlarge the terminal or deny.
+Wisp enforces the decision. The client never requests a lasting grant.
+
+For `read`, `write` and `edit`, the preview shows a simple workspace-relative
+ASCII path. It does not show proposed file contents. For `bash`, only `pwd`,
+`ls`, `ls -la`, `git status`, `git status --short` and `git diff` with no
+other arguments or options in the request are supported. Other tools, unsafe
+details, overlapping decisions and reused approval IDs within a prompt
+trigger cancellation.
 
 ### Smoke-test a fake conversation
 

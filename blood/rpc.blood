@@ -12,6 +12,7 @@ enum Outgoing {
     Session { kind: SessionOp, text: str },
     Prompt { id: str, text: str },
     Cancel { request: Cancel },
+    Approval { prompt: str, decision: Decision },
 }
 
 @derive(Copy)
@@ -28,6 +29,19 @@ struct Connection {
     active_prompt: Option<str> = .None,
     cancelling: Option<str> = .None,
     active_wake: Option<str> = .None,
+    awaiting_decision: str = "",
+    decision_buffered: bool = false,
+    requested: Vec<str> = [],
+}
+
+priv fn revoke_decision(mut conn: Connection) fails { RpcError } {
+    conn.awaiting_decision = ""
+    if !conn.decision_buffered { return }
+    // Never complete a stale grant. After a partial frame the only safe
+    // option is to close the connection; another line would corrupt JSONL.
+    if conn.written != 0 { fail .Invalid }
+    conn.write.clear()
+    conn.decision_buffered = false
 }
 
 fn queue_write(mut conn: Connection, text: str, now: u64) fails { RpcError } {
@@ -42,6 +56,11 @@ fn queue_write(mut conn: Connection, text: str, now: u64) fails { RpcError } {
 // local prompt can be queued while the backend winds down a process wake.
 fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u64)
     fails { RpcError } {
+    // While a decision is outstanding, the UI can only enqueue cancellation.
+    // Give it precedence both here and when taking a still-queued decision.
+    if conn.decision_buffered && (commands.is_closed() || commands.len() > 0) {
+        revoke_decision(mut conn)?
+    }
     if !conn.write.is_empty() { return }
     if conn.phase is .AwaitingReply {
         // A wake notification can cross shutdown on the two pipes. Cancel
@@ -63,6 +82,16 @@ fn next_write(mut conn: Connection, commands: std.sync.Channel<Outgoing>, now: u
                 if conn.active_prompt is .Some(id) && request.target_id == id {
                     queue_write(mut conn, std.json.encode(request), now)?
                     conn.cancelling = .Some(request.id.clone())
+                    conn.awaiting_decision = ""
+                }
+                return
+            },
+            .Ok(.Approval { prompt, decision }) => {
+                // A resolution can cross a keystroke on the two pipes.
+                if conn.active_prompt is .Some(id) && id == prompt && conn.cancelling.is_none()
+                    && !commands.is_closed() && commands.len() == 0 && conn.awaiting_decision == decision.call_id {
+                    queue_write(mut conn, std.json.encode(decision), now)?
+                    conn.decision_buffered = true
                 }
                 return
             },
@@ -116,6 +145,10 @@ fn flush(mut child: std.sys.IoChild, mut conn: Connection, now: u64) -> bool
     conn.written += count
     if conn.written == conn.write.len() {
         conn.write.clear()
+        if conn.decision_buffered {
+            conn.awaiting_decision = ""
+            conn.decision_buffered = false
+        }
         if conn.phase is .Closing {
             conn.phase = .AwaitingReply
             conn.deadline = now + REPLY_NS
@@ -156,6 +189,8 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         if done.command == "prompt" && conn.active_prompt is .Some(id) && id == done.id {
             conn.active_prompt = .None
             conn.cancelling = .None
+            revoke_decision(mut conn)?
+            conn.requested.clear()
         }
         if done.command == "cancel" && !done.ok && conn.cancelling is .Some(id) && id == done.id {
             conn.cancelling = .None
@@ -182,7 +217,22 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         if event is .RpcMessagesReported(page) { return .Some(history_notice(page, conn.seed)) }
     }
     if conn.phase is .Starting || conn.phase is .Running {
-        return .Some(conversation_event(move event)?)
+        let notice = conversation_event(move event)?
+        if notice is .Approval(request) {
+            if conn.active_wake.is_some() || conn.active_prompt.is_none() { return .Some(.Unsupported) }
+            if !conn.awaiting_decision.is_empty() || conn.requested.contains(request.call_id)
+                || conn.requested.len() >= 128 {
+                revoke_decision(mut conn)?
+                return .Some(.Unsupported)
+            }
+            conn.awaiting_decision = request.call_id.clone()
+            conn.requested.push(request.call_id.clone())
+        } else if notice is .Resolved(id) && conn.awaiting_decision == id {
+            revoke_decision(mut conn)?
+        } else if notice is .Ended(_) || notice is .Unsupported {
+            revoke_decision(mut conn)?
+        }
+        return .Some(move notice)
     }
     .None
 }

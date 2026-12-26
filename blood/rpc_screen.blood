@@ -20,6 +20,12 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     red_theme(mut v.theme)
     let width = v.width()
     let height = v.height()
+    if screen.run.approval is .Some(current) {
+        let request = current.clone()
+        draw_approval(mut request, mut v)
+        screen.run.approval = .Some(move request)
+        return
+    }
     if width == 0 || height == 0 { return }
     if screen.sessions.open {
         draw_sessions(screen, mut v)
@@ -51,9 +57,13 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
                     }
                 }
             } else {
-                let rows = if height >= 5 { body - 2 } else { body - 1 }
+                let activity = !screen.run.tools.calls.is_empty() && body > 3
+                let rows = if activity { body - 3 } else if height >= 5 { body - 2 } else { body - 1 }
                 v.col(tui.Box.fill()) { mut v =>
                     draw_transcript(mut screen.transcript, mut v, width, rows)
+                }
+                if activity {
+                    v.text(tool_strip(screen.run.tools, width, v.width_method), .{ foreground: v.theme.text.foreground })
                 }
                 if height >= 5 { v.text(identity, .{ foreground: v.theme.quiet.foreground }) }
             }
@@ -73,10 +83,15 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
 
 fn dispatch_rpc(mut screen: RpcScreen, move action: RpcAction, commands: std.sync.Channel<Outgoing>) {
     let .Some(command) = reduce_rpc(mut screen, move action) else { return }
+    send_rpc(mut screen, move command, commands)
+}
+
+fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Channel<Outgoing>) {
     let admitted: RpcAction = match command {
         .Session { kind, .. } => .SessionSent(kind),
         .Prompt { id, .. } => .PromptSent(id.clone()),
         .Cancel(request) => .CancelSent(request.id.clone()),
+        .Approval { decision, .. } => .DecisionSent(decision.id.clone()),
     }
     let result = if commands.try_send(move command).is_ok() { move admitted } else { RpcAction.WriterBusy }
     let _ = reduce_rpc(mut screen, move result)
@@ -89,6 +104,10 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     if screen.pending.is_empty() && !is_interrupt(event) && session_input(mut screen, event, commands) { return .Redraw }
     let interrupt = is_interrupt(event)
     if interrupt && event is .Key { kind, .. } && kind == terminal.KEY_REPEAT { return .Redraw }
+    if !interrupt && screen.run.approval.is_some() {
+        approval_input(mut screen, event, commands)
+        return .Redraw
+    }
     if interrupt || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
         if interrupt && screen.pending.is_empty() { return .Quit }
         dispatch_rpc(mut screen, .Stop, commands)

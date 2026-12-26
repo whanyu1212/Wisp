@@ -3,6 +3,7 @@ namespace wisp
 struct Message {
     user: bool,
     text: str,
+    tool: bool = false,
     cancelled: bool = false,
 }
 
@@ -83,7 +84,7 @@ priv fn wrap_line(mut log: Transcript, pos: Position, prior: Option<Line>) -> Li
     }
     let block = MarkdownBlock { end: text.len() }
     let code: Option<InlineCode> = .None
-    if !log.messages[pos.message].user {
+    if !log.messages[pos.message].user && !log.messages[pos.message].tool {
         block = markdown_block(text, pos.start, prior, log.width)
         code = row_code(text, block, pos.start, prior)
     }
@@ -298,9 +299,11 @@ fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, ro
         v.rich { mut v =>
             if label > 0 {
                 let prefix = if label == 6 {
-                    if line.pos.start != 0 { "      " } else if message.user { "You   " } else { "Wisp  " }
+                    if line.pos.start != 0 { "      " } else if message.user { "You   " }
+                    else if message.tool { "Tool  " } else { "Wisp  " }
                 } else {
-                    if line.pos.start != 0 { "  " } else if message.user { "> " } else { "* " }
+                    if line.pos.start != 0 { "  " } else if message.user { "> " }
+                    else if message.tool { "+ " } else { "* " }
                 }
                 let color = if message.user { theme.quiet.foreground } else { theme.accent.foreground }
                 v.span(prefix, .{ foreground: color, bold: true })

@@ -1,0 +1,111 @@
+namespace wisp
+
+// Omitting scope means "once" for approval and is required for denial.
+@derive(std.Json)
+struct Decision {
+    r#type: str = "approval",
+    id: str,
+    call_id: str,
+    approved: bool,
+}
+
+struct Approval {
+    call_id: str,
+    heading: str,
+    detail: str,
+    armed: bool = false,
+    visible: bool = false,
+    sent: str = "",
+}
+
+// A shortened or sanitized command can change the meaning of a decision.
+// Accept only simple workspace paths and a small set of complete commands.
+priv fn approval_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 256 || path.starts_with("/") { return false }
+    let lower = std.text.ascii_lower_str(path)
+    if credential_label(lower) || lower.contains(".env") || lower.contains("secret")
+        || lower.contains("token") || lower.contains("password") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." || part == "." { return false }
+        for c in part.chars() {
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_' || c == '.' { continue }
+            return false
+        }
+    }
+    true
+}
+
+priv fn approval_detail(request: WireToolApprovalRequested) -> str fails { std.json.Bad } {
+    let args = std.json.Cursor.new(request.arguments.json)
+    if request.target.is_some() { return "" }
+    if request.name == "bash" && request.safety == "command" {
+        let command = args.field("command")?.as_str()?
+        while args.next_field()? is .Some(item) {
+            if item.key_str()? != "command" { return "" }
+        }
+        return match command {
+            "pwd" | "ls" | "ls -la" | "git status" | "git status --short" | "git diff" => "Command: $command",
+            _ => "",
+        }
+    }
+    let path = args.field("path")?.as_str()?
+    if !approval_path(path) { return "" }
+    if request.name == "read" && request.safety == "read" { return "Path: $path" }
+    if (request.name == "write" || request.name == "edit") && request.safety == "mutating" {
+        return "Path (changes hidden): $path"
+    }
+    ""
+}
+
+fn approval_notice(request: WireToolApprovalRequested) -> Notice {
+    if request.call_id.is_empty() || request.call_id.len() > 256 { return .Unsupported }
+    let detail = approval_detail(request) ?? ""
+    if detail.is_empty() { return .Unsupported }
+    .Approval(Approval {
+        call_id: request.call_id.clone(),
+        heading: "Tool approval: ${request.name} (${request.safety})",
+        detail: move detail,
+    })
+}
+
+fn draw_approval(mut request: Approval, mut v: tui.View<Notice>) {
+    let hint = if !request.sent.is_empty() { "Decision sent" }
+        else if request.armed { "Ctrl+Y allow once   Esc deny" }
+        else { "Ctrl+G review   Esc deny" }
+    let width = v.width().to_u64()
+    request.visible = v.height() >= 3 && width >= request.heading.len()
+        && width >= request.detail.len() && width >= 28
+    v.col(tui.Box.fill()) { mut v =>
+        if request.visible {
+            v.text(request.heading, .{ foreground: v.theme.accent.foreground, bold: true })
+            v.text(request.detail, .{ foreground: v.theme.text.foreground })
+            v.text(hint, .{ foreground: v.theme.accent.foreground })
+        } else {
+            request.armed = false
+            v.text("Resize to review; Esc deny")
+        }
+    }
+}
+
+fn approval_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.Channel<Outgoing>) {
+    let .Some(current) = screen.run.approval else { return }
+    if !current.sent.is_empty() || !(event is .Key { kind, .. } && kind == terminal.KEY_PRESS) { return }
+    let request = current.clone()
+    let deny = tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
+    let allow = request.visible && request.armed && tui.matches_chord(tui.chord('y', terminal.MOD_CTRL), event)
+    if !deny && !allow {
+        request.armed = request.visible && tui.matches_chord(tui.chord('g', terminal.MOD_CTRL), event)
+        // Require a new paint between the two keys, including within one input batch.
+        request.visible = false
+        screen.run.approval = .Some(move request)
+        return
+    }
+    request.armed = false
+    request.visible = false
+    let decision = Decision {
+        id: "decision-${screen.decisions + 1}", call_id: request.call_id.clone(), approved: allow,
+    }
+    screen.run.approval = .Some(move request)
+    send_rpc(mut screen, .Approval { prompt: screen.pending.clone(), decision: move decision }, commands)
+}

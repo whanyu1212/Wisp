@@ -16,6 +16,8 @@ struct PromptRun {
     replaces_partial: bool = false,
     unsupported: bool = false,
     original: str = "",
+    tools: ToolLog = ToolLog {},
+    approval: Option<Approval> = .None,
 }
 
 struct RpcScreen {
@@ -33,6 +35,7 @@ struct RpcScreen {
     provider: str = "unknown",
     model: str = "unknown",
     disconnected: bool = false,
+    decisions: u64 = 0,
 }
 
 enum RpcAction {
@@ -44,6 +47,7 @@ enum RpcAction {
     Scroll { code: u32 },
     PromptSent { id: str },
     CancelSent { id: str },
+    DecisionSent { id: str },
     WriterBusy,
     Backend { notice: Notice },
 }
@@ -79,6 +83,7 @@ fn prepare_cancel(mut state: RpcScreen) -> Option<Outgoing> {
 // A cancel can cross a successful completion on the pipes. Freeze the visible
 // partial reply, but keep projecting intervening text one message per turn.
 fn hold_replies(mut state: RpcScreen, move id: str) {
+    state.run.approval = .None
     state.cancels += 1
     state.run.cancel_id = move id
     if state.run.phase is .Streaming {
@@ -163,12 +168,24 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
         state.status = if failed { "Prompt failed" } else { "Completed" }
         if failed { recover_prompt(mut state) }
     }
+    finish_tools(mut state, if cancelled { "cancelled" } else { "incomplete" })
     state.pending = ""
     state.run = PromptRun {}
 }
 
+priv fn unsupported_request(mut state: RpcScreen) -> Option<Outgoing> {
+    state.run.approval = .None
+    state.run.unsupported = true
+    state.status = "Approval or trust unsupported"
+    prepare_cancel(mut state)
+}
+
 fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
     if state.disconnected { return .None }
+    if notice is .Finished(done) && done.command == "approval" && !done.ok
+        && state.run.approval is .Some(request) && !request.sent.is_empty() && done.id == request.sent {
+        return unsupported_request(mut state)
+    }
     match move notice {
         .Session { id, report } => stage_session(mut state.sessions, id, move report),
         .Workspace(cwd) => {
@@ -193,6 +210,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         .Disconnected => {
             state.sessions = SessionState {}
             recover_prompt(mut state)
+            finish_tools(mut state, "disconnected")
             state.run = PromptRun {}
             state.pending = ""
             state.client_limit = 0
@@ -219,19 +237,40 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         },
         .Unsupported => {
             if state.run.started && state.run.outcome.is_none() {
-                state.run.unsupported = true
-                state.status = "Approval or trust unsupported"
-                return prepare_cancel(mut state)
+                return unsupported_request(mut state)
             }
         },
         .Ended(outcome) => {
+            state.run.approval = .None
             if state.run.started && state.run.outcome.is_none() { state.run.outcome = .Some(outcome) }
+        },
+        .Tool(update) => {
+            if state.run.started && state.run.outcome.is_none()
+                && (!state.run.unsupported || update.phase is .Finished) {
+                record_tool(mut state.run.tools, move update)
+            }
         },
         event => {
             if !state.run.started || state.run.outcome.is_some() || state.run.unsupported { return .None }
             match move event {
+                .Approval(request) => {
+                    if !state.run.cancel_id.is_empty() { return .None }
+                    let denial = Decision {
+                        id: "decision-${state.decisions + 1}", call_id: request.call_id.clone(), approved: false,
+                    }
+                    if state.run.approval.is_some() || std.json.encode(denial).len() > state.client_limit {
+                        return unsupported_request(mut state)
+                    }
+                    state.run.approval = .Some(move request)
+                },
+                .Resolved(id) => {
+                    if state.run.approval is .Some(request) && id == request.call_id {
+                        state.run.approval = .None
+                    }
+                },
                 .Turn(turn) => {
                     if turn > state.run.turn {
+                        state.run.tools.turn_start = state.run.tools.calls.len()
                         state.run.turn = turn
                         state.run.phase = .Open
                     }
@@ -271,6 +310,14 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             state.status = "Sent"
         },
         .CancelSent(id) => hold_replies(mut state, move id),
+        .DecisionSent(id) => {
+            if state.run.approval is .Some(current) {
+                let request = current.clone()
+                state.decisions += 1
+                request.sent = move id
+                state.run.approval = .Some(move request)
+            }
+        },
         .WriterBusy => state.status = "Writer busy",
         .SwapDraft => {
             if state.saved.pop_front() is .Some(other) {
