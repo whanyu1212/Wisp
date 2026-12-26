@@ -72,11 +72,12 @@ test "isolate turns and wakes" {
     defer std.sync.Channel.release(commands)
     send_test_prompt(mut state, commands, "question")
     let events: Vec<Notice> = [
-        .Started("old"), .Turn(1), .Delta { turn: 1, text: "wake" }, .Ended { outcome: .Completed, output: .None },
+        .Started("old"), .Turn(1), .Delta { turn: 1, text: "wake" }, .Ended { outcome: .Completed, output: .None, duration_ms: .None },
         .Started("blood-prompt-1"), .Delta { turn: 1, text: "late" }, .Turn(1),
-        .Reply(Reply { turn: 1, text: "checking" }), .Delta { turn: 1, text: "closed" }, .TurnEnded(1),
+        .Reply(Reply { turn: 1, text: "checking" }), .Delta { turn: 1, text: "closed" },
+        .TurnEnded { turn: 1, interruption: .None },
         .Turn(2), .Turn(1), .Reply(Reply { turn: 1, text: "old" }), .Delta { turn: 2, text: "correct" },
-        .TurnEnded(2), .Delta { turn: 2, text: "late" }, .Ended { outcome: .Failed, output: .None },
+        .TurnEnded { turn: 2, interruption: .None }, .Delta { turn: 2, text: "late" }, .Ended { outcome: .Failed, output: .None, duration_ms: .None },
     ]
     for event in events { dispatch_rpc(mut state, .Backend(event.clone()), commands) }
     finish_test_prompt(mut state, true)
@@ -103,7 +104,7 @@ test "cancel waits for prompt" {
     assert cancel.target_id == "blood-prompt-1"
     let ack = Completion { command: "cancel", id: cancel.id.clone(), ok: true }
     dispatch_rpc(mut state, .Backend(.Finished(move ack)), commands)
-    assert !state.transcript.messages[1].cancelled
+    assert state.transcript.messages[1].outcome.is_none()
     dispatch_rpc(mut state, .Submit, commands)
     assert state.status == "Cancelling" && commands.len() == 0
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "late" }), commands)
@@ -112,12 +113,12 @@ test "cancel waits for prompt" {
     dispatch_rpc(mut state, .Backend(.Finished(cancelled.clone())), commands)
     assert state.status == "Cancelled" && state.draft.text() == "next"
     assert state.transcript.messages[1].text == "partial"
-    assert state.transcript.messages[1].cancelled
+    assert state.transcript.messages[1].outcome is .Some(.Cancelled)
     dispatch_rpc(mut state, .Submit, commands)
     dispatch_rpc(mut state, .Backend(.Finished(move cancelled)), commands)
     dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: "old" })), commands)
     assert state.pending == "blood-prompt-2" && state.transcript.messages.len() == 3
-    assert state.transcript.messages[1].cancelled && !state.transcript.messages[2].cancelled
+    assert state.transcript.messages[1].outcome is .Some(.Cancelled) && state.transcript.messages[2].outcome.is_none()
 }
 
 test "retry rejected cancel" {
@@ -139,7 +140,7 @@ test "retry rejected cancel" {
     assert commands.try_recv() is .Ok(.Cancel(next)) && next.id != first.id
     assert state.status == "Cancelling"
     finish_test_prompt(mut state, true)
-    assert state.status == "Completed"
+    assert state.status == "Partial" && state.transcript.messages[1].outcome is .Some(.Partial)
 }
 
 test "completion beats queued cancellation" {
@@ -152,16 +153,32 @@ test "completion beats queued cancellation" {
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "part" }), commands)
     dispatch_rpc(mut state, .Stop, commands)
     dispatch_rpc(mut state, .Backend(.Reply(Reply { turn: 1, text: "final" })), commands)
-    dispatch_rpc(mut state, .Backend(.Ended { outcome: .Completed, output: .None }), commands)
+    dispatch_rpc(mut state, .Backend(.Ended { outcome: .Completed, output: .None, duration_ms: .None }), commands)
     assert state.transcript.messages[1].text == "part"
     finish_test_prompt(mut state, true)
     assert state.status == "Completed" && state.transcript.messages.len() == 2
     assert state.transcript.messages[1].text == "final"
-    assert !state.transcript.messages[1].cancelled
+    assert state.transcript.messages[1].outcome is .Some(.Completed)
     let conn = test_connection()
     conn.phase = .Running
     next_write(mut conn, commands, 0)?
     assert conn.write.is_empty()
+}
+
+test "retain outcome on disconnect" {
+    for outcome in [Outcome.Cancelled, Outcome.Failed, Outcome.Completed] {
+        let state = live_screen()
+        state.draft.set_text("ask")
+        let _ = reduce_rpc(mut state, .PromptSent("p"))
+        let _ = apply_notice(mut state, .Started("p"))
+        let _ = apply_notice(mut state, .Turn(1))
+        let _ = apply_notice(mut state, .Reply(Reply { turn: 1, text: "text" }))
+        let _ = apply_notice(mut state, .Ended { outcome, output: .Some(30), duration_ms: .Some(500) })
+        let _ = apply_notice(mut state, .Disconnected)
+        let message = state.transcript.messages[1]
+        assert message.outcome is .Some(result) && result == outcome
+        assert message.duration_ms is .Some(500) && message.output is .Some(30)
+    }
 }
 
 test "keep consecutive failed drafts" {
@@ -230,7 +247,7 @@ test "unsupported requests only cancel" {
         let done = Completion { command: "prompt", id: id.clone(), ok: false, cancelled }
         dispatch_rpc(mut state, .Backend(.Finished(move done)), commands)
         let last = state.transcript.messages.len() - 1
-        assert state.transcript.messages[last].cancelled == cancelled
+        assert (state.transcript.messages[last].outcome is .Some(.Cancelled)) == cancelled
         assert state.status.contains("unsupported") && state.draft.text() == "yes"
     }
 }

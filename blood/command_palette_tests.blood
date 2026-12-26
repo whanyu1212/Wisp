@@ -49,6 +49,28 @@ test "search commands without editing" {
     assert commands.len() == 0
 }
 
+test "dock commands above draft" {
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    screen.transcript.messages.push(Message { user: false, text: "Last answer" })
+    screen.draft.set_text("exact 界 draft")
+    palette_key(mut screen, commands, terminal.KEY_LEFT)
+    let caret = screen.draft.caret()
+    palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    palette_ready(mut screen, commands)?
+    for width in [44u16, 92u16, 144u16] {
+        let rows = if width == 44 { 14u16 } else if width == 92 { 24u16 } else { 38u16 }
+        let app = tui.TestApp.new_mono<Notice>(width, rows)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("Last answer") && app.contains("> /help")
+        assert app.contains("Draft: exact 界 draft") && app.rt.grid.cursor_visible
+        assert app.rt.focus.current == tui.Id.root().child("command-search")
+    }
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert screen.draft.text() == "exact 界 draft" && screen.draft.caret() == caret
+}
+
 test "route slash through sessions" {
     let screen = live_screen()
     let commands = std.sync.Channel.new<Outgoing>(2)
@@ -157,6 +179,9 @@ test "inspect session totals on demand" {
     app.resize(48, 16)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.contains("Context 3000 estimated") && !app.contains("0.0123")
+    for c in "output".chars() { palette_key(mut screen, commands, c) }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Output 100") && !app.contains("Input 2900")
     palette_key(mut screen, commands, terminal.KEY_ENTER)
     palette_key(mut screen, commands, terminal.KEY_ESCAPE)
     assert screen.draft.text() == "kept" && commands.len() == 0 && !screen.palette.open

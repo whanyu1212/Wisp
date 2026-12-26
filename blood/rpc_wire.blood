@@ -134,14 +134,24 @@ fn completion(event: WireRpcCommandFinished) -> Completion {
     }
 }
 
-@derive(Copy)
-enum Outcome { Completed, Failed, Cancelled }
+@derive(Copy, std.Eq)
+enum Outcome { Completed, Failed, Cancelled, Partial }
+
+fn interrupted(reason: str) -> Option<Outcome> {
+    match reason {
+        "cancelled" => .Some(.Cancelled),
+        "error" => .Some(.Failed),
+        "length" => .Some(.Partial),
+        _ => .None,
+    }
+}
 
 struct Reply {
     turn: u64,
     text: str,
     entry: Option<str> = .None,
     usage: Option<Tokens> = .None,
+    interruption: Option<Outcome> = .None,
 }
 
 // Project just the conversation fields. No raw event, tool arguments or
@@ -170,11 +180,11 @@ enum Notice {
     Overflow { turn: u64 },
     Retry { turn: u64, attempt: i64, limit: i64 },
     Compacting { active: bool },
-    TurnEnded { turn: u64 },
-    Ended { outcome: Outcome, output: Option<i64> },
+    TurnEnded { turn: u64, interruption: Option<Outcome> },
+    Ended { outcome: Outcome, output: Option<i64>, duration_ms: Option<i64> },
     Unsupported,
     Approval { request: Approval },
-    Resolved { call_id: str },
+    Resolved { call_id: str, name: str, approved: bool },
     Tool { update: ToolUpdate },
     Finished { done: Completion },
     Other,
@@ -271,9 +281,11 @@ fn conversation_turn(turn: i64) -> u64 fails { RpcError } {
     turn.to_u64()
 }
 
-priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes: u64, truncated: bool) -> str {
+priv fn tool_result(name: str, error: bool, code: Option<str>, process: Option<str>, bytes: u64, truncated: bool) -> str {
     if process is .Some(status) && status == "cancelled" { return "cancelled" }
-    let result = if error { "failed: ${code ?? "error"}" } else { "done" }
+    if code is .Some(reason) && reason == "approval_denied" { return "denied" }
+    let result = if error { "failed: ${code ?? "error"}" }
+        else if name == "edit" || name == "write" { "applied" } else { "done" }
     let suffix = if truncated { " (truncated)" } else { "" }
     "$result · $bytes bytes$suffix"
 }
@@ -319,26 +331,35 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
             let turn = conversation_turn(reply.turn)?
             if reply.role != "assistant" { return .Other }
             let usage: Option<Tokens> = if reply.usage is .Some(counts) { .Some(reported_tokens(counts)) } else { .None }
-            .Reply(Reply { turn, entry: reply.message_entry_id.clone(), text: std.mem.take(mut reply.content), usage })
+            .Reply(Reply { turn, entry: reply.message_entry_id.clone(), text: std.mem.take(mut reply.content),
+                usage, interruption: interrupted(reply.finish_reason) })
         },
-        .TurnCompleted(end) => .TurnEnded(conversation_turn(end.turn)?),
-        .AgentCompleted(end) => .Ended { outcome: outcome(end.outcome)?, output: end.output_tokens },
+        .TurnCompleted(end) => .TurnEnded {
+            turn: conversation_turn(end.turn)?,
+            interruption: if end.outcome == "completed" { interrupted(end.finish_reason) }
+                else { .Some(outcome(end.outcome)?) },
+        },
+        .AgentCompleted(end) => .Ended {
+            outcome: outcome(end.outcome)?, output: end.output_tokens, duration_ms: end.duration_ms,
+        },
         .ToolCallRequested(call) => tool_notice(call.call_id, call.name, .Requested),
         .ToolExecutionStarted(call) => tool_notice(call.call_id, call.name, .Running),
         .ToolExecutionProgress(p) => tool_notice(p.call_id, p.name, .Progress,
             "${p.elapsed_ms} ms · out ${p.stdout_bytes} B · err ${p.stderr_bytes} B", p.sequence),
         .ToolExecutionEnded(call) => finished_tool(call.call_id, call.name,
-            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+            tool_result(call.name, call.is_error, call.failure_code, call.process_state, call.output.len(),
                 call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
         .ToolResultReady(call) => finished_tool(call.call_id, call.name,
-            tool_result(call.is_error, call.failure_code, call.process_state, call.output.len(),
+            tool_result(call.name, call.is_error, call.failure_code, call.process_state, call.output.len(),
                 call.truncated || call.stdout_truncated || call.stderr_truncated), call.nested_calls, call.nested_calls_omitted),
         .ToolNestedCallStarted(call) => tool_notice(call.call_id, call.name, .Running,
             "", 0, .Some(call.parent_call_id.clone())),
         .ToolNestedCallEnded(end) => tool_notice(end.call.call_id, end.call.name, .Finished,
             if end.call.is_error { "failed" } else { "done" }, 0, .Some(end.parent_call_id.clone())),
         .ToolApprovalRequested(request) => approval_notice(request),
-        .ToolApprovalResolved(result) => .Resolved(result.call_id.clone()),
+        .ToolApprovalResolved(result) => .Resolved {
+            call_id: result.call_id.clone(), name: tool_label(result.name), approved: result.approved,
+        },
         .TrustRequested(_) => .Unsupported,
         .RpcGitDiffReported(report) => diff_notice(report),
         _ => .Other,

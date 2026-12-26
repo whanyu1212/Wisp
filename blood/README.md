@@ -96,12 +96,21 @@ blood() {
 
 ## Read the transcript
 
-Assistant replies render paragraphs, bulleted and numbered lists, inline code
-and fenced code as text arrives. Lists use hanging indents where space permits.
-Code keeps its delimiters and indentation so it remains readable without color.
-An open fence applies only to the current reply. User messages, unsupported
-Markdown and link destinations stay literal. The renderer creates no terminal
-links. It uses the same sanitized message text for wrapping and display.
+**You** appears on a tinted surface and **Wisp** beside a rail. Labels move
+inline on crowded screens. A summary stays with each finished run, including
+elapsed time and output tokens when reported. **[Partial]** marks a cut-off
+response, **[Cancelled]** a cancellation and **[Failed]** a failure. Restored
+messages without run totals show only what their finish reason establishes.
+
+Assistant replies render lists with hanging indents, inline code, fences and
+simple pipe tables as text arrives. Keep the outside pipes on each table row.
+Blood aligns up to 12 columns, with up to 32 cells per column. Unfinished,
+escaped or oversized rows fall back to source text. Common language tags
+such as `python`, `rust`, `blood`, `js` and `diff` enable lightweight highlighting.
+Token colors are approximate and restart at each display row. Code keeps its
+delimiters and indentation in every color mode. An open fence applies only to
+the current reply. User messages and link destinations stay literal. The renderer
+creates no terminal links. Wrapping and painting use the same sanitized text.
 
 Scroll up to hold your place while a reply streams or a new prompt is sent.
 Resizing keeps the first visible text in view. Scroll back to the bottom to
@@ -120,6 +129,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test rpc_screen_tests.blood transcript_tests.bloo
     trap 'rm -f "$build/bench"; rmdir "$build"' EXIT
     blood build wisp.bench.main --release -o "$build/bench"
     "$build/bench"
+    "$build/bench" --rich
 )
 ```
 
@@ -145,6 +155,14 @@ The timers include layout, painting and ANSI encoding in memory. Fixture
 construction, screen assertions and reporting happen outside the timers.
 There is no PTY, terminal emulator, backend or provider in this measurement.
 Use the PTY smoke tests separately to check real terminal behavior.
+
+`--rich` replaces the prose replies with Python fences and a table containing
+inline code. In the Round 2 offline run (Blood 0.0.22, Apple Silicon), the
+median of 15 samples for first draw / redraw / scroll was **98 / 30 / 47 µs**
+for prose and **133 / 50 / 69 µs** for rich replies. The merged Round 1
+prose benchmark measured **101 / 30 / 50 µs** with its stale scroll assertion
+corrected for the 18-row viewport. Timings varied with host load. These
+measure rendering in memory, and exclude input, parsing RPC and terminal I/O.
 
 Example release run on Apple M2 (16 GiB, macOS 27.0.1 arm64), Blood 0.0.22.
 Medians for first draw, redraw and scroll were 576,292 / 7,672 / 10,881 ns
@@ -248,16 +266,22 @@ Beyond that limit the activity line marks the batch as `32+` while it runs.
 Output size is measured in bytes. Truncated results and omitted calls are
 marked. Raw output, arguments, call IDs and backend error messages stay hidden.
 
-An approval pauses draft editing. Check the tool, safety class and target.
+An approval replaces the composer with a review panel above the footer.
+It keeps the surrounding conversation visible when space permits. The draft,
+undo history and insertion point stay in memory. Check the tool, safety class and target.
 Press **Ctrl+G**, then **Ctrl+Y** when **allow once** appears. **Esc** denies
 the call, **Ctrl+C** cancels the prompt and **Ctrl+D** quits. Enter and paste
 cannot approve. If the full details don't fit, enlarge the terminal or deny.
 Wait until **allow once** appears before pressing **Ctrl+Y**. Two keys in
 the same input batch cannot grant approval. Wisp enforces the decision.
-The client never requests a lasting grant.
+**Proposed** describes a request. **Authorized** means the backend granted
+permission. Only a successful write or edit result shows **applied**. Denied,
+failed and cancelled calls retain their own labels. The client never requests
+a lasting grant.
 
 For `read`, `write` and `edit`, the preview shows a simple workspace-relative
-ASCII path. For small `edit` requests, check each numbered replacement:
+ASCII path. A `read` request must contain just `path`; extra options cancel
+the prompt. For small `edit` requests, check each numbered replacement:
 `-` shows the requested match and `+` its replacement. For `write`, check
 the proposed contents and whether the file may be overwritten. These are
 the proposed arguments; Blood never opens the target. Quoted lines preserve
@@ -304,7 +328,7 @@ the footer status, the cancelled reply still carries its label.
 
 The RPC footer shows when Wisp is waiting for the model, retrying, responding, streaming,
 using tools, compacting context or finishing. **Esc stop** stays available
-while the prompt runs. A tool approval takes over the screen until resolved.
+while the prompt runs. During an approval use **Esc** to deny or **Ctrl+C** to stop.
 
 For example, `Last turn 2  Ctx 3000/10000 mixed  In 2900  Out 100  Run out 175`
 describes the final model request in a two-turn prompt:
@@ -327,7 +351,18 @@ compaction setting where available. Session totals cover recorded usage;
 responses without usage may be missing. Use **Up/Down** or **Home/End** to
 scroll and **Esc** to return to the draft. Reopen to refresh.
 
-## Search commands
+## Search and choose
+
+At 44×14 and above, pickers open above the draft. Slash search uses the
+composer line, file search edits the actual draft, and other pickers show
+a single-line draft preview. Shorter screens give the list priority.
+**Esc** goes back without submitting. While choosing a session or model,
+type to filter the current list. In `/diff`, typing filters paths; in
+`/context`, it filters the displayed statistics. These filters use a
+substring match, ignoring ASCII case. **Backspace** edits the filter.
+Model and session changes still require the explicit selection steps below.
+
+### Search commands
 
 While idle in RPC mode, press **Ctrl+P** to search without changing your
 draft, or type **/** in an empty composer. Type **//** to start a literal

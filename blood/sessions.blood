@@ -26,6 +26,7 @@ enum SessionReport {
 
 struct SessionState {
     open: bool = false,
+    search: PickerSearch = PickerSearch {},
     catalog: SessionCatalog = SessionCatalog {},
     index: u64 = 0,
     serial: u64 = 0,
@@ -165,6 +166,7 @@ fn finish_session(mut state: RpcScreen, done: Completion) -> Option<Outgoing> {
                 state.status = "No saved sessions"
             } else {
                 state.sessions.catalog = move page
+                state.sessions.search = PickerSearch {}
                 state.sessions.index = 0
                 state.sessions.open = true
                 state.status = "Saved sessions"
@@ -215,6 +217,13 @@ priv fn has_drafts(screen: RpcScreen) -> bool {
 }
 
 fn session_key(mut state: RpcScreen, code: u32) -> Option<Outgoing> {
+    if code == terminal.KEY_ESCAPE && state.sessions.kind is .Catalog && !state.sessions.request_id.is_empty() {
+        state.sessions.request_id = ""
+        state.sessions.report = .None
+        state.sessions.open = false
+        state.status = "Connected"
+        return .None
+    }
     if !state.sessions.request_id.is_empty() { return .None }
     if !state.sessions.open {
         if code == 's' { return session_request(mut state, .Catalog, "") }
@@ -223,16 +232,21 @@ fn session_key(mut state: RpcScreen, code: u32) -> Option<Outgoing> {
     if code == terminal.KEY_ESCAPE {
         state.sessions.open = false
         state.status = if state.sessions.blocked { "History unavailable" } else { "Connected" }
-    } else if code == terminal.KEY_UP {
-        if state.sessions.index > 0 { state.sessions.index -= 1 }
-    } else if code == terminal.KEY_DOWN {
-        if state.sessions.index + 1 < state.sessions.catalog.choices.len() { state.sessions.index += 1 }
+    } else if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+        let count = search_count(state.sessions.search, state.sessions.catalog.choices.len())
+        if count == 0 { return .None }
+        let pos = state.sessions.search.position
+        if code == terminal.KEY_UP && pos > 0 { pos -= 1 }
+        if code == terminal.KEY_DOWN && pos + 1 < count { pos += 1 }
+        state.sessions.search.position = pos
+        state.sessions.index = search_index(state.sessions.search, pos)
     } else if code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN {
         let cursor = if code == terminal.KEY_PAGE_UP {
             state.sessions.catalog.previous.clone()
         } else { state.sessions.catalog.next.clone() }
         if !cursor.is_empty() { return session_request(mut state, .Catalog, cursor) }
     } else if (code == terminal.KEY_ENTER && !has_drafts(state)) || (code == 's' && has_drafts(state)) {
+        if search_empty(state.sessions.search) { return .None }
         return session_request(mut state, .Select, "")
     }
     .None
@@ -240,37 +254,48 @@ fn session_key(mut state: RpcScreen, code: u32) -> Option<Outgoing> {
 
 fn session_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.Channel<Outgoing>) -> bool {
     let shortcut = tui.matches_chord(tui.chord('s', terminal.MOD_CTRL), event)
-    if !shortcut && !screen.sessions.open { return false }
+    let loading = screen.sessions.kind is .Catalog && !screen.sessions.request_id.is_empty()
+    if !shortcut && !screen.sessions.open && !loading { return false }
+    // Verification compares the backend response with this exact selection.
+    if !screen.sessions.request_id.is_empty() && !loading { return true }
     if event is .Key { code, mods, kind, .. } {
         // Holding Enter on /resume must not also select the first result.
         if code == terminal.KEY_ENTER && kind != terminal.KEY_PRESS { return true }
-        if shortcut && kind != terminal.KEY_REPEAT {
+        if is_interrupt(event) {
+            dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ESCAPE), commands)
+        } else if shortcut && kind != terminal.KEY_REPEAT {
             dispatch_rpc(mut screen, .SessionKey('s'), commands)
-        } else if mods == 0 && code != 's' {
-            dispatch_rpc(mut screen, .SessionKey(code), commands)
+        } else {
+            let choices = screen.sessions.catalog.choices
+            if screen.sessions.open && !loading
+                && edit_search(mut screen.sessions.search, event, choices.len(), { i => choices[i].label.clone() }) {
+                if !search_empty(screen.sessions.search) { screen.sessions.index = search_index(screen.sessions.search, 0) }
+            } else if mods == 0 && code != 's' {
+                dispatch_rpc(mut screen, .SessionKey(code), commands)
+            }
         }
     }
     true
 }
 
-fn draw_sessions(screen: RpcScreen, mut v: tui.View<Notice>) {
+fn draw_sessions(screen: RpcScreen, mut v: tui.View<Notice>, rows: u64) {
     let s = screen.sessions
-    let rows = v.height().to_u64()
     let count = if rows > 2 { rows - 2 } else { 1u64 }
-    let start = s.index - std.num.min(s.index, count - 1)
+    let start = s.search.position - std.num.min(s.search.position, count - 1)
     let select = if has_drafts(screen) { "Ctrl+S switch with drafts" } else { "Enter select" }
     let pages = if s.catalog.previous.is_empty() && s.catalog.next.is_empty() { "" } else { "  PgUp/PgDn pages" }
     v.col(tui.Box.fill()) { mut v =>
-        if rows > 2 { v.text(screen.status, .{ foreground: v.theme.accent.foreground, bold: true }) }
-        for i in start..std.num.min(start + count, s.catalog.choices.len()) {
+        if rows > 2 { v.text(search_heading(screen.status, s.search), .{ foreground: v.theme.accent.foreground, bold: true }) }
+        if search_empty(s.search) { v.text("No matches") }
+        for pos in start..std.num.min(start + count, search_count(s.search, s.catalog.choices.len())) {
+            let i = search_index(s.search, pos)
             let choice = s.catalog.choices[i]
             let arrow = if s.index == i { ">" } else { " " }
             let mark = if choice.current { "*" } else { " " }
-            let color = if s.index == i { v.theme.accent.foreground } else { v.theme.text.foreground }
-            v.text("$arrow$mark ${choice.label}  ${choice.details}", .{ foreground: color, bold: s.index == i })
+            picker_row(mut v, "$arrow$mark ${choice.label}  ${choice.details}", s.index == i)
         }
         if rows > 1 {
-            v.text("$select  Esc back  Up/Down$pages", .{ foreground: v.theme.quiet.foreground })
+            v.text("$select  Esc back  Up/Down$pages  Type filter", .{ foreground: v.theme.quiet.foreground })
         }
     }
 }

@@ -144,6 +144,8 @@ test "resize preserves reading position" {
     submit(mut chat)
     while streaming(chat) { advance(mut chat) }
     app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("Completed")
+    assert press(mut chat, terminal.KEY_UP) is .Redraw
     assert press(mut chat, terminal.KEY_UP) is .Redraw
     app.draw { mut v => draw(mut chat, mut v) }
     assert app.contains("You   second")

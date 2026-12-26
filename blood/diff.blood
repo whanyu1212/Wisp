@@ -15,6 +15,7 @@ struct DiffSnapshot {
 }
 
 struct DiffViewer {
+    search: PickerSearch = PickerSearch {},
     open: bool = false,
     request: str = "",
     snapshot: DiffSnapshot = DiffSnapshot {},
@@ -107,10 +108,14 @@ priv fn diff_limit(viewer: DiffViewer) -> u64 {
 
 priv fn navigate_diff(mut viewer: DiffViewer, code: u32) {
     if !viewer.request.is_empty() || viewer.snapshot.files.is_empty() { return }
-    let index = viewer.selected
-    if code == terminal.KEY_LEFT && index > 0 { select_diff_file(mut viewer, index - 1) }
-    if code == terminal.KEY_RIGHT && index + 1 < viewer.snapshot.files.len() {
-        select_diff_file(mut viewer, index + 1)
+    if search_empty(viewer.search) { return }
+    let pos = viewer.search.position
+    if code == terminal.KEY_LEFT && pos > 0 { pos -= 1 }
+    if code == terminal.KEY_RIGHT && pos + 1 < search_count(viewer.search, viewer.snapshot.files.len()) { pos += 1 }
+    if pos != viewer.search.position {
+        viewer.search.position = pos
+        let index = search_index(viewer.search, pos)
+        select_diff_file(mut viewer, index)
     }
     if code == terminal.KEY_HOME { viewer.offset = 0 }
     if code == terminal.KEY_END { viewer.offset = diff_limit(viewer) }
@@ -136,15 +141,20 @@ fn diff_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.C
     if is_interrupt(event) || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
         || (shortcut && event is .Key { kind, .. } && kind == terminal.KEY_PRESS) {
         screen.diff = DiffViewer {}
-    } else if event is .Key { code, mods, .. } && mods == 0 {
-        navigate_diff(mut screen.diff, code)
+    } else if event is .Key { code, mods, .. } && screen.diff.request.is_empty() {
+        let files = screen.diff.snapshot.files
+        if !files.is_empty() && edit_search(mut screen.diff.search, event, files.len(), { i => files[i].path.clone() }) {
+            if !search_empty(screen.diff.search) {
+                let index = search_index(screen.diff.search, 0)
+                select_diff_file(mut screen.diff, index)
+            }
+        } else if mods == 0 { navigate_diff(mut screen.diff, code) }
     }
     true
 }
 
-fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>) {
+fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>, height: u64) {
     let width = v.width().to_u64()
-    let height = v.height().to_u64()
     if height < 4 || width < 20 {
         v.text("Resize; Esc close")
         return
@@ -157,7 +167,12 @@ fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>) {
     let title = if loading { "Loading Git diff" }
         else if viewer.snapshot.truncated { "TRUNCATED Git diff" } else { "Git diff vs HEAD" }
     v.col(tui.Box.fill()) { mut v =>
-        v.text(title, .{ foreground: v.theme.accent.foreground, bold: true })
+        v.text(search_heading(title, viewer.search), .{ foreground: v.theme.accent.foreground, bold: true })
+        if search_empty(viewer.search) {
+            v.text("No matches")
+            v.text("Backspace edit  Esc close")
+            return
+        }
         if !loading && count > 0 {
             let file = viewer.snapshot.files[viewer.selected]
             let header = "${viewer.selected + 1}/$count ${file.status} ${file.path}"
@@ -167,7 +182,7 @@ fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>) {
             let row = viewer.rows[i]
             v.text(ui.tokens.fit_with(row, width, .Right, v.width_method), diff_style(v.theme, row))
         }
-        let hint = "Esc close  Left/Right files  Up/Down scroll  PgUp/PgDn"
+        let hint = "Esc close  Left/Right files  Up/Down scroll  PgUp/PgDn  Type filter"
         let footer = if viewer.rows.len() > viewer.page { "$end/${viewer.rows.len()}  $hint" } else { hint }
         v.text(ui.tokens.fit_with(footer, width, .Right, v.width_method), .{ foreground: v.theme.quiet.foreground })
     }

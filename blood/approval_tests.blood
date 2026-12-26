@@ -64,6 +64,64 @@ test "require visible explicit approval" {
     assert app.contains("unsent") && app.rt.focus.current == tui.Id.root().child("draft")
 }
 
+test "dock and revoke approval" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = review_screen(mut conn, commands)?
+    let app = tui.TestApp.new_mono<Notice>(44, 14)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("ask") && !app.contains("unsent")
+    assert app.row(10).contains("read (read)") && app.row(11) == "Path: src/main.txt"
+    assert app.row(12).contains("Ctrl+G review") && app.row(13).contains("Ctrl+C cancel")
+    control(mut screen, commands, 'g')
+    app.resize(144, 38)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(36).contains("allow once") && !app.rt.grid.cursor_visible
+    app.resize(27, 24)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Resize") && !app.contains("allow once")
+    app.resize(92, 24)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'y')
+    assert commands.len() == 0
+    dispatch_rpc(mut screen, .Backend(.Disconnected), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert screen.run.approval.is_none() && screen.draft.text() == "unsent"
+    assert app.rt.grid.cursor_visible && app.contains("Disconnected")
+}
+
+test "refuse undisclosed read options" {
+    let conn = test_connection()
+    let frame = ASK_READ.replace("\"path\":", "\"extra\":\"PRIVATE\",\"path\":")
+    assert conversation_event(decode_event(frame, conn.seed)?)? is .Unsupported
+    let embedded = ASK_READ.replace("src/main.txt", "tmp/copy-ghp_PRIVATE.txt")
+    assert conversation_event(decode_event(embedded, conn.seed)?)? is .Unsupported
+}
+
+test "require flushed resize review" {
+    let conn = test_connection()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let screen = review_screen(mut conn, commands)?
+    let app = tui.TestApp.new<Notice>(20, 6)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    let resize = terminal.Event.Resize { cols: 44, rows: 14, width: 0, height: 0, inband: false }
+    let _ = live_input(mut screen, resize, "", commands, inbox)
+    app.resize(44, 14)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    let key = terminal.Event.Key { code: 'g', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    let _ = live_input(mut screen, key, "", commands, inbox)
+    assert screen.run.approval is .Some(request) && !request.armed
+    let .Ok(notice) = inbox.try_recv() else { assert false; return }
+    let _ = update_rpc(mut screen, move notice, commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    control(mut screen, commands, 'y')
+    assert commands.len() == 0 && app.contains("Ctrl+G review")
+}
+
 test "discard stale queued approval" {
     let conn = test_connection()
     let commands = std.sync.Channel.new<Outgoing>(2)
@@ -195,7 +253,7 @@ test "close interrupted approval prompts" {
         app.draw { mut v => draw_rpc(mut screen, mut v) }
         match reason {
             "disconnect" => dispatch_rpc(mut screen, .Backend(.Disconnected), commands),
-            "ended" => dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Completed, output: .None }), commands),
+            "ended" => dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Completed, output: .None, duration_ms: .None }), commands),
             "cancel" => control(mut screen, commands, 'c'),
             _ => {
                 let id = if reason == "duplicate" { "file-1" } else { "file-2" }

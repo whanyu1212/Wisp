@@ -9,6 +9,7 @@ struct MarkdownBlock {
     end: u64 = 0,
     fence: u64 = 0,
     marker: u8 = 0,
+    syntax: Syntax = .Plain,
     delimiter: bool = false,
     indent: u64 = 0,
     bullet: bool = false,
@@ -47,11 +48,13 @@ priv fn fence_boundary(mut block: MarkdownBlock, text: str, at: u64, end: u64) -
     if block.fence == 0 && stop - at >= 3 {
         block.marker = c
         block.fence = stop - at
+        block.syntax = if end - stop <= 32 { code_syntax(text[stop..end].trim()) } else { .Plain }
         return true
     }
     if block.marker == c && stop - at >= block.fence && skip_spaces(text, stop, end) == end {
         block.fence = 0
         block.marker = 0
+        block.syntax = .Plain
         return true
     }
     false
@@ -80,6 +83,7 @@ fn markdown_block(text: str, start: u64, prior: Option<Line>, width: u64) -> Mar
         if start <= last.block.end { return last.block }
         block.fence = last.block.fence
         block.marker = last.block.marker
+        block.syntax = last.block.syntax
     } else if start > 0 {
         resume_fence(mut block, text, start)
     }
@@ -127,7 +131,41 @@ fn row_code(text: str, block: MarkdownBlock, start: u64, prior: Option<Line>) ->
     code
 }
 
-fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line) {
+// A closed pipe row can be laid out without waiting for the next delta or
+// measuring the rest of a table. Use the same column widths on cold seeks.
+// Fall back to the literal source on wraps, escaped pipes and oversized cells.
+priv fn draw_table<Msg>(mut v: tui.View<Msg>, source: str, width: u64) -> bool {
+    if !source.starts_with("|") || !source.ends_with("|") || source.len() < 5
+        || source.len() > 1024 || source.contains("\\|") { return false }
+    let cells = source[1..source.len() - 1].clone().split("|")
+    if cells.len() < 2 || cells.len() > 12 || width <= cells.len() { return false }
+    let size = std.num.min(32u64, (width - 1) / cells.len() - 1)
+    let widths: Vec<u64> = []
+    let rule = true
+    for cell in cells {
+        let n = ui.tokens.str_width_with(cell, v.width_method)
+        if n > size { return false }
+        widths.push(n)
+        if !cell.contains("---") { rule = false }
+        for c in cell.chars() {
+            if c != '-' && c != ' ' { rule = false; break }
+        }
+    }
+    let edge = if v.theme.depth is .Mono { "|" } else { "│" }
+    for i in 0..cells.len() {
+        v.span(edge, .{ foreground: v.theme.accent.foreground, bold: true })
+        if rule {
+            v.span("--------------------------------"[0..size], .{ foreground: v.theme.border })
+        } else {
+            draw_inline(mut v, cells[i], 0, cells[i].len(), cells[i].len(), inline_code(cells[i], 0, cells[i].len()))
+            v.span("                                "[0..size - widths[i]], .{ foreground: v.theme.text.foreground })
+        }
+    }
+    v.span(edge, .{ foreground: v.theme.accent.foreground, bold: true })
+    true
+}
+
+fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line, width: u64) {
     let at = row.pos.start
     let block = row.block
     let normal = v.theme.text.foreground
@@ -137,9 +175,10 @@ fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line) {
         return
     }
     if block.fence > 0 {
-        v.span(text[at..row.end], .{ foreground: normal, bold: true })
+        draw_code(mut v, text[at..row.end], block.syntax)
         return
     }
+    if at == block.start && row.end == block.end && draw_table(mut v, text[at..row.end], width) { return }
     if block.indent > 0 {
         if at != block.start {
             v.span("                "[0..block.indent], .{ foreground: normal })
@@ -154,14 +193,20 @@ fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line) {
             at = stop
         }
     }
-    let code = row.code
-    while code is .Some(span) && span.start < row.end {
+    draw_inline(mut v, text, at, row.end, block.end, row.code)
+}
+
+priv fn draw_inline<Msg>(mut v: tui.View<Msg>, text: str, start: u64, stop: u64, limit: u64, first: Option<InlineCode>) {
+    let normal = v.theme.text.foreground
+    let at = start
+    let code = first
+    while code is .Some(span) && span.start < stop {
         if at < span.start { v.span(text[at..span.start], .{ foreground: normal }) }
-        let end = std.num.min(span.end, row.end)
+        let end = std.num.min(span.end, stop)
         v.span(text[std.num.max(at, span.start)..end], .{ foreground: v.theme.warn.foreground, bold: true })
         at = end
-        if at == row.end { return }
-        code = inline_code(text, at, block.end)
+        if at == stop { return }
+        code = inline_code(text, at, limit)
     }
-    v.span(text[at..row.end], .{ foreground: normal })
+    v.span(text[at..stop], .{ foreground: normal })
 }

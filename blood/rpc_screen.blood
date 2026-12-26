@@ -27,7 +27,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     if screen.files.open && (width < 5 || height < 3) { screen.files.review = true }
     if screen.run.approval is .Some(current) {
         let request = current.clone()
-        draw_approval(mut request, mut v)
+        draw_approval(mut screen, mut request, mut v)
         screen.run.approval = .Some(move request)
         return
     }
@@ -35,20 +35,8 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         screen.models.visible = false
         return
     }
-    if screen.palette.open {
-        draw_palette(mut screen.palette, mut v)
-        return
-    }
-    if !(screen.models.phase is .Closed) {
-        draw_models(mut screen, mut v)
-        return
-    }
-    if screen.sessions.open {
-        draw_sessions(screen, mut v)
-        return
-    }
-    if screen.diff.open {
-        draw_diff(mut screen.diff, mut v)
+    if picker_open(screen) {
+        draw_picker(mut screen, mut v)
         return
     }
     let layout = editor_layout(mut screen.draft, width, height, v.width_method)
@@ -58,7 +46,10 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         if layout.header { session_header(screen, mut v, width) }
         if body > 0 {
             if screen.files.open {
-                draw_files(mut screen.files, mut v, body.to_u64())
+                let limit = std.num.min(8u16, if body >= 6 { body - 2 } else { body })
+                let rows = std.num.min(limit.to_u64(), std.num.max(2u64, screen.files.matches.len() + 1)).to_u16()
+                picker_context(mut screen, mut v, width, body - rows)
+                draw_files(mut screen.files, mut v, rows.to_u64())
             } else if screen.sessions.blocked && !screen.sessions.history.retry && screen.sessions.request_id.is_empty() {
                 v.col(tui.Box.fill()) { mut v =>
                     v.text("Sending paused. Ctrl+S to select again.", .{ foreground: v.theme.accent.foreground })
@@ -101,6 +92,12 @@ fn dispatch_rpc(mut screen: RpcScreen, move action: RpcAction, commands: std.syn
 }
 
 fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Channel<Outgoing>) {
+    // A dismissed catalog read can still be queued. Keep two slots for a
+    // subsequent prompt and an immediate cancellation.
+    if command is .Session { kind: .Catalog, .. } && commands.len() != 0 {
+        screen.status = "Writer busy"
+        return
+    }
     let admitted: RpcAction = match command {
         .Files { id, .. } => .FilesSent(id.clone()),
         .Commands { id, .. } => .CommandsSent(id.clone()),
@@ -134,8 +131,8 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     if diff_input(mut screen, event, commands) { return .Redraw }
     if screen.models.phase is .Closed && screen.run.approval.is_none()
         && palette_input(mut screen, event, bytes, commands) { return .Redraw }
-    if !interrupt && model_input(mut screen, event, commands) { return .Redraw }
-    if screen.pending.is_empty() && !interrupt && session_input(mut screen, event, commands) { return .Redraw }
+    if model_input(mut screen, event, commands) { return .Redraw }
+    if screen.pending.is_empty() && session_input(mut screen, event, commands) { return .Redraw }
     if screen.welcome.visible && welcome_ready(screen) && screen.draft.is_empty() {
         if welcome_key(mut screen.welcome, event, 3) { return .Redraw }
         if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
@@ -175,17 +172,20 @@ fn live_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     commands: std.sync.Channel<Outgoing>, inbox: std.sync.Channel<Notice>) -> tui.Action {
     // Legacy terminals deliver auto-repeat as successive presses. Require
     // a paint between dismissing a picker and submitting its draft.
-    let picking = screen.files.open || screen.palette.open || screen.diff.open || screen.sessions.open
-        || !(screen.models.phase is .Closed)
+    let picking = screen.files.open || picker_open(screen)
     if !picking && screen.run.approval.is_none() && screen.layout_only
         && tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), event) {
         return .Redraw
     }
     let action = rpc_input(mut screen, event, bytes, commands)
     let reviewing = screen.run.approval is .Some(request) && request.armed
-    let dismissed = picking && !screen.files.open && !screen.palette.open && !screen.diff.open
-        && !screen.sessions.open && screen.models.phase is .Closed
-    if !screen.layout_only && (reviewing || dismissed || (screen.files.open && !screen.files.painted)) {
+    // Resize is routed before this callback. A layout pass in this batch
+    // can reveal a previously clipped proposal without flushing any rows.
+    let resized = event is .Resize { .. } && (screen.run.approval.is_some() || screen.models.phase is .Review)
+    let model_changed = screen.models.phase is .Review && !screen.models.visible
+    let dismissed = picking && !screen.files.open && !picker_open(screen)
+    if !screen.layout_only && (reviewing || resized || model_changed || dismissed
+        || (screen.files.open && !screen.files.painted)) {
         screen.layout_only = true
         let _ = inbox.try_send(.InputBoundary)
     }

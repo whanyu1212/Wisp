@@ -14,7 +14,9 @@ fn session_header(screen: RpcScreen, mut v: tui.View<Notice>, width: u16) {
         else if screen.disconnected { "Disconnected" }
         else if screen.transcript.messages.is_empty() && screen.sessions.history.id.is_empty() { "New session" }
         else { "Session" }
-    let nav = if screen.files.open { "Esc close" }
+    let nav = if screen.run.approval.is_some() { "Tool review" }
+        else if screen.models.phase is .Applying || (screen.sessions.kind is .Select && !screen.sessions.request_id.is_empty()) { "" }
+        else if screen.files.open || picker_open(screen) { "Esc close" }
         else if screen.client_limit == 0 || !screen.wake_id.is_empty() || !screen.sessions.request_id.is_empty() { "" }
         else if !screen.pending.is_empty() { "PgUp history" }
         else if screen.sessions.blocked { "Ctrl+S sessions" }
@@ -109,10 +111,11 @@ priv fn identity_row(screen: RpcScreen, mut v: tui.View<Notice>, width: u64, sta
 fn rpc_status(screen: RpcScreen, mut v: tui.View<Notice>, cols: u16, layout: EditorLayout) {
     let width = cols.to_u64()
     if screen.files.open {
-        let mode = if screen.files.browse { "Tab search  Left/Right folders" } else { "Tab folders  Up/Down choose" }
+        let mode = if screen.files.browse { "Tab search" } else { "Tab folders" }
+        let keys = if screen.files.browse { "Left/Right folders" } else { "Up/Down choose" }
         let enter = if screen.files.review { "review" } else { "insert" }
         let line = ""
-        for field in ["Esc close", "Enter $enter", mode] { add_field(mut line, field, width) }
+        for field in ["Esc close", "Enter $enter", mode, keys] { add_field(mut line, field, width) }
         v.text(line, .{ foreground: v.theme.accent.foreground })
         if layout.status == 2 { v.text("File reference", .{ foreground: v.theme.quiet.foreground }) }
         return

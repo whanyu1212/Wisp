@@ -113,6 +113,12 @@ test "browse correlated diff snapshot" {
     assert app.contains(r"Binary\e[2J") && !app.contains("PRIVATE")
     diff_key(mut screen, commands, terminal.KEY_LEFT)
     assert screen.diff.selected == 1
+    for c in "src/ax".chars() { diff_key(mut screen, commands, c) }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("No matches") && !app.contains("Untracked file")
+    diff_key(mut screen, commands, terminal.KEY_BACKSPACE)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("1/3 modified src/a") && app.contains("+ 2: new")
     for code in [terminal.KEY_ENTER, 'p', 's', 'o', 'r'] {
         diff_key(mut screen, commands, code, if code == terminal.KEY_ENTER { 0u8 } else { terminal.MOD_CTRL })
     }

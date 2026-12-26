@@ -87,8 +87,9 @@ visible caret even if the card, header and status have to disappear.
 **144×38.** Use the larger Pearl still when it fits. Limit prose to about 100 cells;
 code and diff rows can use the remaining width. Keep a single reading column.
 
-**Review.** A proposal preempts editing. Preserve Blood's full review surface and the
-draft beneath it. A more compact dock and richer transcript rendering are later work.
+**Review.** A proposal preempts editing. The review dock replaces the composer until
+resolution. Budget the entire proposal and decision keys first, then the footer,
+header and conversation. Keep the draft and caret unchanged.
 
 ```text
  Proposed edit  src/retry.py        (review)
@@ -101,6 +102,13 @@ draft beneath it. A more compact dock and richer transcript rendering are later 
 
 Only a result can confirm execution. Never approve a hidden or clipped proposal. Offer
 resize or denial. Trust requests and unsupported approvals cancel safely.
+
+**Completion.** Keep `/` and `@` next to the composer, with the current answer above
+the list. Highlight the selected row and prefix it with `>` in every color mode.
+Ctrl+P uses a separate query so dismissing a command search restores the exact draft.
+Model and session filters select from the original catalog; only confirmed choices
+can change the active workspace. Esc dismisses a pending catalog read. A session
+switch or model change already sent to the backend must finish before editing resumes.
 
 **Errors and recovery.** Keep the draft editable and show the next valid action:
 
@@ -179,4 +187,27 @@ Wisp  The counter resets on every attempt.
 › Show me the smallest fix.
   Keep the existing API.
 Streaming  Esc stop  Held  Turn 1  Ctx ?
+````
+
+### Round 2 review · 44×14
+
+This synthetic edit was captured from the release build in a 256-color tmux PTY.
+The last six answer rows remain visible. The hidden two-line draft returned with
+the caret at column 24, row 12 (zero-based) after the backend resolved the request.
+
+````text
+Retry limit                      Tool review
+│ while retry_count < limit:
+│     retry_count += 1
+│     send_request(retry_count)
+│ ```
+│ Run `pytest tests/test_retry.py` to
+│ verify.
+Tool approval: edit (mutating)
+Path: src/retry.py
+Proposed edit 1
+- "    retry_count = 0"
++ "retry_count = 0"
+Ctrl+G review   Esc deny
+Waiting for decision  Ctrl+C cancel
 ````

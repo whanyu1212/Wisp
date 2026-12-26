@@ -58,6 +58,21 @@ test "complete file at caret" {
     assert screen.draft.text() == "first\nExplain @exmpl界" && !screen.files.open
 }
 
+test "filter quoted file references" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    screen.transcript.messages.push(Message { user: false, text: "Last answer" })
+    load_files(mut screen, commands)?
+    for c in "\"资料 ex".chars() { file_key(mut screen, commands, c) }
+    let app = tui.TestApp.new_mono<Notice>(44, 14)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Last answer") && app.contains("> src/资料 \"example\".py")
+    assert app.contains("@\"资料 ex") && screen.files.open
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.draft.text() == "@\"src/资料 \\\"example\\\".py\" " && commands.len() == 0
+}
+
 test "browse folders before inserting" {
     let commands = std.sync.Channel.new<Outgoing>(3)
     defer std.sync.Channel.release(commands)

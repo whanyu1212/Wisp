@@ -71,6 +71,73 @@ test "catalog page and escape" {
     assert !screen.sessions.open && screen.draft.text() == "unfinished"
 }
 
+test "filter only displayed sessions" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    open_sessions(mut screen, commands)?
+    let app = tui.TestApp.new_mono<Notice>(44, 14)
+    for code in "bookx".chars() {
+        let _ = rpc_input(mut screen, .Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", commands)
+    }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("No matches") && !app.contains("First")
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+    assert commands.len() == 0
+    let _ = rpc_input(mut screen, .Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, "", commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Note book") && !app.contains("First")
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+    let frame = take_session(commands, "select_session")?
+    assert std.json.Cursor.new(frame).field("session_id")?.as_str()? == "/PRIVATE/target.jsonl"
+}
+
+test "dismiss loading session list" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    let _ = take_session(commands, "get_sessions")?
+    let old = screen.sessions.request_id.clone()
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ESCAPE), commands)
+    session_frame(mut screen, CATALOG_FRAME.replace("request", old))?
+    dispatch_rpc(mut screen, .Backend(.Finished(Completion { id: old.clone(), command: "get_sessions", ok: true })), commands)
+    assert !picker_open(screen) && !session_blocks_prompt(screen.sessions)
+}
+
+test "reserve stop after catalogs" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    for _ in 0..2 {
+        dispatch_rpc(mut screen, .SessionKey('s'), commands)
+        dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ESCAPE), commands)
+    }
+    screen.draft.set_text("keep")
+    dispatch_rpc(mut screen, .Submit, commands)
+    dispatch_rpc(mut screen, .Stop, commands)
+    assert commands.try_recv() is .Ok(.Session { .. })
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+    assert commands.try_recv() is .Ok(.Cancel(_))
+}
+
+test "freeze pending session choice" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    open_sessions(mut screen, commands)?
+    dispatch_rpc(mut screen, .SessionKey(terminal.KEY_ENTER), commands)
+    let _ = take_session(commands, "select_session")?
+    for code in "First".chars() {
+        let _ = rpc_input(mut screen, .Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", commands)
+    }
+    session_frame(mut screen, WORKSPACE_FRAME)?
+    session_frame(mut screen, SELECT_FRAME)?
+    session_finish(mut screen, commands, "select_session", true)
+    assert commands.try_recv() is .Ok(.Session { kind: .Latest, .. })
+    assert screen.sessions.history.id == "target" && screen.draft.is_empty()
+}
+
 test "distinguish copied session files" {
     let screen = live_screen()
     let commands = std.sync.Channel.new<Outgoing>(1)
