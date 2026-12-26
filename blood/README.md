@@ -202,8 +202,9 @@ during quit.
 The worker polls both output pipes separately and discards stderr. It accepts
 64 KiB handshake records and enforces the negotiated directional limits
 (at most 64 MiB per record, excluding LF or CRLF). The command channel holds
-a prompt and an immediate cancel. The event channel has one slot; the reader
-can hold one additional complete record while waiting to publish.
+a command lookup, a prompt and an immediate cancel. The event channel has
+one slot; the reader can hold one additional complete record while waiting
+to publish.
 Startup has a 30-second budget. A stalled write or event queue fails after
 5 seconds. After flushing shutdown, the worker allows 2 seconds for a matching
 success and 6 seconds total for clean EOF and exit. It reaps the backend and
@@ -262,6 +263,25 @@ restores terminal modes and shell input and that the backend PID is gone.
 beside the opening tool warning. The footer changes from **Esc stop** to
 **Enter send** when the editor is ready again. After the next prompt replaces
 the footer status, the cancelled reply still carries its label.
+
+## Search commands
+
+While idle in RPC mode, press **Ctrl+P** to search without changing your
+draft, or type **/** in an empty composer. Type **//** to start a literal
+path with a slash. Pasting text into the composer always inserts draft text.
+
+The palette reads Wisp's `get_commands` catalog. Search by name, alias,
+title or description. Use **Up/Down** or **Page Up/Page Down** to move and
+**Enter** to choose once the list appears. **Esc** returns to the draft.
+**Ctrl+C** also closes the palette. **Ctrl+D** always quits.
+
+- `/help` shows the keyboard shortcuts.
+- `/resume` opens the saved session list.
+- `/model` and `/provider` show the active selection.
+- `/quit` (also `/exit` or `:q`) shows how to quit with **Ctrl+D**.
+
+Commands marked **Unavailable** (`[off]` on narrow screens) are listed for discovery. Choosing one
+never runs it or submits it as a prompt. The palette takes no inline arguments.
 
 ## Resume a saved session
 

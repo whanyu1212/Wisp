@@ -1,0 +1,194 @@
+namespace wisp
+
+priv const COMMAND_LIST: str = r#"{"type":"rpc.commands","timestamp":"2026-01-02T03:04:05Z","command_id":"request","commands":[{"name":"help","title":"Help","description":"Show \u001b]0;PRIVATE\u0007available\ncommands\u202e","category":"general","order":1,"slash_command":"/help"},{"name":"init","title":"Initialize","description":"Inspect a project","category":"general","order":2,"slash_command":"/init"},{"name":"resume","title":"Resume","description":"Browse sessions","category":"session","order":3,"slash_command":"/resume"},{"name":"quit","title":"Quit","description":"Quit Wisp","category":"general","order":4,"slash_command":"/quit","aliases":["exit",":q"],"slash_aliases":["/exit",":q"]}]}"#
+
+priv fn palette_key(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, code: u32, mods: u8 = 0) {
+    let event = terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut screen, event, "", commands) is .Redraw
+}
+
+priv fn palette_ready(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, frame: str = COMMAND_LIST)
+    fails { RpcError, std.json.Bad } {
+    let .Ok(.Commands { id, .. }) = commands.try_recv() else { assert false; return }
+    let conn = test_connection()
+    conn.phase = .Running
+    replay(mut screen, mut conn, frame.replace("request", id))?
+    let done = Completion { id: id.clone(), command: "get_commands", ok: true }
+    dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+}
+
+test "search commands without editing" {
+    let app = tui.TestApp.new<Notice>(64, 8)
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    screen.draft.set_text("first\n界 next")
+    palette_key(mut screen, commands, terminal.KEY_LEFT)
+    let caret = screen.draft.caret()
+    palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    palette_ready(mut screen, commands)?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> /help") && app.contains("available commands") && !app.contains("PRIVATE")
+    assert app.rt.focus.current == tui.Id.root().child("command-search")
+    assert app.contains("[Unavailable] /init") && app.contains("/quit /exit :q")
+    app.resize(26, 4)
+    palette_key(mut screen, commands, terminal.KEY_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> /resume")
+    palette_key(mut screen, commands, terminal.KEY_PAGE_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> /quit")
+    palette_key(mut screen, commands, terminal.KEY_UP)
+    for key in "SESSIONS".chars() { palette_key(mut screen, commands, key) }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> /resume")
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.rt.focus.current == tui.Id.root().child("draft") && app.rt.grid.cursor_visible
+    assert screen.draft.caret() == caret && screen.draft.text() == "first\n界 next"
+    assert commands.len() == 0
+}
+
+test "route slash through sessions" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    palette_key(mut screen, commands, '/')
+    for key in "resume".chars() { palette_key(mut screen, commands, key) }
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.draft.is_empty() && screen.pending.is_empty()
+    palette_ready(mut screen, commands)?
+    assert commands.len() == 0
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    let _ = take_session(commands, "get_sessions")?
+    assert !screen.palette.open && screen.draft.is_empty() && screen.sent == 0
+    session_frame(mut screen, r#"{"type":"rpc.sessions","timestamp":"2026-01-02T03:04:05Z","command_id":"request","sessions":[{"session_id":"one","session_path":"/sessions/one.jsonl","entry_count":1,"updated_at":"2026-01-02T03:04:05Z"}]}"#)?
+    session_finish(mut screen, commands, "get_sessions", true)
+    let held = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_REPEAT }
+    let _ = rpc_input(mut screen, held, "", commands)
+    assert screen.sessions.open && commands.len() == 0
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    let _ = take_session(commands, "select_session")?
+}
+
+test "mark unavailable narrow commands" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(26, 4)
+    palette_key(mut screen, commands, '/')
+    palette_ready(mut screen, commands, COMMAND_LIST.replace("quit", "disconnect").replace("exit", "logout"))?
+    for key in "logout".chars() { palette_key(mut screen, commands, key) }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> [off] /disconnect")
+}
+
+test "describe local command actions" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(72, 8)
+    palette_key(mut screen, commands, '/')
+    palette_ready(mut screen, commands, COMMAND_LIST.replace("resume", "model")
+        .replace("Browse sessions", "Switch to a new model"))?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("/model  Show active provider and model") && !app.contains("Switch to a new model")
+}
+
+test "keep command metadata inert" {
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(60, 8)
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    palette_key(mut screen, commands, '/')
+    palette_ready(mut screen, commands, COMMAND_LIST.replace("resume", r"resume\u202e"))?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert !app.contains("/resume")
+    for key in "init".chars() { palette_key(mut screen, commands, key) }
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Unavailable in Blood") && commands.len() == 0
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    palette_key(mut screen, commands, '/')
+    palette_ready(mut screen, commands)?
+    let raw = "exit\r\u{4}"
+    let event = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    assert rpc_input(mut screen, event, raw, commands) is .Redraw
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> /quit") && screen.palette.detail.is_none()
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+D quit") && commands.len() == 0 && screen.sent == 0
+}
+
+test "ignore dismissed command responses" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    palette_key(mut screen, commands, '/')
+    next_write(mut conn, commands, 0)?
+    assert conn.write.to_str()?.trim() == r#"{"type":"get_commands","id":"blood-commands-1"}"#
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    palette_key(mut screen, commands, '/')
+    replay(mut screen, mut conn, COMMAND_LIST.replace("request", "blood-commands-1"))?
+    let old = Completion { id: "blood-commands-1", command: "get_commands", ok: true }
+    dispatch_rpc(mut screen, .Backend(.Finished(move old)), commands)
+    assert screen.palette.entries.is_empty() && screen.palette.request == "blood-commands-2"
+    replay(mut screen, mut conn, COMMAND_LIST.replace("request", "blood-commands-2"))?
+    assert screen.palette.matches.is_empty()
+    let failed = Completion { id: "blood-commands-2", command: "get_commands", ok: false }
+    dispatch_rpc(mut screen, .Backend(.Finished(move failed)), commands)
+    assert screen.palette.error == "Commands unavailable" && screen.palette.entries.is_empty()
+    dispatch_rpc(mut screen, .Backend(.Disconnected), commands)
+    assert !screen.palette.open
+}
+
+test "keep literal slash prompts" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    for code in "//tmp".chars() { palette_key(mut screen, commands, code) }
+    assert screen.draft.text() == "/tmp" && !screen.palette.open
+    palette_ready(mut screen, commands)?
+    assert !screen.palette.open && screen.palette.entries.is_empty()
+    screen.draft.clear()
+    let raw = "/resume"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    let _ = rpc_input(mut screen, paste, raw, commands)
+    assert screen.draft.text() == raw && !screen.palette.open && commands.len() == 0
+}
+
+test "recover from unavailable commands" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(1)
+    defer std.sync.Channel.release(commands)
+    palette_key(mut screen, commands, '/')
+    palette_ready(mut screen, commands,
+        r#"{"type":"rpc.commands","timestamp":"2026-01-02T03:04:05Z","command_id":"request","commands":[]}"#)?
+    assert screen.palette.error == "No commands available"
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_send(.Cancel(Cancel { target_id: "occupied" })).is_ok()
+    palette_key(mut screen, commands, '/')
+    assert screen.palette.error == "Writer busy" && screen.command_count == 1
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_recv() is .Ok(.Cancel(_))
+    screen.client_limit = 8
+    palette_key(mut screen, commands, '/')
+    assert screen.palette.error == "Commands unavailable" && commands.len() == 0
+}
+
+test "keep cancellation behind lookup" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    screen.draft.set_text("prompt")
+    palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_recv() is .Ok(.Commands { .. })
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+    assert commands.try_recv() is .Ok(.Cancel(request)) && request.target_id == "blood-prompt-1"
+}

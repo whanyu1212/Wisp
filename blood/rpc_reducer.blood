@@ -21,6 +21,8 @@ struct PromptRun {
 }
 
 struct RpcScreen {
+    palette: CommandPalette = CommandPalette {},
+    command_count: u64 = 0,
     sessions: SessionState = SessionState {},
     wake_id: str = "",
     draft: tui.TextInputState = tui.TextInputState.multiline(),
@@ -39,6 +41,7 @@ struct RpcScreen {
 }
 
 enum RpcAction {
+    CommandsSent { id: str },
     SessionKey { code: u32 },
     SessionSent { kind: SessionOp },
     Submit,
@@ -53,6 +56,7 @@ enum RpcAction {
 }
 
 fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
+    if state.palette.open { return .None }
     if session_blocks_prompt(state.sessions) { return .None }
     if state.client_limit == 0 || !state.pending.is_empty() { return .None }
     let prompt = state.draft.text()
@@ -187,6 +191,12 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         return unsupported_request(mut state)
     }
     match move notice {
+        .Commands { id, items } => {
+            if !id.is_empty() && id == state.palette.request && !state.palette.received {
+                state.palette.entries = move items
+                state.palette.received = true
+            }
+        },
         .Session { id, report } => stage_session(mut state.sessions, id, move report),
         .Workspace(cwd) => {
             if state.sessions.kind is .Select && !state.sessions.request_id.is_empty() {
@@ -208,6 +218,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             state.status = "Connected"
         },
         .Disconnected => {
+            state.palette = CommandPalette {}
             state.sessions = SessionState {}
             recover_prompt(mut state)
             finish_tools(mut state, "disconnected")
@@ -224,6 +235,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .Finished(done) => {
+            if done.command == "get_commands" {
+                finish_commands(mut state.palette, done)
+                return .None
+            }
             if done.command == "process_wake" && done.id == state.wake_id { state.wake_id = "" }
             if !state.sessions.request_id.is_empty() && done.id == state.sessions.request_id {
                 return finish_session(mut state, done)
@@ -295,6 +310,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
 // draft, transcript and command sequence untouched.
 fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> {
     match move action {
+        .CommandsSent(id) => {
+            state.command_count += 1
+            state.palette.request = move id
+        },
         .SessionKey(code) => return session_key(mut state, code),
         .SessionSent(kind) => session_sent(mut state, kind),
         .Submit => return prepare_prompt(mut state),
@@ -318,7 +337,10 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
                 state.run.approval = .Some(move request)
             }
         },
-        .WriterBusy => state.status = "Writer busy",
+        .WriterBusy => {
+            if state.palette.open { state.palette.error = "Writer busy" }
+            else { state.status = "Writer busy" }
+        },
         .SwapDraft => {
             if state.saved.pop_front() is .Some(other) {
                 if !state.draft.is_empty() {

@@ -1,0 +1,242 @@
+namespace wisp
+
+// Catalog metadata is for discovery only. Only these local actions can run;
+// neither an alias nor a backend command name becomes an RPC command type.
+@derive(Copy)
+enum PaletteAction { Help, Resume, Identity, Quit, Unavailable }
+
+struct CommandPalette {
+    open: bool = false,
+    request: str = "",
+    received: bool = false,
+    entries: Vec<tui.CommandSpec> = [],
+    query: tui.TextInputState = tui.TextInputState.single_line(),
+    matches: Vec<u64> = [],
+    selected: u64 = 0,
+    detail: Option<PaletteAction> = .None,
+    error: str = "",
+    slash: bool = false,
+    page_size: u64 = 1,
+}
+
+priv fn command_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn command_text(raw: str) -> str {
+    let clean = terminal.sanitize(raw).replace("\n", " ").trim()
+    if clean.len() <= 240 { return clean }
+    "${clean[0..clean.floor_char_boundary(237)]}…"
+}
+
+priv fn palette_action(command: str) -> PaletteAction {
+    match command {
+        "/help" => .Help,
+        "/resume" => .Resume,
+        "/model" | "/provider" => .Identity,
+        "/quit" => .Quit,
+        _ => .Unavailable,
+    }
+}
+
+fn command_items(report: WireRpcCommandsReported) -> Vec<tui.CommandSpec> {
+    let items: Vec<tui.CommandSpec> = []
+    let unavailable: Vec<tui.CommandSpec> = []
+    for entry in report.commands {
+        let name = entry.name
+        if !command_name(name) { continue }
+        let aliases: Vec<str> = []
+        for token in entry.slash_aliases {
+            if aliases.len() == 8 { break }
+            if (token.starts_with("/") || token.starts_with(":")) && command_name(token[1..token.len()]) {
+                aliases.push(token.clone())
+            }
+        }
+        let description = command_text(entry.description)
+        let title = command_text(entry.title)
+        let shortcut = std.text.join(aliases, " ")
+        let action = palette_action(entry.slash_command)
+        let hint = match action {
+            .Help => "Show available commands and shortcuts",
+            .Resume => "Browse saved sessions",
+            .Identity => "Show active provider and model",
+            .Quit => "Show quit shortcut",
+            .Unavailable => description.clone(),
+        }
+        let item = tui.CommandSpec {
+            id: (items.len() + unavailable.len()).to_u32(),
+            title: entry.slash_command.clone(), group: "$shortcut $title $description $hint",
+            hint: move hint, shortcut: move shortcut,
+        }
+        if action is .Unavailable { unavailable.push(move item) }
+        else { items.push(move item) }
+    }
+    items.append_move(move unavailable)
+    items
+}
+
+// Use the toolkit's stable fuzzy ranking, promoting a whole token or alias
+// ahead of a partial match in another command's title or description.
+priv fn filter_commands(mut palette: CommandPalette) {
+    let raw = std.text.ascii_lower_str(palette.query.text().trim())
+    let query = if raw.starts_with("/") { raw[1..raw.len()].clone() } else { raw.clone() }
+    palette.selected = 0
+    tui.filter_commands(palette.entries, query, mut palette.matches)
+    if query.is_empty() { return }
+    let token = if query.starts_with(":") { query.clone() } else { "/$query" }
+    for i in 0..palette.matches.len() {
+        let item = palette.entries[palette.matches[i]]
+        if item.title == token || item.shortcut.split(" ").contains(token) {
+            let index = palette.matches[i]
+            palette.matches[i] = palette.matches[0]
+            palette.matches[0] = index
+            return
+        }
+    }
+}
+
+fn finish_commands(mut palette: CommandPalette, done: Completion) {
+    if done.command != "get_commands" || palette.request.is_empty() || done.id != palette.request { return }
+    palette.request = ""
+    if !done.ok || !palette.received {
+        palette.entries.clear()
+        palette.error = "Commands unavailable"
+    } else if palette.entries.is_empty() {
+        palette.error = "No commands available"
+    } else {
+        filter_commands(mut palette)
+    }
+}
+
+priv fn open_palette(mut screen: RpcScreen, slash: bool, commands: std.sync.Channel<Outgoing>) {
+    let id = "blood-commands-${screen.command_count + 1}"
+    let text = "{\"type\":\"get_commands\",\"id\":\"$id\"}"
+    screen.palette = CommandPalette { open: true, slash }
+    if text.len() > screen.client_limit || !screen.wake_id.is_empty() {
+        screen.palette.error = "Commands unavailable"
+        return
+    }
+    // Dismissing the palette doesn't retract an admitted read. Keep the
+    // remaining slots free for a prompt followed immediately by cancellation.
+    if commands.len() != 0 {
+        screen.palette.error = "Writer busy"
+        return
+    }
+    send_rpc(mut screen, .Commands { id: move id, text: move text }, commands)
+}
+
+priv fn choose_command(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    if screen.palette.matches.is_empty() || !screen.wake_id.is_empty() { return }
+    let index = screen.palette.matches[screen.palette.selected]
+    let action = palette_action(screen.palette.entries[index].title)
+    if action is .Resume {
+        screen.palette = CommandPalette {}
+        dispatch_rpc(mut screen, .SessionKey('s'), commands)
+    } else {
+        screen.palette.detail = .Some(action)
+    }
+}
+
+fn palette_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
+    commands: std.sync.Channel<Outgoing>) -> bool {
+    let shortcut = tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), event)
+    let slash = tui.matches_chord(tui.chord('/', 0), event)
+    if !screen.palette.open {
+        if !shortcut && !(slash && screen.draft.is_empty()) { return false }
+        if !screen.pending.is_empty() || screen.sessions.open || !screen.sessions.request_id.is_empty()
+            || screen.disconnected { return false }
+        if event is .Key { kind, .. } && kind == terminal.KEY_PRESS {
+            open_palette(mut screen, slash, commands)
+        }
+        return true
+    }
+    if event is .Key { kind, .. } && kind == terminal.KEY_REPEAT && (shortcut || slash) { return true }
+    if shortcut || is_interrupt(event) || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event) {
+        screen.palette = CommandPalette {}
+        return true
+    }
+    if screen.palette.detail.is_some() { return true }
+    if slash && screen.palette.slash && screen.palette.query.is_empty() {
+        // A second slash starts a literal absolute path in the composer.
+        screen.palette = CommandPalette {}
+        let _ = screen.draft.insert("/")
+        return true
+    }
+    if event is .Key { code, mods, kind, .. } && mods == 0 {
+        let count = screen.palette.matches.len()
+        if code == terminal.KEY_ENTER {
+            if kind == terminal.KEY_PRESS { choose_command(mut screen, commands) }
+            return true
+        }
+        if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
+            let step = if code == terminal.KEY_UP { 1u64 } else { screen.palette.page_size }
+            screen.palette.selected -= std.num.min(step, screen.palette.selected)
+            return true
+        }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN {
+            let step = if code == terminal.KEY_DOWN { 1u64 } else { screen.palette.page_size }
+            if count > 0 { screen.palette.selected = std.num.min(screen.palette.selected + step, count - 1) }
+            return true
+        }
+    }
+    let edit = edit_draft(mut screen.palette.query, event, bytes)
+    if edit is .Changed && screen.palette.request.is_empty() { filter_commands(mut screen.palette) }
+    true
+}
+
+priv fn command_info(mut v: tui.View<Notice>, action: PaletteAction, identity: str) {
+    match action {
+        .Help => {
+            v.text("Ctrl+P commands   Ctrl+S sessions")
+            v.text("Enter send   Ctrl+N newline")
+            v.text("PgUp/PgDn history   Ctrl+R drafts")
+            v.text("Esc stop   Ctrl+D quit")
+        },
+        .Identity => v.text(identity),
+        .Quit => v.text("Ctrl+D quit and discard drafts"),
+        .Unavailable => v.text("Unavailable in Blood"),
+        .Resume => (),
+    }
+    v.text("Esc close", .{ foreground: v.theme.quiet.foreground })
+}
+
+fn draw_palette(mut palette: CommandPalette, mut v: tui.View<Notice>, identity: str) {
+    let rows = v.height().to_u64()
+    let width = v.width()
+    v.col(tui.Box.fill()) { mut v =>
+        if palette.detail is .Some(action) {
+            command_info(mut v, action, identity)
+        } else {
+            if rows >= 4 { v.text("Commands", .{ foreground: v.theme.accent.foreground, bold: true }) }
+            palette.query.sync_scroll_with(width, 1, v.width_method)
+            tui.text_input_themed(mut v, "command-search", mut palette.query, "Search commands", height: .fixed(1))
+            if !palette.request.is_empty() { v.text("Loading commands") }
+            else if !palette.error.is_empty() { v.text(palette.error) }
+            else if palette.matches.is_empty() { v.text("No matching commands") }
+            else {
+                let count = if rows >= 4 { rows - 3 } else { 1u64 }
+                palette.page_size = count
+                let start = palette.selected - std.num.min(palette.selected, count - 1)
+                for i in start..std.num.min(start + count, palette.matches.len()) {
+                    let item = palette.entries[palette.matches[i]]
+                    let active = i == palette.selected
+                    let mark = if active { ">" } else { " " }
+                    let aliases = if item.shortcut.is_empty() { "" } else { " ${item.shortcut}" }
+                    let line = if palette_action(item.title) is .Unavailable {
+                        let label = if width < 40 { "[off]" } else { "[Unavailable]" }
+                        "$mark $label ${item.title}$aliases  ${item.hint}"
+                    } else { "$mark ${item.title}$aliases  ${item.hint}" }
+                    let color = if active { v.theme.accent.foreground } else { v.theme.text.foreground }
+                    v.text(ui.tokens.fit_with(line, width.to_u64(), .Right, v.width_method),
+                        .{ foreground: color, bold: active })
+                }
+            }
+            if rows >= 3 { v.text("Esc close   Enter choose   Up/Down", .{ foreground: v.theme.quiet.foreground }) }
+        }
+    }
+}

@@ -27,6 +27,11 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
         return
     }
     if width == 0 || height == 0 { return }
+    if screen.palette.open {
+        let identity = live_identity(screen, width.to_u64())
+        draw_palette(mut screen.palette, mut v, identity)
+        return
+    }
     if screen.sessions.open {
         draw_sessions(screen, mut v)
         return
@@ -48,7 +53,7 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
                     if body > 3 { v.text("Wisp Blood · RPC", .{ foreground: v.theme.accent.foreground, bold: true }) }
                     if body > 4 && screen.client_limit > 0 {
                         let session = session_caption(screen.sessions)
-                        v.text("Ctrl+S sessions$session", .{ foreground: v.theme.quiet.foreground })
+                        v.text("Ctrl+S sessions  Ctrl+P commands$session", .{ foreground: v.theme.quiet.foreground })
                     }
                     v.text(identity, .{ foreground: v.theme.text.foreground })
                     if body > 2 {
@@ -88,6 +93,7 @@ fn dispatch_rpc(mut screen: RpcScreen, move action: RpcAction, commands: std.syn
 
 fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Channel<Outgoing>) {
     let admitted: RpcAction = match command {
+        .Commands { id, .. } => .CommandsSent(id.clone()),
         .Session { kind, .. } => .SessionSent(kind),
         .Prompt { id, .. } => .PromptSent(id.clone()),
         .Cancel(request) => .CancelSent(request.id.clone()),
@@ -101,6 +107,7 @@ fn rpc_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     commands: std.sync.Channel<Outgoing>) -> tui.Action {
     if event is .Key { kind, .. } && kind == terminal.KEY_RELEASE { return .None }
     if tui.matches_chord(tui.chord('d', terminal.MOD_CTRL), event) { return .Quit }
+    if screen.run.approval.is_none() && palette_input(mut screen, event, bytes, commands) { return .Redraw }
     if screen.pending.is_empty() && !is_interrupt(event) && session_input(mut screen, event, commands) { return .Redraw }
     let interrupt = is_interrupt(event)
     if interrupt && event is .Key { kind, .. } && kind == terminal.KEY_REPEAT { return .Redraw }
@@ -201,9 +208,8 @@ fn rpc_main(program: str) -> u8 needs {
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return report(.Io) }
     let waker = wake.waker()
-    // A stop can follow Enter in the same input batch, before the worker
-    // has picked up the prompt. Reserve one slot for each.
-    let commands = std.sync.Channel.new<Outgoing>(2)
+    // A dismissed command lookup, prompt and stop can share one input batch.
+    let commands = std.sync.Channel.new<Outgoing>(3)
     defer std.sync.Channel.release(commands)
     let inbox = std.sync.Channel.new<Notice>(1)
     defer std.sync.Channel.release(inbox)

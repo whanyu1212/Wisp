@@ -140,6 +140,7 @@ enum Outcome { Completed, Failed, Cancelled }
 // Project just the conversation fields. No raw event, tool arguments or
 // backend diagnostics cross into the renderer.
 enum Notice {
+    Commands { id: str, items: Vec<tui.CommandSpec> },
     Session { id: str, report: SessionReport },
     Workspace { cwd: str },
     RestoreWarning,
@@ -237,6 +238,7 @@ priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes:
 
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
+        .RpcCommandsReported(report) => .Commands { id: report.command_id.clone(), items: command_items(report) },
         .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model),
         .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? ""),
         .RpcWorkspaceReported(report) => .Workspace(terminal.sanitize(report.cwd).replace("\n", " ")),
