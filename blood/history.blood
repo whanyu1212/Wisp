@@ -29,10 +29,15 @@ struct HistoryPage {
 // Restore the original request, and never surface wake prompts or tool data.
 priv fn history_message(item: WireRpcMessageSnapshot) -> Option<Message> {
     let user = item.role == "user"
-    if item.process_wake || (!user && item.role != "assistant") { return .None }
+    if item.process_wake { return .None }
+    // The last persisted record can be a tool. Restore only the run totals.
+    let hidden = !user && item.role != "assistant"
+    if hidden && item.run_completed.is_none() { return .None }
     let text = ""
     let clipped = item.content_truncated
-    if item.skill_invocation is .Some(skill) {
+    if hidden {
+        clipped = false
+    } else if item.skill_invocation is .Some(skill) {
         text = terminal.sanitize(skill.original_content)
         clipped = skill.original_content_truncated
     } else {
@@ -40,9 +45,16 @@ priv fn history_message(item: WireRpcMessageSnapshot) -> Option<Message> {
     }
     if clipped { text.push(" [truncated]") }
     if user && !item.images.is_empty() { text.push(" [images]") }
-    let cancelled = item.run_completed is .Some(run) && run.outcome == "cancelled"
-    if text.is_empty() && !cancelled { return .None }
-    .Some(Message { user, text: move text, cancelled })
+    let message = Message { user, text: move text, outcome: interrupted(item.finish_reason ?? "") }
+    if item.run_completed is .Some(run) {
+        if run.outcome != "completed" || message.outcome.is_none() {
+            message.outcome = .Some(outcome(run.outcome) ?? Outcome.Partial)
+        }
+        message.duration_ms = run.duration_ms
+        message.output = run.output_tokens
+    }
+    if message.text.is_empty() && message.outcome.is_none() { return .None }
+    .Some(move message)
 }
 
 fn history_notice(page: WireRpcMessagesReported, seed: std.crypto.SipKey) -> Notice {

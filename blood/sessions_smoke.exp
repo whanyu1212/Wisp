@@ -39,8 +39,11 @@ proc check_rows {start end {extra {}}} {
     foreach line [split $frame "\n"] {
         set line [string trim $line]
         if {[regexp {^(You|Wisp) } $line]} { lappend rows $line }
+        if {[regexp {^Completed  ([0-9]+ ms|[0-9]+\.[0-9]s)$} $line]} { lappend rows Completed }
     }
     set expected {}
+    # With the follow-up summary the first visible row is an answer.
+    if {[llength $extra]} { lappend expected "Wisp  answer-[expr {$start - 1}]" }
     for {set n $start} {$n <= $end} {incr n} {
         lappend expected "You   question-$n" "Wisp  answer-$n"
     }
@@ -139,8 +142,8 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake --session-dir "$PWD/sessions"}
     check_rows 32 35
     send -- "\r"
     see {Completed}
-    set reply [list "You   follow-up" "Wisp  fake response to: follow-up"]
-    check_rows 33 35 $reply
+    set reply [list "You   follow-up" "Wisp  fake response to: follow-up" Completed]
+    check_rows 34 35 $reply
     send -- [string repeat "\033\[5~" 4]
     see {Older messages loaded}
     check_rows 20 23
@@ -148,7 +151,7 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake --session-dir "$PWD/sessions"}
     see Notebook
     send -- "\r"
     see Restored
-    check_rows 33 35 $reply
+    check_rows 34 35 $reply
     puts "Failed switch, retained draft and exactly one persisted follow-up passed"
 
     send -- "\004"

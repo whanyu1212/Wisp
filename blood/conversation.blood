@@ -49,6 +49,10 @@ fn advance(mut state: Conversation) {
     } else if streaming(state) {
         append_reply(mut state.transcript, state.words[state.next])
         state.next += 1
+        if !streaming(state) {
+            let last = state.transcript.messages.len() - 1
+            state.transcript.messages[last].outcome = .Some(.Completed)
+        }
     }
 }
 

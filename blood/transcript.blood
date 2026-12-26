@@ -4,7 +4,9 @@ struct Message {
     user: bool,
     text: str,
     tool: bool = false,
-    cancelled: bool = false,
+    outcome: Option<Outcome> = .None,
+    duration_ms: Option<i64> = .None,
+    output: Option<i64> = .None,
 }
 
 @derive(Copy)
@@ -19,7 +21,7 @@ struct Line {
     next: u64,
     block: MarkdownBlock = MarkdownBlock {},
     code: Option<InlineCode> = .None,
-    cancellation: bool = false,
+    summary: bool = false,
 }
 
 struct Transcript {
@@ -79,8 +81,8 @@ priv fn line_at(log: Transcript, index: u64) -> Line {
 
 priv fn wrap_line(mut log: Transcript, pos: Position, prior: Option<Line>) -> Line {
     let text = log.messages[pos.message].text
-    if pos.start > text.len() {
-        return Line { pos, end: pos.start, next: pos.start, cancellation: true }
+    if pos.start > text.len() || (text.is_empty() && log.messages[pos.message].outcome.is_some()) {
+        return Line { pos, end: pos.start, next: pos.start, summary: true }
     }
     let block = MarkdownBlock { end: text.len() }
     let code: Option<InlineCode> = .None
@@ -106,7 +108,7 @@ priv fn wrap_line(mut log: Transcript, pos: Position, prior: Option<Line>) -> Li
 
 priv fn following(log: Transcript, line: Line) -> Position {
     let message = log.messages[line.pos.message]
-    if !line.cancellation && (line.next <= message.text.len() || message.cancelled) {
+    if !line.summary && (line.next <= message.text.len() || message.outcome.is_some()) {
         Position { message: line.pos.message, start: line.next }
     } else {
         Position { message: line.pos.message + 1 }
@@ -286,6 +288,32 @@ fn scroll(mut log: Transcript, code: u32) {
     log.top = if at_bottom(log) { .None } else { .Some(line_at(log, log.first).pos) }
 }
 
+priv fn draw_summary<Msg>(message: Message, mut v: tui.View<Msg>, cols: u16, rails: bool) {
+    let .Some(result) = message.outcome else { return }
+    let theme = v.theme()
+    let text = match result {
+        .Cancelled => "[Cancelled]",
+        .Failed => "[Failed]",
+        .Partial => "[Partial]",
+        .Completed => "Completed",
+    }
+    let color = match result {
+        .Failed => theme.danger.foreground,
+        .Completed => theme.quiet.foreground,
+        _ => theme.warn.foreground,
+    }
+    let prefix = if !rails { "" } else if theme.depth is .Mono { "| " } else { "╰ " }
+    let width = cols.to_u64() - (if rails { 2u64 } else { 0u64 })
+    if message.duration_ms is .Some(ms) && ms >= 0 {
+        add_field(mut text, if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms / 100 % 10}s" }, width)
+    }
+    if message.output is .Some(n) && n >= 0 { add_field(mut text, "$n tokens out", width) }
+    v.rich { mut v =>
+        v.span(prefix, .{ foreground: theme.border })
+        v.span(text, .{ foreground: color })
+    }
+}
+
 fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, rows: u16) {
     let rails = cols >= 44 && rows >= 9
     let label: u64 = if rails && cols < 60 { 2 } else if rails { 8 }
@@ -299,17 +327,18 @@ fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, ro
     let headings: u64 = 0
     if rails {
         for i in log.first..end {
-            if line_at(log, i).pos.start == 0 { headings += 1 }
+            let row = line_at(log, i)
+            if row.pos.start == 0 && !row.summary { headings += 1 }
         }
     }
     let separate = headings > 0 && spare >= headings
     for i in log.first..end {
         let line = line_at(log, i)
-        if line.cancellation {
-            v.text("[Cancelled]", .{ foreground: theme.warn.foreground })
+        let message = log.messages[line.pos.message]
+        if line.summary {
+            draw_summary(message, mut v, cols, rails)
             continue
         }
-        let message = log.messages[line.pos.message]
         let name = if message.user { "You" } else if message.tool { "Tool" } else { "Wisp" }
         let bg = if message.user { theme.raised } else if line.block.fence != 0 { theme.sunken } else { theme.base }
         let rail = if theme.depth is .Mono { "| " } else if message.user { "▎ " } else { "│ " }
@@ -327,6 +356,7 @@ fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, ro
             }
             if !separate && label > 0 && !(rails && label == 2 && line.pos.start > 0) {
                 let fits_name = rails && label == 2 && line.pos.start == 0
+                    && !message.text.starts_with("|")
                     && ui.tokens.str_width_range_with(message.text, 0, line.end, v.width_method, 0) + 6 <= cols.to_u64()
                 let prefix = if label >= 6 || fits_name {
                     if line.pos.start != 0 { "      " } else if message.user { "You   " }
@@ -337,7 +367,11 @@ fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, ro
                 }
                 v.span(prefix, .{ foreground: theme.accent.foreground, bold: true })
             }
-            draw_markdown(mut v, message.text, line)
+            if message.user || message.tool {
+                v.span(message.text[line.pos.start..line.end], .{ foreground: theme.text.foreground })
+            } else {
+                draw_markdown(mut v, message.text, line, std.num.min(log.width, 100u64))
+            }
         }
     }
 }

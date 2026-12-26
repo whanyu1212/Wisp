@@ -3,6 +3,29 @@ namespace wisp
 priv const EMPTY_HISTORY: str = r#"{"type":"rpc.messages","timestamp":"2026-01-02T03:04:05Z","command_id":"request","session_id":"target","session_path":"/PRIVATE/target.jsonl","active_leaf_id":"leaf","messages":[]}"#
 priv const HISTORY_ITEM: str = r#"{"created_at":"2026-01-02T03:04:05Z","entry_id":"id","content":"body","content_original_bytes":4,"role":"assistant"}"#
 
+test "restore reported run outcomes" {
+    let run = r#"{"type":"agent.completed","timestamp":"2026-01-02T03:04:05Z","session_id":"target","outcome":"completed","turns":1,"duration_ms":2500,"output_tokens":42}"#
+    for result in ["completed", "failed", "cancelled", "length"] {
+        let screen = live_screen()
+        let commands = std.sync.Channel.new<Outgoing>(1)
+        defer std.sync.Channel.release(commands)
+        select_target(mut screen, commands)?
+        let status = if result == "length" { "completed" } else { result }
+        let report = run.replace("\"completed\"", "\"$status\"")
+        let reason = if result == "length" { "length" } else { "stop" }
+        let entry = HISTORY_ITEM.replace("}", ",\"finish_reason\":\"$reason\",\"run_completed\":$report}")
+        session_frame(mut screen, EMPTY_HISTORY.replace("[]", "[$entry]"))?
+        session_finish(mut screen, commands, "get_messages", true)
+        let app = tui.TestApp.new_mono<Notice>(92, 24)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        let label = match result {
+            "completed" => "Completed", "failed" => "[Failed]", "cancelled" => "[Cancelled]", _ => "[Partial]",
+        }
+        assert app.contains("$label  2.5s  42 tokens out")
+        assert app.contains("Completed") == (result == "completed")
+    }
+}
+
 priv fn history_frame(first: u64, last: u64, more: bool) -> str {
     let entries: Vec<str> = []
     for n in first..=last {

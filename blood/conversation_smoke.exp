@@ -56,6 +56,8 @@ proc transcript {status} {
     foreach row [lrange $rows 1 end-5] {
         if {[regexp {^[▎│] (You|Wisp)$} $row _ name]} {
             set author [format "%-6s" $name]
+        } elseif {[regexp {^╰ (Completed|\[Cancelled\])(  ([0-9]+ ms|[0-9]+\.[0-9]s))?$} $row _ outcome]} {
+            lappend messages $outcome
         } elseif {[regexp {^[▎│] (.*)$} $row _ text]} {
             lappend messages "$author$text"
             set author ""
@@ -154,7 +156,7 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     see {BEGIN}
     set partial [transcript "Streaming  Esc stop"]
     check_partial $partial {} alpha
-    set first [list "You   alpha" "Wisp  BEGIN fake response to: alpha END"]
+    set first [list "You   alpha" "Wisp  BEGIN fake response to: alpha END" Completed]
     see {END}
     see {Completed  Enter send}
     check_idle Completed $first
@@ -177,11 +179,11 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     # Cancelling -> Cancelled may repaint only the suffix.
     see {Enter send}
     set stopped [transcript "Cancelled  Enter send"]
-    if {[lindex $stopped end] ne {[Cancelled]}} { error "missing cancellation label" }
+    if {[lindex $stopped end] ne {[Cancelled]}} { error "missing cancellation label: $stopped" }
     check_partial [lrange $stopped 0 end-1] $first interrupt
     send -- "omega\r"
     see {Completed  Enter send}
-    check_idle Completed [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]
+    check_idle Completed [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END" Completed]
     puts "Cancellation, retained partial reply and follow-up passed"
 
     send -- "Read @"
@@ -198,8 +200,8 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     see {BEGIN}
     see {Completed  Enter send}
     set prompt {Read @"src/example file.py" please}
-    set history [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]
-    check_idle Completed [list {*}$history "You   $prompt" "Wisp  BEGIN fake response to: $prompt END"]
+    set history [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END" Completed]
+    check_idle Completed [list {*}$history "You   $prompt" "Wisp  BEGIN fake response to: $prompt END" Completed]
     puts "Project discovery, quoted file reference and exact prompt passed"
 
     send -- "\004"

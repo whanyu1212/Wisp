@@ -44,9 +44,9 @@ test "interleave nested tool activity" {
     replay(mut screen, mut conn, move progress)?
     replay(mut screen, mut conn, std.text.from_utf8_slice(fixtures.field("tool.result")?.raw()?)?)?
     replay(mut screen, mut conn, std.text.from_utf8_slice(fixtures.field("tool.nested.ended")?.raw()?)?)?
-    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None }), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None, duration_ms: .None }), commands)
     finish_test_prompt(mut screen, false)
-    assert screen.transcript.messages.len() == 3 && screen.transcript.messages[1].cancelled
+    assert screen.transcript.messages.len() == 3 && screen.transcript.messages[1].outcome is .Some(.Cancelled)
     let summary = screen.transcript.messages[2].text
     assert summary.lines().len() == 4 && !summary.contains("PRIVATE")
     std.r#test.assert_eq("first tool", summary.lines()[0], "#1 read · done · 7 bytes (truncated)")
@@ -102,7 +102,7 @@ test "identify interrupted tool results" {
     let end = r#"{"type":"tool.execution.ended","timestamp":"2026-01-02T03:04:05Z","call_id":"call","name":"bash","output":"PRIVATE","is_error":true,"failure_code":"internal_error","retryable":true,"process_state":"cancelled"}"#
     replay(mut screen, mut conn, end.clone())?
     replay(mut screen, mut conn, end.replace("tool.execution.ended", "tool.result"))?
-    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None }), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None, duration_ms: .None }), commands)
     finish_test_prompt(mut screen, false)
     assert screen.transcript.messages[1].text == "#1 bash · cancelled"
 }
@@ -116,7 +116,7 @@ test "settle tools during cancellation" {
     dispatch_rpc(mut screen, .Backend(tool_notice("a", "read", .Running)), commands)
     dispatch_rpc(mut screen, .Backend(.Unsupported), commands)
     dispatch_rpc(mut screen, .Backend(tool_notice("a", "read", .Finished, "done")), commands)
-    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None }), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None, duration_ms: .None }), commands)
     finish_test_prompt(mut screen, false)
     assert screen.transcript.messages[1].text == "#1 read · done"
 }

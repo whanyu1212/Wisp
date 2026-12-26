@@ -14,6 +14,8 @@ struct PromptRun {
     turn: u64 = 0,
     phase: ReplyPhase = .Waiting,
     outcome: Option<Outcome> = .None,
+    interruption: Option<Outcome> = .None,
+    duration_ms: Option<i64> = .None,
     cancel_id: str = "",
     held: Vec<Message> = [],
     replaces_partial: bool = false,
@@ -171,6 +173,23 @@ fn recover_prompt(mut state: RpcScreen) {
     }
 }
 
+// A successful RPC acknowledgement alone cannot turn a cut-off stream
+// into a completed answer. Preserve the result after the footer changes.
+priv fn summarize_run(mut state: RpcScreen, result: Outcome) {
+    let last = state.transcript.messages.len() - 1
+    if state.transcript.messages[last].text.is_empty() { invalidate_reply(mut state.transcript, true) }
+    state.transcript.messages[last].outcome = .Some(result)
+    state.transcript.messages[last].duration_ms = state.run.duration_ms
+    state.transcript.messages[last].output = state.meter.run_output
+}
+
+priv fn run_result(run: PromptRun, fallback: Outcome) -> Outcome {
+    if run.outcome is .Some(.Cancelled) || run.interruption is .Some(.Cancelled) { return .Cancelled }
+    if run.outcome is .Some(.Failed) || run.interruption is .Some(.Failed) || run.unsupported { return .Failed }
+    if run.phase is .Streaming || run.interruption is .Some(.Partial) { return .Partial }
+    run.outcome ?? fallback
+}
+
 fn finish_rpc(mut state: RpcScreen, done: Completion) {
     if state.pending.is_empty() { return }
     if done.command == "cancel" && !state.run.cancel_id.is_empty() && done.id == state.run.cancel_id {
@@ -182,24 +201,21 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
         return
     }
     if done.command != "prompt" || done.id != state.pending { return }
-    let cancelled = done.cancelled || state.run.outcome is .Some(.Cancelled)
-    let failed = !done.ok || state.run.outcome is .Some(.Failed)
-    if cancelled {
-        // The last visible item is the prompt itself if no text arrived.
-        let last = state.transcript.messages.len() - 1
-        state.transcript.messages[last].cancelled = true
-    }
+    let result = run_result(state.run, .Completed)
+    if done.cancelled { result = .Cancelled }
+    if !done.ok && !(result is .Cancelled) { result = .Failed }
     if state.run.unsupported {
         state.status = "Approval or trust unsupported"
         recover_prompt(mut state)
-    } else if cancelled {
+    } else if result is .Cancelled {
         state.status = "Cancelled"
     } else {
         publish_held(mut state)
-        state.status = if failed { "Prompt failed" } else { "Completed" }
-        if failed { recover_prompt(mut state) }
+        state.status = if result is .Failed { "Prompt failed" } else if result is .Partial { "Partial" } else { "Completed" }
+        if result is .Failed { recover_prompt(mut state) }
     }
-    finish_tools(mut state, if cancelled { "cancelled" } else { "incomplete" })
+    summarize_run(mut state, result)
+    finish_tools(mut state, if result is .Cancelled { "cancelled" } else { "incomplete" })
     state.pending = ""
     state.run = PromptRun {}
 }
@@ -290,6 +306,11 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             state.models = ModelPicker {}
             state.sessions = SessionState {}
             recover_prompt(mut state)
+            if !state.pending.is_empty() {
+                let result = run_result(state.run, .Partial)
+                if result is .Completed { publish_held(mut state) }
+                summarize_run(mut state, result)
+            }
             finish_tools(mut state, "disconnected")
             state.run = PromptRun {}
             state.meter = TurnMeter {}
@@ -366,10 +387,11 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 return unsupported_request(mut state)
             }
         },
-        .Ended { outcome, output } => {
+        .Ended { outcome, output, duration_ms } => {
             state.run.approval = .None
             if state.run.started && state.run.outcome.is_none() {
                 state.run.outcome = .Some(outcome)
+                state.run.duration_ms = duration_ms
                 state.meter.run_output = output
             }
         },
@@ -405,6 +427,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                     if turn > state.run.turn {
                         state.run.tools.turn_start = state.run.tools.calls.len()
                         state.run.turn = turn
+                        state.run.interruption = .None
                         state.run.phase = .Open
                         state.run.model_activity = ""
                         state.run.tool_batch = false
@@ -432,10 +455,15 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                     if reply.turn == state.run.turn && (state.run.phase is .Open || state.run.phase is .Streaming) {
                         if reply.entry is .Some(entry) { state.sessions.history.live_entry = entry.clone() }
                         state.meter.response = reply.usage
+                        state.run.interruption = reply.interruption
                         reply_text(mut state, reply.turn, reply.text, true)
                     }
                 },
-                .TurnEnded(turn) => if turn == state.run.turn {
+                .TurnEnded { turn, interruption } => if turn == state.run.turn {
+                    if interruption.is_some() { state.run.interruption = interruption }
+                    if state.run.phase is .Streaming && state.run.interruption.is_none() {
+                        state.run.interruption = .Some(.Partial)
+                    }
                     state.run.phase = .Closed
                     state.run.tool_batch = false
                 },

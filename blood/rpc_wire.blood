@@ -134,14 +134,24 @@ fn completion(event: WireRpcCommandFinished) -> Completion {
     }
 }
 
-@derive(Copy)
-enum Outcome { Completed, Failed, Cancelled }
+@derive(Copy, std.Eq)
+enum Outcome { Completed, Failed, Cancelled, Partial }
+
+fn interrupted(reason: str) -> Option<Outcome> {
+    match reason {
+        "cancelled" => .Some(.Cancelled),
+        "error" => .Some(.Failed),
+        "length" => .Some(.Partial),
+        _ => .None,
+    }
+}
 
 struct Reply {
     turn: u64,
     text: str,
     entry: Option<str> = .None,
     usage: Option<Tokens> = .None,
+    interruption: Option<Outcome> = .None,
 }
 
 // Project just the conversation fields. No raw event, tool arguments or
@@ -170,8 +180,8 @@ enum Notice {
     Overflow { turn: u64 },
     Retry { turn: u64, attempt: i64, limit: i64 },
     Compacting { active: bool },
-    TurnEnded { turn: u64 },
-    Ended { outcome: Outcome, output: Option<i64> },
+    TurnEnded { turn: u64, interruption: Option<Outcome> },
+    Ended { outcome: Outcome, output: Option<i64>, duration_ms: Option<i64> },
     Unsupported,
     Approval { request: Approval },
     Resolved { call_id: str },
@@ -319,10 +329,17 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
             let turn = conversation_turn(reply.turn)?
             if reply.role != "assistant" { return .Other }
             let usage: Option<Tokens> = if reply.usage is .Some(counts) { .Some(reported_tokens(counts)) } else { .None }
-            .Reply(Reply { turn, entry: reply.message_entry_id.clone(), text: std.mem.take(mut reply.content), usage })
+            .Reply(Reply { turn, entry: reply.message_entry_id.clone(), text: std.mem.take(mut reply.content),
+                usage, interruption: interrupted(reply.finish_reason) })
         },
-        .TurnCompleted(end) => .TurnEnded(conversation_turn(end.turn)?),
-        .AgentCompleted(end) => .Ended { outcome: outcome(end.outcome)?, output: end.output_tokens },
+        .TurnCompleted(end) => .TurnEnded {
+            turn: conversation_turn(end.turn)?,
+            interruption: if end.outcome == "completed" { interrupted(end.finish_reason) }
+                else { .Some(outcome(end.outcome)?) },
+        },
+        .AgentCompleted(end) => .Ended {
+            outcome: outcome(end.outcome)?, output: end.output_tokens, duration_ms: end.duration_ms,
+        },
         .ToolCallRequested(call) => tool_notice(call.call_id, call.name, .Requested),
         .ToolExecutionStarted(call) => tool_notice(call.call_id, call.name, .Running),
         .ToolExecutionProgress(p) => tool_notice(p.call_id, p.name, .Progress,

@@ -2,17 +2,19 @@ namespace wisp.bench
 
 // Standalone release entry point. Keep fixture construction, screen checks and
 // reporting outside the timed regions. TestApp encodes ANSI without writing it.
-priv fn bench_screen() -> wisp.RpcScreen {
+priv fn bench_screen(rich: bool) -> wisp.RpcScreen {
     let screen = wisp.RpcScreen {
         client_limit: 1024, status: "Completed",
     }
     let history: Vec<wisp.Message> = []
     for i in 0..1000 {
         history.push(wisp.Message { user: true, text: "Question $i" })
-        history.push(wisp.Message {
-            user: false,
-            text: "Answer $i: The editor keeps the draft while a reply streams. Scroll up to read earlier messages.",
-        })
+        let answer = if rich {
+            "Answer $i\n```python\nwhile n < 3:\n    retry('界')\n```\n| Step | Status |\n|---|---|\n| `test` | ok |"
+        } else {
+            "Answer $i: The editor keeps the draft while a reply streams. Scroll up to read earlier messages."
+        }
+        history.push(wisp.Message { user: false, text: move answer })
     }
     wisp.prepend_messages(mut screen.transcript, move history)
     screen
@@ -28,20 +30,24 @@ priv fn scroll_batch(mut app: tui.TestApp<wisp.Notice>, mut screen: wisp.RpcScre
     timer.elapsed_ns()
 }
 
-priv fn bench_sample(sample: u64) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn bench_sample(sample: u64, rich: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let app = tui.TestApp.new<wisp.Notice>(80, 24)
-    let screen = bench_screen()
+    let screen = bench_screen(rich)
     let first = std.time.Timer.start()
     app.draw { mut v => wisp.draw_rpc(mut screen, mut v) }
     let first_ns = first.elapsed_ns()
     assert app.contains("Question 999")
+    if rich { assert app.contains("│ Step") && app.contains("retry('界')") }
 
     let redraw = std.time.Timer.start()
     for _ in 0..200 { app.draw { mut v => wisp.draw_rpc(mut screen, mut v) } }
     let redraw_ns = redraw.elapsed_ns()
 
     let up_ns = scroll_batch(mut app, mut screen, terminal.KEY_UP)
-    assert app.contains("Question 960") && !app.contains("Question 999")
+    // At three or nine rows per pair the 18-row viewport starts one row
+    // above a question after moving up 100 rows.
+    let expected = if rich { "Question 987" } else { "Question 961" }
+    assert app.row(2).contains(expected) && !app.contains("Question 999")
     let down_ns = scroll_batch(mut app, mut screen, terminal.KEY_DOWN)
     assert app.contains("Question 999")
     if sample > 0 {
@@ -51,12 +57,13 @@ priv fn bench_sample(sample: u64) needs { std.sys.Clock, std.sys.Stdio } fails {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let rich = std.os.args().contains("--rich")
         if (try std.sys.Stdio.write_out("sample first_ns redraw_ns scroll_ns\n")).is_err() { return 1 }
         for _ in 0..10 {
-            if (try bench_sample(0)).is_err() { return 1 }
+            if (try bench_sample(0, rich)).is_err() { return 1 }
         }
         for sample in 1..=5 {
-            if (try bench_sample(sample)).is_err() { return 1 }
+            if (try bench_sample(sample, rich)).is_err() { return 1 }
         }
         0
     }

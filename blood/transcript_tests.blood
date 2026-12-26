@@ -1,5 +1,32 @@
 namespace wisp
 
+test "retain named turn outcomes" {
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(92, 24)
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "| literal | user |")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.Reply(Reply { turn: 1, text: "answer" })), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Completed, output: .Some(42), duration_ms: .Some(2500) }), commands)
+    finish_test_prompt(mut screen, true)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(1) == "▎ You" && app.row(2) == "▎ | literal | user |"
+    assert app.row(4) == "│ Wisp" && app.row(5) == "│ answer"
+    assert terminal.cell_style(app.rt.grid, 87, 2).bg != terminal.cell_style(app.rt.grid, 87, 5).bg
+    assert app.row(6) == "╰ Completed  2.5s  42 tokens out"
+    send_test_prompt(mut screen, commands, "follow-up")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "```py\nx = 1" }), commands)
+    dispatch_rpc(mut screen, .Backend(.Disconnected), commands)
+    let mono = tui.TestApp.new_mono<Notice>(92, 24)
+    mono.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert mono.contains("| Completed  2.5s  42 tokens out") && mono.contains("| [Partial]")
+    assert mono.contains("| x = 1") && mono.contains("Disconnected")
+}
+
 test "limit prose independently of code" {
     let app = tui.TestApp.new<bool>(144, 38)
     let log = Transcript {}

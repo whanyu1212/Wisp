@@ -80,7 +80,7 @@ test "prioritize cancellation during compaction" {
     assert app.contains("Cancelling") && !app.contains("Compacting")
     let end = provide { std.sys.Host } { usage_fixture("compaction.completed")? }
     replay(mut screen, mut conn, move end)?
-    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None }), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended { outcome: .Cancelled, output: .None, duration_ms: .None }), commands)
     finish_test_prompt(mut screen, false)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.contains("Cancelled Enter send") && !app.contains("Retry")
@@ -118,7 +118,7 @@ test "track tools beyond retained summaries" {
     for n in 0..32 {
         dispatch_rpc(mut screen, .Backend(tool_notice("$n", "read", .Finished, "done")), commands)
     }
-    dispatch_rpc(mut screen, .Backend(.TurnEnded(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.TurnEnded { turn: 1, interruption: .None }), commands)
     dispatch_rpc(mut screen, .Backend(.Turn(2)), commands)
     dispatch_rpc(mut screen, .Backend(tool_notice("new", "bash", .Running)), commands)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
@@ -126,7 +126,7 @@ test "track tools beyond retained summaries" {
     app.resize(60, 12)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.contains("Using tools  Esc stop") && app.contains("32+")
-    dispatch_rpc(mut screen, .Backend(.TurnEnded(2)), commands)
+    dispatch_rpc(mut screen, .Backend(.TurnEnded { turn: 2, interruption: .None }), commands)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert !app.contains("Using tools") && !app.contains("#32 read")
 }
