@@ -14,6 +14,61 @@ priv fn check_editor(mut app: tui.TestApp<Notice>, mut screen: RpcScreen, row: u
     assert tui.audit_focus(app.rt).is_empty()
 }
 
+test "show live model changes" {
+    let bundle = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../schemas/live-rpc/events.schema.json")?
+    }
+    let snapshot = std.json.Cursor.new(bundle).field("x-wisp-conformance-fixtures")?.field("rpc.state")?
+    let raw = std.text.from_utf8_slice(snapshot.raw()?)?
+    let app = tui.TestApp.new<Notice>(64, 7)
+    let screen = RpcScreen { draft: tui.TextInputState.single_line() }
+    let conn = test_connection()
+    conn.phase = .Starting
+    replay(mut screen, mut conn, raw.clone())?
+    check_editor(mut app, mut screen, 5, "Type a message")
+    assert app.contains("Provider: unknown  Model: unknown")
+    replay(mut screen, mut conn, raw.replace("command-1", "blood-start"))?
+    check_editor(mut app, mut screen, 5, "Type a message")
+    assert app.contains("Provider: fixture  Model: unknown") && app.contains("Live prompts can run tools")
+    assert screen.client_limit == 0
+    conn.phase = .Running
+    let change = r#"{"type":"model.provider_auto_switched","command_id":"switch","provider":"local","model":"org/m:1","timestamp":"2026-01-02T03:04:05Z"}"#
+    replay(mut screen, mut conn, change.clone())?
+    app.resize(20, 5)
+    check_editor(mut app, mut screen, 3, "Type a message")
+    assert app.contains("local / org/m:1") && app.contains("May run tools")
+    replay(mut screen, mut conn, change.replace("org/m:1", "org/long-model-name"))?
+    check_editor(mut app, mut screen, 3, "Type a message")
+    assert app.contains("local / org/long-mo~")
+    for bad in [r"bad\u001b[2J", r"bad\nline", r"bad\u202e", "https://host", "user@host",
+        "localhost:11434/v1", "server:8080", "api.example.org", "127.0.0.1:1234", "sk-proj-example", "org/sk-example"] {
+        replay(mut screen, mut conn, change.replace("local", bad).replace("org/m:1", bad))?
+        check_editor(mut app, mut screen, 3, "Type a message")
+        assert app.contains("unknown / unknown")
+    }
+}
+
+test "cancel before first token" {
+    let app = tui.TestApp.new<Notice>(40, 7)
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "question")
+    dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut screen, .Backend(.Ended(.Cancelled)), commands)
+    finish_test_prompt(mut screen, true)
+    send_test_prompt(mut screen, commands, "next")
+    check_editor(mut app, mut screen, 5, "Type a message")
+    assert app.row(0) == "You   question" && app.row(1) == "[Cancelled]"
+    assert app.row(2) == "You   next" && !app.contains("Wisp")
+    app.resize(24, 4)
+    check_editor(mut app, mut screen, 2, "Type a message")
+    assert app.row(0) == "[Cancelled]" && app.row(1) == "You   next"
+    type_keys(mut app, mut screen, commands, "\u{1b}[A")
+    check_editor(mut app, mut screen, 2, "Type a message")
+    assert app.row(0) == "You   question" && app.row(1) == "[Cancelled]"
+}
+
 test "editing through streamed reflow" {
     let app = tui.TestApp.new<Notice>(64, 7)
     let screen = live_screen()

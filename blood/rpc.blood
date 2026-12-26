@@ -135,6 +135,9 @@ fn receive(mut conn: Connection, move text: str, now: u64) -> Option<Notice>
         return .None
     }
     let event = decode_event(text, conn.seed)?
+    if conn.phase is .Starting && event is .RpcStateReported(snapshot) && snapshot.command_id == "blood-start" {
+        return .Some(identity_notice(snapshot.state.provider, snapshot.state.model ?? ""))
+    }
     // A working backend can also publish nonfatal "error" notices during
     // startup. Only the correlated completion can confirm readiness.
     if event is .RpcCommandStarted(start) {

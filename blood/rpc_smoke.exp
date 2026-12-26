@@ -97,7 +97,8 @@ proc run_case {scenario diagnostic} {
                     see partial
                     send -- "draft\r\033"
                     # The terminal may repaint only the suffix of Cancelling.
-                    see "lled  Enter send"
+                    see {\[Cancelled\]}
+                    see "Enter send"
                     send -- "-kept"
                     see kept
                 }

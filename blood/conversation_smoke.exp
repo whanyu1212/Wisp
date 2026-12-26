@@ -31,12 +31,16 @@ proc transcript {status} {
     set rows {}
     foreach line [split $frame "\n"] {
         set line [string trim $line]
+        # Centered rows use erase + cursor forward for leading spaces.
+        regsub {^\x1b\[[0-9]+X\x1b\[[0-9]+C} $line "" line
         if {$line ne ""} { lappend rows $line }
     }
     if {[lrange $rows end-1 end] ne [list "Type a message" $status]} {
         error "unexpected editor or status: $rows"
     }
-    return [lrange $rows 0 end-2]
+    if {$status eq "Connected  Enter send  Ctrl+D quit"} { return [lrange $rows 0 end-2] }
+    if {[lindex $rows end-2] ne "Provider: fake  Model: fake"} { error "missing live identity" }
+    return [lrange $rows 0 end-3]
 }
 
 proc check_idle {status expected} {
@@ -78,6 +82,10 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
         } sh $binary $dir/backend
     set slave $spawn_out(slave,name)
     see {Enter send}
+    set opening [transcript "Connected  Enter send  Ctrl+D quit"]
+    if {[lrange $opening end-1 end] ne [list "Provider: fake  Model: fake" "Live prompts can run tools"]} {
+        error "missing startup identity or tool warning"
+    }
     set pid [exec cat backend.pid]
     exec kill -0 $pid
     send -- "alpha\r"
@@ -97,7 +105,8 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     # Cancelling -> Cancelled may repaint only the suffix.
     see {Enter send}
     set stopped [transcript "Cancelled  Enter send  Ctrl+D quit"]
-    check_partial $stopped $first interrupt
+    if {[lindex $stopped end] ne {[Cancelled]}} { error "missing cancellation label" }
+    check_partial [lrange $stopped 0 end-1] $first interrupt
     send -- "omega\r"
     see {Completed  Enter send}
     check_idle Completed [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]

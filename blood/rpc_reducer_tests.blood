@@ -103,6 +103,7 @@ test "cancel waits for prompt" {
     assert cancel.target_id == "blood-prompt-1"
     let ack = Completion { command: "cancel", id: cancel.id.clone(), ok: true }
     dispatch_rpc(mut state, .Backend(.Finished(move ack)), commands)
+    assert !state.transcript.messages[1].cancelled
     dispatch_rpc(mut state, .Submit, commands)
     assert state.status == "Cancelling" && commands.len() == 0
     dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "late" }), commands)
@@ -111,10 +112,12 @@ test "cancel waits for prompt" {
     dispatch_rpc(mut state, .Backend(.Finished(cancelled.clone())), commands)
     assert state.status == "Cancelled" && state.draft.text() == "next"
     assert state.transcript.messages[1].text == "partial"
+    assert state.transcript.messages[1].cancelled
     dispatch_rpc(mut state, .Submit, commands)
     dispatch_rpc(mut state, .Backend(.Finished(move cancelled)), commands)
     dispatch_rpc(mut state, .Backend(.Reply { turn: 1, text: "old" }), commands)
     assert state.pending == "blood-prompt-2" && state.transcript.messages.len() == 3
+    assert state.transcript.messages[1].cancelled && !state.transcript.messages[2].cancelled
 }
 
 test "retry rejected cancel" {
@@ -154,6 +157,7 @@ test "completion beats queued cancellation" {
     finish_test_prompt(mut state, true)
     assert state.status == "Completed" && state.transcript.messages.len() == 2
     assert state.transcript.messages[1].text == "final"
+    assert !state.transcript.messages[1].cancelled
     let conn = test_connection()
     conn.phase = .Running
     next_write(mut conn, commands, 0)?
@@ -212,6 +216,8 @@ test "unsupported requests only cancel" {
         send_test_prompt(mut state, commands, "run")
         let id = state.pending.clone()
         dispatch_rpc(mut state, .Backend(.Started(id.clone())), commands)
+        dispatch_rpc(mut state, .Backend(.Turn(1)), commands)
+        dispatch_rpc(mut state, .Backend(.Delta { turn: 1, text: "partial" }), commands)
         let frame = std.text.from_utf8_slice(fixtures.field(tag)?.raw()?)?
         let .Some(request) = receive(mut conn, move frame, 0)? else { assert false; return }
         assert update_rpc(mut state, request.clone(), commands) is .Redraw
@@ -220,7 +226,11 @@ test "unsupported requests only cancel" {
         dispatch_rpc(mut state, .Submit, commands)
         assert commands.try_recv() is .Ok(.Cancel(cancel)) && cancel.target_id == id
         assert commands.len() == 0
-        finish_test_prompt(mut state, false)
+        let cancelled = tag == "tool.approval.requested"
+        let done = Completion { command: "prompt", id: id.clone(), ok: false, cancelled }
+        dispatch_rpc(mut state, .Backend(.Finished(move done)), commands)
+        let last = state.transcript.messages.len() - 1
+        assert state.transcript.messages[last].cancelled == cancelled
         assert state.status.contains("unsupported") && state.draft.text() == "yes"
     }
 }
