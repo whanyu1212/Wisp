@@ -165,8 +165,7 @@ fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>) {
         }
         for i in viewer.offset..end {
             let row = viewer.rows[i]
-            let color = if row.starts_with("- ") { v.theme.accent.foreground } else { v.theme.text.foreground }
-            v.text(ui.tokens.fit_with(row, width, .Right, v.width_method), .{ foreground: color })
+            v.text(ui.tokens.fit_with(row, width, .Right, v.width_method), diff_style(v.theme, row))
         }
         let hint = "Esc close  Left/Right files  Up/Down scroll  PgUp/PgDn"
         let footer = if viewer.rows.len() > viewer.page { "$end/${viewer.rows.len()}  $hint" } else { hint }

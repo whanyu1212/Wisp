@@ -1,5 +1,17 @@
 namespace wisp
 
+test "limit prose independently of code" {
+    let app = tui.TestApp.new<bool>(144, 38)
+    let log = Transcript {}
+    let prose = ""
+    for _ in 0..12 { prose.push("1234567890") }
+    log.messages.push(Message { user: false, text: "$prose\n```\n$prose\n```" })
+    paint_log(mut log, mut app)
+    assert app.row(0) == "│ Wisp"
+    assert app.row(1) == "│ ${prose[0..100]}" && app.row(2) == "│ ${prose[100..120]}"
+    assert app.row(4) == "│ $prose"
+}
+
 fn paint_log(mut log: Transcript, mut app: tui.TestApp<bool>) {
     let _ = app.draw { mut v =>
         let cols = v.width()
@@ -176,7 +188,7 @@ test "hold history above composer" {
     dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "\nnewest" }), commands)
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.row(0) == "Wisp  • first" && app.row(1).trim() == "second"
-    assert app.row(4) == "  line" && app.rt.grid.cursor_visible
+    assert app.row(4) == "    line" && app.rt.grid.cursor_visible
     screen.draft.clear()
     app.draw { mut v => draw_rpc(mut screen, mut v) }
     assert app.row(0) == "Wisp  • first" && app.row(3).trim() == "fourth"

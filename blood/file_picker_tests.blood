@@ -286,3 +286,24 @@ test "await file selection paint" {
         assert screen.draft.text() == "@src/main.py " && commands.len() == 0
     }
 }
+
+test "separate insertion from submit" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let app = tui.TestApp.new<Notice>(92, 24)
+    let screen = live_screen()
+    load_files(mut screen, commands)?
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    for _ in 0..2 {
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        let _ = live_input(mut screen, enter, "", commands, inbox)
+    }
+    assert !screen.files.open && screen.draft.text().starts_with("@") && commands.len() == 0
+    let .Ok(notice) = inbox.try_recv() else { assert false; return }
+    let _ = update_rpc(mut screen, move notice, commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    let _ = live_input(mut screen, enter, "", commands, inbox)
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+}

@@ -110,3 +110,30 @@ test "hide unsafe proposals entirely" {
     let target = unsafe.replace("../x", "x").replace(r#""arguments""#, r#""target":"other","arguments""#)
     assert conversation_event(decode_event(target, conn.seed)?)? is .Unsupported
 }
+
+test "deny withheld changes only" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new_mono<Notice>(92, 24)
+    for (name, args) in [
+        ("write", r#"{"path":"a","content":"password=PRIVATE"}"#),
+        ("edit", r#"{"path":"a","edits":[{"oldText":"a","newText":"\u202e"}]}"#),
+    ] {
+        let screen = live_screen()
+        let conn = test_connection()
+        conn.phase = .Running
+        send_test_prompt(mut screen, commands, "change")
+        conn.active_prompt = .Some(screen.pending.clone())
+        dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+        replay(mut screen, mut conn, proposal(name, args))?
+        for c in "gy".chars() {
+            app.draw { mut v => draw_rpc(mut screen, mut v) }
+            assert app.contains("changes hidden") && app.contains("Esc deny") && !app.contains("PRIVATE")
+            preview_key(mut screen, commands, c)
+        }
+        assert commands.len() == 0 && !app.contains("allow once")
+        let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }
+        let _ = rpc_input(mut screen, esc, "", commands)
+        assert commands.try_recv() is .Ok(.Approval { decision, .. }) && !decision.approved
+    }
+}

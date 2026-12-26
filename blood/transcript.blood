@@ -89,7 +89,8 @@ priv fn wrap_line(mut log: Transcript, pos: Position, prior: Option<Line>) -> Li
         code = row_code(text, block, pos.start, prior)
     }
     let at = pos.start
-    let width = log.width - continuation_indent(block, at)
+    let measure = if block.fence != 0 || block.delimiter { log.width } else { std.num.min(100u64, log.width) }
+    let width = measure - continuation_indent(block, at)
     let line = ui.tokens.next_wrapped_line_with(text, width, mut at, log.method)
     // A combined space can wrap the marker onto another row. Treat that
     // list as literal text instead of styling beyond the first row's end.
@@ -286,27 +287,55 @@ fn scroll(mut log: Transcript, code: u32) {
 }
 
 fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, rows: u16) {
-    let label: u64 = if cols >= 20 { 6 } else if cols >= 4 { 2 } else { 0 }
+    let rails = cols >= 44 && rows >= 9
+    let label: u64 = if rails && cols < 60 { 2 } else if rails { 8 }
+        else if cols >= 20 { 6 } else if cols >= 4 { 2 } else { 0 }
     reflow(mut log, cols.to_u64() - label, rows.to_u64(), v.width_method)
     let theme = v.theme()
-    for i in log.first..std.num.min(log.first + log.height, log.lines.len()) {
+    let end = std.num.min(log.first + log.height, log.lines.len())
+    // Decoration spends only unused rows. Paging and scroll anchors count
+    // content, so a heading can never push the last line off screen.
+    let spare = log.height - (end - log.first)
+    let headings: u64 = 0
+    if rails {
+        for i in log.first..end {
+            if line_at(log, i).pos.start == 0 { headings += 1 }
+        }
+    }
+    let separate = headings > 0 && spare >= headings
+    for i in log.first..end {
         let line = line_at(log, i)
         if line.cancellation {
-            v.text("[Cancelled]", .{ foreground: theme.quiet.foreground })
+            v.text("[Cancelled]", .{ foreground: theme.warn.foreground })
             continue
         }
         let message = log.messages[line.pos.message]
-        v.rich { mut v =>
-            if label > 0 {
-                let prefix = if label == 6 {
+        let name = if message.user { "You" } else if message.tool { "Tool" } else { "Wisp" }
+        let bg = if message.user { theme.raised } else if line.block.fence != 0 { theme.sunken } else { theme.base }
+        let rail = if theme.depth is .Mono { "| " } else if message.user { "▎ " } else { "│ " }
+        let edge = if message.user { theme.accent.foreground } else { theme.border }
+        if separate && line.pos.start == 0 {
+            if i > log.first && spare >= headings * 2 { v.text(" ") }
+            v.rich(.{ width: .Fill, background: bg }) { mut v =>
+                v.span(rail, .{ foreground: edge })
+                v.span(name, .{ foreground: theme.accent.foreground, bold: true })
+            }
+        }
+        v.rich(.{ width: .Fill, background: bg }) { mut v =>
+            if rails && (separate || label == 8 || line.pos.start > 0) {
+                v.span(rail, .{ foreground: edge })
+            }
+            if !separate && label > 0 && !(rails && label == 2 && line.pos.start > 0) {
+                let fits_name = rails && label == 2 && line.pos.start == 0
+                    && ui.tokens.str_width_range_with(message.text, 0, line.end, v.width_method, 0) + 6 <= cols.to_u64()
+                let prefix = if label >= 6 || fits_name {
                     if line.pos.start != 0 { "      " } else if message.user { "You   " }
                     else if message.tool { "Tool  " } else { "Wisp  " }
                 } else {
                     if line.pos.start != 0 { "  " } else if message.user { "> " }
                     else if message.tool { "+ " } else { "* " }
                 }
-                let color = if message.user { theme.quiet.foreground } else { theme.accent.foreground }
-                v.span(prefix, .{ foreground: color, bold: true })
+                v.span(prefix, .{ foreground: theme.accent.foreground, bold: true })
             }
             draw_markdown(mut v, message.text, line)
         }

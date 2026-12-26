@@ -32,7 +32,7 @@ test "paste stays inert" {
     assert press(mut chat, 0x202e) is .None
     assert chat.transcript.messages.is_empty()
     app.draw { mut v => draw(mut chat, mut v) }
-    assert app.row(5) == "> q界" && app.row(6).trim() == "e\u{301}!"
+    assert app.row(5) == "› q界" && app.row(6) == "  e\u{301}!"
     assert !app.ansi_str().contains("]52;")
     assert press(mut chat, terminal.KEY_ENTER) is .Redraw
     append_reply(mut chat.transcript, "\u{1b}]0;title\u{7}ok\u{200f}\u{1b}[31m")
@@ -187,7 +187,7 @@ test "wrap without changing prompt" {
     let chat = conversation(false)
     assert chat.draft.insert("  abc界e\u{301}!")
     app.draw { mut v => draw(mut chat, mut v) }
-    assert app.row(5) == ">   abc界" && app.row(6).trim() == "e\u{301}!"
+    assert app.row(5) == "›   abc界" && app.row(6) == "  e\u{301}!"
     assert app.rt.grid.cursor_visible && app.rt.grid.cursor_col == 4
     assert press(mut chat, terminal.KEY_LEFT) is .Redraw
     assert press(mut chat, terminal.KEY_BACKSPACE) is .Redraw

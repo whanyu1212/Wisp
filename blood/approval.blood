@@ -13,6 +13,7 @@ struct Approval {
     call_id: str,
     heading: str,
     detail: str,
+    reviewable: bool = false,
     armed: bool = false,
     visible: bool = false,
     sent: str = "",
@@ -66,16 +67,20 @@ fn approval_notice(request: WireToolApprovalRequested) -> Notice {
     let preview: Vec<str> = []
     let detail = approval_detail(request, mut preview) ?? ""
     if detail.is_empty() { return .Unsupported }
+    // A visible path alone cannot authorize an undisclosed mutation.
+    let reviewable = request.name == "read" || request.name == "bash" || !preview.is_empty()
     .Approval(Approval {
         call_id: request.call_id.clone(),
         heading: "Tool approval: ${request.name} (${request.safety})",
         detail: move detail,
+        reviewable,
         preview: move preview,
     })
 }
 
 fn draw_approval(mut request: Approval, mut v: tui.View<Notice>) {
     let hint = if !request.sent.is_empty() { "Decision sent" }
+        else if !request.reviewable { "Cannot review   Esc deny" }
         else if request.armed { "Ctrl+Y allow once   Esc deny" }
         else { "Ctrl+G review   Esc deny" }
     let width = v.width().to_u64()
@@ -88,8 +93,8 @@ fn draw_approval(mut request: Approval, mut v: tui.View<Notice>) {
         if request.visible {
             v.text(request.heading, .{ foreground: v.theme.accent.foreground, bold: true })
             v.text(request.detail, .{ foreground: v.theme.text.foreground })
-            for row in request.preview { v.text(row, .{ foreground: v.theme.text.foreground }) }
-            v.text(hint, .{ foreground: v.theme.accent.foreground })
+            for row in request.preview { v.text(row, diff_style(v.theme, row)) }
+            v.text(hint, .{ foreground: v.theme.warn.foreground, bold: true })
         } else {
             request.armed = false
             v.text("Resize to review; Esc deny")
@@ -102,10 +107,10 @@ fn approval_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sy
     if !current.sent.is_empty() || !(event is .Key { kind, .. } && kind == terminal.KEY_PRESS) { return }
     let request = current.clone()
     let deny = tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
-    let allow = request.visible && request.armed && !screen.layout_only
+    let allow = request.reviewable && request.visible && request.armed && !screen.layout_only
         && tui.matches_chord(tui.chord('y', terminal.MOD_CTRL), event)
     if !deny && !allow {
-        request.armed = request.visible && tui.matches_chord(tui.chord('g', terminal.MOD_CTRL), event)
+        request.armed = request.reviewable && request.visible && tui.matches_chord(tui.chord('g', terminal.MOD_CTRL), event)
         // Require a new paint between the two keys, including within one input batch.
         request.visible = false
         screen.run.approval = .Some(move request)

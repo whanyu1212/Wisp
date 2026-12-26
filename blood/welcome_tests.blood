@@ -1,0 +1,69 @@
+namespace wisp
+
+test "welcome activates local actions" {
+    let app = tui.TestApp.new_mono<bool>(44, 14)
+    let chat = conversation(false)
+    app.draw { mut v => draw(mut chat, mut v) }
+    assert app.contains("> Prepare a help draft") && app.contains("Terminal information")
+    assert !app.contains("project file") && !app.contains("commands")
+    assert press(mut chat, terminal.KEY_DOWN) is .Redraw
+    assert press(mut chat, terminal.KEY_ENTER) is .Redraw
+    assert chat.info && !streaming(chat)
+    assert press(mut chat, terminal.KEY_UP) is .Redraw
+    assert press(mut chat, terminal.KEY_ENTER) is .Redraw
+    assert chat.draft.text() == "help" && !streaming(chat)
+    assert input(mut chat, .Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_REPEAT }, "") is .Redraw
+    assert !streaming(chat)
+}
+
+test "welcome routes available actions" {
+    for (cols, rows) in [(44u16, 14u16), (92u16, 24u16), (144u16, 38u16)] {
+        let app = tui.TestApp.new<Notice>(cols, rows)
+        let commands = std.sync.Channel.new<Outgoing>(3)
+        defer std.sync.Channel.release(commands)
+        let screen = RpcScreen {}
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("Connecting") && !app.contains("/resume")
+        assert app.contains("Live prompts can run tools")
+        type_keys(mut app, mut screen, commands, "/early\r")
+        assert screen.draft.text() == "/early" && commands.len() == 0
+        dispatch_rpc(mut screen, .Backend(.Ready(1024)), commands)
+        assert screen.draft.text() == "/early" && commands.len() == 0
+        screen.draft.clear()
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("› Resume a session") && app.contains("/resume")
+        assert app.contains("Browse commands") && app.contains("Mention a project file")
+        assert app.contains("Live prompts can run tools") && app.contains("Connected")
+        type_keys(mut app, mut screen, commands, "\u{1b}[B\r")
+        assert screen.palette.open && commands.try_recv() is .Ok(.Commands { .. })
+        type_keys(mut app, mut screen, commands, "\u{10}")
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        type_keys(mut app, mut screen, commands, "\u{1b}[B\r")
+        assert screen.files.open && screen.draft.text() == "@" && commands.try_recv() is .Ok(.Files { .. })
+        assert screen.sent == 0
+        let fresh = live_screen()
+        app.draw { mut v => draw_rpc(mut fresh, mut v) }
+        type_keys(mut app, mut fresh, commands, "\r")
+        assert commands.try_recv() is .Ok(.Session { kind: .Catalog, .. }) && fresh.sent == 0
+    }
+}
+
+test "welcome honors terminal depth" {
+    for (term, color, mono, expected) in [
+        ("xterm-256color", "truecolor", false, "38;2;250;178;131"),
+        ("xterm-256color", "", false, "38;5;216"),
+        ("xterm", "", false, "93"),
+        ("dumb", "", true, "> Resume"),
+    ] {
+        let caps = terminal.caps_for_env(term, color, .None, .None, mono)
+        let rt = tui.Runtime.new<Notice>(92, 24, ui.tokens.Theme.Dark, caps, tui.RunConfig {})
+        let app = tui.TestApp<Notice> { rt, now_ns: 0 }
+        let screen = live_screen()
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("Resume a session") && app.contains("Live prompts can run tools")
+        assert app.ansi_str().contains(expected) || (mono && app.contains(expected))
+        if mono { assert !app.ansi_str().contains("38;") && !app.ansi_str().contains("48;") }
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.ansi_len() == 0
+    }
+}

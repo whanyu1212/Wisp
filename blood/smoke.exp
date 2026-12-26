@@ -59,6 +59,27 @@ send -- "\004"
 restored 0
 
 start 1 off
+exec stty rows 14 columns 44 < $slave
+require_output {> Prepare a help draft}
+require_output {Terminal information}
+send -- "\033\[B\r"
+require_output {44 x 14}
+send -- "\007"
+require_output {Offline}
+send -- "one\016two"
+require_output "two"
+foreach {width height} {92 24 144 38 44 14} {
+    exec stty rows $height columns $width < $slave
+    require_output {\x1b\[H}
+    require_output {> }
+    require_output one
+    require_output two
+    require_output {Enter send}
+}
+send -- "\004"
+restored 0
+
+start 1 off
 send -- "\007"
 require_output "80 x 24"
 exec stty rows 6 columns 32 < $slave

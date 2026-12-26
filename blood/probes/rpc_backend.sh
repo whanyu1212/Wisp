@@ -38,6 +38,8 @@ case "$SCENARIO" in
         echo $! > descendant.pid ;;
 esac
 echo '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-start","command_type":"get_state","ok":true,"error":null}'
+IFS= read -r scope
+test "$scope" = '{"type":"get_permissions","id":"blood-scope"}'
 start_prompt() {
     IFS= read -r prompt
     case "$prompt" in

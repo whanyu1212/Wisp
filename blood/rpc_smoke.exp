@@ -63,7 +63,8 @@ proc run_case {scenario diagnostic} {
                 set gate [open release r+]
                 puts $gate go
                 flush $gate
-                see "Enter send"
+                # The last 'd' may be retained from Held.
+                see "Connected  Enter"
                 close $gate
                 send -- "-late\r"
                 see Completed
@@ -72,7 +73,7 @@ proc run_case {scenario diagnostic} {
             set rc 0
         }
         queued - cancel {
-            see "Enter send"
+            see "Connected"
             if {$scenario eq "queued"} {
                 send -- "long-running\r\004"
             } else {
@@ -83,7 +84,7 @@ proc run_case {scenario diagnostic} {
             set rc 0
         }
         multiline {
-            see "Enter send"
+            see "Connected"
             send -- "\033\[200~first\nsecond\004\033\[201~"
             see second
             send -- "\016third"
@@ -95,7 +96,7 @@ proc run_case {scenario diagnostic} {
             set rc 0
         }
         allow - deny {
-            see "Enter send"
+            see "Connected"
             send -- "question\r"
             see "Tool #1 read"
             send -- "draft"
@@ -121,14 +122,14 @@ proc run_case {scenario diagnostic} {
             set rc 0
         }
         stream - interrupt - approval - lost - lost_signal {
-            see "Enter send"
+            see "Connected"
             send -- "question\r"
             switch $scenario {
                 stream {
                     see "first reply"
+                    see Completed
                     see {In 121  Out 17}
                     see {Run out 17}
-                    see Completed
                     send -- "follow-up\r"
                     see "second reply"
                     see Completed
@@ -138,6 +139,7 @@ proc run_case {scenario diagnostic} {
                     send -- "draft\r\033"
                     # The terminal may repaint only the suffix of Cancelling.
                     see {\[Cancelled\]}
+                    exec stty columns 81 < $spawn_out(slave,name)
                     see "Enter send"
                     send -- "-kept"
                     see kept
@@ -167,7 +169,7 @@ proc run_case {scenario diagnostic} {
             }
         }
         stall {
-            see "Enter send"
+            see "Connected"
             send -- "\033\[200~[string repeat x 262144]\033\[201~\r"
             see Sent
             send -- "editing"
@@ -176,12 +178,12 @@ proc run_case {scenario diagnostic} {
             send -- "\004"
         }
         signal {
-            see "Enter send"
+            see "Connected"
             exec kill -INT $ui
             set rc 130
         }
         hang - real - wake - finished_wake {
-            see "Enter send"
+            see "Connected"
             send -- "\004"
             if {$scenario ne "hang"} { set rc 0 }
         }

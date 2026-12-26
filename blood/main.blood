@@ -1,36 +1,11 @@
 namespace wisp
 
-fn red_theme(mut theme: tui.Theme) {
-    let red = match theme.depth {
-        .Truecolor => tui.Color.hex(0xff5058),
-        .C256 => tui.Color.palette(203),
-        .C16 => tui.Color.ansi(9),
-        .Mono => tui.Color.default(),
-    }
-    theme.accent.foreground = red
-    theme.border_focus = red
-}
-
 fn depth_label(depth: terminal.ColorDepth) -> str {
     match depth {
         .Truecolor => "Truecolor",
         .C256 => "256 colors",
         .C16 => "16 colors",
         .Mono => "Mono",
-    }
-}
-
-fn welcome(mut v: tui.View<bool>, cols: u16, rows: u16, frame: u64) {
-    let theme = v.theme()
-    let spacious = rows >= 10 && cols >= 24
-    v.col(tui.Box {
-        width: .Fill, height: .Fill, align: .Center, justify: .Center,
-        gap: if spacious { 1u8 } else { 0u8 },
-    }) { mut v =>
-        if rows >= 6 {
-            draw_logo(mut v, cols, rows - (if spacious { 2u16 } else { 1u16 }), frame)
-        }
-        v.text("Wisp Blood", .{ foreground: theme.accent.foreground, bold: true })
     }
 }
 
@@ -46,17 +21,19 @@ fn status_line(state: Conversation, mut v: tui.View<bool>, cols: u16, rows: u16)
     let theme = v.theme()
     let busy = streaming(state)
     let history = state.transcript.top.is_some()
-    let status = if state.info {
+    let status = if state.info && !busy {
         if cols < 24 { "$cols x $rows" } else { "$cols x $rows  ${depth_label(theme.depth)}" }
     } else if history && busy && cols >= 44 { "History · Streaming" }
+    else if history && busy { "History" }
     else if history { "History" }
     else if busy { "Streaming" }
     else if cols >= 36 { "Offline preview" }
     else { "Offline" }
     v.rich { mut v =>
         v.span(status, .{ foreground: theme.accent.foreground, bold: true })
-        let hint = if state.info { "  Ctrl+G back" }
-            else if busy { "  Esc stop" }
+        let hint = if busy { "  Esc stop" }
+            else if state.info { "  Ctrl+G back" }
+            else if state.welcome.visible { "  Enter open" }
             else if history { "  PgDn newer" }
             else { "  Enter send" }
         let width = ui.tokens.str_width_with(status, v.width_method)
@@ -64,8 +41,8 @@ fn status_line(state: Conversation, mut v: tui.View<bool>, cols: u16, rows: u16)
         if !status_hint(mut v, mut space, hint) && busy && !state.info {
             let _ = status_hint(mut v, mut space, "  Esc")
         }
+        if busy && !state.draft.is_empty() { let _ = status_hint(mut v, mut space, "  Held") }
         if cols >= 56 { let _ = status_hint(mut v, mut space, "  Ctrl+N newline") }
-        if cols >= 72 && !state.info { let _ = status_hint(mut v, mut space, "  Ctrl+G info") }
         if !status_hint(mut v, mut space, "  Ctrl+D quit") {
             let _ = status_hint(mut v, mut space, "  ^D quit")
         }
@@ -73,29 +50,31 @@ fn status_line(state: Conversation, mut v: tui.View<bool>, cols: u16, rows: u16)
 }
 
 fn draw(mut state: Conversation, mut v: tui.View<bool>) {
-    red_theme(mut v.theme)
+    familiar(mut v.theme)
     let theme = v.theme()
     let cols = v.width()
     let rows = v.height()
+    state.welcome.visible = false
     if cols == 0 || rows == 0 { return }
-    let prefix: u16 = if cols >= 4 { 2 } else { 0 }
-    let layout = draft_view(mut state.draft, cols - prefix, rows, v.width_method)
-    let history_rows = rows - layout.rows
+    let layout = editor_layout(mut state.draft, cols, rows, v.width_method)
     v.col(tui.Box { width: .Fill, height: .Fill, background: theme.base }) { mut v =>
-        if history_rows > 1 {
+        if layout.header { draw_header(mut v, "Wisp Blood", "Ctrl+G info", cols) }
+        if layout.body > 0 {
             if state.transcript.messages.is_empty() {
-                welcome(mut v, cols, history_rows - 1, state.frame)
+                welcome(mut v, mut state.welcome, cols, layout.body, .Offline, state.draft.is_empty(), state.frame)
             } else {
                 v.col(tui.Box.fill()) { mut v =>
-                    draw_transcript(mut state.transcript, mut v, cols, history_rows - 1)
+                    draw_transcript(mut state.transcript, mut v, cols, layout.body)
                 }
             }
         }
-        v.row(tui.Box { width: .Fill, height: .fixed(layout.rows), background: theme.sunken }) { mut v =>
-            if prefix > 0 { v.text("> ", .{ foreground: theme.accent.foreground, bold: true }) }
-            draw_draft(mut v, mut state.draft, layout, cols - prefix)
+        composer(mut v, mut state.draft, layout)
+        if layout.status > 0 { status_line(state, mut v, cols, rows) }
+        if layout.status == 2 {
+            let help = if state.welcome.visible { "Up/Down choose  Type to draft" }
+                else { "PgUp/PgDn history" }
+            v.text(help, .{ foreground: theme.quiet.foreground })
         }
-        if rows >= 2 { status_line(state, mut v, cols, rows) }
     }
 }
 

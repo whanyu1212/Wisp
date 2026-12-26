@@ -3,8 +3,6 @@ namespace wisp
 struct SessionHistory {
     id: str = "",
     path: str = "",
-    cwd: str = "",
-    label: str = "",
     leaf: Option<str> = .None,
     tail: str = "",
     live_entry: str = "",

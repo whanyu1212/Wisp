@@ -32,7 +32,7 @@ proc run_models {} {
         test "$before" = "$(stty -g)"
         echo RESTORED
     } sh $binary $backend
-    see {Enter send}
+    see {Connected}
     set pid [exec cat backend.pid]
     send -- "kept draft\020provider"
     see {> /provider}
@@ -54,8 +54,8 @@ proc run_models {} {
     see {Applying model}
     puts $apply go
     flush $apply
-    see {Provider: remote  Model: basic  Effort: HIGH}
     see {kept draft}
+    see {Provider: remote  Model: basic  Effort: HIGH}
     see {Model applied}
     close $load
     close $apply

@@ -19,7 +19,7 @@ struct SessionCatalog {
 
 enum SessionReport {
     Catalog { page: SessionCatalog },
-    Selected { session: str, path: str, leaf: Option<str> },
+    Selected { session: str, path: str, leaf: Option<str>, name: str },
     Messages { page: HistoryPage },
     Unavailable,
 }
@@ -42,11 +42,6 @@ struct SessionState {
 
 fn session_blocks_prompt(s: SessionState) -> bool {
     s.open || s.blocked || !s.request_id.is_empty()
-}
-
-fn session_caption(s: SessionState) -> str {
-    let older = if s.history.before.is_empty() { "" } else { "  PgUp older" }
-    if s.history.label.is_empty() { "" } else { "$older  ${s.history.label}  cwd: ${s.history.cwd}" }
 }
 
 fn catalog_notice(page: WireRpcSessionsReported) -> Notice {
@@ -73,6 +68,7 @@ fn catalog_notice(page: WireRpcSessionsReported) -> Notice {
 fn selected_notice(selected: WireRpcSessionSelected) -> Notice {
     let report = SessionReport.Selected {
         session: selected.session_id.clone(), path: selected.session_path.clone(), leaf: selected.active_leaf_id.clone(),
+        name: session_title(selected.session_name ?? ""),
     }
     .Session { id: selected.command_id.clone(), report: move report }
 }
@@ -133,6 +129,8 @@ fn session_request(mut state: RpcScreen, kind: SessionOp, cursor: str) -> Option
 
 fn session_sent(mut state: RpcScreen, kind: SessionOp) {
     if kind is .Select {
+        state.inspecting_scope = false
+        state.pending_permission = "?"
         state.sessions.workspace = ""
         state.sessions.warning = false
     }
@@ -180,6 +178,8 @@ fn finish_session(mut state: RpcScreen, done: Completion) -> Option<Outgoing> {
         }
         // Even a missing or inconsistent success report may mean Wisp switched.
         state.meter = TurnMeter {}
+        state.title = ""
+        state.permission = "?"
         state.sessions.blocked = true
         state.sessions.history = SessionHistory {}
         state.transcript = Transcript {}
@@ -187,11 +187,12 @@ fn finish_session(mut state: RpcScreen, done: Completion) -> Option<Outgoing> {
         let choice = state.sessions.catalog.choices[state.sessions.index]
         if state.sessions.warning {
             state.status = "Session restore warning"
-        } else if done.ok && report is .Some(.Selected { session, path, leaf })
+        } else if done.ok && report is .Some(.Selected { session, path, leaf, name })
             && session == choice.id && path == choice.path && !state.sessions.workspace.is_empty() {
+            state.title = move name
+            state.permission = std.mem.replace(mut state.pending_permission, "?")
             state.sessions.history = SessionHistory {
-                id: move session, path: move path, leaf: move leaf, label: choice.label.clone(),
-                cwd: state.sessions.workspace.clone(),
+                id: move session, path: move path, leaf: move leaf,
             }
             return session_request(mut state, .Latest, "")
         }

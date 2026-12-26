@@ -158,7 +158,7 @@ fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line) {
     while code is .Some(span) && span.start < row.end {
         if at < span.start { v.span(text[at..span.start], .{ foreground: normal }) }
         let end = std.num.min(span.end, row.end)
-        v.span(text[std.num.max(at, span.start)..end], .{ foreground: accent, bold: true })
+        v.span(text[std.num.max(at, span.start)..end], .{ foreground: v.theme.warn.foreground, bold: true })
         at = end
         if at == row.end { return }
         code = inline_code(text, at, block.end)

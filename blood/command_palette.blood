@@ -118,7 +118,7 @@ fn finish_commands(mut palette: CommandPalette, done: Completion) {
     }
 }
 
-priv fn open_palette(mut screen: RpcScreen, slash: bool, commands: std.sync.Channel<Outgoing>) {
+fn open_palette(mut screen: RpcScreen, slash: bool, commands: std.sync.Channel<Outgoing>) {
     let id = "blood-commands-${screen.command_count + 1}"
     let text = "{\"type\":\"get_commands\",\"id\":\"$id\"}"
     screen.palette = CommandPalette { open: true, slash }
@@ -162,7 +162,7 @@ fn palette_input(mut screen: RpcScreen, event: terminal.Event, bytes: [u8],
     if !screen.palette.open {
         if !shortcut && !(slash && screen.draft.is_empty()) { return false }
         if !screen.pending.is_empty() || screen.sessions.open || !screen.sessions.request_id.is_empty()
-            || screen.disconnected { return false }
+            || screen.client_limit == 0 { return false }
         if event is .Key { kind, .. } && kind == terminal.KEY_PRESS {
             open_palette(mut screen, slash, commands)
         }

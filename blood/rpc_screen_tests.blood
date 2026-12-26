@@ -10,7 +10,7 @@ priv fn type_keys(mut app: tui.TestApp<Notice>, mut screen: RpcScreen,
 priv fn check_editor(mut app: tui.TestApp<Notice>, mut screen: RpcScreen, row: u64, text: str)
     needs { std.r#test.Asserts } {
     app.draw { mut v => draw_rpc(mut screen, mut v) }
-    std.r#test.assert_eq("editor row $row", app.row(row), text)
+    std.r#test.assert_eq("editor row $row", app.row(row), "› $text")
     assert app.rt.focus.current == tui.Id.root().child("draft")
     assert tui.audit_focus(app.rt).is_empty()
 }
@@ -133,7 +133,8 @@ test "send and recover multiline" {
     type_keys(mut app, mut screen, commands, "\u{e}last  ")
     let prompt = "  first\n界\nthird\nlast  "
     assert commands.len() == 0 && screen.draft.text() == prompt
-    check_editor(mut app, mut screen, 6, "界")
+    check_editor(mut app, mut screen, 5, "  first")
+    assert app.row(6) == "  界"
     type_keys(mut app, mut screen, commands, "\r")
     let .Ok(.Prompt { text, .. }) = commands.try_recv() else { assert false; return }
     assert std.json.Cursor.new(text).field("prompt")?.as_str()? == prompt
@@ -158,13 +159,15 @@ test "resize streaming multiline draft" {
     dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
     type_keys(mut app, mut screen, commands, "one\u{e}two\u{e}three\u{e}four\r")
     dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "reply" }), commands)
-    check_editor(mut app, mut screen, 6, "four")
+    check_editor(mut app, mut screen, 3, "one")
+    assert app.row(6) == "  four"
     assert app.rt.grid.cursor_visible && app.rt.grid.cursor_row == 6
     app.resize(20, 5)
-    check_editor(mut app, mut screen, 3, "four")
+    check_editor(mut app, mut screen, 2, "three")
+    assert app.row(3) == "  four"
     type_keys(mut app, mut screen, commands, "\u{1b}[A\u{1b}[A\u{1b}[5~")
-    check_editor(mut app, mut screen, 3, "two")
-    assert app.row(2) == "one" && app.rt.grid.cursor_row == 3
+    check_editor(mut app, mut screen, 2, "one")
+    assert app.row(3) == "  two" && app.rt.grid.cursor_row == 3
     assert app.row(0) == "You   ask" && app.rt.grid.cursor_visible
     assert screen.draft.text() == "one\ntwo\nthree\nfour" && commands.len() == 0
 }
