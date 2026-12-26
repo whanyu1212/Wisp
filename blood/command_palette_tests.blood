@@ -123,6 +123,87 @@ test "open models from commands" {
     }
 }
 
+priv fn choose_context(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) fails { RpcError, std.json.Bad } {
+    palette_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    palette_ready(mut screen, commands, COMMAND_LIST.replace("resume", "context"))?
+    for c in "context".chars() { palette_key(mut screen, commands, c) }
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+}
+
+test "inspect session totals on demand" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    let app = tui.TestApp.new<Notice>(48, 5)
+    screen.draft.set_text("kept")
+    screen.sessions.history.id = "session-1"
+    choose_context(mut screen, commands)?
+    let .Ok(.Stats { id, text }) = commands.try_recv() else { assert false; return }
+    assert text == r#"{"type":"get_session_stats","id":"blood-stats-1"}"#
+    let frame = provide { std.sys.Host } { usage_fixture("session.stats")? }
+    replay(mut screen, mut conn, frame.replace("stats-1", id))?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Loading context") && !app.contains("3000")
+    let done = Completion { id: id.clone(), command: "get_session_stats", ok: true }
+    dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Context 3000 estimated") && app.contains("Window 10000") && app.contains("Auto compaction on")
+    assert app.contains("Esc close  Up/Down scroll") && !app.contains("Output")
+    palette_key(mut screen, commands, terminal.KEY_END)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Input 2900") && app.contains("Output 100") && app.contains("Total 3000")
+    app.resize(48, 16)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Context 3000 estimated") && !app.contains("0.0123")
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert screen.draft.text() == "kept" && commands.len() == 0 && !screen.palette.open
+}
+
+test "discard stale session statistics" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    let frame = provide { std.sys.Host } { usage_fixture("session.stats")? }
+    let app = tui.TestApp.new<Notice>(48, 12)
+    for problem in ["missing", "duplicate", "rejected", "session", "wake"] {
+        let screen = live_screen()
+        choose_context(mut screen, commands)?
+        assert commands.try_recv() is .Ok(.Stats { .. })
+        palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+        choose_context(mut screen, commands)?
+        let .Ok(.Stats { id, .. }) = commands.try_recv() else { assert false; return }
+        replay(mut screen, mut conn, frame.replace("stats-1", "blood-stats-1"))?
+        if problem == "session" { screen.sessions.history.id = "another" }
+        if problem != "missing" { replay(mut screen, mut conn, frame.replace("stats-1", id))? }
+        if problem == "duplicate" { replay(mut screen, mut conn, frame.replace("stats-1", id))? }
+        if problem == "wake" { dispatch_rpc(mut screen, .Backend(.WakeStarted("wake")), commands) }
+        let done = Completion { id: id.clone(), command: "get_session_stats", ok: problem != "rejected" }
+        dispatch_rpc(mut screen, .Backend(.Finished(move done)), commands)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert !app.contains("3000") && (app.contains("Context stale") || app.contains("Context unavailable"))
+        palette_key(mut screen, commands, 'c', terminal.MOD_CTRL)
+        assert !screen.palette.open && commands.len() == 0
+    }
+}
+
+test "reserve prompt cancellation after stats" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    screen.draft.set_text("ask")
+    choose_context(mut screen, commands)?
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    palette_key(mut screen, commands, terminal.KEY_ENTER)
+    palette_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_recv() is .Ok(.Stats { .. })
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+    assert commands.try_recv() is .Ok(.Cancel(_))
+}
+
 test "keep command metadata inert" {
     let screen = live_screen()
     let app = tui.TestApp.new<Notice>(60, 8)

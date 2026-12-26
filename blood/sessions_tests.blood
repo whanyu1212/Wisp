@@ -104,6 +104,7 @@ test "preserve drafts on failure" {
     let commands = std.sync.Channel.new<Outgoing>(1)
     defer std.sync.Channel.release(commands)
     screen.transcript.messages.push(Message { user: true, text: "previous" })
+    screen.meter = TurnMeter { turn: 3, run_output: .Some(44) }
     screen.draft.set_text("unsent")
     screen.saved.push_front("recovered")
     open_sessions(mut screen, commands)?
@@ -113,10 +114,12 @@ test "preserve drafts on failure" {
     assert commands.len() == 0
     session_finish(mut screen, commands, "select_session", false)
     assert screen.status == "Switch failed" && screen.transcript.messages[0].text == "previous"
+    assert screen.meter.turn == 3
     assert !session_blocks_prompt(screen.sessions)
     select_target(mut screen, commands)?
     session_finish(mut screen, commands, "get_messages", false)
     assert screen.status == "History load failed" && screen.transcript.messages.is_empty()
+    assert screen.meter.turn == 0
     dispatch_rpc(mut screen, .Submit, commands)
     assert screen.draft.text() == "unsent" && commands.len() == 0
     dispatch_rpc(mut screen, .SwapDraft, commands)

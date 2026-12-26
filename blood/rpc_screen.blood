@@ -54,6 +54,9 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
     if !screen.transcript.messages.is_empty() { identity.push(session_caption(screen.sessions)) }
     let layout = draft_view(mut screen.draft, width, height, v.width_method)
     let body = height - layout.rows
+    // Preserve eight transcript rows for paging on short terminals. On
+    // those screens use only space left after the footer shortcuts.
+    let separate_meter = body >= 11
     v.col(tui.Box.fill()) { mut v =>
         if body > 1 {
             if screen.files.open {
@@ -78,14 +81,18 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
                     }
                 }
             } else {
-                let activity = !screen.run.tools.calls.is_empty() && body > 3
+                let activity = screen.run.tool_batch && body > 3
+                let meter = if separate_meter { turn_meter(screen.meter, screen.pending.is_empty(), width.to_u64()) }
+                    else { "" }
                 let rows = if activity { body - 3 } else if height >= 5 { body - 2 } else { body - 1 }
+                if !meter.is_empty() { rows -= 1 }
                 v.col(tui.Box.fill()) { mut v =>
                     draw_transcript(mut screen.transcript, mut v, width, rows)
                 }
                 if activity {
                     v.text(tool_strip(screen.run.tools, width, v.width_method), .{ foreground: v.theme.text.foreground })
                 }
+                if !meter.is_empty() { v.text(meter, .{ foreground: v.theme.text.foreground }) }
                 if height >= 5 { v.text(identity, .{ foreground: v.theme.quiet.foreground }) }
             }
         }
@@ -98,11 +105,21 @@ fn draw_rpc(mut screen: RpcScreen, mut v: tui.View<Notice>) {
             let hint = if screen.sessions.history.retry { "  PgUp retry" }
                 else if screen.client_limit == 0 || session_blocks_prompt(screen.sessions) { "" }
                 else if screen.models.blocked { "  Paused: Ctrl+O models" }
+                else if screen.pending.is_empty() && screen.status.len() + 12 > width.to_u64() { " Enter send" }
                 else if screen.pending.is_empty() { "  Enter send" }
                 else if screen.run.cancel_id.is_empty() { "  Esc stop" }
                 else { "" }
             let swap = if screen.saved.is_empty() { "" } else { "  Ctrl+R swap drafts" }
-            v.text("${screen.status}$swap$hint  Ctrl+D quit", .{ foreground: v.theme.accent.foreground })
+            let status = agent_status(screen, width.to_u64())
+            let footer = if screen.pending.is_empty() { "$status$swap$hint" } else { "$status$hint" }
+            if !screen.pending.is_empty() && footer.len() + swap.len() <= width.to_u64() { footer.push(swap) }
+            let quit = "  Ctrl+D quit"
+            if footer.len() + quit.len() <= width.to_u64() { footer.push(quit) }
+            if !separate_meter && footer.len() + 2 < width.to_u64() {
+                let meter = turn_meter(screen.meter, screen.pending.is_empty(), width.to_u64() - footer.len() - 2)
+                if !meter.is_empty() { footer.push("  $meter") }
+            }
+            v.text(footer, .{ foreground: v.theme.accent.foreground })
         }
     }
 }
@@ -116,6 +133,7 @@ fn send_rpc(mut screen: RpcScreen, move command: Outgoing, commands: std.sync.Ch
     let admitted: RpcAction = match command {
         .Files { id, .. } => .FilesSent(id.clone()),
         .Commands { id, .. } => .CommandsSent(id.clone()),
+        .Stats { id, .. } => .StatsSent(id.clone()),
         .Session { kind, .. } => .SessionSent(kind),
         .Prompt { id, .. } => .PromptSent(id.clone()),
         .Cancel(request) => .CancelSent(request.id.clone()),

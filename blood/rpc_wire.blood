@@ -137,6 +137,13 @@ fn completion(event: WireRpcCommandFinished) -> Completion {
 @derive(Copy)
 enum Outcome { Completed, Failed, Cancelled }
 
+struct Reply {
+    turn: u64,
+    text: str,
+    entry: Option<str> = .None,
+    usage: Option<Tokens> = .None,
+}
+
 // Project just the conversation fields. No raw event, tool arguments or
 // backend diagnostics cross into the renderer.
 enum Notice {
@@ -147,16 +154,22 @@ enum Notice {
     Session { id: str, report: SessionReport },
     Workspace { cwd: str },
     RestoreWarning,
-    SavedReply { turn: u64, text: str, entry: str },
+    Stats { id: str, snapshot: SessionUsage },
     WakeStarted { id: str },
     Ready { client_limit: u64 },
     Identity { provider: str, model: str, effort: str },
     Started { id: str },
     Turn { turn: u64 },
+    Responding { turn: u64 },
     Delta { turn: u64, text: str },
-    Reply { turn: u64, text: str },
+    Reply { reply: Reply },
+    Budget { turn: u64, budget: RequestBudget },
+    Pressure { turn: u64 },
+    Overflow { turn: u64 },
+    Retry { turn: u64, attempt: i64, limit: i64 },
+    Compacting { active: bool },
     TurnEnded { turn: u64 },
-    Ended { outcome: Outcome },
+    Ended { outcome: Outcome, output: Option<i64> },
     Unsupported,
     Approval { request: Approval },
     Resolved { call_id: str },
@@ -254,6 +267,23 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .RpcWorkspaceReported(report) => .Workspace(terminal.sanitize(report.cwd).replace("\n", " ")),
         .ErrorEvent(_) => .RestoreWarning,
         .TurnStarted(start) => .Turn(conversation_turn(start.turn)?),
+        .MessageStarted(start) => {
+            if start.role != "assistant" { return .Other }
+            .Responding(conversation_turn(start.turn)?)
+        },
+        .SessionStatsReported(report) => .Stats {
+            id: report.command_id.clone(), snapshot: session_usage(report.stats),
+        },
+        .ContextEstimated(ctx) => .Budget {
+            turn: conversation_turn(ctx.turn)?, budget: request_budget(ctx.budget),
+        },
+        .ContextPressure(ctx) => .Pressure(conversation_turn(ctx.turn)?),
+        .ContextOverflow(ctx) => .Overflow(conversation_turn(ctx.turn)?),
+        .ProviderRetrying(retry) => .Retry {
+            turn: conversation_turn(retry.turn)?, attempt: retry.attempt, limit: retry.max_attempts,
+        },
+        .CompactionStarted(_) => .Compacting(true),
+        .CompactionCompleted(_) => .Compacting(false),
         .MessageDelta(chunk) => {
             let turn = conversation_turn(chunk.turn)?
             if chunk.role != "assistant" || chunk.content_kind != "text" { return .Other }
@@ -262,13 +292,11 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .MessageCompleted(reply) => {
             let turn = conversation_turn(reply.turn)?
             if reply.role != "assistant" { return .Other }
-            if reply.message_entry_id is .Some(entry) {
-                return .SavedReply { turn, entry: entry.clone(), text: std.mem.take(mut reply.content) }
-            }
-            .Reply { turn, text: std.mem.take(mut reply.content) }
+            let usage: Option<Tokens> = if reply.usage is .Some(counts) { .Some(reported_tokens(counts)) } else { .None }
+            .Reply(Reply { turn, entry: reply.message_entry_id.clone(), text: std.mem.take(mut reply.content), usage })
         },
         .TurnCompleted(end) => .TurnEnded(conversation_turn(end.turn)?),
-        .AgentCompleted(end) => .Ended(outcome(end.outcome)?),
+        .AgentCompleted(end) => .Ended { outcome: outcome(end.outcome)?, output: end.output_tokens },
         .ToolCallRequested(call) => tool_notice(call.call_id, call.name, .Requested),
         .ToolExecutionStarted(call) => tool_notice(call.call_id, call.name, .Running),
         .ToolExecutionProgress(p) => tool_notice(p.call_id, p.name, .Progress,

@@ -8,6 +8,9 @@ enum ReplyPhase { Waiting, Open, Streaming, Closed }
 
 struct PromptRun {
     started: bool = false,
+    compacting: bool = false,
+    tool_batch: bool = false,
+    model_activity: str = "",
     turn: u64 = 0,
     phase: ReplyPhase = .Waiting,
     outcome: Option<Outcome> = .None,
@@ -37,6 +40,7 @@ struct RpcScreen {
     cancels: u64 = 0,
     pending: str = "",
     run: PromptRun = PromptRun {},
+    meter: TurnMeter = TurnMeter {},
     saved: std.VecDeque<str> = std.VecDeque.new(),
     status: str = "Connecting",
     provider: str = "unknown",
@@ -52,6 +56,7 @@ struct RpcScreen {
 enum RpcAction {
     FilesSent { id: str },
     CommandsSent { id: str },
+    StatsSent { id: str },
     SessionKey { code: u32 },
     SessionSent { kind: SessionOp },
     Submit,
@@ -132,6 +137,7 @@ priv fn write_reply(mut messages: Vec<Message>, phase: ReplyPhase, move text: st
 
 fn reply_text(mut state: RpcScreen, turn: u64, text: str, complete: bool) {
     if turn != state.run.turn || state.run.phase is .Closed || state.run.phase is .Waiting { return }
+    state.run.model_activity = ""
     let clean = terminal.sanitize(text)
     let phase = state.run.phase
     if phase is .Streaming || !clean.is_empty() {
@@ -205,6 +211,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
     }
     match move notice {
         .InputBoundary => (),
+        .Stats { id, snapshot } => stage_stats(mut state.palette, id, move snapshot, state.sessions.history.id),
         .Files(report) => stage_files(mut state, move report),
         .ProjectInvalidated(generation) => {
             if generation > state.project_generation {
@@ -232,11 +239,15 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .WakeStarted(id) => {
+            invalidate_stats(mut state.palette)
+            state.meter = TurnMeter {}
             state.wake_id = move id
             state.wake_cancel_sent = false
         },
         .ModelCatalog { id, catalog } => stage_models(mut state.models, id, move catalog),
         .Identity { provider, model, effort } => {
+            invalidate_stats(mut state.palette)
+            state.meter = TurnMeter {}
             invalidate_models(mut state)
             state.provider = move provider
             state.model = move model
@@ -256,6 +267,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             recover_prompt(mut state)
             finish_tools(mut state, "disconnected")
             state.run = PromptRun {}
+            state.meter = TurnMeter {}
             state.pending = ""
             state.client_limit = 0
             state.disconnected = true
@@ -268,6 +280,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .Finished(done) => {
+            if done.command == "get_session_stats" {
+                finish_stats(mut state.palette, done)
+                return .None
+            }
             if done.command == "get_project_files" {
                 finish_files(mut state, done)
                 return .None
@@ -312,13 +328,19 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                 return unsupported_request(mut state)
             }
         },
-        .Ended(outcome) => {
+        .Ended { outcome, output } => {
             state.run.approval = .None
-            if state.run.started && state.run.outcome.is_none() { state.run.outcome = .Some(outcome) }
+            if state.run.started && state.run.outcome.is_none() {
+                state.run.outcome = .Some(outcome)
+                state.meter.run_output = output
+            }
         },
         .Tool(update) => {
             if state.run.started && state.run.outcome.is_none()
                 && (!state.run.unsupported || update.phase is .Finished) {
+                // The batch ends at turn.completed, even when the bounded
+                // history has no room for this call or its nested events.
+                state.run.tool_batch = true
                 record_tool(mut state.run.tools, move update)
             }
         },
@@ -346,17 +368,39 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                         state.run.tools.turn_start = state.run.tools.calls.len()
                         state.run.turn = turn
                         state.run.phase = .Open
+                        state.run.model_activity = ""
+                        state.run.tool_batch = false
+                        state.meter = TurnMeter { turn }
                     }
                 },
+                .Budget { turn, budget } => {
+                    if turn == state.meter.turn && state.run.phase is .Open {
+                        state.meter.budget = .Some(move budget)
+                    }
+                },
+                .Pressure(turn) => if turn == state.meter.turn { state.meter.warning = "High context" },
+                .Overflow(turn) => if turn == state.meter.turn { state.meter.warning = "Overflow" },
+                .Retry { turn, attempt, limit } => {
+                    if turn == state.run.turn && state.run.phase is .Open && attempt > 0 && limit >= attempt {
+                        state.run.model_activity = "Retry $attempt/$limit"
+                    }
+                },
+                .Responding(turn) => {
+                    if turn == state.run.turn && state.run.phase is .Open { state.run.model_activity = "Responding" }
+                },
+                .Compacting(active) => state.run.compacting = active,
                 .Delta { turn, text } => reply_text(mut state, turn, text, false),
-                .Reply { turn, text } => reply_text(mut state, turn, text, true),
-                .SavedReply { turn, text, entry } => {
-                    if turn == state.run.turn && (state.run.phase is .Open || state.run.phase is .Streaming) {
-                        state.sessions.history.live_entry = move entry
+                .Reply(reply) => {
+                    if reply.turn == state.run.turn && (state.run.phase is .Open || state.run.phase is .Streaming) {
+                        if reply.entry is .Some(entry) { state.sessions.history.live_entry = entry.clone() }
+                        state.meter.response = reply.usage
+                        reply_text(mut state, reply.turn, reply.text, true)
                     }
-                    reply_text(mut state, turn, text, true)
                 },
-                .TurnEnded(turn) => if turn == state.run.turn { state.run.phase = .Closed },
+                .TurnEnded(turn) => if turn == state.run.turn {
+                    state.run.phase = .Closed
+                    state.run.tool_batch = false
+                },
                 _ => (),
             }
         },
@@ -380,6 +424,7 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             state.command_count += 1
             state.palette.request = move id
         },
+        .StatsSent(id) => state.palette.stats.request = move id,
         .ModelSent(phase) => model_sent(mut state, phase),
         .WakeCancelSent => {
             state.cancels += 1
@@ -393,6 +438,7 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
         .Stop => return prepare_cancel(mut state),
         .Backend(notice) => return apply_notice(mut state, move notice),
         .PromptSent(id) => {
+            state.meter = TurnMeter {}
             state.sessions.history.live_entry = ""
             state.sent += 1
             state.pending = move id

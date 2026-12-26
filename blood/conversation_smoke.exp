@@ -42,7 +42,13 @@ proc transcript {status} {
     }
     if {$status eq "Connected  Enter send  Ctrl+D quit"} { return [lrange $rows 0 end-2] }
     if {[lindex $rows end-2] ne "Provider: fake  Model: fake"} { error "missing live identity" }
-    return [lrange $rows 0 end-3]
+    set turn [expr {[string match "Streaming*" $status] ? "Turn" : "Last turn"}]
+    set meter [lindex $rows end-3]
+    if {![regexp {^(Over budget  )?(Turn|Last turn) 1  Ctx ([1-9][0-9]*)/1000 estimated  Tokens \?$} \
+        $meter _ warning observed count] || $observed ne $turn || ($count >= 1000 && $warning eq "")} {
+        error "unexpected request budget: $meter"
+    }
+    return [lrange $rows 0 end-4]
 }
 
 proc check_idle {status expected} {
@@ -90,6 +96,16 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     }
     set pid [exec cat backend.pid]
     exec kill -0 $pid
+    send -- "/diff"
+    see {> /diff}
+    send -- "\r"
+    see {TRUNCATED Git diff|Git diff vs HEAD}
+    see {modified a-change.txt}
+    see {- 2: previous text}
+    see {\+ 2: revised text}
+    send -- "\033"
+    see {Type a message}
+    puts "Offline Git snapshot and changed line numbers passed"
     send -- "/help"
     see {> /help}
     send -- "\r"
@@ -123,9 +139,19 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     see {END}
     see {Completed  Enter send}
     check_idle Completed $first
-    puts "Partial reply, completed transcript and idle passed"
+    puts "Partial reply, request budget and completed transcript passed"
 
-    send -- "interrupt\r"
+    send -- "interrupt\020context"
+    see {> /context}
+    send -- "\r"
+    see {Context [1-9][0-9]* estimated}
+    see {Window 1000}
+    see {No reported tokens}
+    see {Esc close}
+    send -- "\033"
+    see {interrupt}
+    puts "Session context, unavailable usage and draft restoration passed"
+    send -- "\r"
     see {BEGIN}
     see {Streaming  Esc stop}
     send -- "\033"
@@ -178,6 +204,17 @@ set dir [file normalize [exec mktemp -d]]
 set failed [catch {
     file mkdir $dir/home $dir/work
     cd $dir/work
+    set git [list env -i HOME=$dir/home PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 git \
+        -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null]
+    exec {*}$git init -q
+    set f [open a-change.txt w]
+    puts $f "unchanged\nprevious text"
+    close $f
+    exec {*}$git add a-change.txt
+    exec {*}$git commit -q -m fixture
+    set f [open a-change.txt w]
+    puts $f "unchanged\nrevised text"
+    close $f
     file mkdir src
     foreach path [list "src/example file.py" "PRIVATE_FILE.key"] {
         set file [open $path w]

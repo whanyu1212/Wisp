@@ -179,6 +179,7 @@ fn finish_session(mut state: RpcScreen, done: Completion) -> Option<Outgoing> {
             return .None
         }
         // Even a missing or inconsistent success report may mean Wisp switched.
+        state.meter = TurnMeter {}
         state.sessions.blocked = true
         state.sessions.history = SessionHistory {}
         state.transcript = Transcript {}

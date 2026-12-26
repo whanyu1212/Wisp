@@ -225,6 +225,7 @@ expect rpc_smoke.exp ./wisp-blood "$(command -v wisp)"
 The activity line shows the latest tool, its call number and progress. A
 parent number before `>` identifies a nested call. When a prompt ends,
 the transcript keeps a summary of up to 32 calls in first-seen order.
+Beyond that limit the activity line marks the batch as `32+` while it runs.
 Output size is measured in bytes. Truncated results and omitted calls are
 marked. Raw output, arguments, call IDs and backend error messages stay hidden.
 
@@ -269,7 +270,9 @@ The two paths select the built client and Python interpreter. The smoke runs
 disposable workspace. It starts with an empty environment, a temporary home
 and `WISP_TRUST=0`. It needs no provider credentials or network access.
 
-The test resizes a real PTY to read complete transcript rows during streaming,
+The test creates a temporary Git repository and checks `/diff`, command
+search, model selection, `/context` and `@` completion with the fake provider.
+It resizes a real PTY to read complete transcript rows during streaming,
 after completion, after **Esc** and after a follow-up. It checks that **Ctrl+D**
 restores terminal modes and shell input and that the backend PID is gone.
 
@@ -277,6 +280,33 @@ restores terminal modes and shell input and that the backend PID is gone.
 beside the opening tool warning. The footer changes from **Esc stop** to
 **Enter send** when the editor is ready again. After the next prompt replaces
 the footer status, the cancelled reply still carries its label.
+
+## Read activity and token counts
+
+The RPC footer shows when Wisp is waiting for the model, retrying, responding, streaming,
+using tools, compacting context or finishing. **Esc stop** stays available
+while the prompt runs. A tool approval takes over the screen until resolved.
+
+For example, `Last turn 2  Ctx 3000/10000 mixed  In 2900  Out 100  Run out 175`
+describes the final model request in a two-turn prompt:
+
+- **Ctx** shows Wisp's pre-request token budget and the model window when
+  known. **Estimated** uses Wisp's estimate; **observed** uses provider counts;
+  **mixed** combines an observed prefix with an estimated remainder. Narrow
+  layouts use `~` for estimated, `+~` for mixed and no prefix for observed.
+- **In** and **Out** are the provider's counts for that response. **Run out**
+  is the output count Wisp reports across the prompt's responses. `?` means
+  no count was reported. Blood never counts streamed characters as tokens.
+- **Over budget** means the request reached the limit after Wisp's reserve.
+  **High context** reflects a provider usage warning. **Overflow** means the
+  provider rejected a request that exceeded its window.
+
+Short terminals show only fields that fit after the keyboard shortcuts.
+Use `/context` while idle for a fresh, read-only `get_session_stats` snapshot.
+It shows the active context, reserve, remaining budget and automatic
+compaction setting where available. Session totals cover recorded usage;
+responses without usage may be missing. Use **Up/Down** or **Home/End** to
+scroll and **Esc** to return to the draft. Reopen to refresh.
 
 ## Search commands
 
@@ -293,6 +323,7 @@ title or description. Use **Up/Down** or **Page Up/Page Down** to move and
 - `/resume` opens the saved session list.
 - `/model` and `/provider` open the model and effort picker.
 - `/diff` opens the Git diff viewer.
+- `/context` shows context and session token counts.
 - `/quit` (also `/exit` or `:q`) shows how to quit with **Ctrl+D**.
 
 Commands marked **Unavailable** (`[off]` on narrow screens) are listed for discovery. Choosing one
