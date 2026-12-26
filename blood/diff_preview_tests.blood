@@ -1,0 +1,112 @@
+namespace wisp
+
+priv fn proposal(name: str, args: str) -> str {
+    r#"{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","call_id":"change","name":"NAME","safety":"mutating","arguments":ARGS}"#
+        .replace("NAME", name).replace("ARGS", args)
+}
+
+priv fn preview_key(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, code: u32) {
+    let key = terminal.Event.Key { code, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    let _ = rpc_input(mut screen, key, "", commands)
+}
+
+test "review complete proposed edits" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    send_test_prompt(mut screen, commands, "change")
+    conn.active_prompt = .Some(screen.pending.clone())
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    let frame = proposal("edit", r#"{"path":"src/a","edits":[{"oldText":"one\n","newText":"two \nthree"},{"oldText":"remove","newText":""}]}"#)
+    replay(mut screen, mut conn, move frame)?
+    let app = tui.TestApp.new<Notice>(48, 10)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Path: src/a") && app.contains("Proposed edit 2")
+    assert app.contains(r#"- "one\n""#) && app.contains(r#"+ "two \n""#) && app.contains("+ \"three\"")
+    assert app.contains("- \"remove\"") && app.contains("+ \"\"")
+    preview_key(mut screen, commands, 'v')
+    assert !screen.diff.open
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    preview_key(mut screen, commands, 'g')
+    app.resize(48, 9)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Resize") && !app.contains("Ctrl+Y")
+    preview_key(mut screen, commands, 'y')
+    app.resize(48, 10)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    preview_key(mut screen, commands, 'g')
+    preview_key(mut screen, commands, 'y')
+    assert commands.len() == 0
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    preview_key(mut screen, commands, 'g')
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+Y allow once") && app.contains("- \"remove\"")
+    preview_key(mut screen, commands, 'y')
+    assert commands.try_recv() is .Ok(.Approval { decision, .. }) && decision.approved && decision.call_id == "change"
+}
+
+test "require separate approval batches" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let app = tui.TestApp.new<Notice>(64, 10)
+    let screen = live_screen()
+    send_test_prompt(mut screen, commands, "change")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    conn.active_prompt = .Some(screen.pending.clone())
+    replay(mut screen, mut conn, proposal("write", r#"{"path":"a","content":"new"}"#))?
+    for c in "gy".chars() {
+        // The toolkit recalculates layout before each key in the same batch.
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        let key = terminal.Event.Key { code: c, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+        let _ = live_input(mut screen, key, "", commands, inbox)
+    }
+    assert commands.len() == 0 && screen.decisions == 0
+    let .Ok(notice) = inbox.try_recv() else { assert false; return }
+    let _ = update_rpc(mut screen, move notice, commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Ctrl+G review") && !app.contains("allow once")
+    preview_key(mut screen, commands, 'y')
+    assert commands.len() == 0
+}
+
+test "show write overwrite semantics" {
+    let conn = test_connection()
+    let frame = proposal("write", r#"{"path":"a","content":""}"#)
+    let .Approval(write) = conversation_event(decode_event(frame, conn.seed)?)? else { assert false; return }
+    assert write.preview[0].contains("may overwrite") && write.preview[1] == "+ \"\""
+    let create = proposal("write", r#"{"path":"b","overwrite":false,"content":"a\nb"}"#)
+    let .Approval(only) = conversation_event(decode_event(create, conn.seed)?)? else { assert false; return }
+    assert only.preview[0].contains("create only") && only.preview[2] == "+ \"b\""
+}
+
+test "hide unsafe proposals entirely" {
+    let conn = test_connection()
+    for args in [
+        r#"{"path":"a","edits":[{"oldText":"before","newText":"safe"},{"oldText":"next","newText":"\u001b]52;c;PRIVATE"}]}"#,
+        r#"{"path":"a","edits":[{"oldText":"before","newText":"\u202e"}]}"#,
+        r#"{"path":"a","edits":[{"oldText":"before","newText":"ok","extra":true}]}"#,
+        r#"{"path":"a","edits":[{"oldText":"before","newText":"safe"},{"oldText":"next"}]}"#,
+        r#"{"path":"a","edits":[{"oldText":"before","newText":"safe"}],"extra":1}"#,
+        r#"{"path":"a","edits":[]}"#,
+        r#"{"path":"a","edits":[{"oldText":"","newText":"after"}]}"#,
+        r#"{"path":"a","content":"prefix ghp_PRIVATE"}"#,
+        r#"{"path":"a","content":"password=PRIVATE"}"#,
+        r#"{"path":"a","content":"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl"}"#,
+        r#"{"path":"a","content":"text","overwrite":null}"#,
+        r#"{"path":"a","content":"text","mode":"unknown"}"#,
+    ] {
+        let frame = proposal(if args.contains("edits") { "edit" } else { "write" }, args)
+        let .Approval(request) = conversation_event(decode_event(frame, conn.seed)?)? else { assert false; return }
+        assert request.preview.is_empty() && request.detail == "Path (changes hidden): a"
+    }
+    let unsafe = proposal("write", r#"{"path":"../x","content":"valid"}"#)
+    assert conversation_event(decode_event(unsafe, conn.seed)?)? is .Unsupported
+    let target = unsafe.replace("../x", "x").replace(r#""arguments""#, r#""target":"other","arguments""#)
+    assert conversation_event(decode_event(target, conn.seed)?)? is .Unsupported
+}

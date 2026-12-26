@@ -140,6 +140,9 @@ enum Outcome { Completed, Failed, Cancelled }
 // Project just the conversation fields. No raw event, tool arguments or
 // backend diagnostics cross into the renderer.
 enum Notice {
+    InputBoundary,
+    Files { report: FileCatalog },
+    ProjectInvalidated { generation: u64 },
     Commands { id: str, items: Vec<tui.CommandSpec> },
     Session { id: str, report: SessionReport },
     Workspace { cwd: str },
@@ -163,13 +166,14 @@ enum Notice {
     Disconnected,
     Stopped,
     ModelCatalog { id: str, catalog: ModelCatalog },
+    Diff { id: str, snapshot: DiffSnapshot },
 }
 
 // Reject common credential prefixes, including in namespaced model IDs.
-fn credential_label(lower: str) -> bool {
+fn credential_label(lower: str, embedded: bool = false) -> bool {
     for prefix in ["sk-", "sk_live_", "rk_live_", "xai-", "aiza", "akia", "ya29.", "eyj",
         "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "lin_api_", "npm_", "xox"] {
-        if lower.starts_with(prefix) || lower.contains("/$prefix") { return true }
+        if lower.starts_with(prefix) || lower.contains("/$prefix") || (embedded && lower.contains(prefix)) { return true }
     }
     false
 }
@@ -242,6 +246,8 @@ priv fn tool_result(error: bool, code: Option<str>, process: Option<str>, bytes:
 
 fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
     match move event {
+        .RpcProjectFilesReported(report) => .Files(file_catalog(report)),
+        .ProjectFilesInvalidated(change) => .ProjectInvalidated(change.generation.to_u64()),
         .RpcCommandsReported(report) => .Commands { id: report.command_id.clone(), items: command_items(report) },
         .ModelProviderAutoSwitched(change) => identity_notice(change.provider, change.model, .None),
         .ProjectConfigApplied(change) => identity_notice(change.provider, change.model ?? "", change.effort),
@@ -280,6 +286,7 @@ fn conversation_event(move event: LiveEvent) -> Notice fails { RpcError } {
         .ToolApprovalRequested(request) => approval_notice(request),
         .ToolApprovalResolved(result) => .Resolved(result.call_id.clone()),
         .TrustRequested(_) => .Unsupported,
+        .RpcGitDiffReported(report) => diff_notice(report),
         _ => .Other,
     }
 }

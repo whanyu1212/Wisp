@@ -16,6 +16,7 @@ struct Approval {
     armed: bool = false,
     visible: bool = false,
     sent: str = "",
+    preview: Vec<str> = [],
 }
 
 // A shortened or sanitized command can change the meaning of a decision.
@@ -36,7 +37,7 @@ priv fn approval_path(path: str) -> bool {
     true
 }
 
-priv fn approval_detail(request: WireToolApprovalRequested) -> str fails { std.json.Bad } {
+priv fn approval_detail(request: WireToolApprovalRequested, mut preview: Vec<str>) -> str fails { std.json.Bad } {
     let args = std.json.Cursor.new(request.arguments.json)
     if request.target.is_some() { return "" }
     if request.name == "bash" && request.safety == "command" {
@@ -53,6 +54,8 @@ priv fn approval_detail(request: WireToolApprovalRequested) -> str fails { std.j
     if !approval_path(path) { return "" }
     if request.name == "read" && request.safety == "read" { return "Path: $path" }
     if (request.name == "write" || request.name == "edit") && request.safety == "mutating" {
+        preview = proposed_changes(request.name, request.arguments.json) ?? []
+        if !preview.is_empty() { return "Path: $path" }
         return "Path (changes hidden): $path"
     }
     ""
@@ -60,12 +63,14 @@ priv fn approval_detail(request: WireToolApprovalRequested) -> str fails { std.j
 
 fn approval_notice(request: WireToolApprovalRequested) -> Notice {
     if request.call_id.is_empty() || request.call_id.len() > 256 { return .Unsupported }
-    let detail = approval_detail(request) ?? ""
+    let preview: Vec<str> = []
+    let detail = approval_detail(request, mut preview) ?? ""
     if detail.is_empty() { return .Unsupported }
     .Approval(Approval {
         call_id: request.call_id.clone(),
         heading: "Tool approval: ${request.name} (${request.safety})",
         detail: move detail,
+        preview: move preview,
     })
 }
 
@@ -74,12 +79,16 @@ fn draw_approval(mut request: Approval, mut v: tui.View<Notice>) {
         else if request.armed { "Ctrl+Y allow once   Esc deny" }
         else { "Ctrl+G review   Esc deny" }
     let width = v.width().to_u64()
-    request.visible = v.height() >= 3 && width >= request.heading.len()
+    request.visible = v.height().to_u64() >= 3 + request.preview.len() && width >= request.heading.len()
         && width >= request.detail.len() && width >= 28
+    for row in request.preview {
+        if width < row.len() { request.visible = false }
+    }
     v.col(tui.Box.fill()) { mut v =>
         if request.visible {
             v.text(request.heading, .{ foreground: v.theme.accent.foreground, bold: true })
             v.text(request.detail, .{ foreground: v.theme.text.foreground })
+            for row in request.preview { v.text(row, .{ foreground: v.theme.text.foreground }) }
             v.text(hint, .{ foreground: v.theme.accent.foreground })
         } else {
             request.armed = false
@@ -93,7 +102,8 @@ fn approval_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sy
     if !current.sent.is_empty() || !(event is .Key { kind, .. } && kind == terminal.KEY_PRESS) { return }
     let request = current.clone()
     let deny = tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
-    let allow = request.visible && request.armed && tui.matches_chord(tui.chord('y', terminal.MOD_CTRL), event)
+    let allow = request.visible && request.armed && !screen.layout_only
+        && tui.matches_chord(tui.chord('y', terminal.MOD_CTRL), event)
     if !deny && !allow {
         request.armed = request.visible && tui.matches_chord(tui.chord('g', terminal.MOD_CTRL), event)
         // Require a new paint between the two keys, including within one input batch.
