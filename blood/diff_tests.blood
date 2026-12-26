@@ -1,0 +1,205 @@
+namespace wisp
+
+priv const DIFF_REPORT: str = r#"{"type":"rpc.git_diff","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-diff-1","generation":3,"head":"PRIVATE","truncated":true,"files":[{"kind":"file","path":"src/a","status":"modified","notice":"","before":"context\nold\n","after":"context\nnew\nmore\ntail\n"},{"kind":"file","path":"src/b","status":"untracked","notice":"Untracked file","before":"","after":"PRIVATE"},{"kind":"file","path":"src/c","status":"modified","notice":"Binary\u001b[2J\u202e","before":"PRIVATE","after":""}]}"#
+priv const DIFF_FINISH: str = r#"{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-diff-1","command_type":"get_git_diff","ok":true}"#
+priv const INVALIDATE: str = r#"{"type":"project_files.invalidated","timestamp":"2026-01-02T03:04:05Z","generation":4}"#
+
+priv fn diff_key(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, code: u32, mods: u8 = 0) {
+    let event = terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut screen, event, "", commands) is .Redraw
+}
+
+test "align separated line changes" {
+    let rows = changed_rows("a\nold\nmiddle\nlast\n", "a\nnew\nextra\nmiddle\nlast")
+    assert rows.len() == 5 && rows[0] == r"- 2: old\n"
+    assert rows[1] == r"+ 2: new\n" && rows[2] == r"+ 3: extra\n"
+    assert rows[3] == r"- 4: last\n" && rows[4] == "+ 5: last"
+    assert changed_rows("", "\n")[0] == r"+ 1: \n"
+    assert changed_rows("a\r\n", "a\n")[0] == r"- 1: a\r\n"
+    assert changed_rows("gone", "")[0] == "- 1: gone"
+    assert changed_rows("", "")[0] == "No text changes"
+}
+
+test "bound large line comparisons" {
+    let old = ""
+    let new = ""
+    for i in 0..512 {
+        old.push("old\n")
+        new.push("new\n")
+    }
+    assert changed_rows(old, new)[0].contains("changes hidden")
+    assert changed_rows("$old-a", "$old-b")[0] == "- 513: -a"
+    for i in 0..4097 { new.push("\n") }
+    assert changed_rows("", new)[0].contains("changes hidden")
+}
+
+test "escape changed line controls" {
+    let row = changed_rows("", "\u{1b}]52;c;data\u{7}\u{202e}\u{9b}界")[0]
+    assert !terminal.has_term_hazard(row) && row.contains(r"\e]52") && row.contains("界")
+}
+
+test "reveal trailing space changes" {
+    let rows = changed_rows("foo", "foo  ")
+    assert rows[0] == "- 1: foo" && rows[1] == r"+ 1: foo\x20\x20"
+    assert changed_rows("", r"foo\x20")[0] == r"+ 1: foo\\x20"
+}
+
+test "distinguish empty truncated snapshots" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    let empty = r#"{"type":"rpc.git_diff","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-diff-1","generation":4,"head":"","truncated":false,"files":[]}"#
+    for truncated in [true, false] {
+        let screen = live_screen()
+        replay(mut screen, mut conn, INVALIDATE.clone())?
+        diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+        assert commands.try_recv() is .Ok(.Diff { .. })
+        replay(mut screen, mut conn, if truncated { empty.replace("false", "true") } else { empty.clone() })?
+        replay(mut screen, mut conn, DIFF_FINISH.clone())?
+        let app = tui.TestApp.new<Notice>(18, 2)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("Resize")
+        app.resize(44, 4)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("No changes against HEAD") == !truncated
+        assert app.contains("changes omitted") == truncated
+    }
+}
+
+test "browse correlated diff snapshot" {
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(58, 5)
+    screen.draft.set_text("draft")
+    diff_key(mut screen, commands, terminal.KEY_LEFT)
+    let caret = screen.draft.caret()
+    diff_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    assert commands.try_recv() is .Ok(.Commands { .. })
+    replay(mut screen, mut conn, r#"{"type":"rpc.commands","timestamp":"2026-01-02T03:04:05Z","command_id":"blood-commands-1","commands":[{"name":"diff","title":"Git diff","description":"Review working tree changes against HEAD","category":"general","order":48,"slash_command":"/diff"}]}"#)?
+    replay(mut screen, mut conn, DIFF_FINISH.replace("get_git_diff", "get_commands").replace("diff-1", "commands-1"))?
+    for c in "diff".chars() { diff_key(mut screen, commands, c) }
+    diff_key(mut screen, commands, terminal.KEY_ENTER)
+    next_write(mut conn, commands, 1)?
+    assert conn.write.to_str()? == "{\"type\":\"get_git_diff\",\"id\":\"blood-diff-1\"}\n"
+    replay(mut screen, mut conn, DIFF_REPORT.clone())?
+    replay(mut screen, mut conn, DIFF_FINISH.replace("diff-1", "diff-2"))?
+    replay(mut screen, mut conn, DIFF_FINISH.replace("get_git_diff", "get_commands"))?
+    diff_key(mut screen, commands, terminal.KEY_RIGHT)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Loading Git diff") && !app.contains("src/a") && !app.contains("draft")
+    replay(mut screen, mut conn, DIFF_FINISH.clone())?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("TRUNCATED") && app.contains("1/3 modified src/a")
+    assert app.contains("- 2: old") && app.contains("+ 2: new") && !app.contains("context")
+    assert !app.contains("PRIVATE") && !app.rt.grid.cursor_visible
+    diff_key(mut screen, commands, terminal.KEY_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("+ 3: more") && !app.contains("- 2: old")
+    diff_key(mut screen, commands, terminal.KEY_PAGE_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("+ 4: tail")
+    app.resize(60, 10)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("- 2: old") && app.contains("+ 4: tail")
+    diff_key(mut screen, commands, terminal.KEY_RIGHT)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("2/3 untracked src/b") && app.contains("Untracked file") && !app.contains("PRIVATE")
+    diff_key(mut screen, commands, terminal.KEY_RIGHT)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains(r"Binary\e[2J") && !app.contains("PRIVATE")
+    diff_key(mut screen, commands, terminal.KEY_LEFT)
+    assert screen.diff.selected == 1
+    for code in [terminal.KEY_ENTER, 'p', 's', 'o', 'r'] {
+        diff_key(mut screen, commands, code, if code == terminal.KEY_ENTER { 0u8 } else { terminal.MOD_CTRL })
+    }
+    diff_key(mut screen, commands, terminal.KEY_ESCAPE)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("draft") && screen.draft.caret() == caret && screen.diff.snapshot.files.is_empty()
+    assert commands.len() == 0 && screen.pending.is_empty() && app.rt.focus.current == tui.Id.root().child("draft")
+}
+
+test "discard obsolete diff responses" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    for when in ["closed", "staged", "visible", "old", "failed", "missing", "disconnect"] {
+        let screen = live_screen()
+        let conn = test_connection()
+        conn.phase = .Running
+        if when == "old" { replay(mut screen, mut conn, INVALIDATE.clone())? }
+        diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+        assert commands.try_recv() is .Ok(.Diff { .. })
+        if when == "closed" {
+            diff_key(mut screen, commands, terminal.KEY_ESCAPE)
+            diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+            assert commands.try_recv() is .Ok(.Diff { .. })
+        }
+        if when != "missing" { replay(mut screen, mut conn, DIFF_REPORT.clone())? }
+        if when == "staged" { replay(mut screen, mut conn, INVALIDATE.clone())? }
+        if when == "failed" { replay(mut screen, mut conn, DIFF_FINISH.replace("true", "false"))? }
+        replay(mut screen, mut conn, DIFF_FINISH.clone())?
+        if when == "visible" {
+            replay(mut screen, mut conn, INVALIDATE.replace(":4}", ":2}"))?
+            assert screen.diff.rows[0].contains("old") && screen.project_generation == 3
+            replay(mut screen, mut conn, INVALIDATE.clone())?
+        }
+        if when == "disconnect" { dispatch_rpc(mut screen, .Backend(.Disconnected), commands) }
+        replay(mut screen, mut conn, DIFF_REPORT.clone())?
+        assert screen.diff.snapshot.files.is_empty()
+        match when {
+            "closed" => assert screen.diff.request == "blood-diff-2",
+            "disconnect" => assert !screen.diff.open,
+            "failed" | "missing" => assert screen.diff.rows[0].contains("unavailable"),
+            _ => assert screen.diff.rows[0].contains("stale") && screen.project_generation == 4,
+        }
+    }
+}
+
+test "reserve immediate cancellation capacity" {
+    let screen = live_screen()
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let raw = "/diff\u{16}"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    let _ = rpc_input(mut screen, paste, raw, commands)
+    assert screen.draft.text() == "/diff" && commands.len() == 0
+    screen.client_limit = 8
+    diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+    assert !screen.diff.open && screen.diff_count == 0 && commands.len() == 0
+    screen.client_limit = 1024
+    diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+    let _ = rpc_input(mut screen, paste, raw, commands)
+    diff_key(mut screen, commands, 'c', terminal.MOD_CTRL)
+    diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+    assert !screen.diff.open && screen.status == "Writer busy" && screen.draft.text() == "/diff"
+    diff_key(mut screen, commands, terminal.KEY_ENTER)
+    diff_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_recv() is .Ok(.Diff { .. })
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+    assert commands.try_recv() is .Ok(.Cancel(_))
+}
+
+test "isolate file and diff navigation" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    diff_key(mut screen, commands, '@')
+    assert commands.try_recv() is .Ok(.Files { .. })
+    diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+    assert screen.files.open && !screen.diff.open && commands.len() == 0
+    replay(mut screen, mut conn, INVALIDATE.clone())?
+    assert screen.files.error.contains("changed") && screen.project_generation == 4
+    diff_key(mut screen, commands, terminal.KEY_ESCAPE)
+    diff_key(mut screen, commands, 'v', terminal.MOD_CTRL)
+    assert commands.try_recv() is .Ok(.Diff { .. })
+    diff_key(mut screen, commands, '@')
+    replay(mut screen, mut conn, DIFF_REPORT.clone())?
+    replay(mut screen, mut conn, DIFF_FINISH.clone())?
+    assert screen.diff.rows[0].contains("stale") && !screen.files.open
+    assert screen.draft.text() == "@" && commands.len() == 0
+}

@@ -1,0 +1,59 @@
+namespace wisp
+
+// The approval contains proposed replacements, not the original file. Quote
+// each line, including its LF, so empty strings and trailing spaces are visible.
+// Reject the entire preview if even one replacement cannot be shown safely.
+priv fn proposal_rows(mut rows: Vec<str>, marker: str, text: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    if credential_label(lower, true) { return false }
+    for word in ["secret", "token", "password", "passwd", "private key", "bearer", "authorization",
+        "api_key", "apikey", "api-key", "credential", "://", ".env"] {
+        if lower.contains(word) { return false }
+    }
+    for c in text.chars() {
+        if c != '\n' && (c < 32 || c > 126) { return false }
+    }
+    let start: u64 = 0
+    loop {
+        let end = if (try text.find_from("\n", start)) is .Ok(at) { at + 1 } else { text.len() }
+        let row = "$marker ${std.json.encode(text[start..end])}"
+        if rows.len() >= 12 || row.len() > 96 { return false }
+        rows.push(move row)
+        if end == text.len() { return true }
+        start = end
+    }
+}
+
+fn proposed_changes(name: str, json: str) -> Vec<str> fails { std.json.Bad, RpcError } {
+    if json.len() > 2048 { return [] }
+    let args = std.json.Cursor.new(json)
+    let rows: Vec<str> = []
+    if name == "write" {
+        let overwrite = true
+        let fields = args
+        while fields.next_field()? is .Some(field) {
+            match field.key_str()? {
+                "path" | "content" => (),
+                "overwrite" => overwrite = field.value.as_bool()?,
+                _ => return [],
+            }
+        }
+        rows.push(if overwrite { "Proposed write: may overwrite" } else { "Proposed write: create only" })
+        if !proposal_rows(mut rows, "+", args.field("content")?.as_str()?) { return [] }
+    } else if name == "edit" {
+        only_fields(args, ["path", "edits"])?
+        let edits = args.field("edits")?
+        let number: u64 = 0
+        while edits.next_elem()? is .Some(edit) {
+            only_fields(edit, ["oldText", "newText"])?
+            let old = edit.field("oldText")?.as_str()?
+            let new = edit.field("newText")?.as_str()?
+            number += 1
+            rows.push("Proposed edit $number")
+            if old.is_empty() || !proposal_rows(mut rows, "-", old) || !proposal_rows(mut rows, "+", new) {
+                return []
+            }
+        }
+    }
+    rows
+}

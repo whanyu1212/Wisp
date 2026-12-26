@@ -1,0 +1,175 @@
+namespace wisp
+
+struct DiffFile {
+    path: str,
+    status: str,
+    notice: str,
+    before: str = "",
+    after: str = "",
+}
+
+struct DiffSnapshot {
+    generation: u64 = 0,
+    truncated: bool = false,
+    files: Vec<DiffFile> = [],
+}
+
+struct DiffViewer {
+    open: bool = false,
+    request: str = "",
+    snapshot: DiffSnapshot = DiffSnapshot {},
+    selected: u64 = 0,
+    rows: Vec<str> = [],
+    offset: u64 = 0,
+    page: u64 = 1,
+}
+
+fn diff_notice(report: WireRpcGitDiffReported) -> Notice {
+    let snapshot = DiffSnapshot { generation: report.generation.to_u64(), truncated: report.truncated }
+    // Match the backend's report budget even for a larger negotiated frame.
+    let remaining: u64 = 900_000
+    for item in report.files {
+        let size = item.path.len() + item.notice.len() + item.before.len() + item.after.len()
+        if size > remaining {
+            snapshot.truncated = true
+            break
+        }
+        remaining -= size
+        let file = DiffFile {
+            path: terminal.sanitize_visible(item.path),
+            status: item.status.clone(),
+            notice: terminal.sanitize_visible(item.notice),
+        }
+        if file.notice.is_empty() {
+            if item.status == "untracked" || item.kind != "file" {
+                file.notice = "Content unavailable"
+            } else {
+                file.before = item.before.clone()
+                file.after = item.after.clone()
+            }
+        }
+        snapshot.files.push(move file)
+    }
+    .Diff { id: report.command_id.clone(), snapshot: move snapshot }
+}
+
+fn open_diff(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>) {
+    let id = "blood-diff-${screen.diff_count + 1}"
+    let text = "{\"type\":\"get_git_diff\",\"id\":\"$id\"}"
+    if !screen.wake_id.is_empty() || text.len() > screen.client_limit {
+        screen.status = "Diff unavailable"
+        return
+    }
+    // Esc can dismiss an admitted read before the writer has drained it.
+    if commands.len() != 0 {
+        screen.status = "Writer busy"
+        return
+    }
+    send_rpc(mut screen, .Diff { id: move id, text: move text }, commands)
+}
+
+fn invalidate_diff(mut viewer: DiffViewer) {
+    if viewer.open { viewer = DiffViewer { open: true, rows: ["Diff stale; reopen to refresh"] } }
+}
+
+fn stage_diff(mut screen: RpcScreen, id: str, move snapshot: DiffSnapshot) {
+    if id.is_empty() || screen.diff.request != id || screen.diff.snapshot.generation != 0 { return }
+    if snapshot.generation < screen.project_generation {
+        invalidate_diff(mut screen.diff)
+        return
+    }
+    screen.project_generation = snapshot.generation
+    screen.diff.snapshot = move snapshot
+}
+
+priv fn select_diff_file(mut viewer: DiffViewer, index: u64) {
+    let file = viewer.snapshot.files[index]
+    viewer.selected = index
+    viewer.offset = 0
+    viewer.rows = if file.notice.is_empty() { changed_rows(file.before, file.after) }
+        else { [file.notice.clone()] }
+}
+
+fn finish_diff(mut viewer: DiffViewer, done: Completion) {
+    if viewer.request.is_empty() || viewer.request != done.id { return }
+    viewer.request = ""
+    if !done.ok || viewer.snapshot.generation == 0 {
+        viewer = DiffViewer { open: true, rows: ["Diff unavailable; reopen to retry"] }
+    } else if viewer.snapshot.files.is_empty() {
+        viewer.rows = if viewer.snapshot.truncated { ["No files shown; changes omitted"] }
+            else { ["No changes against HEAD"] }
+    } else { select_diff_file(mut viewer, 0) }
+}
+
+priv fn diff_limit(viewer: DiffViewer) -> u64 {
+    viewer.rows.len() - std.num.min(viewer.rows.len(), viewer.page)
+}
+
+priv fn navigate_diff(mut viewer: DiffViewer, code: u32) {
+    if !viewer.request.is_empty() || viewer.snapshot.files.is_empty() { return }
+    let index = viewer.selected
+    if code == terminal.KEY_LEFT && index > 0 { select_diff_file(mut viewer, index - 1) }
+    if code == terminal.KEY_RIGHT && index + 1 < viewer.snapshot.files.len() {
+        select_diff_file(mut viewer, index + 1)
+    }
+    if code == terminal.KEY_HOME { viewer.offset = 0 }
+    if code == terminal.KEY_END { viewer.offset = diff_limit(viewer) }
+    if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
+        let step = if code == terminal.KEY_UP { 1u64 } else { viewer.page }
+        viewer.offset -= std.num.min(step, viewer.offset)
+    }
+    if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN {
+        let step = if code == terminal.KEY_DOWN { 1u64 } else { viewer.page }
+        viewer.offset = std.num.min(viewer.offset + step, diff_limit(viewer))
+    }
+}
+
+fn diff_input(mut screen: RpcScreen, event: terminal.Event, commands: std.sync.Channel<Outgoing>) -> bool {
+    let shortcut = tui.matches_chord(tui.chord('v', terminal.MOD_CTRL), event)
+    if !screen.diff.open {
+        if !shortcut || screen.palette.open || !(screen.models.phase is .Closed)
+            || screen.sessions.open || !screen.sessions.request_id.is_empty() || !screen.pending.is_empty()
+            || screen.disconnected || screen.run.approval.is_some() { return false }
+        if event is .Key { kind, .. } && kind == terminal.KEY_PRESS { open_diff(mut screen, commands) }
+        return true
+    }
+    if is_interrupt(event) || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), event)
+        || (shortcut && event is .Key { kind, .. } && kind == terminal.KEY_PRESS) {
+        screen.diff = DiffViewer {}
+    } else if event is .Key { code, mods, .. } && mods == 0 {
+        navigate_diff(mut screen.diff, code)
+    }
+    true
+}
+
+fn draw_diff(mut viewer: DiffViewer, mut v: tui.View<Notice>) {
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    if height < 4 || width < 20 {
+        v.text("Resize; Esc close")
+        return
+    }
+    viewer.page = height - 3
+    viewer.offset = std.num.min(viewer.offset, diff_limit(viewer))
+    let end = std.num.min(viewer.rows.len(), viewer.offset + viewer.page)
+    let loading = !viewer.request.is_empty()
+    let count = viewer.snapshot.files.len()
+    let title = if loading { "Loading Git diff" }
+        else if viewer.snapshot.truncated { "TRUNCATED Git diff" } else { "Git diff vs HEAD" }
+    v.col(tui.Box.fill()) { mut v =>
+        v.text(title, .{ foreground: v.theme.accent.foreground, bold: true })
+        if !loading && count > 0 {
+            let file = viewer.snapshot.files[viewer.selected]
+            let header = "${viewer.selected + 1}/$count ${file.status} ${file.path}"
+            v.text(ui.tokens.fit_with(header, width, .Right, v.width_method), .{ bold: true })
+        }
+        for i in viewer.offset..end {
+            let row = viewer.rows[i]
+            let color = if row.starts_with("- ") { v.theme.accent.foreground } else { v.theme.text.foreground }
+            v.text(ui.tokens.fit_with(row, width, .Right, v.width_method), .{ foreground: color })
+        }
+        let hint = "Esc close  Left/Right files  Up/Down scroll  PgUp/PgDn"
+        let footer = if viewer.rows.len() > viewer.page { "$end/${viewer.rows.len()}  $hint" } else { hint }
+        v.text(ui.tokens.fit_with(footer, width, .Right, v.width_method), .{ foreground: v.theme.quiet.foreground })
+    }
+}
