@@ -28,6 +28,7 @@ relying on them.
 | [rust_tui_transport_pressure.md](evidence/rust_tui_transport_pressure.md) | Rust TUI transport bounds: 64-event inbound queue, 64 MiB frames, five-second deadlines |
 | [rust_tui_hydration_evidence.md](evidence/rust_tui_hydration_evidence.md) | Saved-history startup time before and after larger history pages |
 | [rust_tui_startup_evidence.md](evidence/rust_tui_startup_evidence.md) | Fresh-launch stage breakdown and Python `-X importtime` attribution (HY-288) |
+| [tui_responsiveness.md](evidence/tui_responsiveness.md) | Blood and Ratatui first paint, readiness, input and streamed reply timing in matched PTYs |
 | [rust_tui_memory_evidence.md](evidence/rust_tui_memory_evidence.md) | Per-process memory with 0, 10,000 and 50,000 saved messages |
 | [rust_tui_e2e_evidence.md](evidence/rust_tui_e2e_evidence.md), [rust_tui_interaction_evidence.md](evidence/rust_tui_interaction_evidence.md) | The Rust/Textual comparisons made just before the Textual frontend was retired |
 | [rust_tui_transcript_evidence.md](evidence/rust_tui_transcript_evidence.md) | The last recorded transcript-benchmark results (2026-09-03) |
