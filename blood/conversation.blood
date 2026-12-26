@@ -13,7 +13,7 @@ struct Conversation {
 fn conversation(animate: bool) -> Conversation {
     Conversation {
         draft: tui.TextInputState.multiline(),
-        transcript: Transcript { messages: [], lines: [] },
+        transcript: Transcript {},
         words: [],
         frame: if animate { 0u64 } else { STILL },
     }
@@ -37,7 +37,6 @@ fn submit(mut state: Conversation) {
     state.frame = STILL
     state.transcript.messages.push(Message { user: true, text: move prompt })
     state.transcript.messages.push(Message { user: false, text: "" })
-    state.transcript.top = .None
     state.words = reply.split(" ")
     state.next = 0
 }

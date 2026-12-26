@@ -4,15 +4,17 @@ namespace wisp.bench
 // reporting outside the timed regions. TestApp encodes ANSI without writing it.
 priv fn bench_screen() -> wisp.RpcScreen {
     let screen = wisp.RpcScreen {
-        draft: tui.TextInputState.single_line(), client_limit: 1024, status: "Completed",
+        client_limit: 1024, status: "Completed",
     }
+    let history: Vec<wisp.Message> = []
     for i in 0..1000 {
-        screen.transcript.messages.push(wisp.Message { user: true, text: "Question $i" })
-        screen.transcript.messages.push(wisp.Message {
+        history.push(wisp.Message { user: true, text: "Question $i" })
+        history.push(wisp.Message {
             user: false,
             text: "Answer $i: The editor keeps the draft while a reply streams. Scroll up to read earlier messages.",
         })
     }
+    wisp.prepend_messages(mut screen.transcript, move history)
     screen
 }
 

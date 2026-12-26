@@ -1,0 +1,186 @@
+namespace wisp
+
+fn paint_log(mut log: Transcript, mut app: tui.TestApp<bool>) {
+    let _ = app.draw { mut v =>
+        let cols = v.width()
+        let rows = v.height()
+        v.col(tui.Box.fill()) { mut v => draw_transcript(mut log, mut v, cols, rows) }
+    }
+}
+
+test "bound long history wrapping" {
+    let log = Transcript {}
+    for i in 0..4096 {
+        log.messages.push(Message { user: false, text: "row $i" })
+    }
+    let app = tui.TestApp.new<bool>(80, 8)
+    paint_log(mut log, mut app)
+    assert app.row(0) == "Wisp  row 4088" && app.row(7) == "Wisp  row 4095"
+    assert log.wraps == 8
+    paint_log(mut log, mut app)
+    assert log.wraps == 8
+    app.resize(26, 8)
+    paint_log(mut log, mut app)
+    assert log.wraps == 16
+    append_reply(mut log, "new")
+    paint_log(mut log, mut app)
+    assert log.wraps == 17 && app.row(7) == "Wisp  row 4095 new"
+    for _ in 0..128 {
+        scroll(mut log, terminal.KEY_UP)
+        assert log.lines.len() <= 24
+    }
+    paint_log(mut log, mut app)
+    assert log.wraps == 145 && app.row(0) == "Wisp  row 3960"
+    let reading = app.text()
+    append_reply(mut log, "more")
+    prepend_messages(mut log, [Message { user: true, text: "older" }])
+    paint_log(mut log, mut app)
+    assert app.text() == reading && log.wraps == 145
+    app.resize(40, 8)
+    paint_log(mut log, mut app)
+    assert app.text() == reading && log.wraps == 153
+    for _ in 0..16 {
+        scroll(mut log, terminal.KEY_PAGE_DOWN)
+        assert log.lines.len() <= 24
+    }
+    paint_log(mut log, mut app)
+    assert log.top.is_none() && app.row(7) == "Wisp  row 4095 new more"
+}
+
+test "retain text across resizes" {
+    let log = Transcript {}
+    log.messages.push(Message { user: true, text: "question" })
+    log.messages.push(Message { user: false, text: "zero one two three four five six seven eight nine ten eleven" })
+    let app = tui.TestApp.new<bool>(12, 2)
+    paint_log(mut log, mut app)
+    scroll(mut log, terminal.KEY_UP)
+    paint_log(mut log, mut app)
+    let before = app.text()
+    assert app.row(0).trim() == "six seven"
+    prepend_messages(mut log, [Message { user: false, text: "earlier history" }])
+    append_reply(mut log, "twelve thirteen")
+    app.resize(22, 2)
+    paint_log(mut log, mut app)
+    assert app.row(0).contains("six")
+    app.resize(12, 2)
+    paint_log(mut log, mut app)
+    assert app.text() == before
+    for _ in 0..6 { scroll(mut log, terminal.KEY_PAGE_UP) }
+    paint_log(mut log, mut app)
+    assert app.row(0) == "* earlier"
+}
+
+test "bound oversized reply cache" {
+    let text = "```text"
+    for i in 0..512 { text.push("\n  line $i") }
+    let log = Transcript { messages: [Message { user: false, text: move text }] }
+    let app = tui.TestApp.new<bool>(30, 4)
+    paint_log(mut log, mut app)
+    assert log.wraps == 4 && log.lines.len() <= 12
+    assert app.row(3) == "        line 511"
+    assert terminal.attr_has(terminal.cell_style(app.rt.grid, 8, 3).attr, terminal.ATTR_BOLD)
+    app.resize(25, 4)
+    paint_log(mut log, mut app)
+    assert log.wraps == 8
+    let wraps = log.wraps
+    append_reply(mut log, "new")
+    paint_log(mut log, mut app)
+    assert log.wraps == wraps + 1
+    assert app.row(3) == "        line 511 new"
+    for _ in 0..5 { scroll(mut log, terminal.KEY_PAGE_UP) }
+    paint_log(mut log, mut app)
+    assert log.lines.len() <= 12 && app.row(0) == "        line 488"
+    let pinned = log.wraps
+    append_reply(mut log, "tail")
+    paint_log(mut log, mut app)
+    assert log.wraps == pinned && app.row(0) == "        line 488"
+    for _ in 0..5 { scroll(mut log, terminal.KEY_PAGE_DOWN) }
+    paint_log(mut log, mut app)
+    assert app.row(3) == "        line 511 new tail"
+}
+
+test "skip hidden earlier paragraphs" {
+    let long = ""
+    for _ in 0..128 { long.push("invisible paragraph ") }
+    long.push("\n1\n2\n3\n4\n5\n6\n7")
+    let log = Transcript { messages: [
+        Message { user: false, text: move long },
+        Message { user: false, text: "a\nb\nc\nd\ne\nf\ng" },
+    ] }
+    let app = tui.TestApp.new<bool>(40, 8)
+    paint_log(mut log, mut app)
+    assert app.row(0).trim() == "7" && app.row(7).trim() == "g"
+    assert log.wraps == 8
+    scroll(mut log, terminal.KEY_UP)
+    paint_log(mut log, mut app)
+    assert app.row(0).trim() == "6" && log.wraps == 9
+}
+
+test "stay pinned through growth" {
+    let log = Transcript { messages: [Message { user: false, text: "one\ntwo\nthree\nfour" }] }
+    let app = tui.TestApp.new<bool>(40, 2)
+    paint_log(mut log, mut app)
+    scroll(mut log, terminal.KEY_UP)
+    app.resize(40, 3)
+    paint_log(mut log, mut app)
+    assert app.row(0).trim() == "two" && app.row(2).trim() == "four"
+    append_reply(mut log, "\nfive")
+    paint_log(mut log, mut app)
+    assert app.row(0).trim() == "two" && !app.contains("five")
+    app.resize(40, 2)
+    paint_log(mut log, mut app)
+    assert app.row(0).trim() == "two" && app.row(1).trim() == "three"
+}
+
+test "stay pinned through submission" {
+    let screen = live_screen()
+    let app = tui.TestApp.new<bool>(30, 2)
+    screen.transcript.messages.push(Message { user: false, text: "one\ntwo\nthree" })
+    paint_log(mut screen.transcript, mut app)
+    scroll(mut screen.transcript, terminal.KEY_UP)
+    screen.draft.set_text("new")
+    let _ = reduce_rpc(mut screen, .PromptSent("p"))
+    let _ = apply_notice(mut screen, .Started("p"))
+    let _ = apply_notice(mut screen, .Turn(1))
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: "four\nfive\nsix" })
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(0) == "Wisp  one" && app.row(1) == "      two"
+    scroll(mut screen.transcript, terminal.KEY_PAGE_DOWN)
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(1) == "You   new"
+    scroll(mut screen.transcript, terminal.KEY_PAGE_DOWN)
+    scroll(mut screen.transcript, terminal.KEY_DOWN)
+    paint_log(mut screen.transcript, mut app)
+    assert screen.transcript.top.is_none() && app.row(1) == "      six"
+    let before = screen.transcript.wraps
+    let _ = apply_notice(mut screen, .Reply { turn: 1, text: "first\nsecond\nthird\nfourth\nlast" })
+    paint_log(mut screen.transcript, mut app)
+    assert screen.transcript.wraps == before + 2
+    assert app.row(0) == "      fourth" && app.row(1) == "      last"
+}
+
+test "hold history above composer" {
+    let screen = live_screen()
+    let app = tui.TestApp.new<Notice>(40, 7)
+    let commands = std.sync.Channel.new<Outgoing>(2)
+    defer std.sync.Channel.release(commands)
+    send_test_prompt(mut screen, commands, "ask")
+    dispatch_rpc(mut screen, .Backend(.Started("blood-prompt-1")), commands)
+    dispatch_rpc(mut screen, .Backend(.Turn(1)), commands)
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "- first\nsecond\nthird\nfourth\nfifth" }), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_UP), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  • first"
+    screen.draft.set_text("next\n  line\nlast")
+    dispatch_rpc(mut screen, .Backend(.Delta { turn: 1, text: "\nnewest" }), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  • first" && app.row(1).trim() == "second"
+    assert app.row(4) == "  line" && app.rt.grid.cursor_visible
+    screen.draft.clear()
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(0) == "Wisp  • first" && app.row(3).trim() == "fourth"
+    dispatch_rpc(mut screen, .Scroll(terminal.KEY_PAGE_DOWN), commands)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.row(3).trim() == "newest" && screen.transcript.top.is_none()
+}

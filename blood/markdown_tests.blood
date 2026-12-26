@@ -1,0 +1,127 @@
+namespace wisp
+
+priv fn start_markdown() -> RpcScreen {
+    let screen = live_screen()
+    screen.draft.set_text("ask")
+    let _ = reduce_rpc(mut screen, .PromptSent("p"))
+    let _ = apply_notice(mut screen, .Started("p"))
+    let _ = apply_notice(mut screen, .Turn(1))
+    screen
+}
+
+priv fn bold_cell(app: tui.TestApp<bool>, x: u64, y: u64) -> bool {
+    terminal.attr_has(terminal.cell_style(app.rt.grid, x, y).attr, terminal.ATTR_BOLD)
+}
+
+test "render split markdown delimiters" {
+    let screen = start_markdown()
+    let app = tui.TestApp.new<bool>(40, 10)
+    let source = ""
+    for chunk in ["Intro\n\n-", " use `", "one", "` and `two`\n1. step\n`", "`", "`rs\n  ", "let 界 = e\u{301};\n`", "``\nEnd"] {
+        source.push(chunk)
+        let _ = apply_notice(mut screen, .Delta { turn: 1, text: chunk.clone() })
+        paint_log(mut screen.transcript, mut app)
+        assert screen.transcript.messages[1].text == source
+        let single = start_markdown()
+        let _ = apply_notice(mut single, .Reply { turn: 1, text: source.clone() })
+        let expected = tui.TestApp.new<bool>(40, 10)
+        paint_log(mut single.transcript, mut expected)
+        assert app.text() == expected.text()
+        for y in 0..10 {
+            for x in 0..40 { assert bold_cell(app, x, y) == bold_cell(expected, x, y) }
+        }
+    }
+    assert app.row(1) == "Wisp  Intro" && app.row(2).is_empty()
+    assert app.row(3) == "      • use `one` and `two`"
+    assert bold_cell(app, 6, 3) && !bold_cell(app, 8, 3) && bold_cell(app, 13, 3)
+    assert app.row(4) == "      1. step" && bold_cell(app, 6, 4)
+    assert app.row(6) == "        let 界 = e\u{301};" && bold_cell(app, 8, 6)
+    assert app.row(8) == "      End" && !bold_cell(app, 6, 8)
+    let _ = apply_notice(mut screen, .Reply { turn: 1, text: "Final `one`" })
+    paint_log(mut screen.transcript, mut app)
+    assert screen.transcript.messages.len() == 2
+    assert app.row(1) == "Wisp  Final `one`" && app.row(2).is_empty()
+    assert !app.contains("Intro") && bold_cell(app, 13, 1)
+}
+
+test "cancel inside open fence" {
+    let screen = start_markdown()
+    let app = tui.TestApp.new<bool>(40, 8)
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: "```py\n  - literal `tick`\n    partial" })
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(2) == "        - literal `tick`" && bold_cell(app, 8, 2)
+    let _ = reduce_rpc(mut screen, .CancelSent("cancel"))
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: " late\n```" })
+    let _ = apply_notice(mut screen, .Ended(.Cancelled))
+    finish_test_prompt(mut screen, true)
+    screen.draft.set_text("- `literal`")
+    let _ = reduce_rpc(mut screen, .PromptSent("q"))
+    let _ = apply_notice(mut screen, .Started("q"))
+    let _ = apply_notice(mut screen, .Turn(1))
+    let _ = apply_notice(mut screen, .Reply { turn: 1, text: "- item" })
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(3) == "          partial" && !app.contains("late")
+    assert app.row(4) == "[Cancelled]" && !bold_cell(app, 0, 4)
+    assert app.row(5) == "You   - `literal`" && !bold_cell(app, 9, 5)
+    assert app.row(6) == "Wisp  • item"
+}
+
+test "keep markdown links inert" {
+    let screen = start_markdown()
+    let app = tui.TestApp.new<bool>(56, 8)
+    let text = "`\u{1b}]8;;https://example.invalid\u{7}name\u{1b}]8;;\u{7}`\n[go](file:///tmp/x)\n```\n  x\u{1b}[2J\u{202e}\u{2066}\u{9b}31m\u{1b}]52;c;secret\u{7}"
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: move text })
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(1) == "Wisp  `name`"
+    assert app.row(2) == "      [go](file:///tmp/x)" && app.row(4) == "        x"
+    let ansi = app.ansi_str()
+    for unsafe_text in ["]8;", "example.invalid", "]52;", "secret", "\u{202e}", "\u{2066}", "\u{9b}"] {
+        assert !ansi.contains(unsafe_text)
+    }
+}
+
+test "wrap unicode and lists" {
+    let source = "- one two three\n`界界界界界界`\nplain `open"
+    let log = Transcript { messages: [Message { user: false, text: source.clone() }] }
+    let app = tui.TestApp.new<bool>(12, 10)
+    paint_log(mut log, mut app)
+    assert app.row(0) == "* • one two" && app.row(1) == "    three"
+    assert app.row(2) == "  `界界界界" && app.row(3) == "  界界`"
+    assert bold_cell(app, 3, 2) && bold_cell(app, 2, 3)
+    assert !bold_cell(app, 8, 4)
+    app.resize(1, 4)
+    paint_log(mut log, mut app)
+    app.resize(40, 8)
+    paint_log(mut log, mut app)
+    assert app.row(1) == "      `界界界界界界`"
+    let mono = tui.TestApp.new_mono<bool>(40, 8)
+    paint_log(mut log, mut mono)
+    assert mono.row(0) == "Wisp  - one two three" && mono.row(2) == "      plain `open"
+    assert log.messages[0].text == source
+}
+
+test "wrap a combined space" {
+    let text = "  - \u{301}abcde"
+    let log = Transcript { messages: [Message { user: false, text: text.clone() }] }
+    let app = tui.TestApp.new<bool>(10, 6)
+    paint_log(mut log, mut app)
+    assert app.contains("abcde") && log.messages[0].text == text
+}
+
+test "scroll through growing fence" {
+    let screen = start_markdown()
+    let app = tui.TestApp.new<bool>(30, 2)
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: "before\n```\n  alpha\n  beta\n  gamma" })
+    paint_log(mut screen.transcript, mut app)
+    scroll(mut screen.transcript, terminal.KEY_UP)
+    let _ = apply_notice(mut screen, .Delta { turn: 1, text: " more\n```\nafter" })
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(0) == "        alpha" && app.row(1) == "        beta"
+    app.resize(20, 2)
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(0) == "        alpha" && bold_cell(app, 8, 0)
+    for _ in 0..2 { scroll(mut screen.transcript, terminal.KEY_PAGE_DOWN) }
+    paint_log(mut screen.transcript, mut app)
+    assert app.row(1) == "      after" && !bold_cell(app, 6, 1)
+    assert screen.transcript.top.is_none()
+}

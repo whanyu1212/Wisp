@@ -20,7 +20,7 @@ struct PromptRun {
 
 struct RpcScreen {
     draft: tui.TextInputState = tui.TextInputState.multiline(),
-    transcript: Transcript = Transcript { messages: [], lines: [] },
+    transcript: Transcript = Transcript {},
     client_limit: u64 = 0,
     sent: u64 = 0,
     cancels: u64 = 0,
@@ -86,8 +86,8 @@ fn hold_replies(mut state: RpcScreen, move id: str) {
 
 fn publish_held(mut state: RpcScreen) {
     if state.run.replaces_partial {
+        invalidate_reply(mut state.transcript, true)
         let _ = state.transcript.messages.try_pop()
-        state.transcript.indexed = std.num.min(state.transcript.indexed, state.transcript.messages.len())
         state.run.replaces_partial = false
     }
     state.transcript.messages.append_move(std.mem.take(mut state.run.held))
@@ -109,9 +109,8 @@ fn reply_text(mut state: RpcScreen, turn: u64, text: str, complete: bool) {
     let phase = state.run.phase
     if phase is .Streaming || !clean.is_empty() {
         if state.run.cancel_id.is_empty() {
+            if phase is .Streaming { invalidate_reply(mut state.transcript, complete) }
             write_reply(mut state.transcript.messages, phase, move clean, complete)
-            let last = state.transcript.messages.len() - 1
-            state.transcript.indexed = std.num.min(state.transcript.indexed, last)
             state.status = if complete { "Running" } else { "Streaming" }
         } else {
             write_reply(mut state.run.held, phase, move clean, complete)
@@ -148,7 +147,6 @@ fn finish_rpc(mut state: RpcScreen, done: Completion) {
         // The last visible item is the prompt itself if no text arrived.
         let last = state.transcript.messages.len() - 1
         state.transcript.messages[last].cancelled = true
-        state.transcript.indexed = std.num.min(state.transcript.indexed, last)
     }
     if state.run.unsupported {
         state.status = "Approval or trust unsupported"
@@ -231,7 +229,6 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             state.pending = move id
             state.run = PromptRun { original: state.draft.text().clone() }
             state.transcript.messages.push(Message { user: true, text: state.run.original.clone() })
-            state.transcript.top = .None
             state.draft.clear()
             state.status = "Sent"
         },

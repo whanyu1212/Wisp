@@ -7,109 +7,305 @@ struct Message {
 }
 
 @derive(Copy)
-struct Line {
+struct Position {
     message: u64,
-    start: u64,
+    start: u64 = 0,
+}
+
+struct Line {
+    pos: Position,
     end: u64,
+    next: u64,
+    block: MarkdownBlock = MarkdownBlock {},
+    code: Option<InlineCode> = .None,
     cancellation: bool = false,
 }
 
 struct Transcript {
-    messages: Vec<Message>,
-    lines: Vec<Line>,
-    indexed: u64 = 0,
+    messages: Vec<Message> = [],
+    // Contiguous window in display order. The anchor survives eviction and
+    // rewrapping; first is only an index into the current window.
+    lines: std.VecDeque<Line> = std.VecDeque.new(),
+    top: Option<Position> = .None,
+    first: u64 = 0,
     width: u64 = 0,
     method: ui.tokens.WidthMethod = .Unicode,
     height: u64 = 0,
-    // None follows the newest row. Reading older rows pins the top while replies grow.
-    top: Option<u64> = .None,
+    wraps: u64 = 0,
 }
 
 fn append_reply(mut log: Transcript, word: str) {
     let last = log.messages.len() - 1
     let clean = terminal.sanitize(word)
+    invalidate_reply(mut log, false)
     if !log.messages[last].text.is_empty() { log.messages[last].text.push(" ") }
     log.messages[last].text.push(clean)
-    // Keep the previous layout until reflow can recover the reading position.
-    log.indexed = std.num.min(log.indexed, last)
 }
 
-fn bottom(log: Transcript) -> u64 {
-    log.lines.len() - std.num.min(log.lines.len(), log.height)
-}
-
-fn scroll(mut log: Transcript, code: u32) {
-    let page = code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN
-    let step = if page { log.height } else { 1u64 }
-    let tail = bottom(log)
-    let top = log.top ?? tail
-    let next = if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
-        top - std.num.min(top, step)
-    } else {
-        top + step
+// Only the newest message can change. A delta can complete a marker anywhere
+// on the last logical line, but cannot change previous, newline-terminated lines.
+fn invalidate_reply(mut log: Transcript, replace: bool) {
+    let last = log.messages.len() - 1
+    while log.lines.back() is .Some(row) {
+        if row.pos.message != last { break }
+        if !replace && row.block.end < log.messages[last].text.len() { break }
+        let _ = log.lines.pop_back()
     }
-    log.top = if next < tail { .Some(next) } else { .None }
+}
+
+fn prepend_messages(mut log: Transcript, move older: Vec<Message>) {
+    let count = older.len()
+    for message in mut older { message.text = terminal.sanitize(message.text) }
+    older.append_move(std.mem.take(mut log.messages))
+    log.messages = move older
+    if log.top is .Some(anchor) {
+        log.top = .Some(Position { message: anchor.message + count, start: anchor.start })
+    }
+    for _ in 0..log.lines.len() {
+        let .Some(line) = log.lines.pop_front() else { break }
+        line.pos.message += count
+        log.lines.push_back(move line)
+    }
+}
+
+priv fn line_at(log: Transcript, index: u64) -> Line {
+    let .Some(line) = log.lines.get(index) else {
+        assert false
+        return Line { pos: Position { message: 0 }, end: 0, next: 0 }
+    }
+    line.to_owned()
+}
+
+priv fn wrap_line(mut log: Transcript, pos: Position, prior: Option<Line>) -> Line {
+    let text = log.messages[pos.message].text
+    if pos.start > text.len() {
+        return Line { pos, end: pos.start, next: pos.start, cancellation: true }
+    }
+    let block = MarkdownBlock { end: text.len() }
+    let code: Option<InlineCode> = .None
+    if !log.messages[pos.message].user {
+        block = markdown_block(text, pos.start, prior, log.width)
+        code = row_code(text, block, pos.start, prior)
+    }
+    let at = pos.start
+    let width = log.width - continuation_indent(block, at)
+    let line = ui.tokens.next_wrapped_line_with(text, width, mut at, log.method)
+    // A combined space can wrap the marker onto another row. Treat that
+    // list as literal text instead of styling beyond the first row's end.
+    if block.indent > 0 && pos.start == block.start && line.end < block.start + block.indent - 1 {
+        block.indent = 0
+    }
+    // Prose wrapping normally consumes the spaces at a soft break. In code,
+    // carry them to the next row so alignment survives a narrow terminal.
+    if block.fence != 0 && line.end < block.end { at = line.end }
+    log.wraps += 1
+    Line { pos, end: line.end, next: at, block, code }
+}
+
+priv fn following(log: Transcript, line: Line) -> Position {
+    let message = log.messages[line.pos.message]
+    if !line.cancellation && (line.next <= message.text.len() || message.cancelled) {
+        Position { message: line.pos.message, start: line.next }
+    } else {
+        Position { message: line.pos.message + 1 }
+    }
+}
+
+priv fn at_bottom(log: Transcript) -> bool {
+    if log.first + log.height < log.lines.len() { return false }
+    let .Some(last) = log.lines.back() else { return true }
+    following(log, last).message == log.messages.len()
+}
+
+// Each logical line takes at least one row. Start no earlier than the last
+// `count` logical lines before `stop` (len + 1 includes a trailing blank).
+priv fn preceding_start(text: str, stop: u64, count: u64) -> u64 {
+    let bytes: [u8] = text
+    let at = std.num.min(stop, text.len() + 1)
+    for _ in 0..count {
+        if at == 0 { return 0 }
+        let .Some(newline) = std.bytes.rfind_byte(bytes[0..at - 1], '\n') else { return 0 }
+        at = newline + 1
+    }
+    at
+}
+
+// Wrapping runs forward, even when scrolling backward. Retain just the
+// preceding page from the boundary message, including for very long replies.
+priv fn load_earlier(mut log: Transcript, needed: u64) {
+    let previous: std.VecDeque<Line> = std.VecDeque.new()
+    while log.first < needed {
+        let .Some(front) = log.lines.front() else { return }
+        let stop = front.pos
+        if stop.message == 0 && stop.start == 0 { break }
+        let index = if stop.start == 0 { stop.message - 1 } else { stop.message }
+        let end = if index < stop.message { log.messages[index].text.len() + 1 } else { stop.start }
+        let start = preceding_start(log.messages[index].text, end, needed - log.first)
+        let pos = Position { message: index, start }
+        let prior: Option<Line> = .None
+        while pos.message == index && (index < stop.message || pos.start < stop.start) {
+            let row = wrap_line(mut log, pos, prior)
+            if previous.len() == log.height { let _ = previous.pop_front() }
+            pos = following(log, row)
+            previous.push_back(row.clone())
+            prior = .Some(move row)
+        }
+        while previous.pop_back() is .Some(row) {
+            log.lines.push_front(move row)
+            log.first += 1
+        }
+    }
+}
+
+priv fn load_later(mut log: Transcript, count: u64) {
+    while log.lines.len() < log.first + count {
+        let last = line_at(log, log.lines.len() - 1)
+        let pos = following(log, last)
+        if pos.message == log.messages.len() { break }
+        let prior: Option<Line> = if pos.start == 0 { .None } else { .Some(move last) }
+        let row = wrap_line(mut log, pos, prior)
+        log.lines.push_back(move row)
+    }
+}
+
+priv fn trim_window(mut log: Transcript) {
+    while log.first > log.height {
+        let _ = log.lines.pop_front()
+        log.first -= 1
+    }
+    while log.lines.len() > log.first + 2 * log.height { let _ = log.lines.pop_back() }
+}
+
+priv fn follow_tail(mut log: Transcript) {
+    // Jump over a batch of newly appended messages that cannot fit on screen.
+    let pos = Position { message: log.messages.len() - 1 }
+    let prior: Option<Line> = .None
+    if !log.lines.is_empty() {
+        let last = line_at(log, log.lines.len() - 1)
+        let next = following(log, last)
+        if next.message + log.height <= pos.message {
+            log.lines.clear()
+        } else {
+            pos = next
+            if pos.start != 0 { prior = .Some(move last) }
+        }
+    }
+    if pos.message + 1 == log.messages.len() {
+        let text = log.messages[pos.message].text
+        if pos.start < text.len() {
+            let suffix = text[pos.start..text.len()]
+            let skip = preceding_start(suffix, suffix.len() + 1, log.height)
+            if skip > 0 {
+                log.lines.clear()
+                pos.start += skip
+                prior = .None
+            }
+        }
+    }
+    while pos.message < log.messages.len() {
+        let row = wrap_line(mut log, pos, prior)
+        if log.lines.len() >= 2 * log.height { let _ = log.lines.pop_front() }
+        pos = following(log, row)
+        prior = if pos.start == 0 { .None } else { .Some(row.clone()) }
+        log.lines.push_back(move row)
+    }
+    log.first = log.lines.len()
+    let height = log.height
+    load_earlier(mut log, height)
+    log.first -= std.num.min(log.first, log.height)
+}
+
+priv fn restore_anchor(mut log: Transcript, anchor: Position) {
+    if log.first >= log.lines.len() {
+        // The anchored row changed or the width changed. Seek only inside the
+        // anchor's message. Keep the original byte across successive resizes.
+        let text = log.messages[anchor.message].text
+        let pos = Position { message: anchor.message, start: preceding_start(text, anchor.start + 1, 1) }
+        let prior: Option<Line> = .None
+        if !log.lines.is_empty() {
+            let last = line_at(log, log.lines.len() - 1)
+            if last.pos.message == anchor.message {
+                pos = following(log, last)
+                prior = .Some(move last)
+            } else if pos.start > 0 {
+                log.lines.clear()
+            }
+        }
+        while pos.message == anchor.message && pos.start <= anchor.start {
+            let row = wrap_line(mut log, pos, prior)
+            if log.lines.len() >= log.height { let _ = log.lines.pop_front() }
+            pos = following(log, row)
+            log.lines.push_back(row.clone())
+            prior = .Some(move row)
+        }
+        log.first = log.lines.len() - 1
+    }
+    // A taller viewport can expose the tail without the reader scrolling
+    // there. Only an explicit scroll down should resume following replies.
+    let height = log.height
+    load_later(mut log, height)
 }
 
 fn reflow(mut log: Transcript, width: u64, height: u64, method: ui.tokens.WidthMethod) {
-    let anchor: Option<Line> = .None
     if log.width != width || log.method != method {
-        // Keep the first visible text in view even when earlier messages
-        // gain or lose rows, including a reply updated in the same frame.
-        if log.top is .Some(top) { anchor = log.lines.get_cloned(top) }
+        log.lines.clear()
+        log.first = 0
         log.width = width
         log.method = method
-        log.lines.clear()
-        log.indexed = 0
-    } else {
-        while !log.lines.is_empty() && log.lines[log.lines.len() - 1].message >= log.indexed {
-            let _ = log.lines.try_pop()
-        }
     }
     log.height = height
-    for i in log.indexed..log.messages.len() {
-        let at: u64 = 0
-        while at <= log.messages[i].text.len() {
-            let line = ui.tokens.next_wrapped_line_with(log.messages[i].text, width, mut at, method)
-            if anchor is .Some(old) && old.message == i && line.start <= old.start {
-                log.top = .Some(log.lines.len())
-            }
-            log.lines.push(Line { message: i, start: line.start, end: line.end })
-        }
-        if log.messages[i].cancelled {
-            if anchor is .Some(old) && old.message == i && old.cancellation {
-                log.top = .Some(log.lines.len())
-            }
-            log.lines.push(Line { message: i, start: at, end: at, cancellation: true })
-        }
+    if log.messages.is_empty() || height == 0 || width == 0 { return }
+    fill_window(mut log)
+}
+
+priv fn fill_window(mut log: Transcript) {
+    if log.top is .Some(anchor) {
+        restore_anchor(mut log, anchor)
+    } else {
+        follow_tail(mut log)
     }
-    log.indexed = log.messages.len()
-    if log.top is .Some(top) && top >= bottom(log) { log.top = .None }
+    trim_window(mut log)
+}
+
+fn scroll(mut log: Transcript, code: u32) {
+    if log.height == 0 || log.width == 0 || log.messages.is_empty() { return }
+    fill_window(mut log)
+    let page = code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN
+    let step = if page { log.height } else { 1u64 }
+    if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP {
+        load_earlier(mut log, step)
+        log.first -= std.num.min(log.first, step)
+    } else {
+        load_later(mut log, log.height + step)
+        let count = log.lines.len()
+        log.first = std.num.min(log.first + step, count - std.num.min(count, log.height))
+    }
+    trim_window(mut log)
+    log.top = if at_bottom(log) { .None } else { .Some(line_at(log, log.first).pos) }
 }
 
 fn draw_transcript<Msg>(mut log: Transcript, mut v: tui.View<Msg>, cols: u16, rows: u16) {
     let label: u64 = if cols >= 20 { 6 } else if cols >= 4 { 2 } else { 0 }
     reflow(mut log, cols.to_u64() - label, rows.to_u64(), v.width_method)
-    let top = log.top ?? bottom(log)
     let theme = v.theme()
-    for i in top..std.num.min(top + log.height, log.lines.len()) {
-        let line = log.lines[i]
+    for i in log.first..std.num.min(log.first + log.height, log.lines.len()) {
+        let line = line_at(log, i)
         if line.cancellation {
-            v.text("[Cancelled]", .{ foreground: v.theme.quiet.foreground })
+            v.text("[Cancelled]", .{ foreground: theme.quiet.foreground })
             continue
         }
-        let user = log.messages[line.message].user
+        let message = log.messages[line.pos.message]
         v.rich { mut v =>
             if label > 0 {
                 let prefix = if label == 6 {
-                    if line.start != 0 { "      " } else if user { "You   " } else { "Wisp  " }
+                    if line.pos.start != 0 { "      " } else if message.user { "You   " } else { "Wisp  " }
                 } else {
-                    if line.start != 0 { "  " } else if user { "> " } else { "* " }
+                    if line.pos.start != 0 { "  " } else if message.user { "> " } else { "* " }
                 }
-                let color = if user { theme.quiet.foreground } else { theme.accent.foreground }
+                let color = if message.user { theme.quiet.foreground } else { theme.accent.foreground }
                 v.span(prefix, .{ foreground: color, bold: true })
             }
-            v.span(log.messages[line.message].text[line.start..line.end], .{ foreground: theme.text.foreground })
+            draw_markdown(mut v, message.text, line)
         }
     }
 }
