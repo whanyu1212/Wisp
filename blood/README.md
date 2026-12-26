@@ -86,13 +86,26 @@ blood() {
 }
 ```
 
+## Read the transcript
+
+Assistant replies render paragraphs, bulleted and numbered lists, inline code
+and fenced code as text arrives. Lists use hanging indents where space permits.
+Code keeps its delimiters and indentation so it remains readable without color.
+An open fence applies only to the current reply. User messages, unsupported
+Markdown and link destinations stay literal. The renderer creates no terminal
+links. It uses the same sanitized message text for wrapping and display.
+
+Scroll up to hold your place while a reply streams or a new prompt is sent.
+Resizing keeps the first visible text in view. Scroll back to the bottom to
+follow replies again.
+
 ## Measure transcript rendering
 
 From `blood/` after the build setup above, run the headless interaction tests
 and the optional release benchmark:
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 blood test rpc_screen_tests.blood --timeout 12
+BLOOD_NO_VERDICT_CACHE=1 blood test rpc_screen_tests.blood transcript_tests.blood markdown_tests.blood --timeout 12
 (
     set -eu
     build=$(mktemp -d)
@@ -104,14 +117,19 @@ BLOOD_NO_VERDICT_CACHE=1 blood test rpc_screen_tests.blood --timeout 12
 
 The tests feed terminal key sequences and deterministic RPC notices to the
 client. They check visible rows, editor focus and insertion position through
-streaming, resizing and scrolling. They have no performance thresholds.
+streaming, resizing and scrolling. Work-count tests check wrapping without
+timing thresholds. An eight-row viewport wraps eight rows on first paint
+and eight more after a width change in a 4,096-message history of one-line
+replies. The cache retains at most three viewports of wrapped rows. Messages
+stay in memory. A cold seek inside a reply scans for earlier fences, and a
+long logical line can still require wrapping from its beginning.
 
 `transcript_bench.blood` draws the RPC screen in an 80×24 truecolor
 `tui.TestApp`. Each sample starts with a fresh screen and 1,000 numbered
 question/answer pairs. After ten warm-up samples, it reports five samples
 in nanoseconds per frame:
 
-- `first_ns`: one draw including initial wrapping and indexing.
+- `first_ns`: one draw including initial wrapping.
 - `redraw_ns`: mean of 200 draws of the unchanged screen.
 - `scroll_ns`: mean of 100 one-row moves up and 100 back down, drawing after each move.
 
@@ -120,16 +138,19 @@ construction, screen assertions and reporting happen outside the timers.
 There is no PTY, terminal emulator, backend or provider in this measurement.
 Use the PTY smoke tests separately to check real terminal behavior.
 
-Example run on Apple M2 (16 GiB, macOS 27.0.1 arm64), Blood 0.0.22
-(`#609f4152`), release build:
+Example release run on Apple M2 (16 GiB, macOS 27.0.1 arm64), Blood 0.0.22.
+Medians for first draw, redraw and scroll were 576,292 / 7,672 / 10,881 ns
+at `fe597f4e` and 26,459 / 7,833 / 11,770 ns with windowed wrapping and
+Markdown. First paint improved; redraw and scroll took slightly longer.
+The five samples with the new renderer were:
 
 ```text
 sample first_ns redraw_ns scroll_ns
-1 570167 7518 11502
-2 579292 7563 11000
-3 540583 7295 10886
-4 543292 7317 10763
-5 538500 7310 12081
+1 27958 8479 12492
+2 27459 8149 12123
+3 26250 7766 11770
+4 26459 7833 11401
+5 25208 7518 11179
 ```
 
 ## Try a live conversation

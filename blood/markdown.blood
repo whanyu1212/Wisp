@@ -1,0 +1,167 @@
+namespace wisp
+
+// Offsets always refer to the sanitized source. A block is one logical line;
+// only the enclosing fence carries across a newline. Unrecognized syntax and
+// links stay literal. Nothing in a message can request a terminal hyperlink.
+@derive(Copy)
+struct MarkdownBlock {
+    start: u64 = 0,
+    end: u64 = 0,
+    fence: u64 = 0,
+    marker: u8 = 0,
+    delimiter: bool = false,
+    indent: u64 = 0,
+    bullet: bool = false,
+}
+
+@derive(Copy)
+struct InlineCode {
+    start: u64,
+    end: u64,
+}
+
+priv fn skip_spaces(text: str, start: u64, end: u64) -> u64 {
+    let at = start
+    while at < end && text.byte(at) == ' ' { at += 1 }
+    at
+}
+
+priv fn list_marker(text: str, at: u64, end: u64) -> u64 {
+    let c = text.byte(at)
+    if c == '-' || c == '+' || c == '*' { return at + 1 }
+    let stop = at
+    while stop < end && stop - at < 9 && text.byte(stop) >= '0' && text.byte(stop) <= '9' {
+        stop += 1
+    }
+    if stop > at && stop < end && (text.byte(stop) == '.' || text.byte(stop) == ')') {
+        return stop + 1
+    }
+    at
+}
+
+priv fn fence_boundary(mut block: MarkdownBlock, text: str, at: u64, end: u64) -> bool {
+    let c = text.byte(at)
+    if c != '`' && c != '~' { return false }
+    let stop = at + 1
+    while stop < end && text.byte(stop) == c { stop += 1 }
+    if block.fence == 0 && stop - at >= 3 {
+        block.marker = c
+        block.fence = stop - at
+        return true
+    }
+    if block.marker == c && stop - at >= block.fence && skip_spaces(text, stop, end) == end {
+        block.fence = 0
+        block.marker = 0
+        return true
+    }
+    false
+}
+
+// A cold seek can land inside a fence. Only lines with a possible delimiter
+// matter; skip prose and code without measuring their display widths.
+priv fn resume_fence(mut block: MarkdownBlock, text: str, start: u64) {
+    let at: u64 = 0
+    while at < start {
+        let mark = std.bytes.find_byte2(text, at, start, '`', '~')
+        if mark == start { break }
+        let end = std.bytes.find_byte(text, mark, start, '\n')
+        let first = mark
+        while first > 0 && mark - first < 3 && text.byte(first - 1) == ' ' { first -= 1 }
+        if first == 0 || text.byte(first - 1) == '\n' {
+            let _ = fence_boundary(mut block, text, mark, end)
+        }
+        at = end + 1
+    }
+}
+
+fn markdown_block(text: str, start: u64, prior: Option<Line>, width: u64) -> MarkdownBlock {
+    let block = MarkdownBlock { start }
+    if prior is .Some(last) {
+        if start <= last.block.end { return last.block }
+        block.fence = last.block.fence
+        block.marker = last.block.marker
+    } else if start > 0 {
+        resume_fence(mut block, text, start)
+    }
+    let end = std.bytes.find_byte(text, start, text.len(), '\n')
+    block.end = end
+    let at = skip_spaces(text, start, end)
+    if at == end { return block }
+    block.delimiter = at - start <= 3 && fence_boundary(mut block, text, at, end)
+    if block.fence != 0 || block.delimiter { return block }
+    let stop = list_marker(text, at, end)
+    if stop > at && stop < end && text.byte(stop) == ' ' {
+        let indent = stop + 1 - start
+        if indent <= 16 && indent + 2 <= width {
+            block.indent = indent
+            block.bullet = stop == at + 1
+        }
+    }
+    block
+}
+
+fn continuation_indent(block: MarkdownBlock, at: u64) -> u64 {
+    if at == block.start { 0 } else { block.indent }
+}
+
+// Leave an incomplete pair readable until a subsequent delta closes it.
+priv fn inline_code(text: str, from: u64, end: u64) -> Option<InlineCode> {
+    let at = std.bytes.find_byte(text, from, end, '`')
+    while at < end {
+        let close = std.bytes.find_byte(text, at + 1, end, '`')
+        if close == end { break }
+        if close > at + 1 { return .Some(InlineCode { start: at, end: close + 1 }) }
+        at = std.bytes.find_byte(text, close + 1, end, '`')
+    }
+    .None
+}
+
+fn row_code(text: str, block: MarkdownBlock, start: u64, prior: Option<Line>) -> Option<InlineCode> {
+    if block.fence != 0 || block.delimiter { return .None }
+    if start == block.start { return inline_code(text, start, block.end) }
+    let .Some(last) = prior else { return .None }
+    let code = last.code
+    while code is .Some(span) && span.end <= start {
+        code = inline_code(text, span.end, block.end)
+    }
+    code
+}
+
+fn draw_markdown<Msg>(mut v: tui.View<Msg>, text: str, row: Line) {
+    let at = row.pos.start
+    let block = row.block
+    let normal = v.theme.text.foreground
+    let accent = v.theme.accent.foreground
+    if block.delimiter {
+        v.span(text[at..row.end], .{ foreground: v.theme.quiet.foreground })
+        return
+    }
+    if block.fence > 0 {
+        v.span(text[at..row.end], .{ foreground: normal, bold: true })
+        return
+    }
+    if block.indent > 0 {
+        if at != block.start {
+            v.span("                "[0..block.indent], .{ foreground: normal })
+        } else {
+            let stop = at + block.indent - 1
+            if block.bullet && !(v.theme.depth is .Mono) {
+                v.span(text[at..stop - 1], .{ foreground: normal })
+                v.span("•", .{ foreground: accent, bold: true })
+            } else {
+                v.span(text[at..stop], .{ foreground: accent, bold: true })
+            }
+            at = stop
+        }
+    }
+    let code = row.code
+    while code is .Some(span) && span.start < row.end {
+        if at < span.start { v.span(text[at..span.start], .{ foreground: normal }) }
+        let end = std.num.min(span.end, row.end)
+        v.span(text[std.num.max(at, span.start)..end], .{ foreground: accent, bold: true })
+        at = end
+        if at == row.end { return }
+        code = inline_code(text, at, block.end)
+    }
+    v.span(text[at..row.end], .{ foreground: normal })
+}
