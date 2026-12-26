@@ -31,7 +31,7 @@ pub(super) fn render_footer_deck(
     palette: Palette,
     bindings: &Bindings,
     jump_painted: bool,
-    menu: bool,
+    focus: super::FooterFocus,
     column_width: u16,
     verbosity: Verbosity,
 ) -> bool {
@@ -75,7 +75,7 @@ pub(super) fn render_footer_deck(
     let right = super::footer_keys(
         state,
         bindings,
-        menu,
+        focus,
         column_width < frame.area().width,
         hint_room,
         palette,
@@ -554,7 +554,7 @@ mod tests {
                     Palette::default(),
                     &Bindings::default(),
                     false,
-                    false,
+                    super::super::FooterFocus::Composer { menu: false },
                     62,
                     Verbosity::Medium,
                 );
@@ -595,7 +595,7 @@ mod tests {
                             palette,
                             &Bindings::default(),
                             false,
-                            false,
+                            super::super::FooterFocus::Composer { menu: false },
                             80,
                             Verbosity::Medium,
                         );

@@ -3572,7 +3572,7 @@ fn approval_dock_renders_inline_edit_diff_and_bash_prefix_choice() {
     assert_eq!(edit_buf[(6, del_y)].bg, palette.deletion_background);
     assert_eq!(edit_buf[(6, add_y)].bg, palette.addition_background);
 
-    // Bash approval with a saveable prefix shows `$` command and 5 choices including saved prefix.
+    // A shell grant names the exact saved prefix, never the entire tool.
     ui.state.pending_approval = Some(PendingApproval {
         call_id: "bash-approval".into(),
         name: "bash".into(),
@@ -3586,7 +3586,9 @@ fn approval_dock_renders_inline_edit_diff_and_bash_prefix_choice() {
     let bash_buf = draw(&mut ui, 90, 24);
     let _ = row_containing(&bash_buf, "$ uv run pytest");
     let _ = row_containing(&bash_buf, "2  Always allow `uv run pytest` (saved)");
-    let _ = row_containing(&bash_buf, "5  Deny");
+    let _ = row_containing(&bash_buf, "3  Deny");
+    let _ = row_containing(&bash_buf, "p save prefix");
+    assert!(!screen_text(&bash_buf).contains("Allow bash for this session"));
 
     // Write approval shows path-bearing title and numbered syntax-highlighted proposed content.
     let BackendEvent::ToolApprovalRequested(write_approval) =

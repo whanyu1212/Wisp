@@ -483,25 +483,33 @@ async fn permissions_require_a_confirmed_snapshot_and_painted_choice() {
 
 #[tokio::test]
 async fn permission_gate_keys_send_only_the_displayed_scopes() {
-    for (choice, approved, scope) in [
-        ('1', true, None),
-        ('2', true, Some("tool_session")),
-        ('3', true, Some("all_project")),
-        ('4', false, None),
+    for (name, prefix, choice, approved, scope) in [
+        ("bash", None, '1', true, None),
+        ("bash", None, '2', false, None),
+        (
+            "bash",
+            Some("cargo test"),
+            '2',
+            true,
+            Some("command_prefix_project"),
+        ),
+        (
+            "bash",
+            Some("cargo test"),
+            'p',
+            true,
+            Some("command_prefix_project"),
+        ),
+        ("bash", Some("cargo test"), '3', false, None),
+        ("write", None, '2', true, Some("tool_session")),
+        ("write", None, 't', true, Some("tool_session")),
+        ("write", None, '3', false, None),
     ] {
         let (writer, mut receiver) = mpsc::channel(16);
-        let mut ui = ui("", true);
-        ui.state.view_status = ViewStatus::WaitingForApproval;
-        ui.state.pending_approval = Some(PendingApproval {
-            call_id: "call".into(),
-            name: "bash".into(),
-            arguments: serde_json::json!({"command":"echo hi"}),
-            safety: "command".into(),
-            grants_allowed: true,
-            session_only_yolo: false,
-            command_prefix: None,
-            detail_source: tool_detail::ToolDetailSource::None,
-        });
+        let mut ui = approval_ui();
+        let pending = ui.state.pending_approval.as_mut().unwrap();
+        pending.name = name.into();
+        pending.command_prefix = prefix.map(str::to_owned);
         if approved {
             ui.handle_input(key(KeyCode::Char(choice)), &writer, 8192)
                 .await
@@ -509,13 +517,16 @@ async fn permission_gate_keys_send_only_the_displayed_scopes() {
             assert!(receiver.try_recv().is_err());
         }
         let painted = draw(&mut ui, 30, 9);
-        for label in [
-            "1  Allow once",
-            "2  Allow for session",
-            "3  YOLO (saved)",
-            "4  Deny",
-        ] {
-            assert!(painted.contains(label), "{painted}");
+        assert!(painted.contains("1  Allow once"), "{painted}");
+        assert!(!painted.contains("YOLO"), "{painted}");
+        if prefix.is_some() {
+            assert!(painted.contains("2  Save `cargo test`"), "{painted}");
+            assert!(painted.contains("3  Deny"), "{painted}");
+        } else if name == "bash" {
+            assert!(painted.contains("2  Deny"), "{painted}");
+        } else {
+            assert!(painted.contains("2  Allow for session"), "{painted}");
+            assert!(painted.contains("3  Deny"), "{painted}");
         }
         ui.handle_input(key(KeyCode::Char(choice)), &writer, 8192)
             .await
@@ -536,7 +547,7 @@ fn approval_ui() -> LiveUi {
     ui.state.pending_approval = Some(PendingApproval {
         call_id: "call".into(),
         name: "bash".into(),
-        arguments: serde_json::json!({"command":"echo hi"}),
+        arguments: serde_json::json!({"command":"cargo test"}),
         safety: "command".into(),
         grants_allowed: true,
         session_only_yolo: false,
@@ -544,6 +555,132 @@ fn approval_ui() -> LiveUi {
         detail_source: tool_detail::ToolDetailSource::None,
     });
     ui
+}
+
+#[tokio::test]
+async fn approval_help_and_shortcuts_follow_the_current_request() {
+    for (name, grants, prefix, expected, ignored) in [
+        ("bash", true, None, "1/y once, 2/n deny", "apt34"),
+        (
+            "bash",
+            true,
+            Some("cargo test"),
+            "1/y once, 2/p save prefix, 3/n deny",
+            "at45",
+        ),
+        (
+            "edit",
+            true,
+            None,
+            "1/y once, 2/t tool for session, 3/n deny",
+            "ap4",
+        ),
+        (
+            "propose_mcp_server",
+            false,
+            None,
+            "1/y confirm, 2/n deny",
+            "apt34",
+        ),
+    ] {
+        let (writer, mut receiver) = mpsc::channel(16);
+        let mut ui = approval_ui();
+        let pending = ui.state.pending_approval.as_mut().unwrap();
+        pending.name = name.into();
+        pending.command_prefix = prefix.map(str::to_owned);
+        pending.grants_allowed = grants;
+        if !grants {
+            pending.arguments = serde_json::json!({"name":"docs","command":"npx"});
+        }
+        draw(&mut ui, 100, 24);
+        for ch in ignored.chars() {
+            ui.handle_input(key(KeyCode::Char(ch)), &writer, 8192)
+                .await
+                .unwrap();
+            assert!(receiver.try_recv().is_err(), "{name} accepted {ch}");
+            assert!(ui.notice.as_deref().unwrap().contains("Ctrl+G"));
+        }
+        ui.handle_input(
+            Input::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            &writer,
+            8192,
+        )
+        .await
+        .unwrap();
+        let help = draw(&mut ui, 120, 24);
+        assert!(help.contains(&format!("Approval: {expected}")), "{help}");
+        assert!(!help.contains("YOLO"), "{help}");
+        ui.handle_input(key(KeyCode::Char('1')), &writer, 8192)
+            .await
+            .unwrap();
+        assert!(receiver.try_recv().is_err());
+        ui.handle_input(key(KeyCode::Char('n')), &writer, 8192)
+            .await
+            .unwrap();
+        assert_eq!(frame(&mut receiver)["approved"], false);
+    }
+}
+
+#[tokio::test]
+async fn footer_and_help_do_not_offer_a_hidden_prefix() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = approval_ui();
+    let pending = ui.state.pending_approval.as_mut().unwrap();
+    let prefix = format!("cargo {}", "a".repeat(80));
+    pending.arguments = serde_json::json!({"command":prefix});
+    pending.command_prefix = Some(prefix);
+    let screen = draw(&mut ui, 90, 24);
+    assert!(
+        screen.contains("Widen to save rule") && screen.contains("n deny"),
+        "{screen}"
+    );
+    assert!(!screen.contains("p save prefix"), "{screen}");
+    ui.handle_input(
+        Input::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    let help = draw(&mut ui, 90, 24);
+    assert!(
+        help.contains("widen to save prefix") && help.contains("3/n deny"),
+        "{help}"
+    );
+    assert!(!help.contains("2/p"), "{help}");
+    ui.handle_input(key(KeyCode::Char('n')), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut receiver)["approved"], false);
+}
+#[tokio::test]
+async fn cannot_save_a_prefix_that_no_longer_fits() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = approval_ui();
+    let pending = ui.state.pending_approval.as_mut().unwrap();
+    pending.command_prefix = Some("uv run pytest".into());
+    pending.arguments = serde_json::json!({"command":"uv run pytest tests"});
+    draw(&mut ui, 100, 24);
+    for _ in 0..2 {
+        ui.handle_input(key(KeyCode::Down), &writer, 8192)
+            .await
+            .unwrap();
+    }
+    draw(&mut ui, 100, 24);
+    ui.handle_input(Input::Redraw, &writer, 8192).await.unwrap();
+    ui.handle_input(key(KeyCode::Char('p')), &writer, 8192)
+        .await
+        .unwrap();
+    let narrow = draw(&mut ui, 30, 9);
+    assert!(narrow.contains("Widen to save rule"), "{narrow}");
+    for code in [KeyCode::Char('2'), KeyCode::Char('p'), KeyCode::Enter] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+        assert!(receiver.try_recv().is_err());
+    }
+    ui.handle_input(key(KeyCode::Char('n')), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut receiver)["approved"], false);
 }
 
 #[tokio::test]
@@ -579,11 +716,11 @@ async fn arrow_keys_pick_a_painted_choice_and_enter_sends_its_scope() {
             true,
             Some("tool_session"),
         ),
-        (vec![KeyCode::Up, KeyCode::Up], true, Some("all_project")),
         (vec![KeyCode::Up], false, None),
     ] {
         let (writer, mut receiver) = mpsc::channel(16);
         let mut ui = approval_ui();
+        ui.state.pending_approval.as_mut().unwrap().name = "edit".into();
         draw(&mut ui, 80, 24);
         for code in presses {
             ui.handle_input(key(code), &writer, 8192).await.unwrap();
@@ -1295,7 +1432,7 @@ async fn decisions_explain_their_keys() {
     for (mut ui, notice) in [
         (
             approval_ui(),
-            "Choose 1 allow once, 2 allow tool, 3 YOLO, or 4 deny.",
+            "Press Ctrl+G for approval keys or Esc to deny.",
         ),
         (trust, "Trust with y, or deny with n/Esc."),
     ] {

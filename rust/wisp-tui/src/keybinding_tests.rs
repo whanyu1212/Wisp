@@ -618,7 +618,14 @@ fn minimum_size_help_scrolls_all_rows_of_long_alias_lists() {
     ui.key_help = Some(key_help::KeyHelp::new(key_help::Owner::Composer));
     draw(&mut ui, 30, 9);
     let rows = ui.key_help.as_ref().unwrap().rendered_rows;
-    assert!(rows > ui.key_help.as_ref().unwrap().rows(&ui.bindings).len());
+    assert!(
+        rows > ui
+            .key_help
+            .as_ref()
+            .unwrap()
+            .rows(&ui.bindings, false)
+            .len()
+    );
     let seen = all_help_text(&mut ui, 30, 9);
     assert!(seen.contains("Ctrl+Alt+Shift+F8"));
     assert!(seen.contains("Open prompt history"));
@@ -733,7 +740,10 @@ fn help_leads_with_its_owner() {
         (Owner::Overlay(OverlayKind::SidePanel), "Side panel:"),
         (Owner::Overlay(OverlayKind::Detail), "Details:"),
         (
-            Owner::Decision(RenderedDecisionContext::Approval("call".into())),
+            Owner::Decision(RenderedDecisionContext::Approval(
+                "call".into(),
+                &[approval::Choice::Once, approval::Choice::Deny],
+            )),
             "Approval:",
         ),
         (
@@ -744,7 +754,7 @@ fn help_leads_with_its_owner() {
     for (owner, lead) in cases {
         let decision = matches!(owner, Owner::Decision(_));
         let rows = KeyHelp::new(owner)
-            .rows(&bindings)
+            .rows(&bindings, false)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>();

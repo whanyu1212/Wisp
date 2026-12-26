@@ -317,7 +317,7 @@ pub(crate) struct WelcomeRow {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DecisionChoiceRow {
     pub area: Rect,
-    pub key: char,
+    pub action: crate::approval::Choice,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -343,6 +343,14 @@ pub(crate) struct Conversation {
     /// Whether the footer notice is too long for its row and scrolls, so the
     /// footer needs repainting while it stays on screen.
     pub notice_scrolls: bool,
+}
+
+impl Conversation {
+    pub(crate) fn prefix_visible(&self) -> bool {
+        self.decision_choices
+            .iter()
+            .any(|row| row.action == crate::approval::Choice::SavePrefix)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -527,11 +535,7 @@ impl LiveUi {
                 })
             {
                 return self
-                    .handle_approval_key(
-                        KeyEvent::new(KeyCode::Char(choice.key), KeyModifiers::NONE),
-                        writer,
-                        limit,
-                    )
+                    .dispatch_approval_choice(choice.action, writer, limit)
                     .await;
             }
             // Clicks outside painted approval choices never answer, dismiss, or move focus.

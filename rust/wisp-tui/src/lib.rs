@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approval;
 mod attention;
 #[cfg(test)]
 mod background_strip_tests;
@@ -173,7 +174,7 @@ use wisp_client::lifecycle::{
 #[cfg(test)]
 use wisp_client::lifecycle::{STDERR_RETAINED_BYTES, python_package_version};
 use wisp_client::process::{BackendProcess, CleanupOutcome};
-use wisp_protocol::commands::{ApprovalScope, QueueKind, WispTypedClientRpcCommands};
+use wisp_protocol::commands::{QueueKind, WispTypedClientRpcCommands};
 #[cfg(test)]
 use wisp_protocol::events::WispCurrentLiveEventOutput;
 
@@ -457,7 +458,7 @@ enum LoopControl {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum RenderedDecisionContext {
-    Approval(String),
+    Approval(String, approval::Choices),
     Trust(String),
 }
 
@@ -596,6 +597,8 @@ struct LiveUi {
     /// Whether the last frame's notice was too long for the footer and scrolls.
     notice_scrolling: bool,
     rendered_decision_context: Option<RenderedDecisionContext>,
+    /// Saving a rule requires its exact prefix to fit on the painted row.
+    rendered_prefix_visible: bool,
     /// The highlighted choice of the pending decision; reset when the decision changes.
     decision_choice: Option<usize>,
     /// `decision_choice` as last painted. Enter only confirms a choice the user saw.
@@ -684,6 +687,7 @@ impl Default for LiveUi {
             rendered_decision_context: None,
             decision_choice: None,
             rendered_decision_choice: None,
+            rendered_prefix_visible: false,
             activation_revision: 0,
             unsendable_response_context: None,
             deferred_queue_recovery: Vec::new(),
@@ -1583,6 +1587,10 @@ impl LiveUi {
             }
         }
         if previous_decision != self.current_decision_context() {
+            if self.notice.as_deref() == Some(approval::KEY_HINT) {
+                self.notice = None;
+            }
+            self.rendered_prefix_visible = false;
             self.rendered_overlay = None;
             self.rendered_decision_context = None;
             self.decision_choice = None;
@@ -1791,17 +1799,11 @@ impl LiveUi {
     /// last (Up) choice. Enter confirms only a choice the user highlighted and that
     /// has been painted. There is no default choice, so an Enter typed for the
     /// composer just before the panel appeared cannot answer the decision.
-    /// `Confirm` carries the chosen choice's own key (`choice_keys` is in panel
-    /// order); `None` leaves the key to the decision's existing key handling.
-    fn decision_choice_key(
-        &mut self,
-        key: KeyEvent,
-        choice_keys: &[char],
-    ) -> Option<DecisionChoiceKey> {
-        if key.modifiers != KeyModifiers::NONE || choice_keys.is_empty() {
+    /// `Confirm` carries the painted row index; `None` leaves other keys to the caller.
+    fn decision_choice_key(&mut self, key: KeyEvent, count: usize) -> Option<DecisionChoiceKey> {
+        if key.modifiers != KeyModifiers::NONE {
             return None;
         }
-        let count = choice_keys.len();
         match key.code {
             KeyCode::Up | KeyCode::Down => {
                 let next = match (self.decision_choice, key.code) {
@@ -1818,11 +1820,8 @@ impl LiveUi {
                 let painted = self
                     .decision_choice
                     .filter(|choice| self.rendered_decision_choice == Some(*choice));
-                if let Some(choice) = painted {
-                    return Some(DecisionChoiceKey::Confirm(KeyEvent::new(
-                        KeyCode::Char(choice_keys[choice.min(count - 1)]),
-                        KeyModifiers::NONE,
-                    )));
+                if let Some(choice) = painted.filter(|index| *index < count) {
+                    return Some(DecisionChoiceKey::Confirm(choice));
                 }
                 if !self.unsendable_current_response() {
                     self.notice = Some("Choose with ↑↓, then press Enter.".into());
@@ -2275,8 +2274,14 @@ impl LiveUi {
                 if let Some(area) = ui::overlay_area(body) {
                     painted.popup = Some(area);
                     popup_rect.set(Some(area));
-                    painted.dialog_controls =
-                        help.render(frame, area, &self.bindings, palette, Some(connection));
+                    painted.dialog_controls = help.render(
+                        frame,
+                        area,
+                        &self.bindings,
+                        palette,
+                        Some(connection),
+                        painted.conversation.prefix_visible(),
+                    );
                 }
                 return;
             }
@@ -2611,6 +2616,7 @@ impl LiveUi {
         }
         self.rendered_decision_context = rendered_decision_context;
         self.rendered_decision_choice = rendered_decision_choice;
+        self.rendered_prefix_visible = painted.conversation.prefix_visible();
         self.rendered_model_picker = rendered_model_picker;
         self.rendered_overlay = rendered_overlay;
         if rendered_overlay == Some(OverlayKind::Session) && !painted.rows.is_empty() {
@@ -3119,11 +3125,12 @@ impl LiveUi {
 
     fn current_decision_context(&self) -> Option<RenderedDecisionContext> {
         match self.state.view_status {
-            ViewStatus::WaitingForApproval => self
-                .state
-                .pending_approval
-                .as_ref()
-                .map(|pending| RenderedDecisionContext::Approval(pending.call_id.clone())),
+            ViewStatus::WaitingForApproval => self.state.pending_approval.as_ref().map(|pending| {
+                RenderedDecisionContext::Approval(
+                    pending.call_id.clone(),
+                    approval::choices(pending),
+                )
+            }),
             ViewStatus::WaitingForTrust => self
                 .state
                 .pending_trust_request_id
@@ -3152,13 +3159,11 @@ impl LiveUi {
             && self.unsendable_response_context == self.current_unsendable_response_context()
     }
 
-    fn rendered_approval_matches(&self, pending: Option<&PendingApproval>) -> bool {
+    fn rendered_approval_matches(&self, pending: &PendingApproval) -> bool {
         matches!(
-            (&self.rendered_decision_context, pending),
-            (
-                Some(RenderedDecisionContext::Approval(rendered_call_id)),
-                Some(pending),
-            ) if rendered_call_id == &pending.call_id
+            &self.rendered_decision_context,
+            Some(RenderedDecisionContext::Approval(id, choices))
+                if id == &pending.call_id && *choices == approval::choices(pending)
         )
     }
 
@@ -7226,50 +7231,41 @@ impl LiveUi {
         writer: &mpsc::Sender<WriterMessage>,
         limit: usize,
     ) -> Result<LoopControl, Error> {
-        let context_visible = self.rendered_approval_matches(self.state.pending_approval.as_ref());
-        let confirmation = self
-            .state
-            .pending_approval
-            .as_ref()
-            .is_some_and(|pending| !pending.grants_allowed);
-        let has_prefix = self
-            .state
-            .pending_approval
-            .as_ref()
-            .is_some_and(|pending| pending.grants_allowed && pending.command_prefix.is_some());
-        let choice_keys: &[char] = if confirmation {
-            &CONFIRMATION_CHOICE_KEYS
-        } else if has_prefix {
-            &APPROVAL_PREFIX_CHOICE_KEYS
-        } else {
-            &APPROVAL_CHOICE_KEYS
+        let Some(choices) = self.state.pending_approval.as_ref().map(approval::choices) else {
+            return Ok(LoopControl::Continue);
         };
-        let key = match self.decision_choice_key(key, choice_keys) {
+        let choice = match self.decision_choice_key(key, choices.len()) {
             Some(DecisionChoiceKey::Handled) => return Ok(LoopControl::Continue),
-            Some(DecisionChoiceKey::Confirm(choice)) => choice,
-            None => key,
+            Some(DecisionChoiceKey::Confirm(index)) => Some(choices[index]),
+            None => printable_char(key).and_then(|ch| approval::lookup(choices, ch)),
         };
-        match approval_decision(key, self.state.pending_approval.as_ref()) {
-            Some(UiAction::ApprovalDecision { approved: true, .. }) if !context_visible => {
-                Ok(LoopControl::Continue)
-            }
-            Some(action) => self.dispatch_decision(action, writer, limit).await,
-            None if key_can_edit(key) => {
-                if !self.unsendable_current_response() {
-                    self.notice = Some(if confirmation {
-                        "Choose 1 confirm or 2 deny.".into()
-                    } else if has_prefix {
-                        "Choose 1 allow once, 2 allow prefix, 3 allow tool, 4 YOLO, or 5 deny."
-                            .into()
-                    } else {
-                        "Choose 1 allow once, 2 allow tool, 3 YOLO, or 4 deny.".into()
-                    });
-                }
+        let Some(choice) = choice else {
+            if key_can_edit(key) && !self.unsendable_current_response() {
+                self.notice = Some(approval::KEY_HINT.into());
                 self.render_pending = true;
-                Ok(LoopControl::Continue)
             }
-            None => Ok(LoopControl::Continue),
+            return Ok(LoopControl::Continue);
+        };
+        self.dispatch_approval_choice(choice, writer, limit).await
+    }
+
+    async fn dispatch_approval_choice(
+        &mut self,
+        choice: approval::Choice,
+        writer: &mpsc::Sender<WriterMessage>,
+        limit: usize,
+    ) -> Result<LoopControl, Error> {
+        let Some(pending) = &self.state.pending_approval else {
+            return Ok(LoopControl::Continue);
+        };
+        if choice != approval::Choice::Deny && !self.rendered_approval_matches(pending) {
+            return Ok(LoopControl::Continue);
         }
+        if choice == approval::Choice::SavePrefix && !self.rendered_prefix_visible {
+            return Ok(LoopControl::Continue);
+        }
+        self.dispatch_decision(choice.decision(pending), writer, limit)
+            .await
     }
 
     async fn handle_trust_key(
@@ -7280,9 +7276,11 @@ impl LiveUi {
     ) -> Result<LoopControl, Error> {
         let context_visible =
             self.rendered_trust_matches(self.state.pending_trust_request_id.as_deref());
-        let key = match self.decision_choice_key(key, &TRUST_CHOICE_KEYS) {
+        let key = match self.decision_choice_key(key, TRUST_CHOICE_KEYS.len()) {
             Some(DecisionChoiceKey::Handled) => return Ok(LoopControl::Continue),
-            Some(DecisionChoiceKey::Confirm(choice)) => choice,
+            Some(DecisionChoiceKey::Confirm(index)) => {
+                KeyEvent::new(KeyCode::Char(TRUST_CHOICE_KEYS[index]), KeyModifiers::NONE)
+            }
             None => key,
         };
         match trust_decision(key, self.state.pending_trust_request_id.as_deref()) {
@@ -7574,62 +7572,12 @@ fn printable_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// Keys of the approval panel's choices, in panel order.
-const APPROVAL_CHOICE_KEYS: [char; ui::APPROVAL_CHOICES] = ['1', '2', '3', '4'];
-/// Keys of a bash approval panel that offers a saved command-prefix allow rule.
-const APPROVAL_PREFIX_CHOICE_KEYS: [char; ui::APPROVAL_PREFIX_CHOICES] = ['1', '2', '3', '4', '5'];
-/// Keys of a confirm-every-call tool's choices: confirm once, or deny.
-const CONFIRMATION_CHOICE_KEYS: [char; ui::CONFIRMATION_CHOICES] = ['1', '2'];
 /// Keys of the trust panel's choices, in panel order.
 const TRUST_CHOICE_KEYS: [char; ui::TRUST_CHOICES] = ['y', 'n'];
 
 enum DecisionChoiceKey {
     Handled,
-    Confirm(KeyEvent),
-}
-
-fn approval_decision(key: KeyEvent, pending: Option<&PendingApproval>) -> Option<UiAction> {
-    let pending = pending?;
-    if !pending.grants_allowed {
-        // No grant exists for these tools: `2` denies here, and the grant keys
-        // (`3`, `4`, `t`, `a`) do nothing.
-        let approved = match printable_char(key)?.to_ascii_lowercase() {
-            '1' | 'y' => true,
-            '2' | 'n' => false,
-            _ => return None,
-        };
-        return Some(UiAction::ApprovalDecision {
-            call_id: pending.call_id.clone(),
-            approved,
-            reason: None,
-            scope: approved.then_some(ApprovalScope::Once),
-        });
-    }
-    let ch = printable_char(key)?.to_ascii_lowercase();
-    let (approved, scope) = if pending.command_prefix.is_some() {
-        match ch {
-            '1' | 'y' => (true, Some(ApprovalScope::Once)),
-            '2' | 'p' => (true, Some(ApprovalScope::CommandPrefixProject)),
-            '3' | 't' => (true, Some(ApprovalScope::ToolSession)),
-            '4' | 'a' => (true, Some(ApprovalScope::AllProject)),
-            '5' | 'n' => (false, None),
-            _ => return None,
-        }
-    } else {
-        match ch {
-            '1' | 'y' => (true, Some(ApprovalScope::Once)),
-            '2' | 't' => (true, Some(ApprovalScope::ToolSession)),
-            '3' | 'a' => (true, Some(ApprovalScope::AllProject)),
-            '4' | 'n' => (false, None),
-            _ => return None,
-        }
-    };
-    Some(UiAction::ApprovalDecision {
-        call_id: pending.call_id.clone(),
-        approved,
-        reason: None,
-        scope,
-    })
+    Confirm(usize),
 }
 
 fn trust_decision(key: KeyEvent, request_id: Option<&str>) -> Option<UiAction> {
@@ -11830,6 +11778,7 @@ mod tests {
 
     #[test]
     fn a_proposals_second_choice_denies() {
+        use wisp_protocol::commands::ApprovalScope;
         let pending = proposal("call-1", json!([]));
         for (key, approved, scope) in [
             ('1', true, Some(ApprovalScope::Once)),
@@ -11838,10 +11787,8 @@ mod tests {
             ('n', false, None),
         ] {
             assert_eq!(
-                approval_decision(
-                    KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
-                    Some(&pending)
-                ),
+                approval::lookup(approval::choices(&pending), key)
+                    .map(|choice| choice.decision(&pending)),
                 Some(UiAction::ApprovalDecision {
                     call_id: "call-1".into(),
                     approved,

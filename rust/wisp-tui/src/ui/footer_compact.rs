@@ -102,7 +102,7 @@ pub(super) fn render(
     palette: Palette,
     bindings: &Bindings,
     jump_painted: bool,
-    menu: bool,
+    focus: super::FooterFocus,
     column_width: u16,
 ) -> bool {
     let width = usize::from(area.width);
@@ -183,7 +183,7 @@ pub(super) fn render(
     let mut right = Line::from(super::footer_keys(
         state,
         bindings,
-        menu,
+        focus,
         column_width < frame.area().width,
         hint_room,
         palette,
