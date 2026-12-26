@@ -91,7 +91,7 @@ def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
 
 
 def _run_sample(input_bytes: int, workload: str, config: BenchmarkConfig) -> BenchmarkSample:
-    source = _workload_bytes(workload, input_bytes)
+    source = workload_bytes(workload, input_bytes)
     observed_max_chunk_ns = 0
 
     def consume() -> tuple[int, int, int]:
@@ -136,7 +136,9 @@ def _run_sample(input_bytes: int, workload: str, config: BenchmarkConfig) -> Ben
     )
 
 
-def _workload_bytes(workload: str, size: int) -> bytes:
+def workload_bytes(workload: str, size: int) -> bytes:
+    """Repeat the selected output pattern to fill the requested byte count."""
+
     patterns = {
         "ascii_lines": b"x" * 127 + b"\n",
         "unicode": "lambda λ emoji 🙂\n".encode(),

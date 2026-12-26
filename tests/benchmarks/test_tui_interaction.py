@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from benchmarks import rust_tui_interaction
-from benchmarks.rust_tui_e2e import Renderer
 from benchmarks.rust_tui_interaction import (
     BenchmarkConfig,
     BenchmarkReport,
@@ -19,6 +18,7 @@ from benchmarks.rust_tui_interaction import (
     summarize_samples,
     validate_config,
 )
+from benchmarks.rust_tui_pty import PaintedScreen, Renderer
 
 pytestmark = pytest.mark.benchmark
 
@@ -133,7 +133,7 @@ _SPLIT_SUFFIX = (
     ],
 )
 def test_screen_joins_split_marker(output: bytes, split: int, shown: bool) -> None:
-    screen = rust_tui_interaction._PaintedScreen()
+    screen = PaintedScreen()
 
     screen.feed(output[:split])
     screen.feed(output[split:])

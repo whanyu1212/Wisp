@@ -11,7 +11,7 @@ from time import perf_counter_ns
 
 import anyio
 
-from benchmarks.context_estimation import _tools
+from benchmarks.context_estimation import benchmark_tools
 from wisp.agent.loop import AgentLoopConfig, run_agent_loop
 from wisp.events import (
     ContextBudget,
@@ -94,7 +94,9 @@ def _provider() -> ScriptedProvider:
 
 async def measure_turns(history: tuple[Message, ...], output: str) -> TurnSample:
     """Time request preparation through completion, excluding tool execution."""
-    config = AgentLoopConfig(provider=_provider(), tool_executor=_Reader(output), tools=_tools(20))
+    config = AgentLoopConfig(
+        provider=_provider(), tool_executor=_Reader(output), tools=benchmark_tools(20)
+    )
     elapsed: list[float] = []
     budgets: list[ContextBudget] = []
     fingerprints: list[str] = []

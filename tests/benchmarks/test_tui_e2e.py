@@ -2,23 +2,22 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from benchmarks import rust_tui_e2e
+from benchmarks import rust_tui_e2e, rust_tui_pty
 from benchmarks.rust_tui_e2e import (
     BenchmarkConfig,
     BenchmarkReport,
     BenchmarkSample,
-    Renderer,
     run_benchmark,
     summarize_samples,
     validate_config,
 )
+from benchmarks.rust_tui_pty import Renderer
 
 pytestmark = pytest.mark.benchmark
 
@@ -121,7 +120,7 @@ def test_reply_markers_read_from_replayed_screen() -> None:
         _frame(b"\x1b[7;3Hpayload WISP_E2E_FINAL_9C2D"),
         _frame("\x1b[23;40H   ◖• idle◗".encode()),
     ]
-    screen = rust_tui_e2e._PaintedScreen()
+    screen = rust_tui_pty.PaintedScreen()
     reply = rust_tui_e2e._ReplyProgress()
     progress = []
 
@@ -142,7 +141,7 @@ def test_reply_start_counts_before_a_later_frame_scrolls_it() -> None:
             "\x1b[12;1H ◖• idle◗ ◖Ask◗ build ◖ctx ~30%◗"
         ).encode()
     )
-    screen = rust_tui_e2e._PaintedScreen()
+    screen = rust_tui_pty.PaintedScreen()
     reply = rust_tui_e2e._ReplyProgress()
 
     for _frame_applied in screen.replay(read):
@@ -155,7 +154,7 @@ def test_reply_start_counts_before_a_later_frame_scrolls_it() -> None:
     ("start_cap", "end_cap", "join"), [("◖", "◗", "❯"), ("\ue0b6", "\ue0b4", "\ue0b0")]
 )
 def test_ready_uses_complete_footer_rows(start_cap: str, end_cap: str, join: str) -> None:
-    screen = rust_tui_e2e._PaintedScreen()
+    screen = rust_tui_pty.PaintedScreen()
     screen.feed(
         _frame(
             (
@@ -165,14 +164,14 @@ def test_ready_uses_complete_footer_rows(start_cap: str, end_cap: str, join: str
             ).encode()
         )
     )
-    assert not rust_tui_e2e._ready(screen.rows())
+    assert not rust_tui_pty.welcome_ready(screen.rows())
     screen.feed(_frame(f"\x1b[24;9H35%{end_cap}".encode()))
-    assert not rust_tui_e2e._ready(screen.rows())
+    assert not rust_tui_pty.welcome_ready(screen.rows())
     model = _frame(b"\x1b[23;3Hfake")
     screen.feed(model[:-1])
-    assert not rust_tui_e2e._ready(screen.rows())
+    assert not rust_tui_pty.welcome_ready(screen.rows())
     screen.feed(model[-1:])
-    assert rust_tui_e2e._ready(screen.rows())
+    assert rust_tui_pty.welcome_ready(screen.rows())
 
 
 @pytest.mark.parametrize(
@@ -184,41 +183,11 @@ def test_ready_uses_complete_footer_rows(start_cap: str, end_cap: str, join: str
     ],
 )
 def test_ready_accepts_compact_footer(footer: str) -> None:
-    assert rust_tui_e2e._ready(["Ask Wisp anything", footer])
-    assert not rust_tui_e2e._ready(["/connect to add a provider", "Ask Wisp anything", footer])
-    assert not rust_tui_e2e._ready(["Ask Wisp anything", footer.split("ctx")[0]])
-
-
-@pytest.mark.parametrize("foreground", [0, os.getpgrp()])
-def test_timeout_cleanup_never_signals_the_benchmark_process_group(
-    monkeypatch: pytest.MonkeyPatch,
-    foreground: int,
-) -> None:
-    signaled_groups: list[tuple[int, signal.Signals]] = []
-    monkeypatch.setattr(os, "tcgetpgrp", lambda _fd: foreground)
-    monkeypatch.setattr(os, "killpg", lambda group, sig: signaled_groups.append((group, sig)))
-
-    rust_tui_e2e._kill_process_group(123_456, 9)
-
-    assert signaled_groups == [(123_456, signal.SIGKILL)]
-
-
-def test_terminal_drain_collects_every_buffered_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
-    chunks = iter((b"restore-", b"terminal", b""))
-    monkeypatch.setattr(rust_tui_e2e, "_read_available", lambda _fd: next(chunks))
-
-    assert rust_tui_e2e._drain_available(9) == b"restore-terminal"
-
-
-def test_terminal_drain_rejects_a_writer_that_outlives_the_cli(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    timestamps = iter((1.0, 1.2))
-    monkeypatch.setattr(rust_tui_e2e.time, "monotonic", lambda: next(timestamps))
-    monkeypatch.setattr(rust_tui_e2e, "_read_available", lambda _fd: b"still-writing")
-
-    with pytest.raises(RuntimeError, match="did not quiesce"):
-        rust_tui_e2e._drain_available(9, timeout_seconds=0.1)
+    assert rust_tui_pty.welcome_ready(["Ask Wisp anything", footer])
+    assert not rust_tui_pty.welcome_ready(
+        ["/connect to add a provider", "Ask Wisp anything", footer]
+    )
+    assert not rust_tui_pty.welcome_ready(["Ask Wisp anything", footer.split("ctx")[0]])
 
 
 @pytest.mark.process

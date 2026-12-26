@@ -50,7 +50,7 @@ class BenchmarkReport:
 def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
     selected = config or BenchmarkConfig()
     _validate_config(selected)
-    tools = _tools(selected.tool_count)
+    tools = benchmark_tools(selected.tool_count)
     samples = tuple(_run_sample(count, selected, tools) for count in selected.message_counts)
     return BenchmarkReport(config=selected, environment=environment(), samples=samples)
 
@@ -107,7 +107,9 @@ def _messages(count: int, content_bytes: int) -> tuple[Message, ...]:
     )
 
 
-def _tools(count: int) -> tuple[ToolSpec, ...]:
+def benchmark_tools(count: int) -> tuple[ToolSpec, ...]:
+    """Build representative tool schemas for the offline context benchmarks."""
+
     return tuple(
         ToolSpec(
             name=f"benchmark_tool_{index}",
