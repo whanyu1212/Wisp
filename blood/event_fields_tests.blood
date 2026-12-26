@@ -1,0 +1,107 @@
+namespace wisp
+
+test "require one known event" {
+    let valid = r#"{"type":"error","message":"notice","timestamp":"2026-01-02T03:04:05Z"}"#
+    assert accepts_event(valid)
+    assert accepts_event(valid.replace("notice", r"\ud83d\ude00"))
+    assert accepts_event(valid.replace("notice", r"\\ud800"))
+    let invalid: Vec<str> = [
+        "", "[]", "null", "{", "$valid $valid", "$valid!", valid.replace("}", ",}"),
+        valid.replace("error", "future.event"), valid.replace(r#""error""#, "null"),
+        valid.replace(r#""type":"error","#, ""), valid.replace(r#""message":"notice""#, r#""message":null"#),
+        valid.replace("2026-01-02", "2026-02-30"), valid.replace("notice", r"\ud800"),
+        valid.replace("}", r#","t\u0079pe":"error"}"#),
+    ]
+    for i in 0..invalid.len() {
+        std.r#test.assert_eq("invalid frame $i", accepts_event(invalid[i]), false)
+    }
+}
+
+test "apply typed event defaults" {
+    let seed = std.crypto.SipKey.from_bytes([0; 16])
+    let delta = r#"{"timestamp":"2026-01-02T03:04:05Z","turn":1,"delta":"x","type":"message.delta"}"#
+    let .MessageDelta(chunk) = decode_event(delta, seed)? else { assert false; return }
+    assert chunk.role == "assistant" && chunk.content_kind == "text" && chunk.content_index == 0
+    assert chunk.timestamp == std.time.parse_rfc3339("2026-01-02T04:04:05+01:00")?
+    let approval = r#"{"type":"tool.approval.requested","timestamp":"2026-01-02T03:04:05Z","name":"read","call_id":"1","safety":"read","arguments":{}}"#
+    let .ToolApprovalRequested(request) = decode_event(approval, seed)? else { assert false; return }
+    assert request.grants_allowed && !request.session_only_yolo && request.target.is_none()
+    assert !accepts_event(approval.replace(r#""read","arguments""#, r#""unknown","arguments""#))
+    assert !accepts_event(approval.replace("{}", "null"))
+}
+
+test "distinguish omission from null" {
+    let omitted = read_CompactionPolicyStatus(std.json.Cursor.new("{}"))?
+    assert omitted.threshold_ineligible_reason == .Some("status unavailable")
+    let clear = r#"{"threshold_ineligible_reason":null}"#
+    assert read_CompactionPolicyStatus(std.json.Cursor.new(clear))?.threshold_ineligible_reason.is_none()
+    let price = r#"{"provider":"fixture","unavailable_reason":"pricing_unavailable"}"#
+    let cost = read_UsageCost(std.json.Cursor.new(price))?
+    assert cost.currency == "USD" && cost.schema_version == 1 && cost.estimated_usd.is_none()
+    let bad = price.replace("}", r#","estimated_usd":"1.0"}"#)
+    let invalid: Option<WireUsageCost> = try read_UsageCost(std.json.Cursor.new(bad))
+    assert invalid.is_none()
+}
+
+test "check constrained wire strings" {
+    for value in ["0", "-00.0e-2", "+.123", "1.", "2.5E+9"] { assert wire_decimal(value) }
+    for value in ["", "-.0", "-0.1", "1e", "+", ".e5", "0..", "1e--2", " 0", "NaN"] {
+        assert !wire_decimal(value)
+    }
+    assert wire_skill("user:run-checks") && wire_setting("auth_path")
+    for name in ["", ":a", "a:", "a:-b", "a:b:c", "a--b", "A"] { assert !wire_skill(name) }
+    assert !wire_setting("auth-path") && !wire_setting("auth_path1")
+    assert wire_length("a界🌱") == 3
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert wire_digest(digest) && !wire_digest(digest.replace("0", "G")) && !wire_digest("abc")
+}
+
+test "validate nested tool calls" {
+    let reply = r#"{"type":"message.completed","timestamp":"2026-01-02T03:04:05Z","turn":1,"content":"","finish_reason":"tool_calls","tool_calls":[{"name":"read","call_id":"c","arguments":{"items":[{"a":null}]}}]}"#
+    let seed = std.crypto.SipKey.from_bytes([0; 16])
+    let .MessageCompleted(event) = decode_event(reply, seed)? else { assert false; return }
+    assert event.tool_calls.len() == 1 && event.tool_calls[0].parse_error.is_none()
+    assert event.tool_calls[0].arguments.json == r#"{"items":[{"a":null}]}"#
+    assert accepts_event(reply.replace(r#""name":"read""#, r#""name":"read","parse_error":null"#))
+    for field in [r#""name":null"#, r#""name":"read","extra":true"#,
+        r#""name":"read","n\u0061me":"other""#, r#""name":"read","parse_error":false"#] {
+        assert !accepts_event(reply.replace(r#""name":"read""#, field))
+    }
+    assert !accepts_event(reply.replace(r#""a":null"#, r#""a":0,"\u0061":1"#))
+    assert !accepts_event(reply.replace(r#""a":null"#, r#""a":"\udfff""#))
+    assert !accepts_event(reply.replace(r#""a":null"#, r#""a":1e400"#))
+    assert !accepts_event(reply.replace(r#""turn":1"#, r#""turn":1.5"#))
+    assert !accepts_event(reply.replace(r#""turn":1"#, r#""turn":9223372036854775808"#))
+    assert !accepts_event(reply.replace(r#""turn":1"#, r#""turn":1,"usage":{}"#))
+}
+
+test "enforce event relationships" {
+    let tree = r#"{"type":"rpc.session.tree","timestamp":"2026-01-02T03:04:05Z","session_id":"s","session_path":"p","command_id":"1","total_node_count":2,"truncated":true,"next_after_entry_id":"last","nodes":[{"entry_id":"first","kind":"event","preview":"","created_at":"2026-01-02T03:04:05Z"},{"entry_id":"last","kind":"event","preview":"","created_at":"2026-01-02T03:04:05Z"}]}"#
+    assert accepts_event(tree)
+    assert !accepts_event(tree.replace("first", "last"))
+    assert !accepts_event(tree.replace(r#""next_after_entry_id":"last""#, r#""next_after_entry_id":"first""#))
+    assert !accepts_event(tree.replace(r#""kind":"event""#, r#""kind":"message""#))
+    assert !accepts_event(tree.replace("true", "false"))
+    assert !accepts_event(tree.replace("count\":2", "count\":1"))
+    let files = r#"{"type":"rpc.project_files","timestamp":"2026-01-02T03:04:05Z","command_id":"1","generation":1,"entries":[{"kind":"file","path":"src/界"}],"directory":"","truncated":false}"#
+    assert accepts_event(files)
+    for path in ["", "../x", "a//b", "/x", "a/..", r"dir\u202etest"] {
+        assert !accepts_event(files.replace("src/界", path))
+    }
+    assert !accepts_event(files.replace("generation\":1", "generation\":9007199254740992"))
+    assert !accepts_event(files.replace("false", r#"false,"in_progress":true"#))
+}
+
+test "reject before changing connection" {
+    let conn = test_connection()
+    conn.phase = .Running
+    conn.active_prompt = .Some("pending")
+    let done = r#"{"type":"rpc.command.finished","command_id":"pending","command_type":"prompt","ok":true,"error":17,"timestamp":"2026-01-02T03:04:05Z"}"#
+    let unknown = done.replace("rpc.command.finished", "other").replace("17", "null")
+    let trust = r#"{"type":"trust.requested","timestamp":"2026-01-02T03:04:05Z","request_id":"a","project_path":null}"#
+    for text in [done, unknown, trust] {
+        let result: Option<Option<Notice>> = try receive(mut conn, text.clone(), 0)
+        assert result.is_none()
+        assert conn.active_prompt == .Some("pending") && conn.phase is .Running
+    }
+}
