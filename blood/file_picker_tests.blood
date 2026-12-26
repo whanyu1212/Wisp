@@ -1,0 +1,288 @@
+namespace wisp
+
+priv const FILES_FRAME: str = r#"{"type":"rpc.project_files","command_id":"blood-files-1","generation":1,"entries":[{"path":"src","kind":"directory"},{"path":"src/main.py","kind":"file"},{"path":"src/资料 \"example\".py","kind":"file"},{"path":"tests","kind":"directory"},{"path":"tests/main.py","kind":"file"}],"truncated":false,"timestamp":"2026-01-02T03:04:05Z"}"#
+priv const FILES_CHANGED: str = r#"{"type":"project_files.invalidated","generation":2,"timestamp":"2026-01-02T03:04:05Z"}"#
+
+priv fn file_key(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>, code: u32, mods: u8 = 0) {
+    let event = terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+    assert rpc_input(mut screen, event, "", commands) is .Redraw
+}
+
+priv fn files_done(mut screen: RpcScreen, id: str = "blood-files-1", ok: bool = true) {
+    let done = Completion { id: id.clone(), command: "get_project_files", ok }
+    assert reduce_rpc(mut screen, .Backend(.Finished(move done))).is_none()
+}
+
+priv fn load_files(mut screen: RpcScreen, commands: std.sync.Channel<Outgoing>)
+    fails { RpcError, std.json.Bad, std.Malformed } {
+    file_key(mut screen, commands, '@')
+    let conn = test_connection()
+    conn.phase = .Running
+    next_write(mut conn, commands, 0)?
+    assert conn.write.to_str()?.trim() == r#"{"type":"get_project_files","id":"blood-files-1"}"#
+    replay(mut screen, mut conn, FILES_FRAME.clone())?
+    files_done(mut screen)
+}
+
+test "match shared file references" {
+    let fixture = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../tests/fixtures/tui_file_references.json")?
+    }
+    let cases = std.json.Cursor.new(fixture)
+    while cases.next_elem()? is .Some(item) {
+        assert file_reference(item.field("path")?.as_str()?) == item.field("reference")?.as_str()?
+    }
+}
+
+test "complete file at caret" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(64, 10)
+    let screen = live_screen()
+    screen.draft.set_text("first\nExplain 界")
+    file_key(mut screen, commands, terminal.KEY_LEFT)
+    load_files(mut screen, commands)?
+    for c in "exmpl".chars() { file_key(mut screen, commands, c) }
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.draft.text() == "first\nExplain @exmpl界" && screen.files.open
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> src/资料 \"example\".py") && !app.contains("tests/main")
+    assert app.rt.focus.current == tui.Id.root().child("draft") && tui.audit_focus(app.rt).is_empty()
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    let held = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_REPEAT }
+    let _ = rpc_input(mut screen, held, "", commands)
+    let expected = "first\nExplain @\"src/资料 \\\"example\\\".py\" "
+    assert screen.draft.text() == "${expected}界" && screen.draft.caret() == expected.len()
+    assert !screen.files.open && commands.len() == 0
+    file_key(mut screen, commands, 'z', terminal.MOD_CTRL)
+    assert screen.draft.text() == "first\nExplain @exmpl界" && !screen.files.open
+}
+
+test "browse folders before inserting" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(24, 5)
+    let screen = live_screen()
+    load_files(mut screen, commands)?
+    file_key(mut screen, commands, terminal.KEY_TAB)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> src/") && !app.contains("main.py")
+    file_key(mut screen, commands, terminal.KEY_RIGHT)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Folder: /src/") && app.contains("> src/main.py")
+    file_key(mut screen, commands, terminal.KEY_LEFT)
+    file_key(mut screen, commands, terminal.KEY_PAGE_DOWN)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> tests/")
+    app.resize(12, 2)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.files.open
+    app.resize(60, 8)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    // Resize and Enter can arrive together, before this layout is flushed.
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.files.open && screen.draft.text() == "@" && commands.len() == 0
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("> tests/") && app.contains("Enter insert")
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.draft.text() == "@tests/ " && commands.len() == 0
+}
+
+test "keep literal at signs" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    for c in "name@example.org ".chars() { file_key(mut screen, commands, c) }
+    let raw = "@one\n@two "
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    let _ = rpc_input(mut screen, paste, raw, commands)
+    assert !screen.files.open && commands.len() == 0
+    load_files(mut screen, commands)?
+    file_key(mut screen, commands, 'p', terminal.MOD_CTRL)
+    file_key(mut screen, commands, 'o', terminal.MOD_CTRL)
+    file_key(mut screen, commands, 's', terminal.MOD_CTRL)
+    file_key(mut screen, commands, 'x')
+    file_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert screen.draft.text() == "name@example.org @one\n@two @x"
+    assert commands.len() == 0 && !screen.files.open && !screen.palette.open
+}
+
+test "discard invalidated file lists" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(60, 10)
+    let screen = live_screen()
+    let conn = test_connection()
+    conn.phase = .Running
+    load_files(mut screen, commands)?
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("src/main.py")
+    replay(mut screen, mut conn, FILES_CHANGED.clone())?
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Files changed") && !app.contains("src/main.py") && screen.draft.text() == "@"
+    file_key(mut screen, commands, terminal.KEY_BACKSPACE)
+    assert !screen.files.open
+    file_key(mut screen, commands, '@')
+    assert commands.try_recv() is .Ok(.Files { .. })
+    replay(mut screen, mut conn, FILES_FRAME.clone())?
+    files_done(mut screen)
+    assert screen.files.request == "blood-files-2" && screen.files.entries.is_empty()
+    replay(mut screen, mut conn, FILES_FRAME.replace("files-1", "files-2"))?
+    files_done(mut screen, "blood-files-2")
+    assert screen.files.entries.is_empty() && screen.files.error.contains("changed")
+}
+
+test "require complete file reports" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    for kind in ["missing", "failed", "duplicate", "directory", "partial"] {
+        let screen = live_screen()
+        file_key(mut screen, commands, '@')
+        assert commands.try_recv() is .Ok(.Files { .. })
+        file_key(mut screen, commands, 'm')
+        file_key(mut screen, commands, terminal.KEY_ENTER)
+        if kind != "missing" {
+            let frame = if kind == "directory" { FILES_FRAME.replace("\"entries\"", "\"directory\":\"src\",\"entries\"") }
+                else if kind == "partial" { FILES_FRAME.replace("\"entries\"", "\"in_progress\":true,\"entries\"") }
+                else { FILES_FRAME.clone() }
+            replay(mut screen, mut conn, move frame)?
+            if kind == "duplicate" { replay(mut screen, mut conn, FILES_FRAME.clone())? }
+        }
+        files_done(mut screen, "blood-files-1", kind != "failed")
+        file_key(mut screen, commands, terminal.KEY_ENTER)
+        assert !screen.files.error.is_empty() && screen.files.entries.is_empty()
+        assert commands.len() == 0 && screen.draft.text() == "@m"
+        assert update_rpc(mut screen, .Disconnected, commands) is .Redraw
+        assert !screen.files.open && screen.draft.text() == "@m"
+    }
+}
+
+test "filter unsafe partial results" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let conn = test_connection()
+    conn.phase = .Running
+    let app = tui.TestApp.new<Notice>(60, 10)
+    let screen = live_screen()
+    file_key(mut screen, commands, '@')
+    assert commands.try_recv() is .Ok(.Files { .. })
+    replay(mut screen, mut conn, FILES_FRAME.replace("false", "true").replace("src/main.py", r"PRIVATE\u061c.py"))?
+    files_done(mut screen)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("Partial") && !app.contains("PRIVATE") && app.contains("tests/main.py")
+    for c in "zzz".chars() { file_key(mut screen, commands, c) }
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    assert app.contains("No matches")
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert screen.draft.text() == "@zzz" && commands.len() == 0
+}
+
+test "preserve streaming approval priority" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    send_test_prompt(mut screen, commands, "working")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    load_files(mut screen, commands)?
+    file_key(mut screen, commands, 'x')
+    let request = Approval { call_id: "call", heading: "Read", detail: "Path: file" }
+    dispatch_rpc(mut screen, .Backend(.Approval(move request)), commands)
+    assert !screen.files.open && screen.run.approval.is_some()
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    assert commands.len() == 0
+    file_key(mut screen, commands, terminal.KEY_ESCAPE)
+    assert commands.try_recv() is .Ok(.Approval { decision, .. }) && !decision.approved
+    assert screen.draft.text() == "@x"
+}
+
+test "reserve cancellation after discovery" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    file_key(mut screen, commands, '@')
+    file_key(mut screen, commands, terminal.KEY_BACKSPACE)
+    file_key(mut screen, commands, '@')
+    assert screen.files.error == "Writer busy"
+    file_key(mut screen, commands, terminal.KEY_ESCAPE)
+    file_key(mut screen, commands, terminal.KEY_ENTER)
+    file_key(mut screen, commands, 'c', terminal.MOD_CTRL)
+    assert commands.try_recv() is .Ok(.Files { .. })
+    assert commands.try_recv() is .Ok(.Prompt { .. })
+    assert commands.try_recv() is .Ok(.Cancel(_))
+}
+
+test "interrupt during file lookup" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    send_test_prompt(mut screen, commands, "working")
+    dispatch_rpc(mut screen, .Backend(.Started(screen.pending.clone())), commands)
+    file_key(mut screen, commands, '@')
+    file_key(mut screen, commands, 'c', terminal.MOD_CTRL)
+    assert commands.try_recv() is .Ok(.Files { .. })
+    assert commands.try_recv() is .Ok(.Cancel(request)) && request.target_id == screen.pending
+    assert !screen.files.open && screen.draft.text() == "@"
+}
+
+test "keep pasted queries literal" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let screen = live_screen()
+    load_files(mut screen, commands)?
+    let app = tui.TestApp.new<Notice>(50, 9)
+    app.draw { mut v => draw_rpc(mut screen, mut v) }
+    let raw = "main.py\r@next"
+    let paste = terminal.Event.Paste { span: .{ off: 0, len: raw.len().to_u32() } }
+    let _ = rpc_input(mut screen, paste, raw, commands)
+    assert !screen.files.open && commands.len() == 0 && screen.draft.text() == "@main.py\n@next"
+    screen.client_limit = 16
+    file_key(mut screen, commands, ' ')
+    file_key(mut screen, commands, '@')
+    assert screen.files.error == "File request too large" && commands.len() == 0
+}
+
+test "leave existing suffix untouched" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let app = tui.TestApp.new<Notice>(50, 9)
+    for key in [terminal.KEY_RIGHT, terminal.KEY_END] {
+        let screen = live_screen()
+        screen.draft.set_text("main")
+        file_key(mut screen, commands, terminal.KEY_HOME)
+        load_files(mut screen, commands)?
+        file_key(mut screen, commands, key)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert !screen.files.open && screen.draft.text() == "@main"
+    }
+}
+
+test "await file selection paint" {
+    let commands = std.sync.Channel.new<Outgoing>(3)
+    defer std.sync.Channel.release(commands)
+    let inbox = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(inbox)
+    let app = tui.TestApp.new<Notice>(50, 9)
+    for busy in [false, true] {
+        let screen = live_screen()
+        load_files(mut screen, commands)?
+        if busy { assert inbox.try_send(.Other).is_ok() }
+        for code in [terminal.KEY_DOWN, terminal.KEY_ENTER] {
+            // tui.run may settle layout again before the next batched key.
+            app.draw { mut v => draw_rpc(mut screen, mut v) }
+            let key = terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }
+            let _ = live_input(mut screen, key, "", commands, inbox)
+        }
+        assert screen.files.open && screen.draft.text() == "@"
+        let .Ok(notice) = inbox.try_recv() else { assert false; return }
+        if busy { assert notice is .Other }
+        let _ = update_rpc(mut screen, move notice, commands)
+        app.draw { mut v => draw_rpc(mut screen, mut v) }
+        assert app.contains("> src/main.py")
+        file_key(mut screen, commands, terminal.KEY_ENTER)
+        assert screen.draft.text() == "@src/main.py " && commands.len() == 0
+    }
+}

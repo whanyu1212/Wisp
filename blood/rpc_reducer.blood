@@ -21,6 +21,10 @@ struct PromptRun {
 }
 
 struct RpcScreen {
+    layout_only: bool = false,
+    files: FilePicker = FilePicker {},
+    file_count: u64 = 0,
+    project_generation: u64 = 0,
     palette: CommandPalette = CommandPalette {},
     command_count: u64 = 0,
     sessions: SessionState = SessionState {},
@@ -44,6 +48,7 @@ struct RpcScreen {
 }
 
 enum RpcAction {
+    FilesSent { id: str },
     CommandsSent { id: str },
     SessionKey { code: u32 },
     SessionSent { kind: SessionOp },
@@ -61,7 +66,7 @@ enum RpcAction {
 }
 
 fn prepare_prompt(mut state: RpcScreen) -> Option<Outgoing> {
-    if state.palette.open { return .None }
+    if state.palette.open || state.files.open { return .None }
     if session_blocks_prompt(state.sessions) || model_blocks_prompt(state.models) { return .None }
     if state.client_limit == 0 || !state.pending.is_empty() { return .None }
     let prompt = state.draft.text()
@@ -196,6 +201,14 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
         return unsupported_request(mut state)
     }
     match move notice {
+        .InputBoundary => (),
+        .Files(report) => stage_files(mut state, move report),
+        .ProjectInvalidated(generation) => {
+            if generation > state.project_generation {
+                state.project_generation = generation
+                invalidate_files(mut state.files)
+            }
+        },
         .Commands { id, items } => {
             if !id.is_empty() && id == state.palette.request && !state.palette.received {
                 state.palette.entries = move items
@@ -229,6 +242,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             state.status = "Connected"
         },
         .Disconnected => {
+            state.files = FilePicker {}
             state.palette = CommandPalette {}
             invalidate_models(mut state)
             state.models = ModelPicker {}
@@ -248,6 +262,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
             }
         },
         .Finished(done) => {
+            if done.command == "get_project_files" {
+                finish_files(mut state, done)
+                return .None
+            }
             if done.command == "get_commands" {
                 finish_commands(mut state.palette, done)
                 return .None
@@ -305,6 +323,7 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
                     if state.run.approval.is_some() || std.json.encode(denial).len() > state.client_limit {
                         return unsupported_request(mut state)
                     }
+                    state.files = FilePicker {}
                     state.run.approval = .Some(move request)
                 },
                 .Resolved(id) => {
@@ -339,6 +358,10 @@ fn apply_notice(mut state: RpcScreen, move notice: Notice) -> Option<Outgoing> {
 // draft, transcript and command sequence untouched.
 fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> {
     match move action {
+        .FilesSent(id) => {
+            state.file_count += 1
+            state.files.request = move id
+        },
         .CommandsSent(id) => {
             state.command_count += 1
             state.palette.request = move id
@@ -374,7 +397,8 @@ fn reduce_rpc(mut state: RpcScreen, move action: RpcAction) -> Option<Outgoing> 
             }
         },
         .WriterBusy => {
-            if state.palette.open { state.palette.error = "Writer busy" }
+            if state.files.open { state.files.error = "Writer busy" }
+            else if state.palette.open { state.palette.error = "Writer busy" }
             else { state.status = "Writer busy" }
         },
         .SwapDraft => {

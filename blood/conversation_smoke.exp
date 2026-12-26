@@ -14,7 +14,9 @@ proc see {pattern} {
     global spawn_id
     expect {
         -re $pattern { return $expect_out(buffer) }
-        -re {Disconnected|Prompt failed|unsupported} { error "RPC failed: $expect_out(0,string)" }
+        -re {Disconnected|Prompt failed|unsupported|PRIVATE_FILE|FILE_CONTENT|Files unavailable} {
+            error "RPC failed: $expect_out(0,string)"
+        }
         timeout { error "timeout waiting for $pattern" }
         eof { error "unexpected exit waiting for $pattern" }
     }
@@ -137,6 +139,22 @@ exec "$PYTHON" -BsP -m wisp "$@" --provider fake}
     check_idle Completed [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]
     puts "Cancellation, retained partial reply and follow-up passed"
 
+    send -- "Read @"
+    see {src/example file.py}
+    # Layout may run between decoded keys in one batch. An Enter in that
+    # batch must not accept the new result before it has reached the screen.
+    send -- "exmpl\r"
+    # The renderer leaves the existing @ in place during the filter edit.
+    see {exmpl}
+    send -- "\r"
+    see {example file.py"}
+    send -- "please\r"
+    see {Completed  Enter send}
+    set prompt {Read @"src/example file.py" please}
+    set history [list {*}$stopped "You   omega" "Wisp  BEGIN fake response to: omega END"]
+    check_idle Completed [list {*}$history "You   $prompt" "Wisp  BEGIN fake response to: $prompt END"]
+    puts "Project discovery, quoted file reference and exact prompt passed"
+
     send -- "\004"
     see {\x1b\[\?2004l}
     see {\x1b\[\?25h}
@@ -160,6 +178,12 @@ set dir [file normalize [exec mktemp -d]]
 set failed [catch {
     file mkdir $dir/home $dir/work
     cd $dir/work
+    file mkdir src
+    foreach path [list "src/example file.py" "PRIVATE_FILE.key"] {
+        set file [open $path w]
+        puts $file FILE_CONTENT
+        close $file
+    }
     conversation
 } message]
 if {$failed && [info exists spawn_id]} {
