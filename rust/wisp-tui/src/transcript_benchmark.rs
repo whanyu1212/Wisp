@@ -1,5 +1,8 @@
 //! Feature-gated, terminal-independent performance evidence for the Rust transcript.
 
+mod scaling;
+pub use scaling::run_scaling;
+
 use crate::LiveUi;
 use crate::detail_view::DetailView;
 use crate::reducer::{UiState, ViewStatus};
