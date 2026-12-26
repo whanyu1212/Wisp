@@ -44,3 +44,7 @@ wisp-client = { path = "../wisp-client", features = ["test-support"] }
 [[example]]
 name = "transcript_benchmark"
 required-features = ["transcript-benchmark"]
+
+[[example]]
+name = "transcript_scaling"
+required-features = ["transcript-benchmark"]
