@@ -32,6 +32,7 @@ relying on them.
 | [rust_tui_memory_evidence.md](evidence/rust_tui_memory_evidence.md) | Per-process memory with 0, 10,000 and 50,000 saved messages |
 | [rust_tui_e2e_evidence.md](evidence/rust_tui_e2e_evidence.md), [rust_tui_interaction_evidence.md](evidence/rust_tui_interaction_evidence.md) | The Rust/Textual comparisons made just before the Textual frontend was retired |
 | [rust_tui_transcript_evidence.md](evidence/rust_tui_transcript_evidence.md) | The last recorded transcript-benchmark results (2026-09-03) |
+| [tui_scaling.md](evidence/tui_scaling.md) | Blood and Ratatui redraw, scroll, resize and peak RSS at 10k, 50k and 100k messages |
 
 Reports about the retired Python/Textual frontend, and the superseded Rust TUI rollout records for
 #467 and #470, were removed on 2026-10-18. Read them in the
