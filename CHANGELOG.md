@@ -10,10 +10,11 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.20.0 — Unreleased
+## 0.21.0 — Unreleased
 
 - **Deny with feedback.** Press `f` at a tool approval prompt to tell the agent why you’re
-  denying the call. Your draft and attachments stay intact.
+  denying the call. Your draft and attachments stay intact. `Enter` sends your reason;
+  `Esc` returns to the approval prompt without answering it.
 
 - **Inspect a tool request.** Press `i` at an approval prompt to scroll through commands,
   arguments, proposed edits, or file contents. `Esc` returns to the prompt without answering it.
@@ -27,6 +28,22 @@ this policy.
   shell commands can offer a saved project prefix instead of access to all shell commands.
   Other tools can still offer a session grant. `Ctrl+G` shows the current choices. Select YOLO
   separately in `/permissions`.
+
+- **Long sessions.** Wisp streams older messages in batches when you resume a session,
+  reuses token counts across turns, and cancels pending statistics work on shutdown.
+
+- **Experimental Blood client.** The source preview can stream replies, resume sessions,
+  review changes and approve individual calls. The Rust TUI remains the default.
+
+- **Compatibility.** Upgrade the backend and clients together to `0.21.0`. `get_messages`
+  adds `stream_older` and `rpc.messages` adds `stream_before_entry_id`. Session entries
+  (6) and event envelopes (1) keep their versions. Ordinary resume still works in
+  0.20.0, but its `read_typed_events()` rejects approvals with the new fields.
+
+<!-- Keeps links to the pre-release "0.20.0 — Unreleased" heading working. -->
+<a id="0200--unreleased"></a>
+
+## 0.20.0 — 2026-12-23
 
 - **Pearl + Mist.** The default Wisp Braille logo lights a pearl inside a rising flame.
   Start typing to skip the two-second animation, or use `/logo` to pick another design.

@@ -184,6 +184,25 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.21.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.21.0`.
+Rebuild the experimental Blood client if you use it. Wisp 0.21.0 reads 0.20.0 sessions
+without migration. Session entries remain at version 6 and event envelopes at version 1.
+
+- `tool.approval.requested` adds `prompt_reason` and `outside_sandbox`. A true
+  `outside_sandbox` means approval would launch a local command outside Seatbelt.
+  A false value alone does not guarantee containment.
+- To stream older history, send `get_messages` with `stream_older: true`, `session_id`,
+  `before_entry_id` and `complete_structure: true`. Each `rpc.messages` page echoes
+  its input cursor in `stream_before_entry_id`. Omit `stream_older` for a single page.
+
+**Downgrade limit:** Ordinary session resume in 0.20.0 retains raw event payloads.
+Its `read_typed_events()` method rejects saved approvals containing `prompt_reason` or
+`outside_sandbox`. Use 0.21.0 to decode those events. If you need typed access on 0.20.0,
+keep a pre-upgrade copy of the session alongside the updated history.
+See the [0.21.0 release checklist](../maintainers/releases/0.21.0-release.md).
+
 ## Wisp 0.20.0 compatibility
 
 Upgrade the backend, `wisp-tui`, `wisp-desktop` and external RPC clients together to `0.20.0`.
