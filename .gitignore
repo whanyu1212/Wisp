@@ -17,6 +17,7 @@ dist/
 /profiles/
 /evals/tool_use/results/
 /evals/compaction/results/
+/evals/approvals/results/
 /test-results/
 
 # Rust
