@@ -114,8 +114,16 @@ forms inside the sandbox without model review. Fast-path test commands (`pytest`
 `uv run --no-sync pytest`, `npm test`/`run test`, and `cargo test` when an ancestor `Cargo.lock` exists) run
 with a **read-only workspace** and a fresh per-command `TMPDIR`/`HOME`/`UV_CACHE_DIR` deleted on exit, so
 tests can create synthetic `.git`, `.wisp`, `AGENTS.md`, or `.env` fixtures and bind local Unix sockets
-inside `TMPDIR` without weakening workspace protections. `cargo test` writes build artifacts to an isolated
-session target cache with `CARGO_NET_OFFLINE=true`. Other eligible exact built-in `bash` run/start
+inside `TMPDIR` without weakening workspace protections. With an existing lockfile, `cargo test` writes
+build artifacts to an isolated session target cache.
+
+Sandboxed Cargo runs offline with a fresh `CARGO_HOME`. It has read-only access to the registry index,
+downloaded crates and unpacked sources in `~/.cargo/registry`. Project configuration still applies,
+but user-level Cargo configuration and credentials are hidden. If a dependency is missing, still needs
+unpacking or relies on a private registry, Cargo may report an error. Wisp reports the failure and
+requires explicit approval for unrestricted execution. `cargo gc` still requires approval.
+
+Other eligible exact built-in `bash` run/start
 calls go to an independent reviewer. The reviewer makes a
 fresh, no-tools request on the active provider/model, without conversation history, project
 instructions, or repository file contents. Each run allows at most eight review requests, each

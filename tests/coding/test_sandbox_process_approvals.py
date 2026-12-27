@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -47,6 +49,50 @@ def executor(
         policy=ToolPolicy.allow_all_tools(),
         approval_policy=policy,
     )
+
+
+def test_cargo_cache_miss_stays_sandboxed(
+    context: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd
+
+    if shutil.which("cargo") is None:
+        pytest.skip("cargo is not installed")
+    # Cargo also searches ancestors of the project for .cargo/config.toml.
+    home = context.cwd.parent
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    toolchain = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".rustup"
+    if toolchain.is_dir():
+        (home / ".rustup").symlink_to(toolchain, target_is_directory=True)
+    (home / ".cargo").mkdir()
+    (home / ".cargo/config.toml").write_text("invalid user configuration")
+    (context.cwd / "Cargo.toml").write_text(
+        '[package]\nname="probe"\nversion="0.1.0"\nedition="2021"\n'
+        '[dependencies]\nwisp-missing-crate="1"\n'
+    )
+    (context.cwd / "src").mkdir()
+    (context.cwd / "src/lib.rs").touch()
+
+    async def run() -> None:
+        tool = BashTool()
+        try:
+            runner = executor(context, tool, ToolApprovalPolicy.auto_commands())
+            call = ToolCall("check", "bash", {"command": "cargo check"})
+            events = [event async for event in runner.execute(call)]
+            assert not any(
+                isinstance(event, ToolApprovalRequested | ToolApprovalReviewed) for event in events
+            )
+            [decision] = [event for event in events if isinstance(event, ToolApprovalResolved)]
+            assert decision.rule_id == "sandbox_development_v1"
+            [result] = [event for event in events if isinstance(event, ToolExecutionEnded)]
+            assert result.exit_code == 101, result.output
+            assert "wisp-missing-crate" in result.output and "offline" in result.output, (
+                result.output
+            )
+        finally:
+            await tool.aclose()
+
+    asyncio.run(run())
 
 
 async def start(runner: ConfiguredToolExecutor, *, foreground: bool = False) -> str:

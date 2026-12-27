@@ -797,6 +797,138 @@ def test_symlinked_cwd_and_outside_workspace_root_fail_closed(macos: None, tmp_p
 
 
 @pytest.mark.process
+def test_cargo_home_is_private(
+    macos: None, context: ToolContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    host = tmp_path / ".cargo"
+    registry = host / "registry"
+    for directory in ("index", "cache", "src"):
+        (registry / directory).mkdir(parents=True)
+        (registry / directory / "probe").write_text("cached")
+    for name in ("config", "config.toml", "credentials", "credentials.toml"):
+        (host / name).write_text("private")
+
+    script = """
+import os, sys
+from pathlib import Path
+host = Path(sys.argv[1])
+cargo = Path(os.environ["CARGO_HOME"])
+assert cargo != host
+for name in ("config", "config.toml", "credentials", "credentials.toml"):
+    assert not (cargo / name).exists()
+    assert not os.access(host / name, os.F_OK)
+    try:
+        (host / name).read_text()
+    except (PermissionError, FileNotFoundError):
+        continue
+    raise AssertionError(name)
+for directory in ("index", "cache", "src"):
+    probe = cargo / "registry" / directory / "probe"
+    assert probe.read_text() == "cached"
+    try:
+        probe.write_text("changed")
+    except PermissionError:
+        continue
+    raise AssertionError(directory)
+(cargo / ".package-cache").touch()
+print(cargo)
+"""
+    command = shlex.join([sys.executable, "-c", script, str(host)])
+    code, stdout, stderr = execute(command, context)
+    assert code == 0, stderr
+    assert not Path(stdout.strip()).exists()
+    assert not (host / ".package-cache").exists()
+    for directory in ("index", "cache", "src"):
+        assert (registry / directory / "probe").read_text() == "cached"
+
+
+@pytest.mark.process
+def test_registry_redirect_stays_private(
+    macos: None, context: ToolContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    host = tmp_path / ".cargo"
+    host.mkdir()
+    (host / "unrelated").write_text("private")
+    (host / "registry").symlink_to(host, target_is_directory=True)
+    code, stdout, stderr = execute(shlex.join(["cat", str(host / "unrelated")]), context)
+    assert code != 0 and "Operation not permitted" in stderr
+    assert "private" not in stdout
+
+
+@pytest.mark.process
+def test_redirected_cargo_paths_stay_protected(
+    macos: None, context: ToolContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    host = tmp_path / ".cargo"
+    host.mkdir()
+    settings = context.cwd / "dotfiles"
+    settings.mkdir()
+    (settings / "private").write_text("synthetic")
+    (host / "credentials.toml").symlink_to(settings / "private")
+    cache = context.cwd / "cache"
+    cache.mkdir()
+    (host / "registry").symlink_to(cache, target_is_directory=True)
+    for command in ("cat dotfiles/private", "mv dotfiles moved", "touch cache/new"):
+        code, stdout, stderr = execute(command, context)
+        assert code != 0 and "Operation not permitted" in stderr, command
+        assert "synthetic" not in stdout
+    assert not (cache / "new").exists()
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("tree", ["index", "cache", "src"])
+def test_registry_alias_blocks_writes(
+    macos: None, context: ToolContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: str
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    registry = tmp_path / ".cargo/registry" / tree
+    registry.mkdir(parents=True)
+    destination = context.cwd / "mirror"
+    destination.mkdir()
+    (registry / "index.crates.io-probe").symlink_to(destination, target_is_directory=True)
+    for path in ("mirror", f"$CARGO_HOME/registry/{tree}/index.crates.io-probe"):
+        code, _, stderr = execute(f'touch "{path}/new"', context)
+        assert code != 0 and "Operation not permitted" in stderr
+    assert not (destination / "new").exists()
+
+
+@pytest.mark.process
+def test_cargo_uses_cached_dependency(
+    macos: None, context: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd
+    import shutil
+
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    if shutil.which("cargo") is None:
+        pytest.skip("cargo is not installed")
+    sources = home / ".cargo/registry/src"
+    if not any(sources.glob("index.crates.io-*/itoa-1.*/.cargo-ok")):
+        pytest.skip("No unpacked itoa 1.x in the local crates.io cache")
+    (context.cwd / "Cargo.toml").write_text(
+        '[package]\nname="cached-probe"\nversion="0.1.0"\nedition="2021"\n'
+        '[dependencies]\nitoa="1"\n'
+    )
+    (context.cwd / ".cargo").mkdir()
+    (context.cwd / ".cargo/config.toml").write_text('[env]\nPROBE_VALUE="42"\n')
+    (context.cwd / "src").mkdir()
+    (context.cwd / "src/lib.rs").write_text(
+        "#[test]\nfn cached() { "
+        'assert_eq!(itoa::Buffer::new().format(42), env!("PROBE_VALUE")); }\n'
+    )
+    code, _, stderr = execute("cargo check --offline", context, timeout=30)
+    assert code == 0, stderr
+    assert (context.cwd / "Cargo.lock").is_file()
+    code, stdout, stderr = execute("cargo test --locked --offline", context, timeout=30)
+    assert code == 0, stderr
+    assert "1 passed" in stdout
+
+
+@pytest.mark.process
 def test_cargo_net_offline_is_set_in_sandbox_environment(macos: None, context: ToolContext) -> None:
     launch = prepare_seatbelt({"command": "cargo test"}, context)
     assert dict(launch.environment)["CARGO_NET_OFFLINE"] == "true"
