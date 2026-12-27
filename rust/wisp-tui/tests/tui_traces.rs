@@ -536,6 +536,8 @@ fn initial_state(initial: &TraceInitial) -> Result<UiState, String> {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             });
         }
         match (

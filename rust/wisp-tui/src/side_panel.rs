@@ -3580,6 +3580,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         state.view_status = ViewStatus::WaitingForApproval;
         queue(&mut state, &[], &["then open the PR"]);

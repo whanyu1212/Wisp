@@ -246,6 +246,59 @@ def test_sandbox_preflight_failure_never_requests_model_or_executes(
     assert not provider.calls and not executions
     assessment = next(event for event in events if isinstance(event, ToolApprovalReviewed))
     assert "unrestricted approval" in assessment.reason
+    request = next(event for event in events if isinstance(event, ToolApprovalRequested))
+    assert request.outside_sandbox
+    assert request.prompt_reason == f"Auto commands: {assessment.reason}"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_review_explains_unrestricted_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool
+) -> None:
+    policy = RpcToolApprovalPolicy(ToolApprovalPolicy.auto_commands(), project_path=tmp_path)
+    contexts: list[ToolContext] = []
+
+    async def capture(
+        self: BashTool, arguments: Mapping[str, object], context: ToolContext
+    ) -> ToolResult:
+        contexts.append(context)
+        return ToolResult(text="ok")
+
+    monkeypatch.setattr(BashTool, "run", capture)
+    requests: list[ToolApprovalRequested] = []
+
+    async def respond(event: WispEvent) -> None:
+        if isinstance(event, ToolApprovalRequested):
+            assert not contexts
+            requests.append(event)
+            assert policy.resolve_approval(call_id=event.call_id, approved=True)
+
+    registry = ToolRegistry()
+    registry.register(BashTool())
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=policy,
+        command_reviewer=ModelCommandReviewer(
+            provider=_provider("ask"), model=None, user_request=lambda: "Run checks"
+        ),
+        progress_sink=respond,
+    )
+
+    async def run() -> None:
+        if nested:
+            await executor.run_codemode(_call())
+        else:
+            async for event in executor.execute(_call()):
+                await respond(event)
+
+    anyio.run(run)
+    (request,) = requests
+    assert request.prompt_reason == "Auto commands: Requested workspace tests."
+    assert request.outside_sandbox
+    (context,) = contexts
+    assert context.command_sandbox is None
 
 
 def test_fast_grant_revocation_before_execution_never_runs(
@@ -298,20 +351,39 @@ def test_review_decision_precedes_execution_and_never_grants_future_calls(
 
 
 @pytest.mark.parametrize("mode", ["ask", "auto"])
+@pytest.mark.parametrize(
+    ("arguments", "launch"),
+    [
+        ({"command": "ruff check ."}, True),
+        ({"command": "ruff check .", "operation": None}, True),
+        ({"command": "ruff check .", "operation": "start"}, True),
+        ({"operation": "poll", "process_id": "job-1"}, False),
+        ({"operation": "cancel", "process_id": "job-1"}, False),
+    ],
+)
 def test_existing_consent_never_widens_to_commands(
-    tmp_path: Path, executions: list[dict[str, object]], mode: str
+    tmp_path: Path,
+    executions: list[dict[str, object]],
+    mode: str,
+    arguments: dict[str, str | None],
+    launch: bool,
 ) -> None:
     provider = _provider()
     policy = (
         ToolApprovalPolicy.auto_edits() if mode == "auto" else ToolApprovalPolicy.require_approval()
     )
     executor = _executor(tmp_path, provider, policy)
+    call = ToolCall(call_id="command", name="bash", arguments=arguments)
 
     async def run() -> list[WispEvent]:
-        return [event async for event in executor.execute(_call())]
+        return [event async for event in executor.execute(call)]
 
     events = anyio.run(run)
     assert isinstance(events[0], ToolApprovalRequested)
+    assert events[0].outside_sandbox == launch
+    assert events[0].prompt_reason == (
+        "Ask mode requires approval." if mode == "ask" else "Auto edits: commands require approval."
+    )
     assert not provider.calls and not executions
 
 
@@ -348,7 +420,10 @@ def test_only_the_exact_builtin_can_qualify(
     async def run() -> list[WispEvent]:
         return [event async for event in executor.execute(_call())]
 
-    assert isinstance(anyio.run(run)[0], ToolApprovalRequested)
+    request = anyio.run(run)[0]
+    assert isinstance(request, ToolApprovalRequested)
+    assert not request.outside_sandbox
+    assert request.prompt_reason and "eligible workspace edits" in request.prompt_reason
     assert not provider.calls and not executions
 
 
@@ -412,6 +487,7 @@ def test_mandatory_confirmation_never_calls_the_reviewer(
 
     events = anyio.run(run)
     assert isinstance(events[0], ToolApprovalRequested) and not events[0].grants_allowed
+    assert events[0].prompt_reason == "This change requires confirmation every time."
     assert not provider.calls and not executions
 
 
@@ -458,6 +534,8 @@ def test_missing_reviewer_keeps_the_ordinary_flow_without_an_assessment(tmp_path
 
     events = anyio.run(run)
     assert isinstance(events[0], ToolApprovalRequested)
+    assert events[0].prompt_reason == "Auto commands: no command reviewer is available."
+    assert events[0].outside_sandbox
     assert not any(isinstance(event, ToolApprovalReviewed) for event in events)
 
 

@@ -213,6 +213,8 @@ async fn blocked_tab_click_ignored() {
                     grants_allowed: true,
                     session_only_yolo: false,
                     command_prefix: None,
+                    prompt_reason: None,
+                    outside_sandbox: false,
                 })),
                 &writer,
                 8192,

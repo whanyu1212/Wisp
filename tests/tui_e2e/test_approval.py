@@ -79,10 +79,15 @@ for line in sys.stdin:
         prompt = command
         turn += 1
         call_id = f"check-{turn}"
-        call = dict(call_id=call_id, name="bash", arguments={"command": "cargo test --lib"})
+        call = dict(call_id=call_id, name="bash", arguments={
+            "command": "cargo test --lib", "cwd": "rust/wisp-tui",
+        })
         emit(ToolCallRequested(**call))
         prefix = "cargo test" if sys.argv[2] == "prefix" else None
-        emit(ToolApprovalRequested(**call, safety="command", command_prefix=prefix))
+        emit(ToolApprovalRequested(
+            **call, safety="command", command_prefix=prefix, outside_sandbox=True,
+            prompt_reason="Auto commands: Seatbelt containment unavailable.",
+        ))
         continue
     elif kind == "approval":
         with open(sys.argv[1], "a", encoding="utf-8") as log:
@@ -188,6 +193,11 @@ def test_approval_keys(
         )
         tui.send(b"check\r")
         _wait_for(tui, "3  Deny" if prefix else "2  Deny")
+        assert screen_shows(tui.output, "Outside sandbox")
+        assert screen_shows(tui.output, "cwd: rust/wisp-tui")
+        assert screen_shows(tui.output, "Auto commands: Seatbelt containment unavailable.")
+        if prefix:
+            assert screen_shows(tui.output, "outside the sandbox even in Ask")
         assert not screen_shows(tui.output, "YOLO")
         assert not screen_shows(tui.output, "Allow bash for this session")
         # Enter can only confirm a selection already painted on screen. A bare

@@ -167,7 +167,8 @@ def test_job_grant_cannot_cross_authority_boundaries(
             if restriction == "extra-command":
                 call.arguments["command"] = "python -m pytest"
             events = [event async for event in executor(other, tool, policy).execute(call)]
-            assert any(isinstance(event, ToolApprovalRequested) for event in events)
+            request = next(event for event in events if isinstance(event, ToolApprovalRequested))
+            assert not request.outside_sandbox
             assert (
                 isinstance(events[-1], ToolExecutionEnded)
                 and events[-1].failure_code == "approval_denied"

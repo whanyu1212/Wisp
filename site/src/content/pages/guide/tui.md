@@ -72,9 +72,12 @@ Read-only tools run immediately. When Wisp proposes a file edit, shell command, 
 approval panel docks above the footer in place of the composer—keeping the conversation visible and
 your draft intact:
 
-- **Inline previews:** `edit` and `write` approvals render a syntax-highlighted inline diff; `bash`
-  approvals render the wrapped syntax-highlighted `$ command`; other tools show their full
-  arguments.
+- **Inline previews:** `edit` shows proposed replacements, `write` shows proposed content, and
+  `bash` shows the command and any requested working directory. Other tools show an argument
+  preview. Previews can be shortened.
+- **Why Wisp paused:** The panel shows the reason for this request, including feedback from
+  command review. **Outside sandbox** (**No sandbox** on narrow screens) means approval would
+  run the command as your user without Seatbelt. Press `Ctrl+G` to read a clipped explanation.
 - **Allow once or deny:** Press `1` / `y` to allow this call, or `n` / `Esc` to deny. You can
   also click a choice or select it with `↑` / `↓` and press `Enter`. Nothing is selected by
   default. `Ctrl+G` shows the keys for the current request.
@@ -82,7 +85,7 @@ your draft intact:
   not just for the displayed file or arguments. Mandatory confirmations only offer Confirm and Deny.
 - **Shell commands:** Wisp never offers blanket access to `bash` in the prompt. For eligible
   simple commands, `2` / `p` saves the displayed prefix for this project. Matching commands run
-  without another prompt and outside the sandbox. Widen the terminal if the prefix does not fit.
+  without another prompt and outside the sandbox, even in Ask mode. Widen the terminal if the prefix does not fit.
   The deny digit is `3` when a grant is offered and `2` otherwise.
 - **Project defaults:** Use `/permissions` to revoke saved prefixes or choose `Ask`, `Auto edits`,
   macOS `Auto commands`, or `YOLO`. See [TUI commands: Permissions](./tui/commands.md#permissions).

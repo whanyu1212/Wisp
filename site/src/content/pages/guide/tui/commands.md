@@ -97,7 +97,10 @@ same canonical project directory and live in user-owned `~/.wisp/permissions/` f
 repository. When a project has saved command rules, `/permissions` lists them below the four modes
 so you can select one with `↑`/`↓` and revoke it with `d`, `Backspace`, or `Enter`. Command rules
 only match simple single commands inside the workspace (never shell chaining, pipelines, subshells,
-redirections, or broad folders).
+redirections, or broad folders). Saving `cargo test` also covers `cargo test --lib` and
+`cargo test --workspace`. Matches run outside Seatbelt, even in Ask or Auto commands.
+Switching modes keeps saved rules. Revoke the rule to stop granting that access.
+
 Allow-once and tool-session choices do not persist; temporary session grants expire on `/new` or
 switching to another session. Changing the default clears temporary grants. Startup `--yes` alone
 is not saved. These choices do not change project trust or protected paths. In the home folder or a

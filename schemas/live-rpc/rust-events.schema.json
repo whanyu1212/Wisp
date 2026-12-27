@@ -8992,6 +8992,24 @@
           "title": "ToolApprovalRequestedName",
           "type": "string"
         },
+        "outside_sandbox": {
+          "default": false,
+          "title": "ToolApprovalRequestedOutsideSandbox",
+          "type": "boolean"
+        },
+        "prompt_reason": {
+          "anyOf": [
+            {
+              "maxLength": 540,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "ToolApprovalRequestedPromptReason"
+        },
         "safety": {
           "enum": [
             "read",
@@ -9042,7 +9060,9 @@
         "safety",
         "grants_allowed",
         "session_only_yolo",
-        "command_prefix"
+        "command_prefix",
+        "prompt_reason",
+        "outside_sandbox"
       ],
       "title": "ToolApprovalRequested",
       "type": "object"

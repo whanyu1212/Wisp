@@ -82,6 +82,18 @@ impl KeyHelp {
                     "Approval: {}; or ↑↓ then Enter.",
                     crate::approval::shortcuts(choices, prefix_visible)
                 )));
+                if choices.contains(&crate::approval::Choice::SavePrefix) {
+                    rows.push(Line::raw(
+                        "A saved prefix covers simple commands with other arguments in this project.",
+                    ));
+                    rows.push(Line::raw(
+                        "Matches run outside the sandbox even in Ask. Revoke in /permissions.",
+                    ));
+                } else if choices.contains(&crate::approval::Choice::ToolSession) {
+                    rows.push(Line::raw(
+                        "A session grant covers all calls to this tool, including other arguments.",
+                    ));
+                }
                 &[
                     "Positive decisions are disabled while this help covers the request.",
                     "n denies immediately; close help to read and approve the request.",
@@ -214,7 +226,7 @@ impl KeyHelp {
         bindings: &Bindings,
         palette: Palette,
         connection: Option<&crate::ui::ConnectionInfo>,
-        prefix_visible: bool,
+        approval: Option<(&crate::reducer::PendingApproval, bool)>,
     ) -> dialog::Controls {
         crate::ui::clear_overlay(frame, area, palette);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -278,7 +290,22 @@ impl KeyHelp {
         // Materialize visual rows so even a long configured alias list can be
         // scrolled a row at a time at the minimum supported terminal size.
         let mut rows = Vec::new();
-        let mut lines = self.rows(bindings, prefix_visible);
+        let mut lines = self.rows(bindings, approval.is_some_and(|(_, visible)| visible));
+        if let Owner::Decision(RenderedDecisionContext::Approval(id, _)) = &self.owner
+            && let Some((pending, _)) = approval
+            && pending.call_id == *id
+        {
+            if pending.outside_sandbox {
+                lines.push(Line::raw(
+                    "Approving runs this command outside the sandbox.",
+                ));
+            }
+            lines.extend(
+                crate::approval::explanation(pending)
+                    .into_iter()
+                    .map(Line::raw),
+            );
+        }
         if !self.update_guidance && matches!(self.owner, Owner::Composer) {
             if let Some(info) = connection {
                 lines.push(Line::raw(format!("Backend {}", info.backend_version)));

@@ -56,6 +56,11 @@ class ToolApprovalRequested(WispEvent):
     # Canonical command prefix (such as "uv run pytest") that can be saved as a
     # per-project allow rule for this bash call; None when not saveable.
     command_prefix: str | None = None
+    # Explanation for this request, including any assessment that led to it.
+    prompt_reason: str | None = Field(default=None, max_length=540)
+    # True only when approval would launch a local command without Seatbelt.
+    # False does not imply containment (e.g. a process control or an MCP call).
+    outside_sandbox: bool = False
 
 
 class ToolApprovalResolved(WispEvent):

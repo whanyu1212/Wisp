@@ -452,6 +452,12 @@ async fn permissions_require_a_confirmed_snapshot_and_painted_choice() {
     assert!(painted.contains("2  Auto edits"));
     assert!(painted.contains("3  Auto commands"));
     assert!(painted.contains("4  YOLO"));
+    for width in [30, 60] {
+        let compact = draw(&mut ui, width, 9);
+        for label in ["1  Ask", "2  Auto edits", "3  Auto commands", "4  YOLO"] {
+            assert!(compact.contains(label), "{compact}");
+        }
+    }
     ui.handle_input(key(KeyCode::Char('4')), &writer, 8192)
         .await
         .unwrap();
@@ -509,6 +515,7 @@ async fn permission_gate_keys_send_only_the_displayed_scopes() {
         let mut ui = approval_ui();
         let pending = ui.state.pending_approval.as_mut().unwrap();
         pending.name = name.into();
+        pending.outside_sandbox = name == "bash";
         pending.command_prefix = prefix.map(str::to_owned);
         if approved {
             ui.handle_input(key(KeyCode::Char(choice)), &writer, 8192)
@@ -518,6 +525,7 @@ async fn permission_gate_keys_send_only_the_displayed_scopes() {
         }
         let painted = draw(&mut ui, 30, 9);
         assert!(painted.contains("1  Allow once"), "{painted}");
+        assert_eq!(painted.contains("No sandbox"), name == "bash", "{painted}");
         assert!(!painted.contains("YOLO"), "{painted}");
         if prefix.is_some() {
             assert!(painted.contains("2  Save `cargo test`"), "{painted}");
@@ -552,9 +560,77 @@ fn approval_ui() -> LiveUi {
         grants_allowed: true,
         session_only_yolo: false,
         command_prefix: None,
+        prompt_reason: None,
+        outside_sandbox: true,
         detail_source: tool_detail::ToolDetailSource::None,
     });
     ui
+}
+
+#[test]
+fn approval_distinguishes_directory_whitespace() {
+    let mut ui = approval_ui();
+    for (cwd, expected) in [
+        ("test\napp", r#""test\napp""#),
+        ("test\tapp", r#""test\tapp""#),
+        (r"test\napp", r#""test\\napp""#),
+    ] {
+        let pending = ui.state.pending_approval.as_mut().unwrap();
+        pending.arguments["cwd"] = serde_json::json!(cwd);
+        let screen = draw(&mut ui, 90, 24);
+        assert!(screen.contains(&format!("cwd: {expected}")), "{screen}");
+    }
+}
+
+#[tokio::test]
+async fn approval_context_survives_resize() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = ui("draft", true);
+    let event = BackendEvent::from_projection_value(&serde_json::json!({
+        "type": "tool.approval.requested", "call_id": "check", "name": "bash",
+        "arguments": {"command": "cargo test --lib", "cwd": "rust/\u{202e}app"},
+        "safety": "command", "outside_sandbox": true, "command_prefix": "cargo test",
+        "prompt_reason": "Auto commands: Review \u{1b}[2Jthis change before running the tests.",
+    }))
+    .unwrap();
+    ui.dispatch(UiAction::BackendEvent(event), &writer, 8192)
+        .await
+        .unwrap();
+    let compact = draw(&mut ui, 30, 9);
+    for expected in [
+        "No sandbox",
+        "$ cargo test --lib",
+        "cwd: rust/�app",
+        "Save `cargo test`",
+        "3  Deny",
+    ] {
+        assert!(compact.contains(expected), "{compact}");
+    }
+    let normal = draw(&mut ui, 90, 24);
+    assert!(normal.contains("Outside sandbox"), "{normal}");
+    assert!(normal.contains("Project rule: other arguments"), "{normal}");
+    assert!(normal.contains("Review �[2Jthis change"), "{normal}");
+    assert!(
+        normal.contains("outside the sandbox even in Ask"),
+        "{normal}"
+    );
+    ui.handle_input(
+        Input::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    let help = draw(&mut ui, 120, 30);
+    for expected in [
+        "cwd: rust/�app",
+        "Review �[2Jthis change",
+        "other arguments",
+        "Revoke in /permissions",
+    ] {
+        assert!(help.contains(expected), "{help}");
+    }
+    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -587,6 +663,7 @@ async fn approval_help_and_shortcuts_follow_the_current_request() {
         let mut ui = approval_ui();
         let pending = ui.state.pending_approval.as_mut().unwrap();
         pending.name = name.into();
+        pending.outside_sandbox = name == "bash";
         pending.command_prefix = prefix.map(str::to_owned);
         pending.grants_allowed = grants;
         if !grants {

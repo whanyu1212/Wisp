@@ -4146,6 +4146,7 @@ struct DecisionChoice {
 struct DecisionPanel {
     title: String,
     tag: Option<String>,
+    explanation: Vec<String>,
     detail: DecisionDetail,
     choices: Vec<DecisionChoice>,
     footnote: Option<&'static str>,
@@ -4239,6 +4240,7 @@ fn approval_panel(state: &UiState, width: usize, palette: Palette) -> DecisionPa
         return DecisionPanel {
             title: "Allow tool?".into(),
             tag: None,
+            explanation: vec![],
             detail: DecisionDetail::Wrapped("Tool details unavailable · args: unavailable".into()),
             choices: Vec::new(),
             footnote: None,
@@ -4250,9 +4252,19 @@ fn approval_panel(state: &UiState, width: usize, palette: Palette) -> DecisionPa
     }
     let name = bounded_decision_preview(&pending.name);
     let (title, detail) = approval_preview(pending, &name, width, palette);
+    let (title, tag) = if pending.outside_sandbox {
+        if width >= 31 {
+            (title, "Outside sandbox".into())
+        } else {
+            ("Run bash?".into(), "No sandbox".into())
+        }
+    } else {
+        (title, bounded_decision_preview(&pending.safety))
+    };
     DecisionPanel {
         title,
-        tag: Some(bounded_decision_preview(&pending.safety)),
+        tag: Some(tag),
+        explanation: approval::explanation(pending),
         detail,
         choices: approval_choices(pending, width),
         footnote: None,
@@ -4568,6 +4580,7 @@ fn confirmation_panel(pending: &crate::reducer::PendingApproval, width: usize) -
     let unshowable = |title: String| DecisionPanel {
         title,
         tag: Some("confirm".into()),
+        explanation: vec![],
         detail: DecisionDetail::Complete(
             "This proposal cannot be shown in full, so it cannot be confirmed. Deny it.".into(),
         ),
@@ -4691,6 +4704,7 @@ fn confirmation_panel(pending: &crate::reducer::PendingApproval, width: usize) -
     DecisionPanel {
         title,
         tag: Some("confirm".into()),
+        explanation: vec![],
         detail: DecisionDetail::Complete(detail),
         choices: approval_choices(pending, width),
         footnote: Some("Wisp asks every time; no grants apply."),
@@ -4726,20 +4740,20 @@ fn approval_choices(
                     } else {
                         "Allow for session".into()
                     };
-                    (label, "Approve this tool for the rest of this session.")
+                    (
+                        label,
+                        "Allow all calls to this tool until the session ends.",
+                    )
                 }
                 Choice::SavePrefix => {
                     let prefix = pending.command_prefix.as_deref().expect("prefix choice");
                     if prefix.width() + "Always allow `` (saved)".width() <= room {
                         (
                             format!("Always allow `{prefix}` (saved)"),
-                            "Save this command prefix for this project via /permissions.",
+                            "Project rule: other arguments run outside the sandbox even in Ask.",
                         )
                     } else if prefix.width() + "Save ``".width() <= room {
-                        (
-                            format!("Save `{prefix}`"),
-                            "Always allow this prefix in this project.",
-                        )
+                        (format!("Save `{prefix}`"), "Project rule, no sandbox.")
                     } else {
                         action = None;
                         (
@@ -4767,9 +4781,8 @@ fn approval_choices(
 /// `command` argument without running a shell, e.g. MCP tools with arbitrary schemas.
 const SHELL_TOOL_NAME: &str = "bash";
 
-/// Show the built-in shell tool's command as `$ command`, followed by every other
-/// argument, because an approval must never hide what it approves. Every other
-/// tool shows its complete argument object.
+/// Preview the shell command and extra arguments. The working directory has
+/// its own row. Other tools show a bounded preview of the argument object.
 fn approval_detail(name: &str, arguments: &serde_json::Value) -> String {
     let command = (name == SHELL_TOOL_NAME)
         .then(|| arguments.as_object())
@@ -4781,6 +4794,9 @@ fn approval_detail(name: &str, arguments: &serde_json::Value) -> String {
     };
     let mut rest = arguments.as_object().cloned().unwrap_or_default();
     rest.remove("command");
+    if rest.get("cwd").is_some_and(serde_json::Value::is_string) {
+        rest.remove("cwd");
+    }
     if rest.is_empty() {
         format!("$ {command}")
     } else {
@@ -4800,6 +4816,7 @@ fn trust_panel(state: &UiState) -> DecisionPanel {
     DecisionPanel {
         title: "Trust this project?".into(),
         tag: None,
+        explanation: vec![],
         detail: DecisionDetail::Tail(path),
         choices: vec![
             DecisionChoice {
@@ -4879,6 +4896,9 @@ fn decision_detail_lines(
             if lines.len() <= max_rows || max_rows == 0 {
                 return lines.iter().take(max_rows).cloned().collect();
             }
+            if max_rows == 1 {
+                return vec![Line::raw(decision_row(&format!("{}…", lines[0]), width))];
+            }
             let keep = max_rows.saturating_sub(1);
             let hidden = lines.len() - keep;
             let mut shown: Vec<Line<'static>> = lines.iter().take(keep).cloned().collect();
@@ -4936,7 +4956,13 @@ fn decision_panel_height(state: &UiState, area: Rect) -> u16 {
         .filter(|choice| choice.description.is_some())
         .count();
     let footnote = if panel.footnote.is_some() { 2 } else { 0 };
-    let preferred = 2 + details + 1 + panel.choices.len() + description_rows + footnote;
+    let preferred = 2
+        + details
+        + panel.explanation.len()
+        + 1
+        + panel.choices.len()
+        + description_rows
+        + footnote;
     u16::try_from(preferred)
         .unwrap_or(u16::MAX)
         .min(area.height.saturating_sub(DECISION_PANEL_RESERVED_ROWS))
@@ -5001,7 +5027,7 @@ pub(crate) fn choice_line_with_suffix(
 
 /// Draw the pending approval or trust decision as a panel docked at the bottom
 /// of `area`. Rows are kept in priority order as the panel shrinks: the first
-/// detail row and the choices always, then a separator, further detail rows,
+/// detail row and the choices always, then the explanation, separator, further detail rows,
 /// all choice descriptions, and the footnote. A pending exit or skipped-response
 /// warning replaces the choices so it is never hidden.
 /// `pulse_frame` makes the border breathe at that activity frame; `None` keeps it solid.
@@ -5025,6 +5051,8 @@ fn render_decision_panel(
         " ↑↓ select · Enter confirms · Click confirms · Esc deny "
     } else if width >= 40 {
         " ↑↓ select · Enter confirm · Esc deny "
+    } else if clickable_approval && !panel.explanation.is_empty() {
+        " ↑↓ Enter · ^G · Esc deny "
     } else {
         " ↑↓ Enter · Esc deny "
     };
@@ -5048,9 +5076,17 @@ fn render_decision_panel(
             ),
         );
     if let Some(tag) = &panel.tag {
+        let warning = state
+            .pending_approval
+            .as_ref()
+            .is_some_and(|p| p.outside_sandbox);
         block = block.title_top(
             Line::from(format!(" {tag} "))
-                .style(Style::default().fg(palette.muted))
+                .style(Style::default().fg(if warning {
+                    palette.warning
+                } else {
+                    palette.muted
+                }))
                 .right_aligned(),
         );
     }
@@ -5087,6 +5123,8 @@ fn render_decision_panel(
         }
         None => {
             let mut spare = height.saturating_sub(1 + panel.choices.len());
+            let context_rows = spare.min(panel.explanation.len());
+            spare -= context_rows;
             let separator = spare > 0;
             spare = spare.saturating_sub(usize::from(separator));
             let max_detail_rows = match panel.detail {
@@ -5094,8 +5132,14 @@ fn render_decision_panel(
                 DecisionDetail::Rich(_) => (1 + spare).min(DECISION_PREVIEW_MAX_ROWS),
                 _ => (1 + spare).min(DECISION_DETAIL_MAX_ROWS),
             };
-            let details = decision_detail_lines(&panel.detail, width, max_detail_rows, palette);
+            let mut details = decision_detail_lines(&panel.detail, width, max_detail_rows, palette);
             spare = spare.saturating_sub(details.len().saturating_sub(1));
+            for text in panel.explanation.iter().take(context_rows) {
+                details.push(Line::styled(
+                    decision_row(text, width),
+                    Style::default().fg(palette.muted),
+                ));
+            }
             let description_rows = panel
                 .choices
                 .iter()
@@ -6201,6 +6245,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let approval = render_to_string(100, 18, &state, &PromptEditor::default());
         assert!(approval.contains("y once"));
@@ -6714,6 +6760,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: true,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: true,
         });
         let approval = render_to_string(80, 18, &home, &PromptEditor::default());
         assert!(
@@ -6734,6 +6782,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let approval = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(approval.contains("approval"));
@@ -6762,6 +6812,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: true,
         });
         let with_other_arguments = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(with_other_arguments.contains("$ ls"));
@@ -6781,6 +6833,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mcp = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(!mcp.contains("$ promote"), "{mcp}");
@@ -6798,6 +6852,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let adversarial = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(!adversarial.contains('\u{1b}'));
@@ -6815,6 +6871,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let bounded = wrapped_decision_rows(
             &approval_detail("bash", &state.pending_approval.as_ref().unwrap().arguments),
@@ -6834,6 +6892,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let narrow = render_to_string(30, 14, &state, &PromptEditor::default());
         assert!(narrow.contains("3  Deny"));
@@ -7017,6 +7077,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: true,
         });
         state
             .transcript
@@ -7048,6 +7110,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let palette = crate::theme::resolve("glass").unwrap().palette(true);
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
@@ -7085,6 +7149,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let palette = crate::theme::resolve("glass").unwrap().palette(false);
         assert_eq!(palette.base().bg, None);
@@ -11153,6 +11219,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
 
         // Normal screen shows muted explanations and a contiguous full-width selection band.
@@ -11177,7 +11245,7 @@ mod tests {
             .join("\n");
         for expected in [
             "Run only this tool call.",
-            "Approve this tool for the rest of this session.",
+            "Allow all calls to this tool until the session ends.",
             "Block this tool call and tell the model.",
         ] {
             assert!(screen.contains(expected), "{screen}");
@@ -11195,7 +11263,7 @@ mod tests {
             (0..100)
                 .map(|x| buf[(x, desc_row)].symbol())
                 .collect::<String>()
-                .contains("Approve this tool for the rest of this session.")
+                .contains("Allow all calls to this tool until the session ends.")
         );
         for x in 2..98 {
             assert_eq!(buf[(x, option_row)].bg, palette.selected);
@@ -11220,6 +11288,8 @@ mod tests {
             grants_allowed: false,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let wide_confirm = render_to_string(100, 28, &state, &PromptEditor::default());
         assert!(wide_confirm.contains("Apply this change once; Wisp asks again next time."));
