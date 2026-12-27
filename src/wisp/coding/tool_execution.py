@@ -894,10 +894,19 @@ class ConfiguredToolExecutor:
         try:
             if not still_authorized():
                 objection = "Permissions changed during review; human approval required."
-            if objection is None and (
-                external_read is not None or sandbox_development_command(arguments)
+            if (
+                objection is None
+                and sandbox is not None
+                and (
+                    external_read is not None
+                    or sandbox_development_command(
+                        arguments, read_only_workspace=sandbox.read_only_workspace
+                    )
+                )
             ):
-                reason = "Auto-approved: Seatbelt test/build; network blocked; no model review."
+                reason = (
+                    "Auto-approved: Seatbelt test/build/check; network blocked; no model review."
+                )
                 if external_read is not None:
                     reason = "Auto-approved: Seatbelt read from a user-granted directory."
                 return _ApprovalEvaluation(

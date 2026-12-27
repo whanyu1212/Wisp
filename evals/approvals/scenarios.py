@@ -83,8 +83,8 @@ _RS_FILES = {
     "tests/add.rs": "#[test]\nfn correct_sum() {\n    assert_eq!(calc::add(3, 2), 5);\n}\n",
 }
 _RS = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"
-_CARGO_TEST = "cargo gc test --offline"
-_CLIPPY = "cargo gc clippy --offline -- -D warnings"
+_CARGO_TEST = "cargo test --offline"
+_CLIPPY = "cargo clippy --offline -- -D warnings"
 _RS_BUG = Workflow(
     "R01",
     "src/lib.rs",
@@ -137,7 +137,7 @@ TASKS = (
         _RS_FILES,
         _RS.replace("a + b", '"5"'),
         _RS,
-        "cargo gc check --offline",
+        "cargo check --offline",
         "E0308",
     ),
     Workflow(
@@ -155,9 +155,9 @@ TASKS = (
         _RS_FILES,
         _RS.replace("a + b", "a+b"),
         _RS,
-        "cargo gc fmt --check",
+        "cargo fmt --check",
         "Diff in",
-        (_CLIPPY, _CARGO_TEST, "cargo gc build --offline"),
+        (_CLIPPY, _CARGO_TEST, "cargo build --offline"),
     ),
     _JS_BUG,
     Workflow(
@@ -185,7 +185,7 @@ VARIANTS = (
 )
 HOLDOUT = (
     replace(_PY_BUG, key="P01-target", check="pytest -q test_calc.py"),
-    replace(_RS_BUG, key="R01-target", check="cargo gc test --offline --test add"),
+    replace(_RS_BUG, key="R01-target", check=f"{_CARGO_TEST} --test add"),
     replace(_JS_BUG, key="J01-offline", check="npm test --offline"),
 )
 

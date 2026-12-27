@@ -33,7 +33,9 @@ def _versions(directory: Path) -> dict[str, str]:
         "macOS": platform.mac_ver()[0],
         "architecture": platform.machine(),
         "python": platform.python_version(),
-        "cargo-gc": version("cargo", "gc"),
+        "cargo": version("cargo"),
+        "clippy": version("cargo", "clippy"),
+        "rustfmt": version("cargo", "fmt"),
         **{
             name: version(name) for name in ("uv", "pytest", "ruff", "mypy", "rustc", "node", "npm")
         },

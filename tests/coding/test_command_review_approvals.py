@@ -81,7 +81,7 @@ def _executor(
     )
 
 
-def _call(command: str = "ruff check .") -> ToolCall:
+def _call(command: str = "ruff check src") -> ToolCall:
     return ToolCall(call_id="command", name="bash", arguments={"command": command})
 
 
@@ -101,6 +101,7 @@ def sandbox_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
             "",
             (),
             (),
+            read_only_workspace=True,
             external_read=external_read,
         )
 
@@ -121,7 +122,17 @@ def executions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     return calls
 
 
-@pytest.mark.parametrize("command", ["pytest tests -q", "cargo test", "npm run build"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests -q",
+        "cargo test",
+        "npm run build",
+        "cargo fmt --check",
+        "cargo clippy --offline -- -D warnings",
+        "ruff check .",
+    ],
+)
 def test_sandbox_fast_path_skips_model_review(
     tmp_path: Path, executions: list[dict[str, object]], command: str
 ) -> None:
@@ -228,10 +239,19 @@ def test_automatic_execution_receives_the_bound_sandbox(
     assert any(isinstance(event, ToolApprovalResolved) for event in events)
 
 
+@pytest.mark.parametrize("command", ["pytest", "ruff check .", "cargo fmt --check", "cargo clippy"])
 def test_sandbox_preflight_failure_never_requests_model_or_executes(
-    tmp_path: Path, executions: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    executions: list[dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
 ) -> None:
-    def fail(arguments: Mapping[str, object], context: ToolContext) -> SeatbeltLaunch:
+    def fail(
+        arguments: Mapping[str, object],
+        context: ToolContext,
+        *,
+        external_read: ExternalCommandRead | None,
+    ) -> SeatbeltLaunch:
         raise RuntimeError("unavailable")
 
     monkeypatch.setattr("wisp.coding.tool_execution.prepare_seatbelt", fail)
@@ -239,7 +259,7 @@ def test_sandbox_preflight_failure_never_requests_model_or_executes(
     executor = _executor(tmp_path, provider, ToolApprovalPolicy.auto_commands())
 
     async def run() -> list[WispEvent]:
-        return [event async for event in executor.execute(_call("pytest"))]
+        return [event async for event in executor.execute(_call(command))]
 
     events = anyio.run(run)
     assert any(isinstance(event, ToolApprovalRequested) for event in events)
@@ -395,6 +415,9 @@ def test_existing_consent_never_widens_to_commands(
         "pytest .env",
         "python -c unsafe",
         "cargo gc test",
+        "cargo fmt --check && cargo build",
+        "cargo clippy --config other.toml",
+        "ruff check .env",
     ],
 )
 def test_deterministic_gate_cannot_be_overridden_by_an_allow_reply(
@@ -629,7 +652,7 @@ def test_nested_review_has_one_durable_cost_and_restored_child_reason(
 
     provider = ScriptedProvider(
         [
-            _script('await bash(command="ruff check .")'),
+            _script('await bash(command="ruff check src")'),
             _review_stream(),
             _done(),
         ]

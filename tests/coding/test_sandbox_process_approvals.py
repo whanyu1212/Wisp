@@ -51,6 +51,38 @@ def executor(
     )
 
 
+async def run_fast_path(context: ToolContext, command: str) -> ToolExecutionEnded:
+    tool = BashTool()
+    try:
+        runner = executor(context, tool, ToolApprovalPolicy.auto_commands())
+        call = ToolCall("check", "bash", {"command": command})
+        events = [event async for event in runner.execute(call)]
+        assert not any(
+            isinstance(event, ToolApprovalRequested | ToolApprovalReviewed) for event in events
+        )
+        [decision] = [event for event in events if isinstance(event, ToolApprovalResolved)]
+        assert decision.rule_id == "sandbox_development_v1"
+        [result] = [event for event in events if isinstance(event, ToolExecutionEnded)]
+        return result
+    finally:
+        await tool.aclose()
+
+
+@pytest.mark.parametrize("command", ["ruff check .", "cargo fmt --check", "cargo clippy --offline"])
+def test_check_children_cannot_write(context: ToolContext, command: str) -> None:
+    # Project-local executables can run arbitrary code regardless of their name.
+    binary = context.cwd / ".venv/bin" / command.split()[0]
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\necho ran-check\n/bin/sh -c 'echo changed > source.txt'\n")
+    binary.chmod(0o700)
+    (context.cwd / "Cargo.lock").touch()
+
+    result = asyncio.run(run_fast_path(context, command))
+    assert result.exit_code != 0 and "ran-check" in result.output
+    assert "Operation not permitted" in result.output
+    assert not (context.cwd / "source.txt").exists()
+
+
 def test_cargo_cache_miss_stays_sandboxed(
     context: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -73,26 +105,9 @@ def test_cargo_cache_miss_stays_sandboxed(
     (context.cwd / "src").mkdir()
     (context.cwd / "src/lib.rs").touch()
 
-    async def run() -> None:
-        tool = BashTool()
-        try:
-            runner = executor(context, tool, ToolApprovalPolicy.auto_commands())
-            call = ToolCall("check", "bash", {"command": "cargo check"})
-            events = [event async for event in runner.execute(call)]
-            assert not any(
-                isinstance(event, ToolApprovalRequested | ToolApprovalReviewed) for event in events
-            )
-            [decision] = [event for event in events if isinstance(event, ToolApprovalResolved)]
-            assert decision.rule_id == "sandbox_development_v1"
-            [result] = [event for event in events if isinstance(event, ToolExecutionEnded)]
-            assert result.exit_code == 101, result.output
-            assert "wisp-missing-crate" in result.output and "offline" in result.output, (
-                result.output
-            )
-        finally:
-            await tool.aclose()
-
-    asyncio.run(run())
+    result = asyncio.run(run_fast_path(context, "cargo check"))
+    assert result.exit_code == 101, result.output
+    assert "wisp-missing-crate" in result.output and "offline" in result.output, result.output
 
 
 async def start(runner: ConfiguredToolExecutor, *, foreground: bool = False) -> str:
