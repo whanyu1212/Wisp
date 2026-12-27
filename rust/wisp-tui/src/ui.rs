@@ -209,6 +209,83 @@ pub fn clear_overlay(frame: &mut Frame<'_>, area: Rect, palette: Palette) {
     frame.render_widget(Block::default().style(palette.overlay()), area);
 }
 
+pub(super) fn render_feedback(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    feedback: &crate::approval_view::Feedback,
+    palette: Palette,
+) -> dialog::Controls {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let width = area.width.min(80);
+    let height = area.height.min(9);
+    let panel = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    clear_overlay(frame, panel, palette);
+    let dialog = Dialog {
+        title: "Deny with feedback",
+        filter: None,
+        tabs: &[],
+        hints: &[
+            Hint {
+                label: "Enter",
+                description: if width >= 36 { "deny and send" } else { "deny" },
+                key: KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            },
+            Hint {
+                label: "Esc",
+                description: "back",
+                key: KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            },
+        ],
+    }
+    .render(frame, panel, palette);
+    let mut body = dialog.body.inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    let (label, color) = feedback
+        .warning
+        .map_or(("Reason for the agent:", palette.muted), |warning| {
+            (warning, palette.warning)
+        });
+    frame.render_widget(
+        Paragraph::new(label).style(Style::default().fg(color)),
+        body,
+    );
+    body.y += 1;
+    body.height -= 1;
+    let layout = composer_layout(&feedback.editor, usize::from(body.width));
+    let top = layout
+        .cursor_row
+        .saturating_sub(usize::from(body.height - 1));
+    let rows = layout
+        .rows
+        .iter()
+        .skip(top)
+        .take(usize::from(body.height))
+        .map(|row| {
+            styled_composer_line(
+                row,
+                &[],
+                layout.lines[row.logical_row].selection.as_ref(),
+                usize::from(body.width),
+                palette,
+            )
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(rows), body);
+    frame.set_cursor_position((
+        body.x + layout.cursor_column as u16,
+        body.y + (layout.cursor_row - top) as u16,
+    ));
+    dialog.controls
+}
+
 #[cfg(test)]
 pub fn render(
     frame: &mut Frame<'_>,
@@ -4225,12 +4302,17 @@ pub(crate) fn decision_panel_complete(state: &UiState, area: Rect, notice: Optio
     let Some(panel) = decision_panel(state, width, Palette::default()) else {
         return true;
     };
+    decision_details_fit(&panel, panel_area)
+}
+
+fn decision_details_fit(panel: &DecisionPanel, panel_area: Rect) -> bool {
     if !panel.confirmable {
         return false;
     }
     let DecisionDetail::Complete(content) = &panel.detail else {
         return true;
     };
+    let width = decision_panel_width(panel_area);
     // The title names what is confirmed (the server), so it must not be cut.
     let tag_width = panel.tag.as_ref().map_or(0, |tag| tag.width() + 3);
     if bounded_decision_preview(&panel.title).width() > width.saturating_sub(tag_width + 2) {
@@ -5194,15 +5276,38 @@ fn render_decision_panel(
             let mut row_offset = details.len() + usize::from(separator);
             for (index, item) in panel.choices.iter().enumerate() {
                 let selected = choice == Some(index);
+                let feedback = (item.action == Some(Choice::Deny)
+                    && decision_details_fit(&panel, area))
+                .then_some(if width >= 33 {
+                    "   f Deny with feedback"
+                } else {
+                    "   f Feedback"
+                });
                 if let Some(action) = item.action
                     && row_offset < height
                 {
+                    let area = Rect::new(inner.x, inner.y + row_offset as u16, inner.width, 1);
                     choice_rows.push(mouse::DecisionChoiceRow {
-                        area: Rect::new(inner.x, inner.y + row_offset as u16, inner.width, 1),
+                        area,
                         action,
+                        feedback: feedback.map(|label| {
+                            Rect::new(
+                                area.x + (item.key.width() + 4 + item.label.width() + 3) as u16,
+                                area.y,
+                                (label.width() - 3) as u16,
+                                1,
+                            )
+                        }),
                     });
                 }
-                bottom.push(choice_line(item.key, &item.label, selected, width, palette));
+                bottom.push(choice_line_with_suffix(
+                    item.key,
+                    &item.label,
+                    feedback,
+                    selected,
+                    width,
+                    palette,
+                ));
                 row_offset += 1;
                 if show_descriptions {
                     if let Some(desc) = item.description {
@@ -5217,6 +5322,7 @@ fn render_decision_panel(
                                     1,
                                 ),
                                 action,
+                                feedback: None,
                             });
                         }
                         let indent_w = item.key.width() + 4;

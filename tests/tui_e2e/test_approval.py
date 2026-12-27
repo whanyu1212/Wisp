@@ -149,8 +149,27 @@ _DOWN = b"\x1b[B"
 
 @pytest.mark.process
 @pytest.mark.parametrize(
-    ("steps", "answer_key", "approved", "scope"),
+    ("steps", "answer_key", "approved", "scope", "reason"),
     [
+        pytest.param(
+            (
+                (b"f", "Reason for the agent:"),
+                (b"Run focused tests first.", "Run focused tests first."),
+            ),
+            b"\r",
+            False,
+            None,
+            "User denied this call: Run focused tests first.",
+            id="deny-with-feedback",
+        ),
+        pytest.param(
+            ((b"f", "Reason for the agent:"), (b"\x1b", "2  Deny")),
+            b"\x1b",
+            False,
+            None,
+            "Denied from TUI: cancelled",
+            id="cancel-feedback-then-deny",
+        ),
         pytest.param(
             (
                 (b"i", "Shell command"),
@@ -160,6 +179,7 @@ _DOWN = b"\x1b[B"
             b"p",
             True,
             "command_prefix_project",
+            None,
             id="inspect-before-saving",
         ),
         pytest.param(
@@ -167,6 +187,7 @@ _DOWN = b"\x1b[B"
             b"\r",
             False,
             None,
+            "Denied from TUI",
             id="arrows-then-enter",
         ),
         pytest.param(
@@ -174,15 +195,17 @@ _DOWN = b"\x1b[B"
             b"\r",
             True,
             "command_prefix_project",
+            None,
             id="arrows-save-prefix",
         ),
-        pytest.param((), b"2", False, None, id="digit-denies"),
-        pytest.param((), b"y", True, None, id="allow-once"),
+        pytest.param((), b"2", False, None, "Denied from TUI", id="digit-denies"),
+        pytest.param((), b"y", True, None, None, id="allow-once"),
         pytest.param(
             ((b"\r", "Choose with ↑↓, then press Enter."), (_DOWN, "› 1  Allow once")),
             b"n",
             False,
             None,
+            "Denied from TUI",
             id="bare-enter-keeps-decision-pending",
         ),
     ],
@@ -193,6 +216,7 @@ def test_approval_keys(
     answer_key: bytes,
     approved: bool,
     scope: str | None,
+    reason: str | None,
 ) -> None:
     log = tmp_path / "approvals.jsonl"
     prefix = scope == "command_prefix_project"
@@ -228,3 +252,4 @@ def test_approval_keys(
     assert answer["call_id"] == "check-1"
     assert answer["approved"] is approved
     assert answer.get("scope") == scope
+    assert answer.get("reason") == reason

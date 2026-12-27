@@ -28,7 +28,9 @@ from wisp.tools.approval import ToolApprovalPolicy
 from wisp.tools.base import Tool
 from wisp.tools.context import ToolContext
 from wisp.tools.files.operations import ReadTool, WriteTool
+from wisp.tools.output_store import OutputStore
 from wisp.tools.policy import ToolPolicy
+from wisp.tools.read_output import ReadOutputTool
 
 
 def test_auto_edit_child_has_independent_durable_audit(tmp_path: Path) -> None:
@@ -79,6 +81,61 @@ class _ReadApprovalPolicy(RpcToolApprovalPolicy):
 
 def _policy() -> _ReadApprovalPolicy:
     return _ReadApprovalPolicy(ToolApprovalPolicy.approve_tool_names({"codemode"}))
+
+
+@pytest.mark.parametrize("ending", ["short", "large", "failure"])
+def test_caught_denial_preserves_feedback(tmp_path: Path, ending: str) -> None:
+    tools = _Tools()
+    policy = _policy()
+    reason = "User denied this call: Ask before querying private tables."
+    code = 'try:\n    await lookup(table="a")\nexcept RuntimeError as err:\n    print("skipped")'
+    if ending == "large":
+        code += '\n    print("x" * 2000)\n    print(str(err))'
+    elif ending == "failure":
+        code += '\n    raise ValueError("x" * 2000 + str(err))'
+    provider = ScriptedProvider([_script(code), _done()])
+    store = OutputStore(tmp_path / "output")
+    registry = tools.registry()
+    registry.register(ReadOutputTool(store))
+    session = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path, max_output_bytes=320),
+        tool_policy=ToolPolicy.allow_all_tools(),
+        tool_approval_policy=policy,
+        codemode=True,
+    )
+
+    async def live(event: WispEvent) -> None:
+        if isinstance(event, ToolApprovalRequested):
+            assert policy.resolve_approval(call_id=event.call_id, approved=False, reason=reason)
+
+    async def run() -> None:
+        async for _ in session.run("go", live_event_sink=live):
+            pass
+        assert not tools.lookup.calls
+        (result,) = provider.calls[1].tool_results
+        assert reason in result.output
+        assert "1 tool call (1 failed): lookup" in result.output
+        assert result.is_error == (ending == "failure")
+        if ending == "failure":
+            assert "Script failed" in result.output
+            return
+        assert "skipped" in result.output
+        assert len(result.output.encode()) <= 320
+        if ending == "large":
+            assert "output_id=" in result.output and "read_output" in result.output
+            output_id = result.output.split("output_id=")[1].split()[0]
+            page = await store.read_page(
+                output_id, offset=1, limit=None, max_bytes=4096, max_lines=10
+            )
+            assert page.lines == ("skipped", "x" * 2000, f"lookup failed: {reason}")
+
+    try:
+        anyio.run(run)
+    finally:
+        anyio.run(store.aclose)
 
 
 @pytest.mark.parametrize("approved", [True, False], ids=["approve", "deny"])

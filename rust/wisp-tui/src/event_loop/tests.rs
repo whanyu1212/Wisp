@@ -273,7 +273,7 @@ async fn reader_owns_escape_until_repaint() {
         .await
         .unwrap();
     let boundary = DecisionBoundary {
-        leaving_reader: true,
+        leaving_approval_view: true,
         painted_at: None,
     };
     for code in [KeyCode::Esc, KeyCode::Char('n')] {
@@ -358,24 +358,33 @@ async fn resolution_closes_inspection() {
         ui.notice.as_deref(),
         Some("Request expired. No decision sent.")
     );
-    assert!(ui.inspection.is_none());
+    assert!(ui.approval_view.is_none());
     assert!(ui.state.pending_approval.is_none());
     assert_eq!(ui.editor.text(), "draft");
     assert!(commands.try_recv().is_err());
 }
 
 #[tokio::test]
-async fn inspection_expires_on_replacement() {
+async fn approval_views_expire_on_replacement() {
     let (writer, mut commands) = mpsc::channel(16);
-    for id in ["old", "replacement"] {
+    for (view, id) in [
+        ('i', "old"),
+        ('i', "replacement"),
+        ('f', "old"),
+        ('f', "replacement"),
+    ] {
         let mut ui = active_ui();
         ui.dispatch(approval("old"), &writer, 8192).await.unwrap();
         draw(&mut ui);
-        ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+        let opener = PendingInput::capture(key(KeyCode::Char(view)), &ui, 1);
+        ui.handle_input(key(KeyCode::Char(view)), &writer, 8192)
+            .await
+            .unwrap();
+        ui.handle_input(Input::Paste("different approach".into()), &writer, 8192)
             .await
             .unwrap();
         draw(&mut ui);
-        assert!(ui.inspection.is_some());
+        assert!(ui.approval_view.is_some());
         let keys = [
             KeyCode::Esc,
             KeyCode::Char('n'),
@@ -384,7 +393,7 @@ async fn inspection_expires_on_replacement() {
         ]
         .map(|code| PendingInput::capture(key(code), &ui, 1));
         ui.dispatch(approval(id), &writer, 8192).await.unwrap();
-        assert!(ui.inspection.is_none());
+        assert!(ui.approval_view.is_none());
         ui.handle_input(key(KeyCode::Char('1')), &writer, 8192)
             .await
             .unwrap();
@@ -392,6 +401,8 @@ async fn inspection_expires_on_replacement() {
         for input in keys {
             input.apply(&mut ui, &writer, 8192).await.unwrap();
         }
+        opener.apply(&mut ui, &writer, 8192).await.unwrap();
+        assert!(ui.approval_view.is_none());
         assert!(commands.try_recv().is_err());
         assert_eq!(ui.state.pending_approval.as_ref().unwrap().call_id, id);
     }
@@ -544,6 +555,48 @@ async fn enter_captured_for_one_approval_cannot_confirm_its_replacement() {
     draw(&mut ui);
     pending.apply(&mut ui, &writer, 8192).await.unwrap();
     assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn feedback_survives_parallel_output() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    ui.dispatch(approval("call"), &writer, 8192).await.unwrap();
+    draw(&mut ui);
+    for (sequence, input) in [
+        key(KeyCode::Char('f')),
+        Input::Paste("ou need pnpm".into()),
+        key(KeyCode::Enter),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pending = PendingInput::capture(input, &ui, 1);
+        let progress = BackendEvent::from_projection_value(&json!({
+            "type":"tool.execution.progress", "call_id":"parallel", "name":"bash",
+            "sequence":sequence + 1, "stdout_tail":"working", "stdout_bytes":7,
+            "stderr_tail":"", "stderr_bytes":0
+        }))
+        .unwrap();
+        ui.dispatch(UiAction::BackendEvent(progress), &writer, 8192)
+            .await
+            .unwrap();
+        draw(&mut ui);
+        assert!(commands.try_recv().is_err());
+        pending.apply(&mut ui, &writer, 8192).await.unwrap();
+        if sequence == 0 {
+            ui.handle_input(key(KeyCode::Char('y')), &writer, 8192)
+                .await
+                .unwrap();
+            assert!(commands.try_recv().is_err(), "y must be part of the reason");
+        }
+    }
+    let WriterMessage::Frame { payload, .. } = commands.try_recv().unwrap() else {
+        panic!("expected a denial")
+    };
+    let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(sent["approved"], false);
+    assert_eq!(sent["reason"], "User denied this call: you need pnpm");
 }
 
 #[tokio::test]

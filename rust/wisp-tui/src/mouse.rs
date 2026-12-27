@@ -318,6 +318,7 @@ pub(crate) struct WelcomeRow {
 pub(crate) struct DecisionChoiceRow {
     pub area: Rect,
     pub action: crate::approval::Choice,
+    pub feedback: Option<Rect>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -546,6 +547,10 @@ impl LiveUi {
                         .copied()
                 })
             {
+                if choice.feedback.is_some_and(|area| contains(area, event)) {
+                    self.open_feedback();
+                    return Ok(LoopControl::Continue);
+                }
                 return self
                     .dispatch_approval_choice(choice.action, writer, limit)
                     .await;

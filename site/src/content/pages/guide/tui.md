@@ -79,6 +79,10 @@ your draft intact:
   proposed edits, or file contents. Use `↑` / `↓`, `Page Up` / `Page Down`, or the mouse wheel
   to scroll. Wisp flags details it couldn't retain. Approval keys are inactive here. Press
   `Esc` to return to the pending decision with your draft intact.
+- **Deny with feedback:** Press `f` or click **Feedback** to explain why you’re denying a call.
+  Press `Enter` to deny and send the reason to the agent, or `Esc` to discard the reason and go
+  back. Your draft and attachments stay intact. The reason becomes part of the session history
+  and doesn’t change permissions. At the approval prompt, `n` or `Esc` still denies immediately.
 - **Why Wisp paused:** The panel shows the reason for this request, including feedback from
   command review. **Outside sandbox** (**No sandbox** on narrow screens) means approval would
   run the command as your user without Seatbelt. Press `Ctrl+G` to read a clipped explanation.

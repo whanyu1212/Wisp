@@ -1181,6 +1181,34 @@ async fn approval_click_on_painted_choice_confirms_and_outside_clicks_stay_inert
 }
 
 #[tokio::test]
+async fn feedback_click_sends_denial() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = ui("draft");
+    let request = BackendEvent::from_projection_value(&serde_json::json!({
+        "type":"tool.approval.requested", "name":"write", "call_id":"write",
+        "arguments":{"path":"notes","content":"hello"}, "safety":"mutating"
+    }))
+    .unwrap();
+    ui.dispatch(UiAction::BackendEvent(request), &writer, 8192)
+        .await
+        .unwrap();
+    let screen = draw(&mut ui, 30, 9);
+    let (x, y) = cell_of(&screen, "f Feedback");
+    ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
+    ui.handle_input(Input::Paste("Use a new file".into()), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui, 90, 24);
+    assert!(receiver.try_recv().is_err());
+    let (x, y) = dialog_key_point(&ui, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
+    let sent = command(&mut receiver);
+    assert_eq!(sent["approved"], false);
+    assert_eq!(sent["reason"], "User denied this call: Use a new file");
+    assert_eq!(ui.editor.text(), "draft");
+}
+
+#[tokio::test]
 async fn inspection_clicks_stay_read_only() {
     let (writer, mut receiver) = mpsc::channel(16);
     let mut ui = ui("draft");
@@ -1218,7 +1246,7 @@ async fn inspection_clicks_stay_read_only() {
     ui.handle_input(click(allow.x, allow.y), &writer, 8192)
         .await
         .unwrap();
-    assert!(ui.inspection.is_none());
+    assert!(ui.approval_view.is_none());
     assert!(receiver.try_recv().is_err());
     assert_eq!(ui.editor.text(), "draft");
 }

@@ -12,6 +12,9 @@ this policy.
 
 ## 0.20.0 — Unreleased
 
+- **Deny with feedback.** Press `f` at a tool approval prompt to tell the agent why you’re
+  denying the call. Your draft and attachments stay intact.
+
 - **Inspect a tool request.** Press `i` at an approval prompt to scroll through commands,
   arguments, proposed edits, or file contents. `Esc` returns to the prompt without answering it.
 

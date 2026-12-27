@@ -190,6 +190,7 @@ class _ToolRunOutcome:
     # The tool's structured result as it returned it, for a script's call only.
     structured: object = None
     failure_code: ToolFailureCode | None = None
+    denial_feedback: bool = False
     retryable: bool = False
     recovery_hint: str | None = None
     exit_code: int | None = None
@@ -1385,10 +1386,16 @@ class ConfiguredToolExecutor:
                     if isinstance(event, ToolApprovalResolved):
                         settled = True
                         if not event.approved:
-                            return _failure_outcome(
+                            denial = _failure_outcome(
                                 event.reason or "Tool execution was not approved",
                                 failure_code="approval_denied",
                             )
+                            # A default policy refusal carries no user feedback.
+                            if event.reason and event.reason != self._approval_policy.block_reason(
+                                tool
+                            ):
+                                return replace(denial, denial_feedback=True)
+                            return denial
             return None
         except Exception:  # noqa: BLE001 - translate approval-channel failure at the tool boundary
             _logger.exception("Could not deliver codemode approval %s", tool_call.call_id)
@@ -1884,6 +1891,7 @@ def _nested_result(
     return NestedCallResult(
         text=outcome.output,
         is_error=outcome.is_error,
+        denial_feedback=outcome.denial_feedback,
         incomplete=outcome.truncated and not outcome.is_error,
         value=value,
         value_error=value_error,

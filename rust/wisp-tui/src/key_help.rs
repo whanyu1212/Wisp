@@ -82,6 +82,9 @@ impl KeyHelp {
                     "Approval: {}; or ↑↓ then Enter.",
                     crate::approval::shortcuts(choices, prefix_visible)
                 )));
+                rows.push(Line::raw(
+                    "f opens denial feedback. Enter denies and sends the reason; Esc goes back.",
+                ));
                 if !choices.contains(&crate::approval::Choice::Confirm) {
                     rows.push(Line::raw("i inspects the request. Scroll with ↑↓ or PgUp/PgDn; Esc returns to approval."));
                 }

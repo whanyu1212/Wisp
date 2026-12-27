@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from tests.coding.session_support import ToolLoopProvider
 from tests.support.cli import *
 from tests.support.rpc import guard_rpc_command_serialization
+from wisp.events import SessionSaved
 from wisp.rpc.commands import ApprovalCommand
 from wisp.rpc.handlers.control import handle_rpc_control_command
 from wisp.rpc.host import RpcToolApprovalPolicy
@@ -42,9 +44,20 @@ def test_rpc_approval_policy_approves_waiting_tool_call(tmp_path: Path) -> None:
 
 
 def test_rpc_approval_policy_denies_waiting_tool_call(tmp_path: Path) -> None:
-    provider = ToolCallingProvider()
+    reason = "User denied this call: Show the diff first."
+    call = ToolCall(
+        call_id="call-1", name="danger", arguments={"path": "file.txt"}, response_id="response-1"
+    )
+    provider = ToolLoopProvider([[call], ["done"]])
+    executions: list[ToolArguments] = []
+
+    class TrackedTool(DangerTool):
+        async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
+            executions.append(arguments)
+            return await super().run(arguments, context)
+
     tools = ToolRegistry()
-    tools.register(DangerTool())
+    tools.register(TrackedTool())
     approval_policy = RpcToolApprovalPolicy(ToolApprovalPolicy.require_approval())
 
     async def run_agent() -> list[object]:
@@ -61,7 +74,7 @@ def test_rpc_approval_policy_denies_waiting_tool_call(tmp_path: Path) -> None:
                 assert approval_policy.resolve_approval(
                     call_id=event.call_id,
                     approved=False,
-                    reason="not allowed",
+                    reason=reason,
                 )
         return events
 
@@ -70,9 +83,17 @@ def test_rpc_approval_policy_denies_waiting_tool_call(tmp_path: Path) -> None:
     resolved = next(event for event in events if isinstance(event, ToolApprovalResolved))
     result = next(event for event in events if isinstance(event, ToolResultReady))
     assert resolved.approved is False
-    assert resolved.reason == "not allowed"
-    assert result.output == "not allowed"
+    assert resolved.reason == reason
+    assert result.output == reason
     assert result.is_error is True
+    assert result.failure_code == "approval_denied"
+    assert executions == []
+    assert provider.calls[1][0] == (
+        ToolCallResult(call_id=call.call_id, output=reason, is_error=True),
+    )
+    saved = next(event for event in events if isinstance(event, SessionSaved))
+    history = JsonlSessionStore(tmp_path).load(saved.path).read_context_messages()
+    assert [message.content for message in history if message.role == "tool"] == [reason]
 
 
 def test_rpc_approval_command_resolves_pending_approval(

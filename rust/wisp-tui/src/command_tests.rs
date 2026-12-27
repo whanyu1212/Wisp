@@ -635,6 +635,137 @@ async fn approval_context_survives_resize() {
 }
 
 #[tokio::test]
+async fn clipped_confirmation_hides_feedback() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = approval_ui();
+    let pending = ui.state.pending_approval.as_mut().unwrap();
+    pending.name = "propose_mcp_server".into();
+    pending.grants_allowed = false;
+    pending.arguments =
+        serde_json::json!({"name":"docs","command":"npx","args":["long".repeat(24)]});
+    let small = draw(&mut ui, 30, 9);
+    assert!(!small.contains("f Feedback"), "{small}");
+    ui.handle_input(key(KeyCode::Char('f')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(ui.approval_view.is_none());
+    let wide = draw(&mut ui, 120, 30);
+    assert!(wide.contains("f Deny with feedback"), "{wide}");
+    ui.handle_input(key(KeyCode::Char('f')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(draw(&mut ui, 120, 30).contains("Reason for the agent:"));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn feedback_preserves_composer_and_images() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = approval_ui();
+    ui.editor.insert_paste("keep this draft");
+    ui.editor
+        .handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    let draft = ui.editor.clone();
+    let image = composer_images::AttachedImage::from_rgba(1, 1, &[0, 0, 0, 255]).unwrap();
+    ui.images.attach(image, None).unwrap();
+    for (w, h) in [(30, 9), (90, 24), (160, 34)] {
+        let prompt = draw(&mut ui, w, h);
+        assert!(
+            prompt.contains(if w == 30 {
+                "f Feedback"
+            } else {
+                "f Deny with feedback"
+            }),
+            "{prompt}"
+        );
+    }
+    ui.handle_input(key(KeyCode::Char('f')), &writer, 8192)
+        .await
+        .unwrap();
+    let panel = draw(&mut ui, 30, 9);
+    assert!(panel.contains("Reason for the agent:"), "{panel}");
+    assert!(!panel.contains("keep this draft"));
+    for ch in "ny1pt".chars() {
+        ui.handle_input(key(KeyCode::Char(ch)), &writer, 8192)
+            .await
+            .unwrap();
+    }
+    ui.handle_input(
+        Input::Paste(" — use pnpm\nNo installs.".into()),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    let panel = draw(&mut ui, 90, 24);
+    assert!(
+        panel.contains("ny1pt — use pnpm") && panel.contains("No installs."),
+        "{panel}"
+    );
+    assert!(receiver.try_recv().is_err());
+    ui.handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    let sent = frame(&mut receiver);
+    assert_eq!(sent["type"], "approval");
+    assert_eq!(sent["call_id"], "call");
+    assert_eq!(sent["approved"], false);
+    assert_eq!(
+        sent["reason"],
+        "User denied this call: ny1pt — use pnpm\nNo installs."
+    );
+    assert!(sent.get("scope").is_none());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(ui.editor, draft);
+    assert_eq!(ui.images.chip_labels(), ["Image 1 · 1×1"]);
+    assert!(ui.notice.is_none());
+}
+
+#[tokio::test]
+async fn feedback_rejects_unsendable_reasons() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = approval_ui();
+    draw(&mut ui, 90, 24);
+    ui.handle_input(key(KeyCode::Char('f')), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(Input::Paste("  ".into()), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(draw(&mut ui, 30, 9).contains("Enter a reason first"));
+    ui.handle_input(Input::Paste("x".repeat(2001)), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(draw(&mut ui, 30, 9).contains("Paste too long"));
+    ui.handle_input(Input::Paste("do less".into()), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(key(KeyCode::Enter), &writer, 10)
+        .await
+        .unwrap();
+    let panel = draw(&mut ui, 30, 9);
+    assert!(
+        panel.contains("RPC limit") && panel.contains("do less"),
+        "{panel}"
+    );
+    ui.handle_input(key(KeyCode::Esc), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(key(KeyCode::Char('y')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(receiver.try_recv().is_err());
+    assert!(draw(&mut ui, 90, 24).contains("Allow once"));
+    ui.handle_input(key(KeyCode::Char('n')), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut receiver)["reason"], "Denied from TUI");
+}
+
+#[tokio::test]
 async fn inspection_preserves_pending_request() {
     let (writer, mut receiver) = mpsc::channel(16);
     let mut ui = ui("keep this draft", true);
