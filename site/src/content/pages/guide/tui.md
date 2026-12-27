@@ -42,9 +42,9 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   table rows, or code fences) until complete. That prevents jitter and raw syntax flashes, then
   flushes immediately on pauses, tool cards, or turn completion (`WISP_TUI_STREAM_PACING=0` disables
   pacing).
-- **Truthful tool labels:** Every tool call reads as a concise action line with a status mark (`•`
-  done, `✗` failed, `⊘` denied/cancelled, or a spinner while running) that distinguishes what was
-  requested from what actually happened—for example `Searched for files matching “*.rs” in src`,
+- **Truthful tool labels:** Each action starts with a status mark: `•` done, `✓` a test or check
+  that exited successfully, `?` awaiting approval, `✗` failed, `⊘` denied or cancelled, or a
+  spinner while running. The label describes what happened, for example `Searched for files matching “*.rs” in src`,
   `Searched text for “TODO” in src`, or `Edit failed: src/main.rs · stale input`. A successful
   write shows `Created` for a new file, `Edited` for a confirmed modification, and `Wrote` when
   the contents are unchanged or the available history cannot establish a change.

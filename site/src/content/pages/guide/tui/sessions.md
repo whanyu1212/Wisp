@@ -116,10 +116,14 @@ returns after the final result while another model step is pending. A completed 
 background process remains alive does not suppress this separate model activity. Compaction keeps
 its separate activity row.
 
-Tool cards open with a marker and a bold action. Failed calls use `✗` and say what failed;
-`⊘` marks a denied or cancelled call, with the outcome spelled out. A pending approval has a
-steady bullet and a quiet `awaiting approval` tag after the command or path. Only the tag has
-a tinted background, and it disappears when approval is no longer pending. The first result
+Completed reads, searches, and listings use muted text so changes stand out. Most completed
+actions start with `•`. A recognized test or check gets `✓` when Wisp has a zero exit code.
+A command group gets `✓` only when every member meets that condition. Expand the group to
+see each command and its outcome.
+
+Failed calls use `✗` and say what failed; `⊘` marks a denied or cancelled call, with the
+outcome spelled out. A pending approval shows `?` and an `awaiting approval` tag after the
+command or path. The row is highlighted until you decide. The first result
 row under an expanded card starts with `└`. Back-to-back collapsed cards are separated by a thin
 rule, so a run of tool calls reads as one list, and an open group's header is separated from its
 first call by the same rule; a card showing its results keeps a blank row before the next card, and

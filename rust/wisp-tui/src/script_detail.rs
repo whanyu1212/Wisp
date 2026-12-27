@@ -380,7 +380,7 @@ pub(crate) fn render(
 fn heading(card: &ToolCardSnapshot, script: &ScriptCard) -> String {
     let mut line = format!(
         "{}{}",
-        crate::transcript_view::status_marker(card.status),
+        crate::transcript_view::ActionMark::from(card.status).marker(),
         card.action_verb()
     );
     let subject = script.subject();
