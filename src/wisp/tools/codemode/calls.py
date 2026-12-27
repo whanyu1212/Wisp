@@ -24,6 +24,8 @@ class NestedCallResult:
             when it returned none. Only a script's calls carry it.
         value_error (str | None): Why the structured result the tool returned
             cannot be given to the script, such as its size.
+        denial_feedback (bool): Keep this denial in the model's preview even
+            if the script catches the error.
     """
 
     text: str
@@ -31,6 +33,7 @@ class NestedCallResult:
     incomplete: bool = False
     value: object = None
     value_error: str | None = None
+    denial_feedback: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +49,10 @@ class ResultLimits:
     max_lines: int
 
 
-# What a script's calls return. Only what a script prints and returns reaches the
-# model, so its calls may return more than a direct call does, for the script to
-# filter. Kept under the 1 MiB a script may print, so printing one whole result
-# never ends the script; 200 results of this size also fit its 128 MiB.
+# A script filters tool output before it reaches the model, so its calls may
+# return more than a direct call does. Keep each result below the script's
+# 1 MiB print limit so printing it cannot end the script. Two hundred results
+# of this size also fit its 128 MiB heap.
 SCRIPT_RESULT_LIMITS = ResultLimits(max_bytes=512 * 1024, max_lines=50_000)
 
 

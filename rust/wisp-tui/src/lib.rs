@@ -4,6 +4,7 @@
 
 mod approval;
 mod approval_inspection;
+mod approval_view;
 mod attention;
 #[cfg(test)]
 mod background_strip_tests;
@@ -120,6 +121,7 @@ use transport::{
     stdout_reader_task, writer_task,
 };
 
+use approval_view::ApprovalView;
 use keybindings::{Action as KeyAction, Bindings};
 use logo_picker::{LogoPicker, LogoPickerAction};
 use model_picker::{ModelCommand, ModelPicker, ModelPickerAction};
@@ -514,7 +516,7 @@ struct LiveUi {
     state: UiState,
     bindings: Bindings,
     key_help: Option<key_help::KeyHelp>,
-    inspection: Option<approval_inspection::Inspection>,
+    approval_view: Option<ApprovalView>,
     theme: ThemeSelection,
     theme_preferences: Option<ThemePreferences>,
     theme_picker: Option<ThemePicker>,
@@ -606,6 +608,8 @@ struct LiveUi {
     /// `decision_choice` as last painted. Enter only confirms a choice the user saw.
     rendered_decision_choice: Option<usize>,
     activation_revision: u64,
+    /// Identifies the request even when a replacement reuses the same call ID.
+    approval_revision: u64,
     unsendable_response_context: Option<UnsendableResponseContext>,
     deferred_queue_recovery: Vec<DeferredQueueRecovery>,
     recovered_queue_recovery: bool,
@@ -635,7 +639,7 @@ impl Default for LiveUi {
             state: UiState::unconfigured().with_frontend_label(TUI_FRONTEND_LABEL),
             bindings: Bindings::default(),
             key_help: None,
-            inspection: None,
+            approval_view: None,
             theme: ThemeSelection::default(),
             theme_preferences: None,
             theme_picker: None,
@@ -692,6 +696,7 @@ impl Default for LiveUi {
             rendered_decision_choice: None,
             rendered_prefix_visible: false,
             activation_revision: 0,
+            approval_revision: 0,
             unsendable_response_context: None,
             deferred_queue_recovery: Vec::new(),
             recovered_queue_recovery: false,
@@ -1594,6 +1599,7 @@ impl LiveUi {
             }
         }
         if new_request || previous_decision != self.current_decision_context() {
+            self.approval_revision = self.approval_revision.wrapping_add(1);
             if self.notice.as_deref() == Some(approval::KEY_HINT) {
                 self.notice = None;
             }
@@ -1603,7 +1609,7 @@ impl LiveUi {
             self.decision_choice = None;
             self.rendered_decision_choice = None;
             self.key_help = None;
-            if self.inspection.take().is_some() && self.notice.is_none() {
+            if self.approval_view.take().is_some() && self.notice.is_none() {
                 self.notice = Some("Request expired. No decision sent.".into());
             }
             self.mouse_frame = None;
@@ -1850,6 +1856,12 @@ impl LiveUi {
         limit: usize,
     ) -> Result<LoopControl, Error> {
         if let Some(notice) = self.decision_frame_limit_notice(&action, limit)? {
+            if let Some(ApprovalView::Feedback(feedback)) = &mut self.approval_view {
+                // A shorter reason or an immediate denial may still fit.
+                feedback.warning = Some("RPC limit. Shorten or Esc.");
+                self.render_pending = true;
+                return Ok(LoopControl::Continue);
+            }
             self.unsendable_response_context = self.current_unsendable_response_context();
             self.notice = Some(notice);
             self.render_pending = true;
@@ -1857,6 +1869,7 @@ impl LiveUi {
         }
         self.unsendable_response_context = None;
         self.notice = None;
+        self.approval_view = None;
         self.dispatch(action, writer, limit).await
     }
 
@@ -2194,15 +2207,20 @@ impl LiveUi {
             // The top bar keeps the frame's first row in every layout; the conversation,
             // the side panel, and popups lay out in the body beneath it.
             let (top_bar_area, body) = top_bar::split(frame.area());
-            // A reader frame publishes no approval choices, prefix or transcript
+            // A temporary view publishes no approval choices, prefix or transcript
             // targets. Returning to the dock requires a fresh paint to approve.
-            if let Some(reader) = &mut self.inspection
+            if let Some(view) = &mut self.approval_view
                 && ui::decision_context_visible(body)
             {
                 top_bar::render(frame, top_bar_area, &self.state, &self.side_panel, palette);
                 painted.popup = Some(body);
                 popup_rect.set(Some(body));
-                painted.dialog_controls = reader.render(frame, body, palette);
+                painted.dialog_controls = match view {
+                    ApprovalView::Inspect(reader) => reader.render(frame, body, palette),
+                    ApprovalView::Feedback(feedback) => {
+                        ui::render_feedback(frame, body, feedback, palette)
+                    }
+                };
                 return;
             }
             // Popup focus does not change the background's geometry or scroll intent.
@@ -3268,9 +3286,9 @@ impl LiveUi {
         limit: usize,
         quit_if_idle: bool,
     ) -> Result<LoopControl, Error> {
-        // Keyboard and external interrupts both leave inspection before the
+        // Keyboard and external interrupts both leave the approval view before the
         // cancellation policy runs, including when the denial cannot be sent.
-        if self.inspection.take().is_some() {
+        if self.approval_view.take().is_some() {
             self.invalidate_rendered_frame();
         }
         if self.unsendable_current_response() {
@@ -6131,11 +6149,11 @@ impl LiveUi {
             }
             self.request_pointer_shape();
         }
-        if self.inspection.is_some() {
+        if self.approval_view.is_some() {
             if matches!(&input, Input::Key(key) if is_ctrl_c(*key)) {
                 return self.interrupt(writer, limit, true).await;
             }
-            return self.handle_inspection_input(input);
+            return self.handle_approval_view_input(input, writer, limit).await;
         }
         if matches!(&input, Input::Key(key) if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL)
         {
@@ -7275,6 +7293,10 @@ impl LiveUi {
             self.inspect_approval();
             return Ok(LoopControl::Continue);
         }
+        if printable_char(key) == Some('f') {
+            self.open_feedback();
+            return Ok(LoopControl::Continue);
+        }
         let Some(choices) = self.state.pending_approval.as_ref().map(approval::choices) else {
             return Ok(LoopControl::Continue);
         };
@@ -8120,10 +8142,10 @@ enum Input {
     Error(io::Error),
 }
 
-/// Poll timeout while draining a scroll run. crossterm's poll-based Unix source
+/// Poll timeout while draining an input burst. Crossterm's poll-based Unix source
 /// (`use-dev-tty`) returns no event for a zero timeout even when an earlier read
 /// already parsed one, so a zero timeout would end every run after one event.
-const SCROLL_DRAIN_POLL: Duration = Duration::from_millis(1);
+const INPUT_DRAIN_POLL: Duration = Duration::from_millis(1);
 
 /// Drain one immediately available directional run before it can backlog behind itself.
 fn collect_scroll_run(
@@ -8189,7 +8211,7 @@ fn input_task(
         gate.hold(|| *stop.borrow());
         // Crossterm can parse several events in one poll. Keep the original
         // timestamp through channel backpressure until its buffer runs dry.
-        if deferred.is_none() && batch_started.is_some() && !source.poll(Duration::ZERO)? {
+        if deferred.is_none() && batch_started.is_some() && !source.poll(INPUT_DRAIN_POLL)? {
             batch_started = None;
         }
         if batch_started.is_none() && !source.poll(Duration::from_millis(50))? {
@@ -8233,7 +8255,7 @@ fn input_task(
                 let input = if mouse::Scroll::from_event(event).is_some() {
                     let (scroll, next) = collect_scroll_run(event, || {
                         source
-                            .poll(SCROLL_DRAIN_POLL)?
+                            .poll(INPUT_DRAIN_POLL)?
                             .then(|| source.read())
                             .transpose()
                     })?;
@@ -8242,7 +8264,7 @@ fn input_task(
                 } else if matches!(event.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
                     let (earlier_column, moved, next) = collect_move_run(event, || {
                         source
-                            .poll(SCROLL_DRAIN_POLL)?
+                            .poll(INPUT_DRAIN_POLL)?
                             .then(|| source.read())
                             .transpose()
                     })?;

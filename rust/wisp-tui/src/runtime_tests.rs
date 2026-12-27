@@ -25,11 +25,13 @@ impl ScriptedEvents {
 }
 
 impl EventSource for ScriptedEvents {
-    fn poll(&mut self, _: Duration) -> io::Result<bool> {
+    fn poll(&mut self, timeout: Duration) -> io::Result<bool> {
         if let Some(kind) = self.poll_error.take() {
             return Err(kind.into());
         }
-        Ok(!self.events.is_empty())
+        // Crossterm's use-dev-tty parser is skipped with a zero timeout,
+        // even for a burst that was already read from the terminal.
+        Ok(!timeout.is_zero() && !self.events.is_empty())
     }
 
     fn read(&mut self) -> io::Result<Event> {

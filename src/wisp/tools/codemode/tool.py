@@ -1,8 +1,8 @@
 """The codemode tool: the model writes a Python script that calls other tools.
 
 A script can fan out many calls with `asyncio.gather`, chain calls on earlier
-answers, and filter what it reads, so only what it prints and returns reaches the
-model. Each call it makes is a separate call under the run's tool policy (see
+answers, and filter what it reads. The model sees the script's output and any
+denial feedback. Each call is subject to the run's tool policy (see
 `ConfiguredToolExecutor.run_codemode`), so the script itself needs no approval and
 grants none. Scripts may call permitted read, mutation and command tools.
 """
@@ -29,7 +29,7 @@ from wisp.tools.codemode.result_types import STUB_IMPORTS, ResultType, result_ty
 from wisp.tools.codemode.sandbox import ScriptFunction, ScriptLimits, ScriptRun, run_script
 from wisp.tools.codemode.state import ScriptState
 from wisp.tools.context import ToolContext
-from wisp.tools.output_store import OutputStore, SavedOutput, saved_output_notice
+from wisp.tools.output_store import OutputStore, SavedOutput, SaveStatus, saved_output_notice
 from wisp.tools.result import ToolError, ToolResult
 
 _JSON_TYPES = {
@@ -145,6 +145,42 @@ class _CallLog:
     by_tool: Counter[str] = field(default_factory=Counter)
     failed: int = 0
     incomplete: int = 0
+    denials: list[str] = field(default_factory=list)
+
+    def with_feedback(self, text: str, visible: str) -> str:
+        """Include caught denials before fitting the preview and its recovery footer.
+
+        Args:
+            text (str): Script output or failure message.
+            visible (str): The portion the model would see without a feedback prefix.
+
+        Returns:
+            str: The text with any missing denial reasons prepended.
+        """
+        # Adding one reason can push another out of view. Keep them together.
+        if all(reason in visible for reason in self.denials):
+            return text
+        return "\n".join([*self.denials, text])
+
+    def preview(
+        self, body: str, context: ToolContext, status: SaveStatus | None = None
+    ) -> tuple[str, bool]:
+        """Fit feedback and script output around the reserved recovery footer.
+
+        Args:
+            body (str): Original script output, also used for saved output.
+            context (ToolContext): Byte and line limits for the preview.
+            status (SaveStatus | None): Recovery information for shortened output.
+
+        Returns:
+            tuple[str, bool]: Model-visible text and whether it was shortened.
+        """
+        footer = f"[{self.line()}]"
+        text, truncated = with_footer(body, footer, context, status)
+        preview = self.with_feedback(body, text)
+        if preview == body:
+            return text, truncated
+        return with_footer(preview, footer, context, status)
 
     @property
     def total(self) -> int:
@@ -314,14 +350,11 @@ class CodemodeTool:
                 notice = saved_output_notice([("script", status)])
                 raise ToolError(_failure_message(run, log, notice))
             body = "\n".join(part for part in (run.printed.rstrip("\n"), run.value) if part)
-            # The list of calls is cut last: it says how many failed or came back
-            # incomplete, which the model needs most when the script's output is long.
-            footer = f"[{log.line()}]"
-            text, truncated = with_footer(body, footer, context)
+            text, truncated = log.preview(body, context)
             data: dict[str, object] = {"calls": log.total, "failed_calls": log.failed}
             if truncated and body:
                 status = await save_output(body, self._output_store)
-                text, _ = with_footer(body, footer, context, status)
+                text, _ = log.preview(body, context, status)
                 if isinstance(status, SavedOutput):
                     data["output_id"] = status.output_id
             result = ToolResult(
@@ -345,6 +378,8 @@ class CodemodeTool:
             result = await call(name, kwargs)
             if result.is_error:
                 log.failed += 1
+                if result.denial_feedback:
+                    log.denials.append(result.text)
                 raise RuntimeError(f"{name} failed: {result.text}")
             if returns is not None:
                 value, problem = _structured(result, returns)
@@ -383,13 +418,15 @@ def _failure_message(run: ScriptRun, log: _CallLog, notice: str | None = None) -
         - _SHORTENED_MARKER_CHARS
         - 4
     )
+    error_room = room * 2 // 5 if run.printed else room
+    error = run.error or ""
+    error = log.with_feedback(error, error[:error_room])
     if not run.printed:
-        return "\n".join([heading + _head(run.error or "", room), *recovery, calls])
-    error_room = room * 2 // 5
+        return "\n".join([heading + _head(error, room), *recovery, calls])
     printed_room = room - error_room - len(printed_label)
     return "\n".join(
         [
-            heading + _head(run.error or "", error_room),
+            heading + _head(error, error_room),
             printed_label + _tail(run.printed, printed_room),
             *recovery,
             calls,

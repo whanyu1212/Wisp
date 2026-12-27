@@ -39,13 +39,13 @@ pub(super) struct QueuedInput {
 
 #[derive(Default)]
 struct DecisionBoundary {
-    leaving_reader: bool,
+    leaving_approval_view: bool,
     painted_at: Option<std::time::Instant>,
 }
 
 impl DecisionBoundary {
     fn capture(&self, queued: QueuedInput, ui: &LiveUi, remaining: usize) -> Option<PendingInput> {
-        if self.leaving_reader || self.painted_at.is_some_and(|at| queued.read_at <= at) {
+        if self.leaving_approval_view || self.painted_at.is_some_and(|at| queued.read_at <= at) {
             match &queued.input {
                 Input::Key(key) if !is_ctrl_c(*key) => return None,
                 Input::Mouse(event)
@@ -74,11 +74,12 @@ fn captured_event_prefix(sources: &Sources<'_>) -> usize {
 #[derive(PartialEq)]
 struct ActivationTarget {
     revision: u64,
+    feedback: Option<FeedbackTarget>,
     command_id: Option<String>,
     decision: Option<RenderedDecisionContext>,
     overlay: Option<OverlayKind>,
     help_owner: Option<crate::key_help::Owner>,
-    inspecting: bool,
+    in_approval_view: bool,
     editor_revision: u64,
     editor_editable: bool,
     browse_entry: Option<crate::BrowseTarget>,
@@ -100,10 +101,47 @@ struct ActivationTarget {
     mouse_frame: Option<mouse::Frame>,
 }
 
+#[derive(PartialEq)]
+enum FeedbackTarget {
+    Open(u64),
+    Edit { request: u64, editor: u64 },
+}
+
+impl FeedbackTarget {
+    fn capture(ui: &LiveUi, input: &Input) -> Option<Self> {
+        let request = ui.approval_revision;
+        if let Some(crate::ApprovalView::Feedback(feedback)) = &ui.approval_view {
+            return matches!(input, Input::Key(_) | Input::Paste(_)).then_some(Self::Edit {
+                request,
+                editor: feedback.editor.revision(),
+            });
+        }
+        if !ui.rendered_approval_matches(ui.state.pending_approval.as_ref()?) {
+            return None;
+        }
+        let opens = match input {
+            Input::Key(key) => printable_char(*key) == Some('f'),
+            Input::Mouse(event) => ui
+                .mouse_frame
+                .as_ref()?
+                .conversation
+                .decision_choices
+                .iter()
+                .any(|row| {
+                    row.feedback
+                        .is_some_and(|area| mouse::contains(area, *event))
+                }),
+            _ => false,
+        };
+        opens.then_some(Self::Open(request))
+    }
+}
+
 impl ActivationTarget {
     fn capture(ui: &LiveUi, input: &Input) -> Self {
         Self {
             revision: ui.activation_revision,
+            feedback: FeedbackTarget::capture(ui, input),
             command_id: ui
                 .state
                 .current_command
@@ -112,7 +150,7 @@ impl ActivationTarget {
             decision: ui.current_decision_context(),
             overlay: ui.active_overlay(),
             help_owner: ui.key_help.as_ref().map(|help| help.owner.clone()),
-            inspecting: ui.inspection.is_some(),
+            in_approval_view: ui.approval_view.is_some(),
             editor_revision: ui.editor.revision(),
             editor_editable: ui.editor_editable(),
             browse_entry: ui.browse_selected,
@@ -295,9 +333,9 @@ impl PendingInput {
         limit: usize,
     ) -> Result<LoopControl, Error> {
         let current = ActivationTarget::capture(ui, &self.input);
-        // Esc and n were reader input, not a denial of a replacement request.
-        if self.target.inspecting
-            && !current.inspecting
+        // Esc and n belong to the reader or editor that captured them.
+        if self.target.in_approval_view
+            && !current.in_approval_view
             && matches!(&self.input, Input::Key(key) if !is_ctrl_c(*key))
         {
             return Ok(LoopControl::Continue);
@@ -331,6 +369,9 @@ impl PendingInput {
             && self.target.mouse_frame == current.mouse_frame
             && self.target.command_id == current.command_id;
         if recovery
+            // Dropping the opener could turn the first letter of a reason into
+            // an approval. Keep it and edits across unrelated tool output.
+            || (self.target.feedback.is_some() && self.target.feedback == current.feedback)
             || same_catalog
             // Focus belongs to no view, so no event between capture and apply makes it stale.
             || matches!(self.input, Input::Redraw | Input::Focus(_) | Input::Error(_))
@@ -484,7 +525,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
     let mut next_peek_poll = Instant::now() + PEEK_POLL_INTERVAL;
     loop {
         poll_outcomes(&mut sources, &mut eof)?;
-        let inspecting = ui.inspection.is_some();
+        let in_approval_view = ui.approval_view.is_some();
         let mut progressed = false;
         if pending_interrupt.is_none()
             && tokio::select! {
@@ -568,8 +609,8 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
         if !eof {
             ui.poll_session_catalog(writer, limit).await?;
         }
-        // Until the next paint, Esc still belongs to the visible reader.
-        boundary.leaving_reader |= inspecting && ui.inspection.is_none();
+        // Until the next paint, input still belongs to the visible reader or editor.
+        boundary.leaving_approval_view |= in_approval_view && ui.approval_view.is_none();
         let now = Instant::now();
         ui.expire_notice(now.into_std());
         if now >= next_activity {
@@ -602,9 +643,11 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             if painted {
                 let armed = ui.rendered_decision_context.is_some();
                 ui.draw(terminal, connection)?;
-                if boundary.leaving_reader || (!armed && ui.rendered_decision_context.is_some()) {
+                if boundary.leaving_approval_view
+                    || (!armed && ui.rendered_decision_context.is_some())
+                {
                     boundary.painted_at = Some(std::time::Instant::now());
-                    boundary.leaving_reader = false;
+                    boundary.leaving_approval_view = false;
                 }
             }
             next_paint = now + FRAME_INTERVAL;

@@ -1,7 +1,6 @@
 //! Read-only view of a pending request. Never fetch file contents or infer
 //! arguments from a transcript card: it may be clipped or belong to another run.
 
-use super::{Error, Input, LiveUi, LoopControl, is_escape, mouse};
 use crate::{
     detail_view::wrap_one_row,
     dialog::{Controls, Dialog, Hint},
@@ -10,7 +9,7 @@ use crate::{
     tool_detail::ToolDetailSource,
     ui,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -42,75 +41,6 @@ pub(super) fn warning(pending: &PendingApproval) -> Option<&'static str> {
     }
 }
 
-impl LiveUi {
-    pub(super) fn inspect_approval(&mut self) {
-        let Some(pending) = &self.state.pending_approval else {
-            return;
-        };
-        if !pending.grants_allowed
-            || !self.rendered_approval_matches(pending)
-            || self.unsendable_current_response()
-        {
-            return;
-        }
-        self.inspection = Some(Inspection::new(pending));
-        self.invalidate_rendered_frame();
-    }
-
-    pub(super) fn handle_inspection_input(&mut self, input: Input) -> Result<LoopControl, Error> {
-        let key = match input {
-            Input::Key(key) => Some(key),
-            Input::Redraw => {
-                self.refresh_on_redraw();
-                None
-            }
-            Input::Error(error) => return Err(Error::Io(error)),
-            Input::Mouse(event) if self.mouse_enabled && mouse::supported(event) => {
-                if event.kind == MouseEventKind::Down(MouseButton::Left)
-                    && event.modifiers.is_empty()
-                {
-                    self.mouse_frame
-                        .as_ref()
-                        .and_then(|frame| frame.dialog_controls.key_at(event.column, event.row))
-                } else {
-                    if let Some(scroll) = mouse::Scroll::from_event(event) {
-                        self.scroll_inspection(scroll);
-                    }
-                    None
-                }
-            }
-            Input::Scroll(scroll) if self.mouse_enabled => {
-                self.scroll_inspection(scroll);
-                None
-            }
-            _ => None,
-        };
-        if let Some(key) = key {
-            if is_escape(key) {
-                self.inspection = None;
-                self.invalidate_rendered_frame();
-            } else if let Some(reader) = &mut self.inspection {
-                reader.navigate(key.code);
-                self.render_pending = true;
-            }
-        }
-        Ok(LoopControl::Continue)
-    }
-
-    fn scroll_inspection(&mut self, scroll: mouse::Scroll) {
-        if let Some(reader) = &mut self.inspection
-            && self
-                .mouse_frame
-                .as_ref()
-                .and_then(|frame| frame.popup)
-                .is_some_and(|area| mouse::contains(area, scroll.event))
-        {
-            reader.scroll(scroll.lines as isize);
-            self.render_pending = true;
-        }
-    }
-}
-
 struct Row {
     line: usize,
     number: usize,
@@ -131,7 +61,7 @@ pub(super) struct Inspection {
 }
 
 impl Inspection {
-    fn new(pending: &PendingApproval) -> Self {
+    pub(super) fn new(pending: &PendingApproval) -> Self {
         let mut view = Self {
             warning: warning(pending),
             ..Self::default()
@@ -259,7 +189,7 @@ impl Inspection {
         self.lines.push((Some(ChangeTag::Equal), text.into()));
     }
 
-    fn navigate(&mut self, key: KeyCode) {
+    pub(super) fn navigate(&mut self, key: KeyCode) {
         let page = self.height.saturating_sub(1).max(1) as isize;
         match key {
             KeyCode::Home => self.top = 0,
@@ -272,7 +202,7 @@ impl Inspection {
         }
     }
 
-    fn scroll(&mut self, delta: isize) {
+    pub(super) fn scroll(&mut self, delta: isize) {
         self.top = self
             .top
             .saturating_add_signed(delta)
