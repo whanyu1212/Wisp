@@ -90,7 +90,7 @@ class ToolApprovalPolicy:
         """Opt into macOS sandboxed commands in addition to workspace edits.
 
         The executor requires Seatbelt for every automatic command. Supported
-        test/build forms bypass model review; other eligible commands require the
+        test, build and check forms bypass model review; other eligible commands require the
         coding session's independent reviewer. A bare policy grants no commands.
         """
 

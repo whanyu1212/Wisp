@@ -117,6 +117,20 @@ tests can create synthetic `.git`, `.wisp`, `AGENTS.md`, or `.env` fixtures and 
 inside `TMPDIR` without weakening workspace protections. With an existing lockfile, `cargo test` writes
 build artifacts to an isolated session target cache.
 
+These checks also skip model review when Wisp can make the workspace read-only:
+
+- `ruff check .` uses a private per-command cache.
+- `cargo fmt --check` and `cargo fmt --all --check` check formatting without applying it.
+- `cargo clippy` requires an existing `Cargo.lock` in the working directory or a workspace
+  ancestor and uses the same target cache as `cargo test`. Supported flags are `--offline`,
+  `--workspace`, `--all-targets`, and `--all-features`, optionally followed by `-- -D warnings`.
+  Without a lockfile, Clippy goes to review because Cargo may need to create one.
+  If an existing lockfile needs updating, the read-only check can fail. Run `cargo check`
+  separately to update it before retrying Clippy.
+
+Other arguments, including `--fix`, do not qualify for these shortcuts. Checks that try to
+rewrite source files through project configuration can fail in the read-only workspace.
+
 Sandboxed Cargo runs offline with a fresh `CARGO_HOME`. It has read-only access to the registry index,
 downloaded crates and unpacked sources in `~/.cargo/registry`. Project configuration still applies,
 but user-level Cargo configuration and credentials are hidden. If a dependency is missing, still needs
@@ -132,7 +146,7 @@ exact call, Ask uses the normal permission dialog, and Deny does not execute it.
 truncated, failed, or timed-out answers ask you. Changing permissions/project invalidates an
 in-flight assessment; it does not become a grant if the same mode is re-enabled.
 
-Only a conservative subset of simple local test/build and Git inspection commands is eligible.
+Only a conservative subset of simple local tests, builds, checks and Git inspection commands is eligible.
 Common safe short options such as `-rN`, `-ra`, `-qq`, `-vv`, `-n4`, `-j4`, and `git status -sb` are
 accepted; shell composition, expansions, redirects, sensitive/unsupported options, publishing, explicit
 credential/control paths, and outside-workspace paths require human approval before any model
@@ -151,7 +165,7 @@ the workspace. This is not complete file/credential isolation. TCP localhost ser
 tests, PTY/`ps` tests, and shared-cache writes may need human approval. Saved consent is `sandbox_commands_v1`; earlier command-review
 consent is not reused, so select this mode again to opt in. Reviews, reasons, and available
 usage/cost are saved; incomplete/cancelled requests remain cost-unknown, not zero-cost. Tool cards
-distinguish sandboxed test/build grants, reviewed commands, and automatic file edits.
+distinguish sandboxed development commands, reviewed commands, and automatic file edits.
 
 Use `/codemode presentation codemode_only` or `/codemode presentation direct_and_codemode`
 to choose the model-facing tool presentation independently of availability. The picker shows

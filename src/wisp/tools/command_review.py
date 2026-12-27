@@ -130,8 +130,8 @@ def command_review_objection(
     """Return why a proposal needs human approval before any model review.
 
     Eligibility alone never grants execution. The caller must require containment
-    and select either the explicit test/build fast path or independent model review.
-    Test/build programs can execute arbitrary repository code; these checks do not
+    and select either the explicit development fast path or independent model review.
+    Development tools can execute arbitrary repository code; these checks do not
     establish filesystem/network containment or prove a program's behavior.
 
     Args:

@@ -1,13 +1,14 @@
 # Approval prompts on macOS
 
 This offline benchmark measures how often Wisp pauses during a scripted edit, test
-and fix cycle. See the [v0.21.0 findings](reports/v0.21.0.md) and
-[per-call evidence](baselines/v0.21.0.json) for [#1277, item 3A](https://github.com/whanyu1212/Wisp/issues/1277).
+and fix cycle. See the [standard Cargo comparison](reports/3b3.md). The original
+[v0.21.0 findings](reports/v0.21.0.md) and [per-call evidence](baselines/v0.21.0.json)
+cover [#1277, item 3A](https://github.com/whanyu1212/Wisp/issues/1277).
 
 ## Run
 
 Use a trusted checkout on macOS with Seatbelt, Wisp's development environment,
-Node and npm, Rust with rustfmt and Clippy, and the `cargo-gc` subcommand on PATH.
+Node and npm, and Rust with Cargo, rustfmt and Clippy on PATH.
 The full matrix is opt-in. It makes no model requests and the projects need no package installs.
 
 > [!WARNING]
@@ -21,7 +22,7 @@ From the repository root:
 ```sh
 uv run python -m evals.approvals run
 uv run python -m evals.approvals report
-uv run python -m evals.approvals compare evals/approvals/baselines/v0.21.0.json
+uv run python -m evals.approvals compare evals/approvals/baselines/3b2-standard-cargo.json
 ```
 
 `run` writes `results/latest.json` by default. Use `--output PATH` to retain a
@@ -31,6 +32,11 @@ other platforms. Comparison requires the same recorded environment, workload
 fingerprint and row order. For a different machine, rerun the base revision there.
 Use `run --holdout --output results/holdout.json` separately on both revisions
 after choosing a candidate. Keep those three variations out of tuning.
+
+The standard Cargo baseline uses the 3B.2 runtime with the current benchmark
+commands and version probes. To reproduce it, use the same `evals/approvals/`
+files on both runtimes. The original v0.21.0 workload used `cargo gc` and has
+a different fingerprint. Use `report` to inspect those historical results separately.
 
 ## What runs
 
@@ -134,8 +140,8 @@ Three paired runs on `openai-codex::gpt-6.2-sol` after the scoring refinement:
 | Ruff fails, then stop | 3/3 | 3/3 |
 
 The control used `ruff check . && mypy calc.py` once. The chain preserves the
-failure condition but requires manual approval. Separate calls still go through
-command review. In an earlier trial with longer guidance, the control chose the
+failure condition but requires manual approval. At the time, both separate calls
+went through command review. In an earlier trial with longer guidance, the control chose the
 target sequence in only 1/6 lint cases, compared with 5/6 here. The guided arm
 scored 6/6 in both trials. This small sample shows variation in the control and
 does not establish a reduction in human prompts.

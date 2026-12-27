@@ -49,7 +49,7 @@ def report(suite: Suite) -> str:
             [
                 "",
                 f"Automatic workspace edits: {c['workspace_edit_v1']}. "
-                f"Test/build fast paths: {c['sandbox_development_v1']}. "
+                f"Development fast paths: {c['sandbox_development_v1']}. "
                 f"Mandatory confirmations: {c['mandatory']}. "
                 f"Review budget exhausted: {c['budget_exhausted']}. "
                 f"Pytest cache warnings (commands): {c['cache_warning']}.",

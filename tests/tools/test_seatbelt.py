@@ -46,8 +46,28 @@ def test_fast_path_forms(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "git status",
         "ruff check .",
+        "cargo fmt --check",
+        "cargo fmt --all --check",
+        "cargo clippy",
+        "cargo clippy --offline -- -D warnings",
+        "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+    ],
+)
+def test_checks_require_read_only_workspace(command: str) -> None:
+    assert not sandbox_development_command({"command": command}, read_only_workspace=False)
+    assert sandbox_development_command({"command": command}, read_only_workspace=True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status",
+        "ruff check src",
+        "ruff check . --fix",
+        "ruff check --config other.toml .",
+        "ruff format .",
+        "mypy calc.py",
         "uv run pytest",
         "uv run --no-sync",
         "uv run --no-sync cargo test",
@@ -57,10 +77,16 @@ def test_fast_path_forms(command: str) -> None:
         "npm run deploy",
         "pnpm test",
         "cargo fmt",
+        "cargo fmt --check -- --emit files",
+        "cargo clippy --fix",
+        "cargo clippy --offline -- -D warnings --emit link",
+        "cargo clippy --config build.rustc=other",
+        "cargo gc test",
     ],
 )
 def test_other_forms_keep_model_review(command: str) -> None:
     assert not sandbox_development_command({"command": command})
+    assert not sandbox_development_command({"command": command}, read_only_workspace=True)
 
 
 @pytest.fixture
@@ -438,6 +464,16 @@ def test_mandatory_subtree_pattern_protects_scratch(macos: None, context: ToolCo
     ):
         code, _, stderr = execute(command, context)
         assert code != 0, stderr
+
+
+def test_clippy_requires_existing_lockfile(macos: None, context: ToolContext) -> None:
+    args = {"command": "cargo clippy --offline -- -D warnings"}
+    launch = prepare_seatbelt(args, context)
+    try:
+        assert not launch.read_only_workspace
+        assert not sandbox_development_command(args, read_only_workspace=launch.read_only_workspace)
+    finally:
+        launch.cleanup()
 
 
 @pytest.mark.process
@@ -1279,7 +1315,7 @@ def test_revoked_or_unapproved_launch_cleans_up_ephemeral_dir(
                 event
                 async for event in executor.execute(
                     ToolCall(
-                        call_id="ask-cleanup", name="bash", arguments={"command": "ruff check ."}
+                        call_id="ask-cleanup", name="bash", arguments={"command": "ruff check src"}
                     )
                 )
             ]

@@ -177,9 +177,11 @@ When an edit or command pauses for approval in the TUI, you choose the exact sco
     session-scratch edits on macOS/Linux (atomic replacement only; still protects Git metadata,
     agent-control files, protected paths, and stale-write checks; still asks for commands).
   - **`Auto commands`** (`/permissions auto-commands`, macOS Seatbelt opt-in) — keeps `Auto edits`
-    and runs supported local test/build commands inside a Seatbelt sandbox with no TCP/UDP network;
-    fast-path test runners run with a **read-only workspace** and disposable `TMPDIR`/`HOME`, while
-    other eligible simple local commands go to an independent no-tools model reviewer (which can
+    and runs supported local tests, builds and checks inside Seatbelt with no TCP/UDP network.
+    Fast-path test runners use a **read-only workspace** and disposable `TMPDIR`/`HOME`.
+    With a read-only workspace, `ruff check .`, formatting checks with `cargo fmt --check`
+    and supported `cargo clippy` commands with an existing lockfile also skip model review.
+    Other eligible simple local commands go to an independent no-tools model reviewer (which can
     incur model charges) and fall back to Ask on any ambiguity. Pass
     `--auto-command-read-dir /abs/path` at launch to allow read-only `/bin/ls` and `/bin/cat` on one
     external directory for that session. **Known limitation:** Seatbelt is containment, not a VM—a

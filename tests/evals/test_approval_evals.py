@@ -20,6 +20,18 @@ def test_holdouts_stay_separate() -> None:
     assert {c.task.check for c in cases(holdout=True)}.isdisjoint(c.task.check for c in cases())
 
 
+def test_rust_workflows_use_cargo() -> None:
+    rust = [task for task in TASKS if task.key.startswith("R")]
+    assert [task.check for task in rust] == [
+        "cargo test --offline",
+        "cargo check --offline",
+        "cargo clippy --offline -- -D warnings",
+        "cargo fmt --check",
+    ]
+    assert rust[-1].verify == (rust[2].check, rust[0].check, "cargo build --offline")
+    assert "cargo test --offline --test add" in {c.task.check for c in cases(holdout=True)}
+
+
 def test_probes_use_offline_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def probe(args: list[str], *, cwd: Path, env: dict[str, str], text: bool, timeout: int) -> str:
         assert cwd == tmp_path
@@ -27,13 +39,16 @@ def test_probes_use_offline_environment(tmp_path: Path, monkeypatch: pytest.Monk
         assert env["RUSTUP_AUTO_INSTALL"] == "0"
         assert env["CARGO_NET_OFFLINE"] == "true"
         assert "RUSTUP_TOOLCHAIN" not in env
+        assert args[:2] != ["cargo", "gc"]
         return " ".join(args)
 
     monkeypatch.setenv("RUSTUP_TOOLCHAIN", "uninstalled")
     monkeypatch.setattr("subprocess.check_output", probe)
     versions = _versions(tmp_path)
     assert versions["rustc"] == "rustc --version"
-    assert versions["cargo-gc"] == "cargo gc --version"
+    assert versions["cargo"] == "cargo --version"
+    assert versions["clippy"] == "cargo clippy --version"
+    assert versions["rustfmt"] == "cargo fmt --version"
 
 
 @pytest.mark.parametrize(

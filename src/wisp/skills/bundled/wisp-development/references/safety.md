@@ -29,7 +29,11 @@ test/check/build, and npm test/build forms run sandboxed without model review; f
 commands (`pytest`, `unittest`, `npm test`/`run test`, and `cargo test` with a workspace
 `Cargo.lock`) run with a read-only workspace and a fresh per-command ephemeral run directory
 (`TMPDIR`/`HOME`/`UV_CACHE_DIR`) deleted on exit, plus an isolated session Cargo target cache
-for `cargo test`. Use `uv run --no-sync pytest` for installed Python environments; use Bash's
+for `cargo test`. With a read-only workspace, `ruff check .`, `cargo fmt --check` (also
+`--all --check`) and `cargo clippy` with an existing workspace lockfile also skip review.
+Clippy accepts `--offline`, `--workspace`, `--all-targets`, `--all-features` and an optional
+`-- -D warnings` suffix on this path. Keep fixes and other arguments off this fast path.
+Use `uv run --no-sync pytest` for installed Python environments; use Bash's
 validated `cwd` argument for subprojects instead of shell composition. Poll/cancel of a sandboxed
 job is automatic only for its owning conversation, workspace, and still-active consent. Installed
 Python packages and `workspace/.venv` are read-only; credential-module source access does not

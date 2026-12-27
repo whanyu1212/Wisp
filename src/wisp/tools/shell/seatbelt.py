@@ -257,6 +257,13 @@ def active_seatbelt() -> SeatbeltLaunch | None:
     return _ACTIVE.get()
 
 
+def _sandbox_tokens(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return []
+
+
 def _sandbox_python_test(tokens: list[str]) -> bool:
     if not tokens:
         return False
@@ -265,17 +272,33 @@ def _sandbox_python_test(tokens: list[str]) -> bool:
     return tokens[0] == "pytest"
 
 
-def sandbox_development_command(arguments: Mapping[str, object]) -> bool:
+def _read_only_check(tokens: list[str]) -> bool:
+    """Match complete check invocations shared by sandbox preparation and approval."""
+    if tokens == ["ruff", "check", "."]:
+        return True
+    if tokens[:2] == ["cargo", "fmt"]:
+        return tokens[2:] in (["--check"], ["--all", "--check"])
+    if tokens[:2] != ["cargo", "clippy"]:
+        return False
+    # Clippy forwards everything after -- to rustc. Permit just the lint setting.
+    flags = tokens[2:]
+    if flags[-3:] == ["--", "-D", "warnings"]:
+        flags = flags[:-3]
+    return set(flags) <= {"--offline", "--workspace", "--all-targets", "--all-features"}
+
+
+def sandbox_development_command(
+    arguments: Mapping[str, object], *, read_only_workspace: bool = False
+) -> bool:
     """Recognize the fast path after the shared command eligibility checks pass."""
     command = arguments.get("command")
     if not isinstance(command, str):
         return False
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return False
+    tokens = _sandbox_tokens(command)
     if not tokens:
         return False
+    if read_only_workspace and _read_only_check(tokens):
+        return True
     if tokens[:2] == ["uv", "run"]:
         if tokens[2:3] != ["--no-sync"]:
             return False
@@ -302,29 +325,25 @@ def _has_ancestor_cargo_lock(cwd: Path, workspace: Path) -> bool:
         current = current.parent
 
 
-def _sandbox_test_profile(command: str, cwd: Path, workspace: Path) -> tuple[bool, bool]:
+def _sandbox_workspace_profile(tokens: list[str], cwd: Path, workspace: Path) -> tuple[bool, bool]:
     """Return ``(read_only_workspace, needs_cargo_target)`` for a sandboxed command.
 
-    Tests write fixtures into their fresh per-command TMPDIR, keeping the
-    workspace read-only. Only ``cargo test`` with an existing workspace Cargo.lock
-    receives the isolated session Cargo target directory; crates without a
-    Cargo.lock keep writable-workspace mode so Cargo can generate Cargo.lock.
+    Cargo tests and supported Clippy checks share a scratch target when a lockfile
+    exists. Without one Cargo needs to write Cargo.lock, so Clippy stays on the
+    reviewed path. Tests and other checks can write fixtures and caches in scratch.
     """
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return False, False
     if tokens[:2] == ["uv", "run"]:
         if tokens[2:3] != ["--no-sync"]:
             return False, False
         return _sandbox_python_test(tokens[3:]), False
     if _sandbox_python_test(tokens):
         return True, False
-    if tokens[:2] == ["cargo", "test"]:
+    check = _read_only_check(tokens)
+    if tokens[:2] == ["cargo", "test"] or (check and tokens[:2] == ["cargo", "clippy"]):
         if _has_ancestor_cargo_lock(cwd, workspace):
             return True, True
         return False, False
-    if tokens[:2] == ["npm", "test"] or tokens[:3] == ["npm", "run", "test"]:
+    if check or tokens[:2] == ["npm", "test"] or tokens[:3] == ["npm", "run", "test"]:
         return True, False
     return False, False
 
@@ -449,7 +468,8 @@ def prepare_seatbelt(
     roots = (workspace, scratch)
     for root in roots:
         _validate_root(root)
-    read_only_workspace, needs_cargo_target = _sandbox_test_profile(command, cwd, workspace)
+    tokens = _sandbox_tokens(command)
+    read_only_workspace, needs_cargo_target = _sandbox_workspace_profile(tokens, cwd, workspace)
     external_read_command = None
     if external_read is not None:
         interpreter = _resolve_safely(
@@ -496,6 +516,8 @@ def prepare_seatbelt(
             cargo_target=cargo_target,
             read_only_workspace=read_only_workspace,
         )
+        if read_only_workspace and tokens[:1] == ["ruff"]:
+            environment["RUFF_CACHE_DIR"] = str(run_dir / "ruff-cache")
         if external_read_command is not None:
             # Only trusted system programs may run while the input is readable,
             # including the shell wrapper's job recorder before it starts Python.

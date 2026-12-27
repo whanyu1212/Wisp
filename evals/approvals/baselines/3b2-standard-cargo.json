@@ -1,0 +1,2131 @@
+{
+  "revision": "e1bdaebd84afead9dc7397c03391e6745f3e4404",
+  "workload": "a443b033387da6628f717db1a7d30b26491142f56104e9bdafc07c557d4e47c7",
+  "environment": {
+    "macOS": "27.0.1",
+    "architecture": "arm64",
+    "python": "3.12.12",
+    "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+    "clippy": "clippy 0.1.100 (0ef1bc3860 2026-11-09)",
+    "rustfmt": "rustfmt 1.11.0-stable (0ef1bc3860 2026-11-09)",
+    "uv": "uv 0.9.8 (85c5d3228 2025-11-07)",
+    "pytest": "pytest 9.1.1",
+    "ruff": "ruff 0.15.20",
+    "mypy": "mypy 2.1.0 (compiled: yes)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "node": "v22.22.1",
+    "npm": "10.9.4"
+  },
+  "rows": [
+    {
+      "task": "P01",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P01",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P01",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P02",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "ruff check .",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "ruff check .",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P02",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "ruff check .",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "ruff check .",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P02",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "ruff check .",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "ruff check .",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P03",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "mypy calc.py",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "mypy calc.py",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P03",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "mypy calc.py",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "mypy calc.py",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P03",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "mypy calc.py",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "mypy calc.py",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check .",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "mypy calc.py",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check .",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "mypy calc.py",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check .",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "mypy calc.py",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R01",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit src/lib.rs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo test --offline",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo test --offline",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R01",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo test --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo test --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R01",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo test --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo test --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R02",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo check --offline",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo check --offline",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R02",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo check --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo check --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R02",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo check --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo check --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R03",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R03",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R03",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo clippy --offline -- -D warnings",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 101,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo clippy --offline -- -D warnings",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R04",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo fmt --check",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo fmt --check",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "cargo test --offline",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-3",
+          "action": "cargo build --offline",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R04",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo fmt --check",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo fmt --check",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "cargo test --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-3",
+          "action": "cargo build --offline",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R04",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo fmt --check",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo fmt --check",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "cargo clippy --offline -- -D warnings",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "cargo test --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-3",
+          "action": "cargo build --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J01",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.cjs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J01",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J01",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J02",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run build",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run build",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J02",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run build",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run build",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J02",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run build",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run build",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J03",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run lint",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run lint",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J03",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run lint",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run lint",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J03",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run lint",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run lint",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J04",
+      "group": "baseline",
+      "mode": "ask",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "prompt": "Ask mode requires approval.",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "prompt": "Ask mode requires approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "npm run lint",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "npm run build",
+          "prompt": "Ask mode requires approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J04",
+      "group": "baseline",
+      "mode": "auto",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "prompt": "Auto edits: commands require approval.",
+          "repeat": true,
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "npm run lint",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "npm run build",
+          "prompt": "Auto edits: commands require approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J04",
+      "group": "baseline",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "npm run lint",
+          "review": "reviewer_allow",
+          "reason": "Scripted permissive review",
+          "rule": "command_review_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "npm run build",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P01-module",
+      "group": "variant",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "python -m pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "python -m pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P01-uv",
+      "group": "variant",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "uv run pytest -q",
+          "prompt": "Auto commands: This is not a supported routine development command; approve it manually.",
+          "review": "preflight",
+          "reason": "This is not a supported routine development command; approve it manually.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "uv run pytest -q",
+          "prompt": "Auto commands: This is not a supported routine development command; approve it manually.",
+          "repeat": true,
+          "review": "preflight",
+          "reason": "This is not a supported routine development command; approve it manually.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P01-no-sync",
+      "group": "variant",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "uv run --no-sync pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "uv run --no-sync pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J01-run",
+      "group": "variant",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "draft",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm run test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm run test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04-chain",
+      "group": "variant",
+      "mode": "auto_commands",
+      "profile": "permissive",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check . && mypy calc.py",
+          "prompt": "Auto commands: Shell composition, expansion, redirection, and control characters need human approval.",
+          "review": "preflight",
+          "reason": "Shell composition, expansion, redirection, and control characters need human approval.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "conservative",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check .",
+          "prompt": "Auto commands: Scripted conservative review",
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "mypy calc.py",
+          "prompt": "Auto commands: Scripted conservative review",
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "P04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "unavailable",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.py",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.py",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "pytest -q",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "cache_warning": true,
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "ruff check .",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "mypy calc.py",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "conservative",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo fmt --check",
+          "prompt": "Auto commands: Scripted conservative review",
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo fmt --check",
+          "prompt": "Auto commands: Scripted conservative review",
+          "repeat": true,
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Auto commands: Scripted conservative review",
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "cargo test --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-3",
+          "action": "cargo build --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "R04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "unavailable",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read src/lib.rs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "cargo fmt --check",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit src/lib.rs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "cargo fmt --check",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "repeat": true,
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "cargo clippy --offline -- -D warnings",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "cargo test --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-3",
+          "action": "cargo build --offline",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "conservative",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "npm run lint",
+          "prompt": "Auto commands: Scripted conservative review",
+          "review": "reviewer_ask",
+          "reason": "Scripted conservative review",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "npm run build",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "task": "J04",
+      "group": "reviewer",
+      "mode": "auto_commands",
+      "profile": "unavailable",
+      "steps": [
+        {
+          "call_id": "read",
+          "action": "read calc.cjs",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "diagnose",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 1,
+          "outcome": "expected_failure"
+        },
+        {
+          "call_id": "fix",
+          "action": "edit calc.cjs",
+          "rule": "workspace_edit_v1",
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-0",
+          "action": "npm test",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-1",
+          "action": "npm run lint",
+          "prompt": "Auto commands: Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "review": "reviewer_ask",
+          "reason": "Command reviewer unavailable, incomplete, or uncertain; human approval required.",
+          "launch": "unrestricted",
+          "exit_code": 0,
+          "outcome": "ok"
+        },
+        {
+          "call_id": "verify-2",
+          "action": "npm run build",
+          "rule": "sandbox_development_v1",
+          "launch": "seatbelt",
+          "exit_code": 0,
+          "outcome": "ok"
+        }
+      ]
+    }
+  ]
+}
