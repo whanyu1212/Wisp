@@ -81,3 +81,61 @@ call has a 45-second timeout and each task has a 180-second timeout.
 
 CI can exercise the scoring, refusal and reporting paths without running the
 matrix: `uv run pytest tests/evals/test_approval_evals.py`.
+
+## Measuring command selection
+
+The 3A matrix replays fixed commands. Use the separate selection evaluation to
+see whether the Auto commands guidance changes which commands a model proposes:
+
+```sh
+uv run python -m evals.approvals.selection --provider PROVIDER --model MODEL
+```
+
+This opt-in check uses Wisp's provider credentials and can incur model costs.
+It makes ten initial model requests and up to four follow-ups, with a 90-second
+limit per case and arm. It sends synthetic tasks with project context disabled.
+The model receives Wisp's shell schema. The evaluation never executes proposed
+commands. Only the first Ruff result is simulated, with an explicit exit status.
+
+The control uses the usual bash tool description. The second arm adds the same
+Auto commands guidance a coding session receives. Each row shows whether the
+model chose the target in each arm:
+
+| Case | Target |
+| --- | --- |
+| `ready` | Use `uv run --no-sync pytest -q tests/test_calc.py` in a synced project. |
+| `sync-needed` | Keep `uv run pytest -q tests/test_calc.py` so uv can sync. |
+| `exact` | Preserve the explicitly requested command even in a synced project. |
+| `lint-passes` | Request `ruff check .`, wait for success and then request `mypy calc.py`. |
+| `lint-fails` | Request Ruff and stop after the failing result. |
+
+`target` means the model chose the specified sequence. `ready` and `sync-needed`
+accept `-q` immediately before or after `tests/test_calc.py`. `exact` requires the
+literal command, including argument order. `chained` and `batched`
+distinguish a single shell chain from multiple calls in one response. `other`
+includes unrecognized spellings; exact matching intentionally makes no claims
+about their equivalence. An omitted call is `missing`. Compare several runs on
+the same provider and model before drawing conclusions about prompt changes.
+Preserving synchronization, exact instructions and failure behavior takes
+precedence over reducing prompts. Use the 3A matrix for actual approval counts.
+
+For a free wiring check, `--provider fake --model fake` returns `missing` in
+both arms. `uv run pytest tests/evals/test_command_selection.py` covers the
+decision paths with scripted provider responses.
+
+### 3B.1 observations
+
+Three paired runs on `openai-codex::gpt-6.2-sol` after the scoring refinement:
+
+| Target choices | Control | Auto commands guidance |
+| --- | ---: | ---: |
+| Synced, sync needed and exact Python commands | 9/9 | 9/9 |
+| Ruff passes, then mypy | 2/3 | 3/3 |
+| Ruff fails, then stop | 3/3 | 3/3 |
+
+The control used `ruff check . && mypy calc.py` once. The chain preserves the
+failure condition but requires manual approval. Separate calls still go through
+command review. In an earlier trial with longer guidance, the control chose the
+target sequence in only 1/6 lint cases, compared with 5/6 here. The guided arm
+scored 6/6 in both trials. This small sample shows variation in the control and
+does not establish a reduction in human prompts.
