@@ -388,7 +388,14 @@ def test_existing_consent_never_widens_to_commands(
 
 
 @pytest.mark.parametrize(
-    "command", ["git push origin main", "pytest && git push", "pytest .env", "python -c unsafe"]
+    "command",
+    [
+        "git push origin main",
+        "pytest && git push",
+        "pytest .env",
+        "python -c unsafe",
+        "cargo gc test",
+    ],
 )
 def test_deterministic_gate_cannot_be_overridden_by_an_allow_reply(
     tmp_path: Path, executions: list[dict[str, object]], command: str

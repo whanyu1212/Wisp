@@ -552,6 +552,106 @@ def prepare_seatbelt(
     )
 
 
+_CARGO_REGISTRY_DIRS = ("index", "cache", "src")
+
+
+def _prepare_cargo_home(run_dir: Path, home: Path) -> Path:
+    """Keep Cargo configuration and locks private to this launch.
+
+    Args:
+        run_dir (Path): Fresh directory removed when the sandbox exits.
+        home (Path): Host home containing the read-only Cargo registry.
+
+    Returns:
+        Path: The isolated CARGO_HOME for the command and its children.
+
+    Raises:
+        ToolError: The private registry could not be prepared.
+    """
+    cargo_home = run_dir / "cargo"
+    registry = cargo_home / "registry"
+    try:
+        registry.mkdir(mode=0o700, parents=True)
+        # Reuse unpacked sources too. Crates can include protected files such
+        # as AGENTS.md that a workspace-writable run must not create.
+        for name in _CARGO_REGISTRY_DIRS:
+            source = home / ".cargo/registry" / name
+            if source.is_dir():
+                (registry / name).symlink_to(source, target_is_directory=True)
+    except OSError as exc:
+        raise ToolError("Could not prepare the private sandbox Cargo home.") from exc
+    return cargo_home
+
+
+def _cargo_registry_redirects(registry: Path) -> Iterator[Path]:
+    """Find redirected registry roots without traversing the crates themselves.
+
+    Args:
+        registry (Path): Host Cargo registry directory.
+
+    Yields:
+        Path: A cache root or per-registry directory whose target needs write protection.
+
+    Raises:
+        ToolError: Cache roots could not be checked within the sandbox inspection limit.
+    """
+    if registry.parent.is_symlink() or registry.is_symlink():
+        yield registry
+    for name in _CARGO_REGISTRY_DIRS:
+        tree = registry / name
+        if tree.is_symlink():
+            yield tree
+        try:
+            with os.scandir(tree) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= _MAX_SYMLINK_SCAN_ENTRIES:
+                        raise ToolError("Cargo registry exceeds sandbox inspection limit.")
+                    if entry.is_symlink():
+                        yield Path(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ToolError("Could not inspect sandbox Cargo registry directories.") from exc
+
+
+def _cargo_home_rules() -> list[str]:
+    """Keep the host registry read-only and hide user settings from Cargo's ancestor search.
+
+    Returns:
+        list[str]: Seatbelt rules applied after workspace and scratch grants.
+
+    Raises:
+        ToolError: The home directory cannot be represented safely.
+    """
+    # Bind the registry grant to its location, never to a symlink target (which
+    # could be the whole Cargo home). Keep it read-only even under a writable root.
+    host_cargo = _resolve_safely(Path.home(), "Cannot locate the host Cargo home.") / ".cargo"
+    registry = host_cargo / "registry"
+    quoted = _sbpl_string(str(registry))
+    rules = [
+        f"(allow file-read* (subpath {quoted}))",
+        f"(deny file-write* (subpath {quoted}))",
+    ]
+    cache_targets: set[Path] = set()
+    for cache in _cargo_registry_redirects(registry):
+        _bind_symlink_target(rules, cache, seen=cache_targets, operations="file-write*")
+    # Cargo probes .cargo/config{,.toml} in every ancestor of the working
+    # directory, independently of CARGO_HOME. Its access(F_OK) probe is a
+    # separate operation: hiding only reads still causes a fatal open error.
+    private_targets: set[Path] = set()
+    for name in ("config", "config.toml", "credentials", "credentials.toml"):
+        path = host_cargo / name
+        rules.append(
+            "(deny file-test-existence file-read* file-write* "
+            f"(with errno ENOENT) (literal {_sbpl_string(str(path))}))"
+        )
+        if host_cargo.is_symlink() or path.is_symlink():
+            _bind_symlink_target(
+                rules, path, seen=private_targets, operations="file-read* file-write*"
+            )
+    return rules
+
+
 def _runtime_access(
     roots: tuple[Path, Path],
     *,
@@ -609,7 +709,7 @@ def _runtime_access(
         for path in sys.path
         if Path(path).name in {"site-packages", "dist-packages"}
     )
-    reads.update((home / ".cargo/bin", home / ".rustup", home / ".cargo/registry"))
+    reads.update((home / ".cargo/bin", home / ".rustup"))
     # Standard package-manager installations, read-only. No user home-wide grant.
     for installation in ("/opt/homebrew/Cellar", "/usr/local/Cellar"):
         if Path(installation).is_dir():
@@ -669,7 +769,7 @@ def _runtime_access(
         "PYTHONDONTWRITEBYTECODE": "1",
         "UV_CACHE_DIR": str(run_dir / "uv-cache"),
         "npm_config_cache": str(run_dir / "npm-cache"),
-        "CARGO_HOME": str(home / ".cargo"),
+        "CARGO_HOME": str(_prepare_cargo_home(run_dir, home)),
         "CARGO_NET_OFFLINE": "true",
         "RUSTUP_HOME": str(home / ".rustup"),
     }
@@ -884,6 +984,7 @@ def _filesystem_profile(
     for root in writable_roots:
         quoted = _sbpl_string(str(root))
         rules.append(f"(allow file-write* (subpath {quoted}))")
+    rules.extend(_cargo_home_rules())
     pinned_roots = (*roots, runs_root, run_dir, tmp_dir, home_dir) + (
         (cargo_target,) if cargo_target is not None else ()
     )
