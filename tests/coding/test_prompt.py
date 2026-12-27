@@ -660,6 +660,54 @@ def test_session_includes_user_shell_mode_guidance_only_when_trusted(tmp_path: P
     assert not any("User shell mode" in msg.content for msg in untrusted_prompt.messages)
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_auto_commands_guidance_scope(tmp_path: Path, custom: bool) -> None:
+    from tests.coding.session_support import CapturingProvider
+    from wisp.coding import CodingSession
+    from wisp.messages import Message
+    from wisp.runtime.registry import ToolRegistry
+    from wisp.sessions.jsonl import JsonlSessionStore
+    from wisp.tools.approval import ToolApprovalPolicy
+    from wisp.tools.shell.tool import BashTool
+
+    registry = ToolRegistry()
+    registry.register(BashTool(None))
+    session = CodingSession(
+        provider=CapturingProvider(),
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        prompt_messages=(Message(role="system", content="Custom"),) if custom else None,
+        tool_approval_policy=ToolApprovalPolicy.auto_commands(),
+    )
+
+    def guidance() -> list[str]:
+        prompt = session._prompt_messages()
+        return [
+            part.text
+            for parts in prompt.parts
+            for part in parts
+            if part.source == "system_prompt" and part.label == "auto commands"
+        ]
+
+    [text] = guidance()
+    assert "uv run --no-sync pytest" in BashTool.description
+    assert "uv run --no-sync pytest" not in text
+    assert "already synced" in text
+    assert "exit code 0" in text
+    assert "shared shell state" in text
+    assert all(text not in msg.content for msg in session._prompt_messages(tools=()).messages)
+    session.mode = "plan"
+    assert guidance() == []
+    session.mode = "build"
+    for policy in (
+        ToolApprovalPolicy.require_approval(),
+        ToolApprovalPolicy.auto_edits(),
+        ToolApprovalPolicy.approve_all(),
+    ):
+        session.tool_approval_policy = policy
+        assert guidance() == []
+
+
 def test_browser_workflow_guidance_gating(tmp_path: Path) -> None:
     from tests.coding.session_support import CapturingProvider
     from wisp.coding import CodingSession

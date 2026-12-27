@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         extend_custom_prompt_messages,
     )
     from .instructions import (
+        AUTO_COMMANDS_GUIDANCE,
         BROWSER_WORKFLOW_GUIDANCE,
         DEFAULT_SYSTEM_PROMPT,
         INSTRUCTION_BOUNDARY_SYSTEM_PROMPT,
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS = {
+    "AUTO_COMMANDS_GUIDANCE": ".instructions",
     "AssembledPrompt": ".parts",
     "BROWSER_WORKFLOW_GUIDANCE": ".instructions",
     "DEFAULT_CONTEXT_FILE_MAX_CHARS": ".project_context",
@@ -91,6 +93,7 @@ __all__ = [
     "build_prompt_messages",
     "extend_custom_prompt_messages",
     "DEFAULT_SYSTEM_PROMPT",
+    "AUTO_COMMANDS_GUIDANCE",
     "BROWSER_WORKFLOW_GUIDANCE",
     "INSTRUCTION_BOUNDARY_SYSTEM_PROMPT",
     "PLAN_MODE_SYSTEM_PROMPT",

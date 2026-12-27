@@ -76,6 +76,7 @@ from wisp.coding.configuration import CodingSessionConfiguration
 from wisp.coding.costs import CostEstimator
 from wisp.coding.persistence import PendingSessionEntry, RunPersistence
 from wisp.coding.prompt import (
+    AUTO_COMMANDS_GUIDANCE,
     BROWSER_WORKFLOW_GUIDANCE,
     DEFAULT_CONTEXT_MAX_CHARS,
     PROJECT_CONTEXT_HEADER,
@@ -228,6 +229,7 @@ from wisp.tools.policy import ToolPolicy
 from wisp.tools.read_output import ReadOutputTool
 from wisp.tools.result import ToolError
 from wisp.tools.seen_files import SeenFiles
+from wisp.tools.shell.tool import BashTool
 from wisp.tools.subagent import (
     SPAWN_AGENT,
     SPAWN_AGENT_PROMPT,
@@ -3962,6 +3964,16 @@ class CodingSession:
                 "system_prompt",
                 "shell mode",
                 USER_SHELL_MODE_GUIDANCE if self.trusted else "",
+            ),
+            PromptPart(
+                "system_prompt",
+                "auto commands",
+                AUTO_COMMANDS_GUIDANCE
+                if self.tool_approval_policy.mode == "auto_commands"
+                and "bash" in callable_names
+                and effective_registry is not None
+                and any(type(tool) is BashTool for tool in effective_registry.all())
+                else "",
             ),
             PromptPart(
                 "system_prompt",

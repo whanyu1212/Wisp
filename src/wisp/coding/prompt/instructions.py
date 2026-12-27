@@ -107,6 +107,12 @@ WEB_SEARCH_UNAVAILABLE_GUIDANCE = """Web search is turned on in Wisp's settings,
 provider has no built-in web search, so you cannot search the web. If a task needs information you
 do not have, say so rather than guessing."""
 
+AUTO_COMMANDS_GUIDANCE = """In Auto commands, prefer equivalent sandboxed checks. Honor exact user
+or project commands, flags, targets and working directories. For uv, add `--no-sync` only if the
+environment is already synced. For checks you would join with `&&`, use separate bash calls when
+they need no shared shell state. Wait for exit code 0 before requesting the next check.
+Never retry outside the sandbox on your own."""
+
 USER_SHELL_MODE_GUIDANCE = """User shell mode (`!`): in the Wisp TUI, the user can run a local
 shell command directly by prefixing their prompt with `!` (for example, `!git status`). Its output
 appears inline in their transcript and stays local unless they attach it to a prompt.
