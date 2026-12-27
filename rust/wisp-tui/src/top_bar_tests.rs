@@ -215,6 +215,7 @@ async fn blocked_tab_click_ignored() {
                     command_prefix: None,
                     prompt_reason: None,
                     outside_sandbox: false,
+                    inspection: None,
                 })),
                 &writer,
                 8192,

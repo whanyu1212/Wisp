@@ -562,6 +562,7 @@ fn approval_ui() -> LiveUi {
         command_prefix: None,
         prompt_reason: None,
         outside_sandbox: true,
+        inspection: None,
         detail_source: tool_detail::ToolDetailSource::None,
     });
     ui
@@ -629,6 +630,205 @@ async fn approval_context_survives_resize() {
         "Revoke in /permissions",
     ] {
         assert!(help.contains(expected), "{help}");
+    }
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn inspection_preserves_pending_request() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = ui("keep this draft", true);
+    let command = format!("cargo test {} last_argument", "filter ".repeat(150));
+    let event = BackendEvent::from_projection_value(&serde_json::json!({
+        "type":"tool.approval.requested", "call_id":"inspect", "name":"bash",
+        "arguments":{"command":command, "cwd":"crates/app", "timeout":120},
+        "safety":"command", "outside_sandbox":true, "command_prefix":"cargo test",
+    }))
+    .unwrap();
+    ui.dispatch(UiAction::BackendEvent(event), &writer, 8192)
+        .await
+        .unwrap();
+    let prompt = draw(&mut ui, 30, 9);
+    assert!(prompt.contains("i Inspect"), "{prompt}");
+    assert!(!prompt.contains("last_argument"));
+    ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+        .await
+        .unwrap();
+    let reader = draw(&mut ui, 30, 9);
+    for text in [
+        "Shell command",
+        "Read only",
+        "Outside sandbox",
+        "crates/app",
+        "$ cargo test",
+        "Rows 1–4 of",
+        "Esc back",
+    ] {
+        assert!(reader.contains(text), "{reader}");
+    }
+    assert!(!reader.contains("Allow once"));
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Char('1'),
+        KeyCode::Char('y'),
+        KeyCode::Char('p'),
+        KeyCode::Char('n'),
+        KeyCode::Char('3'),
+        KeyCode::PageDown,
+    ] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+    }
+    assert_ne!(draw(&mut ui, 30, 9), reader);
+    ui.handle_input(key(KeyCode::Home), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(draw(&mut ui, 30, 9), reader);
+    ui.handle_input(Input::Redraw, &writer, 8192).await.unwrap();
+    draw(&mut ui, 90, 12);
+    ui.handle_input(key(KeyCode::End), &writer, 8192)
+        .await
+        .unwrap();
+    let end = draw(&mut ui, 90, 12);
+    for text in ["last_argument", "120", "Back to approval"] {
+        assert!(end.contains(text), "{end}");
+    }
+    ui.handle_input(key(KeyCode::Esc), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(key(KeyCode::Char('y')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(ui.editor.text(), "keep this draft");
+    assert!(draw(&mut ui, 90, 24).contains("Always allow `cargo test`"));
+    ui.handle_input(key(KeyCode::Char('p')), &writer, 8192)
+        .await
+        .unwrap();
+    let sent = frame(&mut receiver);
+    assert_eq!(sent["call_id"], "inspect");
+    assert_eq!(sent["scope"], "command_prefix_project");
+    assert_eq!(frame(&mut receiver)["type"], "get_permissions");
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn inspection_reaches_every_replacement() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = ui("", true);
+    let unchanged = "same\n".repeat(210);
+    let event = BackendEvent::from_projection_value(&serde_json::json!({
+        "type":"tool.approval.requested","call_id":"patch","name":"edit","safety":"mutating",
+        "arguments":{"path":"src/a.rs","edits":[
+            {"oldText":format!("old\n{unchanged}retained context\n"),"newText":format!("new\n{unchanged}retained context\n")},
+            {"oldText":"before","newText":"after\u{1b}[2J\u{202e}"}
+        ]}
+    })).unwrap();
+    ui.dispatch(UiAction::BackendEvent(event), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui, 90, 24);
+    ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+        .await
+        .unwrap();
+    let start = draw(&mut ui, 90, 24);
+    for text in ["Proposed edit", "src/a.rs", "- old", "+ new"] {
+        assert!(start.contains(text), "{start}");
+    }
+    ui.handle_input(key(KeyCode::End), &writer, 8192)
+        .await
+        .unwrap();
+    let end = draw(&mut ui, 90, 24);
+    for text in ["retained context", "edit 2", "- before", "+ after�[2J�"] {
+        assert!(end.contains(text), "{end}");
+    }
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn inspection_distinguishes_missing_content() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    for (name, args, expected) in [
+        (
+            "bash",
+            serde_json::json!({"command":"echo a\\r\r\nb\rc"}),
+            r"echo a\\r\r",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":""}),
+            "· (empty file)",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":"(empty file)\n"}),
+            "1   (empty file)",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":"a\r\nb\n"}),
+            "1   a\\r",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":"a\rb"}),
+            "a\\rb",
+        ),
+        (
+            "edit",
+            serde_json::json!({"path":"a","edits":[{"oldText":"a\rb","newText":"a\nb"}]}),
+            "- a\\rb",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":"line\n".repeat(450)+"last line"}),
+            "last line",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a","content":"x".repeat(100_000)}),
+            "exceeds retained limits",
+        ),
+        (
+            "write",
+            serde_json::json!({"path":"a"}),
+            "malformed tool metadata",
+        ),
+        (
+            "extension",
+            serde_json::json!({"config":{"nested":[1,2,"exact value"]}}),
+            "exact value",
+        ),
+        (
+            "bash",
+            serde_json::json!({"cwd":"site"}),
+            "Command unavailable",
+        ),
+        (
+            "bash",
+            serde_json::json!({"command":"x".repeat(100_000)}),
+            "Arguments truncated",
+        ),
+    ] {
+        let mut ui = ui("", true);
+        let event = BackendEvent::from_projection_value(&serde_json::json!({
+            "type":"tool.approval.requested","call_id":"check","name":name,"safety":"mutating","arguments":args
+        })).unwrap();
+        ui.dispatch(UiAction::BackendEvent(event), &writer, 8192)
+            .await
+            .unwrap();
+        let dock = draw(&mut ui, 90, 24);
+        if matches!(expected, "Command unavailable" | "Arguments truncated") {
+            assert!(dock.contains("i Inspect (partial)"), "{dock}");
+        }
+        ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+            .await
+            .unwrap();
+        draw(&mut ui, 90, 24);
+        ui.handle_input(key(KeyCode::End), &writer, 8192)
+            .await
+            .unwrap();
+        let end = draw(&mut ui, 90, 24);
+        assert!(end.contains(expected), "{end}");
     }
     assert!(receiver.try_recv().is_err());
 }

@@ -12,6 +12,9 @@ this policy.
 
 ## 0.20.0 — Unreleased
 
+- **Inspect a tool request.** Press `i` at an approval prompt to scroll through commands,
+  arguments, proposed edits, or file contents. `Esc` returns to the prompt without answering it.
+
 - **Permission explanations.** The terminal shows why a tool needs approval, the requested
   working directory, and when approval would launch a command outside Seatbelt. The
   `tool.approval.requested` event adds `prompt_reason` and `outside_sandbox`. A saved prefix

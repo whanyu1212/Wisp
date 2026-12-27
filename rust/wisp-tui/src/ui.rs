@@ -354,7 +354,7 @@ pub fn render_interactive(
     // composer (the draft is kept). Approval choices are clickable once painted.
     if decision_pending(state) {
         if area.height < DECISION_PANEL_SHARED_MIN_HEIGHT {
-            let decision_choices = render_decision_panel(
+            let (decision_choices, inspect_request) = render_decision_panel(
                 frame,
                 area,
                 state,
@@ -365,6 +365,7 @@ pub fn render_interactive(
             );
             let mut conversation = mouse::Conversation {
                 decision_choices,
+                inspect_request,
                 ..mouse::Conversation::default()
             };
             finish_slide(frame, &mut conversation);
@@ -395,7 +396,7 @@ pub fn render_interactive(
             welcome,
             motion,
         );
-        let decision_choices = render_decision_panel(
+        let (decision_choices, inspect_request) = render_decision_panel(
             frame,
             chunks[1],
             state,
@@ -406,6 +407,7 @@ pub fn render_interactive(
         );
         let mut conversation = mouse::Conversation {
             decision_choices,
+            inspect_request,
             ..mouse::Conversation::default()
         };
         conversation.notice_scrolls = render_footer(
@@ -557,6 +559,7 @@ pub fn render_interactive(
         fold_rows,
         welcome_rows,
         decision_choices: Vec::new(),
+        inspect_request: None,
         notice_scrolls,
     };
     finish_slide(frame, &mut conversation);
@@ -604,6 +607,9 @@ fn mask_covered_conversation(conversation: &mut mouse::Conversation, covered: Re
     conversation
         .decision_choices
         .retain(|choice| !choice.area.intersects(covered));
+    conversation.inspect_request = conversation
+        .inspect_request
+        .filter(|area| !area.intersects(covered));
 }
 
 pub(crate) fn status_label(state: &UiState) -> String {
@@ -5039,15 +5045,23 @@ fn render_decision_panel(
     choice: Option<usize>,
     pulse_frame: Option<u8>,
     palette: Palette,
-) -> Vec<mouse::DecisionChoiceRow> {
+) -> (Vec<mouse::DecisionChoiceRow>, Option<Rect>) {
     let width = decision_panel_width(area);
     let Some(panel) = decision_panel(state, width, palette) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let tag_width = panel.tag.as_ref().map_or(0, |tag| tag.width() + 3);
     let title = decision_row(&panel.title, width.saturating_sub(tag_width + 2));
     let clickable_approval = state.view_status == ViewStatus::WaitingForApproval;
-    let hint = if clickable_approval && width >= 56 {
+    let inspect = state
+        .pending_approval
+        .as_ref()
+        .filter(|p| clickable_approval && p.grants_allowed && decision_alert(notice).is_none());
+    let hint = if inspect.is_some() && width < 50 {
+        " Esc deny "
+    } else if inspect.is_some() && width < 76 {
+        " ↑↓ Enter confirm · Esc deny "
+    } else if clickable_approval && width >= 56 {
         " ↑↓ select · Enter confirms · Click confirms · Esc deny "
     } else if width >= 40 {
         " ↑↓ select · Enter confirm · Esc deny "
@@ -5097,6 +5111,24 @@ fn render_decision_panel(
                 .right_aligned(),
         );
     }
+    let inspect_request = if let Some(pending) = inspect {
+        let partial = crate::approval_inspection::warning(pending).is_some();
+        let label = match (partial, width >= 32) {
+            (true, true) => " i Inspect (partial) ",
+            (true, false) => " i Inspect · cut ",
+            (false, true) => " i Inspect request ",
+            (false, false) => " i Inspect ",
+        };
+        block = block.title_bottom(Line::styled(label, palette.keycap()).left_aligned());
+        Some(Rect::new(
+            area.x + 2,
+            area.bottom() - 1,
+            (label.width() - 2) as u16,
+            1,
+        ))
+    } else {
+        None
+    };
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -5223,7 +5255,7 @@ fn render_decision_panel(
         ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
-    choice_rows
+    (choice_rows, inspect_request)
 }
 
 fn decision_row(content: &str, width: usize) -> String {
@@ -6247,6 +6279,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let approval = render_to_string(100, 18, &state, &PromptEditor::default());
         assert!(approval.contains("y once"));
@@ -6762,6 +6795,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: true,
+            inspection: None,
         });
         let approval = render_to_string(80, 18, &home, &PromptEditor::default());
         assert!(
@@ -6784,6 +6818,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let approval = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(approval.contains("approval"));
@@ -6814,6 +6849,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: true,
+            inspection: None,
         });
         let with_other_arguments = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(with_other_arguments.contains("$ ls"));
@@ -6835,6 +6871,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mcp = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(!mcp.contains("$ promote"), "{mcp}");
@@ -6854,6 +6891,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let adversarial = render_to_string(80, 18, &state, &PromptEditor::default());
         assert!(!adversarial.contains('\u{1b}'));
@@ -6873,6 +6911,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let bounded = wrapped_decision_rows(
             &approval_detail("bash", &state.pending_approval.as_ref().unwrap().arguments),
@@ -6894,6 +6933,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let narrow = render_to_string(30, 14, &state, &PromptEditor::default());
         assert!(narrow.contains("3  Deny"));
@@ -7079,6 +7119,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: true,
+            inspection: None,
         });
         state
             .transcript
@@ -7112,6 +7153,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let palette = crate::theme::resolve("glass").unwrap().palette(true);
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
@@ -7151,6 +7193,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let palette = crate::theme::resolve("glass").unwrap().palette(false);
         assert_eq!(palette.base().bg, None);
@@ -11221,6 +11264,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
 
         // Normal screen shows muted explanations and a contiguous full-width selection band.
@@ -11290,6 +11334,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let wide_confirm = render_to_string(100, 28, &state, &PromptEditor::default());
         assert!(wide_confirm.contains("Apply this change once; Wisp asks again next time."));

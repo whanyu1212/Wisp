@@ -442,7 +442,7 @@ fn normalize_anchor(
     }
 }
 
-fn wrap_one_row(source: &str, start: usize, width: usize) -> (String, usize) {
+pub(crate) fn wrap_one_row(source: &str, start: usize, width: usize) -> (String, usize) {
     if start >= source.len() {
         return (String::new(), source.len());
     }

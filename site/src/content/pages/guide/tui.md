@@ -75,6 +75,10 @@ your draft intact:
 - **Inline previews:** `edit` shows proposed replacements, `write` shows proposed content, and
   `bash` shows the command and any requested working directory. Other tools show an argument
   preview. Previews can be shortened.
+- **Inspect request:** Press `i` or click **Inspect** to read the command and arguments,
+  proposed edits, or file contents. Use `↑` / `↓`, `Page Up` / `Page Down`, or the mouse wheel
+  to scroll. Wisp flags details it couldn't retain. Approval keys are inactive here. Press
+  `Esc` to return to the pending decision with your draft intact.
 - **Why Wisp paused:** The panel shows the reason for this request, including feedback from
   command review. **Outside sandbox** (**No sandbox** on narrow screens) means approval would
   run the command as your user without Seatbelt. Press `Ctrl+G` to read a clipped explanation.

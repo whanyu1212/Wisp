@@ -3582,6 +3582,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         state.view_status = ViewStatus::WaitingForApproval;
         queue(&mut state, &[], &["then open the PR"]);

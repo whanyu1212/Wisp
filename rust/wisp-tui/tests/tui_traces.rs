@@ -538,6 +538,7 @@ fn initial_state(initial: &TraceInitial) -> Result<UiState, String> {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             });
         }
         match (

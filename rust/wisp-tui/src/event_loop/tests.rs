@@ -21,6 +21,12 @@ fn connection() -> ConnectionInfo {
         backend_version: "test".into(),
     }
 }
+fn queued_input(input: Input) -> QueuedInput {
+    QueuedInput {
+        input,
+        read_at: std::time::Instant::now(),
+    }
+}
 fn active_ui() -> LiveUi {
     let mut ui = LiveUi::default();
     ui.state.view_status = ViewStatus::Running;
@@ -43,6 +49,7 @@ fn approval(id: &str) -> UiAction {
         command_prefix: None,
         prompt_reason: None,
         outside_sandbox: false,
+        inspection: None,
     }))
 }
 fn draw(ui: &mut LiveUi) {
@@ -129,7 +136,9 @@ async fn external_interrupt_includes_reserved_completion_but_not_later_output() 
         signal_tx.send(()).await.unwrap();
         let (input_tx, mut inputs) = mpsc::channel(16);
         input_tx
-            .send(Input::Error(std::io::Error::other("test stop")))
+            .send(queued_input(Input::Error(std::io::Error::other(
+                "test stop",
+            ))))
             .await
             .unwrap();
         let mut ready_event = None;
@@ -214,7 +223,9 @@ async fn external_interrupt_waits_for_admitted_completion_before_acting() {
         signal_tx.send(()).await.unwrap();
         let (input_tx, mut inputs) = mpsc::channel(16);
         input_tx
-            .send(Input::Paste("must wait for the signal".into()))
+            .send(queued_input(Input::Paste(
+                "must wait for the signal".into(),
+            )))
             .await
             .unwrap();
         let mut reader = None;
@@ -251,6 +262,138 @@ async fn external_interrupt_waits_for_admitted_completion_before_acting() {
         assert!(ui.editor.text().is_empty());
         assert!(ready_event.is_none());
         assert_eq!(budget.available_permits(), 64);
+    }
+}
+
+#[tokio::test]
+async fn reader_owns_escape_until_repaint() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    ui.dispatch(approval("replacement"), &writer, 8192)
+        .await
+        .unwrap();
+    let boundary = DecisionBoundary {
+        leaving_reader: true,
+        painted_at: None,
+    };
+    for code in [KeyCode::Esc, KeyCode::Char('n')] {
+        if let Some(input) = boundary.capture(queued_input(key(code)), &ui, 0) {
+            input.apply(&mut ui, &writer, 8192).await.unwrap();
+        }
+    }
+    assert!(commands.try_recv().is_err());
+    assert!(ui.state.pending_approval.is_some());
+    let cancel = Input::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(boundary.capture(queued_input(cancel), &ui, 0).is_some());
+}
+
+#[tokio::test]
+async fn queued_keys_cannot_approve_replacement() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    ui.dispatch(approval("old"), &writer, 8192).await.unwrap();
+    draw(&mut ui);
+    ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui);
+    let (inputs_tx, mut inputs) = mpsc::channel(16);
+    inputs_tx
+        .send(queued_input(key(KeyCode::Down)))
+        .await
+        .unwrap();
+    inputs_tx
+        .send(queued_input(key(KeyCode::Char('y'))))
+        .await
+        .unwrap();
+    drop(inputs_tx);
+    let (_events_tx, mut events) = mpsc::channel(16);
+    let UiAction::BackendEvent(replacement) = approval("new") else {
+        unreachable!()
+    };
+    let mut ready_event = Some(queued(replacement, &Arc::new(Semaphore::new(1))).await);
+    let (_signal_tx, mut signals) = mpsc::channel(1);
+    let result = run_with_interrupts(
+        &mut ui,
+        &mut Terminal::new(TestBackend::new(100, 24)).unwrap(),
+        &connection(),
+        Sources {
+            events: &mut events,
+            ready_event: &mut ready_event,
+            inputs: &mut inputs,
+            reader: &mut None,
+            writer: &mut None,
+        },
+        &writer,
+        8192,
+        &mut signals,
+    )
+    .await;
+    assert!(matches!(result, Ok(Exit::User)));
+    assert!(commands.try_recv().is_err());
+    assert_eq!(ui.state.pending_approval.unwrap().call_id, "new");
+}
+
+#[tokio::test]
+async fn resolution_closes_inspection() {
+    let (writer, mut commands) = mpsc::channel(16);
+    let mut ui = active_ui();
+    ui.editor.insert_paste("draft");
+    ui.dispatch(approval("old"), &writer, 8192).await.unwrap();
+    draw(&mut ui);
+    ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui);
+    let escape = PendingInput::capture(key(KeyCode::Esc), &ui, 1);
+    let resolved = BackendEvent::from_projection_value(&json!({
+        "type":"tool.approval.resolved", "call_id":"old", "name":"shell", "approved":false
+    }))
+    .unwrap();
+    ui.dispatch(UiAction::BackendEvent(resolved), &writer, 8192)
+        .await
+        .unwrap();
+    escape.apply(&mut ui, &writer, 8192).await.unwrap();
+    assert_eq!(
+        ui.notice.as_deref(),
+        Some("Request expired. No decision sent.")
+    );
+    assert!(ui.inspection.is_none());
+    assert!(ui.state.pending_approval.is_none());
+    assert_eq!(ui.editor.text(), "draft");
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn inspection_expires_on_replacement() {
+    let (writer, mut commands) = mpsc::channel(16);
+    for id in ["old", "replacement"] {
+        let mut ui = active_ui();
+        ui.dispatch(approval("old"), &writer, 8192).await.unwrap();
+        draw(&mut ui);
+        ui.handle_input(key(KeyCode::Char('i')), &writer, 8192)
+            .await
+            .unwrap();
+        draw(&mut ui);
+        assert!(ui.inspection.is_some());
+        let keys = [
+            KeyCode::Esc,
+            KeyCode::Char('n'),
+            KeyCode::Enter,
+            KeyCode::Char('y'),
+        ]
+        .map(|code| PendingInput::capture(key(code), &ui, 1));
+        ui.dispatch(approval(id), &writer, 8192).await.unwrap();
+        assert!(ui.inspection.is_none());
+        ui.handle_input(key(KeyCode::Char('1')), &writer, 8192)
+            .await
+            .unwrap();
+        draw(&mut ui);
+        for input in keys {
+            input.apply(&mut ui, &writer, 8192).await.unwrap();
+        }
+        assert!(commands.try_recv().is_err());
+        assert_eq!(ui.state.pending_approval.as_ref().unwrap().call_id, id);
     }
 }
 
@@ -805,9 +948,14 @@ async fn saturated_fifo_gets_a_paint_after_eight_events_and_does_not_starve_inpu
             .unwrap();
     }
     let (inputs_tx, mut inputs) = mpsc::channel(16);
-    inputs_tx.send(Input::Paste("draft".into())).await.unwrap();
     inputs_tx
-        .send(Input::Error(std::io::Error::other("test stop")))
+        .send(queued_input(Input::Paste("draft".into())))
+        .await
+        .unwrap();
+    inputs_tx
+        .send(queued_input(Input::Error(std::io::Error::other(
+            "test stop",
+        ))))
         .await
         .unwrap();
     let (_reader_tx, reader_rx) = oneshot::channel();
@@ -858,7 +1006,9 @@ async fn paced_reply_paints_without_input() {
     let stop = tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         inputs_tx
-            .send(Input::Error(std::io::Error::other("test stop")))
+            .send(queued_input(Input::Error(std::io::Error::other(
+                "test stop",
+            ))))
             .await
             .unwrap();
     });
@@ -921,9 +1071,14 @@ async fn later_events_do_not_extend_the_captured_input_prefix() {
         }
     });
     let (inputs_tx, mut inputs) = mpsc::channel(16);
-    inputs_tx.send(Input::Paste("draft".into())).await.unwrap();
     inputs_tx
-        .send(Input::Error(std::io::Error::other("test stop")))
+        .send(queued_input(Input::Paste("draft".into())))
+        .await
+        .unwrap();
+    inputs_tx
+        .send(queued_input(Input::Error(std::io::Error::other(
+            "test stop",
+        ))))
         .await
         .unwrap();
     let (_reader_tx, reader_rx) = oneshot::channel();
@@ -978,7 +1133,10 @@ async fn eof_drains_the_admitted_fifo_without_activating_pending_input() {
     }
     drop(events_tx);
     let (inputs_tx, mut inputs) = mpsc::channel(16);
-    inputs_tx.send(key(KeyCode::Enter)).await.unwrap();
+    inputs_tx
+        .send(queued_input(key(KeyCode::Enter)))
+        .await
+        .unwrap();
     let (reader_tx, reader_rx) = oneshot::channel();
     reader_tx.send(Ok(ReaderTermination::Eof)).unwrap();
     let (_writer_tx, writer_rx) = oneshot::channel();
@@ -1021,7 +1179,7 @@ async fn fatal_writer_outcome_preempts_dispatch_and_preserves_the_held_event_for
     );
     let (inputs_tx, mut inputs) = mpsc::channel(16);
     inputs_tx
-        .send(Input::Paste("must not apply".into()))
+        .send(queued_input(Input::Paste("must not apply".into())))
         .await
         .unwrap();
     let (_reader_tx, reader_rx) = oneshot::channel();
@@ -1266,9 +1424,14 @@ async fn input_waits_for_a_reserved_event_that_has_not_been_published() {
         reserved.send(queued(event, &budget).await);
     });
     let (inputs_tx, mut inputs) = mpsc::channel(16);
-    inputs_tx.send(key(KeyCode::Char('y'))).await.unwrap();
     inputs_tx
-        .send(Input::Error(std::io::Error::other("test stop")))
+        .send(queued_input(key(KeyCode::Char('y'))))
+        .await
+        .unwrap();
+    inputs_tx
+        .send(queued_input(Input::Error(std::io::Error::other(
+            "test stop",
+        ))))
         .await
         .unwrap();
     let (_reader_tx, reader_rx) = oneshot::channel();
@@ -1318,7 +1481,9 @@ async fn active_animation_wakes_a_silent_terminal_and_stops_when_idle() {
     let stop = tokio::spawn(async move {
         tokio::time::sleep(ACTIVITY_INTERVAL * 3).await;
         inputs_tx
-            .send(Input::Error(std::io::Error::other("test stop")))
+            .send(queued_input(Input::Error(std::io::Error::other(
+                "test stop",
+            ))))
             .await
             .unwrap();
     });

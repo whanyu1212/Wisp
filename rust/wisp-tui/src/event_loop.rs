@@ -25,9 +25,40 @@ pub(super) enum Exit {
 pub(super) struct Sources<'a> {
     pub events: &'a mut mpsc::Receiver<QueuedEvent>,
     pub ready_event: &'a mut Option<QueuedEvent>,
-    pub inputs: &'a mut mpsc::Receiver<Input>,
+    pub inputs: &'a mut mpsc::Receiver<QueuedInput>,
     pub reader: &'a mut ReaderOutcome,
     pub writer: &'a mut WriterOutcome,
+}
+
+/// Stamp input before a full channel can block its producer. A new decision may
+/// be painted between reading a key or click and taking it off the queue.
+pub(super) struct QueuedInput {
+    pub input: Input,
+    pub read_at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct DecisionBoundary {
+    leaving_reader: bool,
+    painted_at: Option<std::time::Instant>,
+}
+
+impl DecisionBoundary {
+    fn capture(&self, queued: QueuedInput, ui: &LiveUi, remaining: usize) -> Option<PendingInput> {
+        if self.leaving_reader || self.painted_at.is_some_and(|at| queued.read_at <= at) {
+            match &queued.input {
+                Input::Key(key) if !is_ctrl_c(*key) => return None,
+                Input::Mouse(event)
+                    if matches!(event.kind, crossterm::event::MouseEventKind::Down(_)) =>
+                {
+                    return None;
+                }
+                Input::Paste(_) => return None,
+                _ => {}
+            }
+        }
+        Some(PendingInput::capture(queued.input, ui, remaining))
+    }
 }
 
 fn captured_event_prefix(sources: &Sources<'_>) -> usize {
@@ -47,6 +78,7 @@ struct ActivationTarget {
     decision: Option<RenderedDecisionContext>,
     overlay: Option<OverlayKind>,
     help_owner: Option<crate::key_help::Owner>,
+    inspecting: bool,
     editor_revision: u64,
     editor_editable: bool,
     browse_entry: Option<crate::BrowseTarget>,
@@ -80,6 +112,7 @@ impl ActivationTarget {
             decision: ui.current_decision_context(),
             overlay: ui.active_overlay(),
             help_owner: ui.key_help.as_ref().map(|help| help.owner.clone()),
+            inspecting: ui.inspection.is_some(),
             editor_revision: ui.editor.revision(),
             editor_editable: ui.editor_editable(),
             browse_entry: ui.browse_selected,
@@ -262,6 +295,13 @@ impl PendingInput {
         limit: usize,
     ) -> Result<LoopControl, Error> {
         let current = ActivationTarget::capture(ui, &self.input);
+        // Esc and n were reader input, not a denial of a replacement request.
+        if self.target.inspecting
+            && !current.inspecting
+            && matches!(&self.input, Input::Key(key) if !is_ctrl_c(*key))
+        {
+            return Ok(LoopControl::Continue);
+        }
         // A negative decision may deny a replacement decision, but must never
         // become literal text after the waiting workflow has finished.
         let recovery = matches!(&self.input, Input::Key(key) if (is_ctrl_c(*key)
@@ -434,6 +474,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
     signal: &mut impl InterruptSource,
 ) -> Result<Exit, Error> {
     let mut pending_input: Option<PendingInput> = None;
+    let mut boundary = DecisionBoundary::default();
     let mut pending_interrupt: Option<usize> = None;
     let mut eof = false;
     let mut events_open = true;
@@ -443,6 +484,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
     let mut next_peek_poll = Instant::now() + PEEK_POLL_INTERVAL;
     loop {
         poll_outcomes(&mut sources, &mut eof)?;
+        let inspecting = ui.inspection.is_some();
         let mut progressed = false;
         if pending_interrupt.is_none()
             && tokio::select! {
@@ -458,11 +500,8 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
         if pending_input.is_none() && !eof && !handled_signal {
             match sources.inputs.try_recv() {
                 Ok(input) => {
-                    pending_input = Some(PendingInput::capture(
-                        input,
-                        ui,
-                        captured_event_prefix(&sources),
-                    ))
+                    pending_input = boundary.capture(input, ui, captured_event_prefix(&sources));
+                    progressed = true;
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(Exit::User),
                 Err(mpsc::error::TryRecvError::Empty) => {}
@@ -529,6 +568,8 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
         if !eof {
             ui.poll_session_catalog(writer, limit).await?;
         }
+        // Until the next paint, Esc still belongs to the visible reader.
+        boundary.leaving_reader |= inspecting && ui.inspection.is_none();
         let now = Instant::now();
         ui.expire_notice(now.into_std());
         if now >= next_activity {
@@ -559,7 +600,12 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             ui.advance_panel_slide(now.into_std());
             let painted = ui.render_pending;
             if painted {
+                let armed = ui.rendered_decision_context.is_some();
                 ui.draw(terminal, connection)?;
+                if boundary.leaving_reader || (!armed && ui.rendered_decision_context.is_some()) {
+                    boundary.painted_at = Some(std::time::Instant::now());
+                    boundary.leaving_reader = false;
+                }
             }
             next_paint = now + FRAME_INTERVAL;
             // A frame learns the terminal's width, which decides whether the panel
@@ -606,7 +652,7 @@ pub(super) async fn run_with_interrupts<B: FrameBackend>(
             }
             input = sources.inputs.recv(), if pending_input.is_none() && pending_interrupt.is_none() && !eof => {
                 match input {
-                    Some(input) => pending_input = Some(PendingInput::capture(input, ui, captured_event_prefix(&sources))),
+                    Some(input) => pending_input = boundary.capture(input, ui, captured_event_prefix(&sources)),
                     None => return Ok(Exit::User),
                 }
             }
