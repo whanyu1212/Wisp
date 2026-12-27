@@ -15,7 +15,7 @@ use crate::tool_cards::{ProcessDisplayState, ToolStatus};
 use crate::tool_detail::{DetailAvailability, DetailRowKind, ToolDetailPresentation};
 use crate::transcript::{TranscriptEntry, TranscriptEntryId, TranscriptRole};
 use crate::transcript_view::{
-    BrowseTarget, RESULT_CONNECTOR, RESULT_INDENT, RowAnchor, RowGutter, RowPosition,
+    BrowseTarget, CardGroups, RESULT_CONNECTOR, RESULT_INDENT, RowAnchor, RowGutter, RowPosition,
     TranscriptRow, TranscriptRowCache, TranscriptRowKind, TranscriptRowTone, TranscriptViewport,
 };
 use ratatui::Frame;
@@ -1072,6 +1072,103 @@ fn render_history_preview(frame: &mut Frame<'_>, area: Rect, preview: &[String],
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+/// Keyboard navigation and painting must agree on which rows fit under a pinned prompt.
+pub(crate) fn visible_transcript_rows(
+    state: &UiState,
+    viewport: &mut TranscriptViewport,
+    row_cache: &mut TranscriptRowCache,
+) -> Vec<TranscriptRow> {
+    let (content_width, visible_lines) = viewport.geometry();
+    let pinned = pinned_user_rows(state, viewport, row_cache, content_width);
+    // Start each paint with the full height, then reserve the prompt's actual
+    // footprint for navigation once its padding and optional images are known.
+    viewport.set_group_height(None);
+    let mut rows = viewport.visible_rows(&state.transcript, row_cache);
+    let Some((user_id, mut user_rows)) = pinned else {
+        return rows;
+    };
+    let user_index = state.transcript.entry_index(user_id).unwrap_or(usize::MAX);
+    rows.retain(|row| {
+        state
+            .transcript
+            .entry_index(row.anchor.entry_id)
+            .is_some_and(|index| index > user_index)
+    });
+    let has_reply = crate::transcript_view::shown_after_for(
+        &state.transcript,
+        user_id,
+        row_cache.fold().verbosity(),
+    )
+    .is_some();
+    let base_reply_reserve = if has_reply {
+        visible_lines.saturating_sub(1).min(2)
+    } else {
+        0
+    };
+    let has_images = user_rows
+        .iter()
+        .any(|row| row.kind == TranscriptRowKind::Image);
+    let reply_overflows = rows
+        .len()
+        .saturating_add(user_rows.len())
+        .saturating_add(usize::from(has_reply) * 2)
+        > visible_lines;
+    let reply_reserve = if has_reply && has_images && reply_overflows {
+        base_reply_reserve.max(visible_lines / 2)
+    } else {
+        base_reply_reserve
+    };
+    user_rows.truncate(visible_lines.saturating_sub(reply_reserve));
+    if visible_lines > user_rows.len() + base_reply_reserve {
+        let mut spacer = user_rows.last().expect("nonempty user projection").clone();
+        spacer.kind = TranscriptRowKind::Spacer;
+        spacer.anchor.position = RowPosition::Spacer;
+        spacer.spans.clear();
+        spacer.image = None;
+        user_rows.push(spacer.clone());
+        // The plain gap that separates the pinned prompt from its reply, as in place.
+        if has_reply && visible_lines > user_rows.len() + base_reply_reserve {
+            spacer.role = TranscriptRole::Assistant;
+            spacer.anchor.position = RowPosition::UserLeadOut;
+            user_rows.push(spacer);
+        }
+    }
+    let tail_budget = visible_lines.saturating_sub(user_rows.len());
+    let grouped = rows
+        .iter()
+        .any(|row| row.kind == TranscriptRowKind::CardGroup || row.group_gutter != RowGutter::None);
+    let anchored = !viewport.follows_tail() && (grouped || rows.first().is_some_and(|row| {
+        let within_output = matches!(row.anchor.position, RowPosition::Card(position)
+            if matches!(position.section, crate::transcript_view::CardSection::Omission | crate::transcript_view::CardSection::Detail));
+        matches!(BrowseTarget::for_row(row), BrowseTarget::Output(_))
+            || (within_output && row_cache.fold().is_output_expanded(row.anchor.entry_id))
+    }));
+    let clip = |rows: &mut Vec<TranscriptRow>, budget| {
+        if anchored {
+            // Preserve the group or output anchor while the reader scrolls.
+            rows.truncate(budget);
+        } else if rows.len() > budget {
+            rows.drain(..rows.len() - budget);
+        }
+    };
+    clip(&mut rows, tail_budget);
+    if tail_budget >= 2
+        && let Some(header) = clipped_tail_assistant_header(
+            state,
+            &rows,
+            row_cache,
+            content_width,
+            active_reply(state),
+        )
+    {
+        clip(&mut rows, tail_budget - 1);
+        user_rows.push(header);
+    }
+    viewport.set_group_height(grouped.then_some(visible_lines.saturating_sub(user_rows.len())));
+    user_rows.append(&mut rows);
+    user_rows
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_transcript(
     frame: &mut Frame<'_>,
@@ -1118,7 +1215,6 @@ fn render_transcript(
         area.height = area.height.saturating_sub(1);
     }
     let conversation = area;
-    let active_reply = active_reply(state);
     let status_width = usize::from(content_area(conversation).width);
     // Why the last prompt failed; a run in progress shows in the status line.
     let status_lines = failure_lines(state, status_width, palette);
@@ -1141,99 +1237,7 @@ fn render_transcript(
     let mut links = Vec::new();
     let mut painted_images = Vec::new();
     let verbosity = row_cache.fold().verbosity();
-    let pinned = pinned_user_rows(state, viewport, row_cache, content_width);
-    let mut rows = viewport.visible_rows(&state.transcript, row_cache);
-    if let Some((user_id, mut user_rows)) = pinned {
-        let user_index = state.transcript.entry_index(user_id).unwrap_or(usize::MAX);
-        rows.retain(|row| {
-            state
-                .transcript
-                .entry_index(row.anchor.entry_id)
-                .is_some_and(|index| index > user_index)
-        });
-        let has_reply =
-            crate::transcript_view::shown_after_for(&state.transcript, user_id, verbosity)
-                .is_some();
-        let base_reply_reserve = if has_reply {
-            visible_lines.saturating_sub(1).min(2)
-        } else {
-            0
-        };
-        let has_images = user_rows
-            .iter()
-            .any(|row| row.kind == TranscriptRowKind::Image);
-        let reply_overflows = rows
-            .len()
-            .saturating_add(user_rows.len())
-            .saturating_add(usize::from(has_reply) * 2)
-            > visible_lines;
-        let reply_reserve = if has_reply && has_images && reply_overflows {
-            base_reply_reserve.max(visible_lines / 2)
-        } else {
-            base_reply_reserve
-        };
-        user_rows.truncate(visible_lines.saturating_sub(reply_reserve));
-        if visible_lines
-            >= user_rows
-                .len()
-                .saturating_add(base_reply_reserve)
-                .saturating_add(1)
-        {
-            let mut spacer = user_rows.last().expect("nonempty user projection").clone();
-            spacer.kind = TranscriptRowKind::Spacer;
-            spacer.anchor.position = RowPosition::Spacer;
-            spacer.spans.clear();
-            spacer.image = None;
-            user_rows.push(spacer.clone());
-            // The plain gap that separates the pinned prompt from its reply, as in place.
-            if has_reply
-                && visible_lines
-                    >= user_rows
-                        .len()
-                        .saturating_add(base_reply_reserve)
-                        .saturating_add(1)
-            {
-                spacer.role = TranscriptRole::Assistant;
-                spacer.anchor.position = RowPosition::UserLeadOut;
-                user_rows.push(spacer);
-            }
-        }
-        let mut tail_budget = visible_lines.saturating_sub(user_rows.len());
-        let anchored_output = !viewport.follows_tail()
-            && rows.first().is_some_and(|row| {
-                let within_output = matches!(row.anchor.position, RowPosition::Card(position)
-                    if matches!(position.section, crate::transcript_view::CardSection::Omission | crate::transcript_view::CardSection::Detail));
-                matches!(BrowseTarget::for_row(row), BrowseTarget::Output(_))
-                    || (within_output && row_cache.fold().is_output_expanded(row.anchor.entry_id))
-            });
-        if rows.len() > tail_budget {
-            if anchored_output {
-                // Preserve the output anchor while opening and scrolling retained lines.
-                rows.truncate(tail_budget);
-            } else {
-                rows.drain(..rows.len() - tail_budget);
-            }
-        }
-        let assistant_header = (tail_budget >= 2)
-            .then(|| {
-                clipped_tail_assistant_header(state, &rows, row_cache, content_width, active_reply)
-            })
-            .flatten();
-        if let Some(header) = assistant_header {
-            tail_budget = tail_budget.saturating_sub(1);
-            if rows.len() > tail_budget {
-                if anchored_output {
-                    rows.truncate(tail_budget);
-                } else {
-                    rows.drain(..rows.len() - tail_budget);
-                }
-            }
-            user_rows.push(header);
-        }
-        user_rows.append(&mut rows);
-        rows = user_rows;
-    }
-    rows.truncate(visible_lines);
+    let rows = visible_transcript_rows(state, viewport, row_cache);
     let painted_rows = rows.len();
     let selected_rows = selected_browse_rows(state, &rows, browse_selected);
     let mut fold_rows = Vec::new();
@@ -1472,6 +1476,10 @@ fn row_tool_in_progress(
             .entry(row.anchor.entry_id)
             .is_some_and(tool_in_progress),
         TranscriptRowKind::CardGroup => {
+            // Low and High groups consist exclusively of successful calls.
+            if verbosity != crate::transcript_view::Verbosity::Medium {
+                return false;
+            }
             // A repeated MCP call's row carries its own marker, which stays still while a call
             // awaits approval, as a single card would; the spinner must not replace it.
             let marked = row
@@ -2082,7 +2090,10 @@ fn selected_browse_rows(
                 entry_id,
                 source: block.source,
             }),
-        BrowseTarget::Entry(_) | BrowseTarget::Group(_) | BrowseTarget::Output(_) => rows
+        BrowseTarget::Entry(_)
+        | BrowseTarget::Group(_)
+        | BrowseTarget::Subgroup(_)
+        | BrowseTarget::Output(_) => rows
             .iter()
             .find(|row| {
                 BrowseTarget::for_row(row) == target
@@ -2165,6 +2176,8 @@ fn render_transcript_row(
             RowGutter::None => continue,
             RowGutter::Connector => RESULT_CONNECTOR,
             RowGutter::Indent => RESULT_INDENT,
+            RowGutter::NestedConnector => "  └ ",
+            RowGutter::NestedIndent => "    ",
         };
         let columns = u16::try_from(gutter.width())
             .unwrap_or(u16::MAX)
@@ -2425,13 +2438,16 @@ fn finished_age(
     match row.kind {
         TranscriptRowKind::CardAction => motion.finished_age(row.anchor.entry_id, frame),
         TranscriptRowKind::CardGroup => {
-            crate::transcript_view::card_run_for(&state.transcript, row.anchor.entry_id, verbosity)
-                .and_then(|(_, members)| {
-                    members
+            CardGroups::for_entry(&state.transcript, row.anchor.entry_id, verbosity).and_then(
+                |groups| {
+                    groups
+                        .for_target(BrowseTarget::for_row(row))?
+                        .members
                         .iter()
                         .filter_map(|member| motion.finished_age(*member, frame))
                         .min()
-                })
+                },
+            )
         }
         _ => None,
     }

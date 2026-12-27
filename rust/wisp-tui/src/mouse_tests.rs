@@ -2363,6 +2363,305 @@ async fn click_toggles_consecutive_bash_group_and_member_details() {
     assert!(ui.transcript_row_cache.fold().is_expanded(start));
 }
 
+fn exploration_ui(verbosity: Verbosity) -> LiveUi {
+    let mut ui = ui("");
+    ui.transcript_row_cache.fold_mut().set_verbosity(verbosity);
+    for path in ["a.rs", "b.rs"] {
+        finish_tool(
+            &mut ui,
+            path,
+            "read",
+            serde_json::json!({"path": path}),
+            "read output",
+        );
+    }
+    ui
+}
+
+fn mixed_activity_ui() -> LiveUi {
+    let mut ui = exploration_ui(Verbosity::Low);
+    finish_tool(
+        &mut ui,
+        "test",
+        "bash",
+        serde_json::json!({"command": "cargo test"}),
+        "passed",
+    );
+    ui
+}
+
+#[tokio::test]
+async fn nested_browse_preserves_disclosure() {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = mixed_activity_ui();
+    let start = ui.state.transcript.entries()[0].id;
+    let activity = BrowseTarget::Group(start);
+    let exploration = BrowseTarget::Subgroup(start);
+    let first = BrowseTarget::Entry(start);
+    let command = BrowseTarget::Entry(ui.state.transcript.entries()[2].id);
+    draw(&mut ui, 80, 24);
+    for (code, selected, targets) in [
+        (KeyCode::F(6), activity, vec![activity]),
+        (
+            KeyCode::Right,
+            activity,
+            vec![activity, exploration, command],
+        ),
+        (
+            KeyCode::Tab,
+            exploration,
+            vec![activity, exploration, command],
+        ),
+    ] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+        draw(&mut ui, 80, 24);
+        assert_eq!(ui.browse_selected, Some(selected));
+        assert_eq!(ui.visible_browse_targets(), targets);
+    }
+    let (_, copied) = ui.browse_target_copy_payload(exploration).unwrap();
+    assert_eq!(copied, "read a.rs\nread b.rs");
+    assert!(
+        ui.browse_target_copy_payload(activity)
+            .unwrap()
+            .1
+            .contains("cargo test")
+    );
+
+    for (code, selected) in [
+        (KeyCode::Enter, exploration),
+        (KeyCode::Tab, first),
+        (KeyCode::Right, first),
+        (KeyCode::BackTab, exploration),
+        (KeyCode::BackTab, activity),
+        (KeyCode::Left, activity),
+        (KeyCode::Char(' '), activity),
+    ] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+        draw(&mut ui, 80, 24);
+        assert_eq!(ui.browse_selected, Some(selected), "{code:?}");
+    }
+    let buffer = draw(&mut ui, 80, 24);
+    let (x, y) = cell_of(&buffer, "Explored 2 files");
+    let (read_x, _) = cell_of(&buffer, "Read a.rs");
+    assert!(read_x > x);
+    cell_of(&buffer, "read output");
+    plain_click(&mut ui, &writer, x, y).await;
+    draw(&mut ui, 40, 24);
+    assert_eq!(ui.browse_selected, Some(exploration));
+    assert_eq!(
+        ui.visible_browse_targets(),
+        [activity, exploration, command]
+    );
+    ui.handle_input(key(KeyCode::Left), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut ui, 40, 24);
+    assert_eq!(ui.browse_selected, Some(activity));
+    assert_eq!(ui.visible_browse_targets(), [activity]);
+}
+
+#[tokio::test]
+async fn long_expansion_keeps_header_visible() {
+    check_expansion_visibility(false, 30).await;
+    check_expansion_visibility(true, 30).await;
+    check_expansion_visibility(true, 6).await;
+}
+
+#[test]
+fn pinned_group_scrolls_every_member() {
+    let mut ui = ui("");
+    ui.transcript_row_cache
+        .fold_mut()
+        .set_verbosity(Verbosity::High);
+    ui.state
+        .transcript
+        .append_prompt("Inspect the project".into());
+    for index in 0..30 {
+        let path = format!("file-{index}.rs");
+        finish_tool(
+            &mut ui,
+            &path,
+            "read",
+            serde_json::json!({"path": path}),
+            "ok",
+        );
+    }
+    let last_read = |ui: &mut LiveUi| {
+        let screen = draw(ui, 60, 16);
+        (0..screen.area.height).rev().find_map(|y| {
+            let line = row_text(&screen, y);
+            line.split_once("Read file-")?
+                .1
+                .split_once('.')?
+                .0
+                .parse::<i32>()
+                .ok()
+        })
+    };
+    assert_eq!(last_read(&mut ui), Some(29));
+    for (step, expected) in [(-1, 28), (-1, 27), (1, 28), (1, 29)] {
+        ui.transcript_viewport.reduce(
+            TranscriptViewAction::ScrollLines(step),
+            &ui.state.transcript,
+            &mut ui.transcript_row_cache,
+        );
+        assert_eq!(last_read(&mut ui), Some(expected));
+    }
+    assert!(ui.transcript_viewport.follows_tail());
+}
+
+async fn check_expansion_visibility(pinned: bool, count: usize) {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = ui("");
+    ui.transcript_row_cache
+        .fold_mut()
+        .set_verbosity(Verbosity::Low);
+    if pinned {
+        ui.state
+            .transcript
+            .append_prompt("Inspect the project".into());
+    }
+    for i in 0..count {
+        let path = format!("file-{i}.rs");
+        finish_tool(
+            &mut ui,
+            &path,
+            "read",
+            serde_json::json!({"path":path}),
+            "ok",
+        );
+    }
+    finish_tool(
+        &mut ui,
+        "check",
+        "bash",
+        serde_json::json!({"command":"cargo check"}),
+        "ok",
+    );
+    let first = ui.state.transcript.entries()[usize::from(pinned)].id;
+    draw(&mut ui, 60, 16);
+    for code in [KeyCode::F(6), KeyCode::Right, KeyCode::Tab, KeyCode::Right] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+        draw(&mut ui, 60, 16);
+    }
+    assert_eq!(ui.browse_selected, Some(BrowseTarget::Subgroup(first)));
+    let targets = ui.visible_browse_targets();
+    assert!(targets.contains(&BrowseTarget::Subgroup(first)));
+    assert!(targets.contains(&BrowseTarget::Entry(first)));
+    let screen = draw(&mut ui, 60, 16);
+    cell_of(&screen, &format!("Explored {count} files"));
+    cell_of(&screen, "Read file-0.rs");
+    if pinned {
+        cell_of(&screen, "Inspect the project");
+    }
+    for target in targets {
+        if let BrowseTarget::Entry(id) = target {
+            let index = ui.state.transcript.entry_index(id).unwrap() - usize::from(pinned);
+            let label = if index == count {
+                "cargo check".to_owned()
+            } else {
+                format!("Read file-{index}.rs")
+            };
+            cell_of(&screen, &label);
+        }
+    }
+}
+
+#[test]
+fn late_read_moves_activity_header() {
+    let mut ui = ui("");
+    ui.transcript_row_cache
+        .fold_mut()
+        .set_verbosity(Verbosity::Low);
+    finish_tool(
+        &mut ui,
+        "check",
+        "bash",
+        serde_json::json!({"command":"cargo check"}),
+        "ok",
+    );
+    start_tool(
+        &mut ui,
+        "late",
+        "read",
+        serde_json::json!({"path":"late.rs"}),
+    );
+    for path in ["a.rs", "b.rs"] {
+        finish_tool(
+            &mut ui,
+            path,
+            "read",
+            serde_json::json!({"path":path}),
+            "ok",
+        );
+    }
+    let entries = ui.state.transcript.entries();
+    let (start, previous) = (entries[0].id, entries[2].id);
+    ui.transcript_viewport.reveal_entry(previous);
+    ui.browse_selected = Some(BrowseTarget::Group(previous));
+    ui.expand_selected_fold();
+    draw(&mut ui, 80, 24);
+    complete_tool(&mut ui, "late", "read", "ok");
+    ui.transcript_viewport.reduce(
+        TranscriptViewAction::OutputChanged,
+        &ui.state.transcript,
+        &mut ui.transcript_row_cache,
+    );
+    ui.reconcile_browse_selection();
+    let buffer = draw(&mut ui, 80, 24);
+    assert_eq!(ui.browse_selected, Some(BrowseTarget::Group(start)));
+    assert_eq!(
+        ui.transcript_viewport.scrolled_top().unwrap().entry_id,
+        start
+    );
+    cell_of(&buffer, "Activity 1 command, 3 reads");
+}
+
+#[tokio::test]
+async fn collapsing_revealed_member_keeps_selection() {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = mixed_activity_ui();
+    let entries = ui.state.transcript.entries();
+    let (start, second) = (entries[0].id, entries[1].id);
+    draw(&mut ui, 80, 24);
+    ui.reveal_card(second);
+    ui.browse_selected = Some(BrowseTarget::Entry(second));
+    cell_of(&draw(&mut ui, 80, 24), "Read b.rs");
+    for (target, text) in [
+        (BrowseTarget::Entry(second), "Read b.rs"),
+        (BrowseTarget::Subgroup(start), "Explored 2 files"),
+        (BrowseTarget::Group(start), "Activity"),
+    ] {
+        ui.handle_input(key(KeyCode::Left), &writer, 8192)
+            .await
+            .unwrap();
+        let buffer = draw(&mut ui, 80, 24);
+        assert_eq!(ui.browse_selected, Some(target));
+        assert!(ui.visible_browse_targets().contains(&target), "{text}");
+        cell_of(&buffer, text);
+    }
+}
+
+#[tokio::test]
+async fn high_exploration_folds_independently() {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = exploration_ui(Verbosity::High);
+    let start = ui.state.transcript.entries()[0].id;
+    let buffer = draw(&mut ui, 80, 24);
+    cell_of(&buffer, "Read a.rs");
+    let (x, y) = cell_of(&buffer, "Explored 2 files");
+    plain_click(&mut ui, &writer, x, y).await;
+    draw(&mut ui, 80, 24);
+    assert_eq!(ui.visible_browse_targets(), [BrowseTarget::Group(start)]);
+    ui.handle_input(key(KeyCode::F(6)), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(key(KeyCode::Right), &writer, 8192)
+        .await
+        .unwrap();
+    cell_of(&draw(&mut ui, 80, 24), "Read b.rs");
+}
+
 #[tokio::test]
 async fn keyboard_browse_distinguishes_group_header_from_first_member() {
     let (writer, _receiver) = mpsc::channel(16);
@@ -2415,7 +2714,8 @@ async fn keyboard_browse_distinguishes_group_header_from_first_member() {
                 "Ran 2 commands"
             }
             BrowseTarget::Entry(_) => "echo one",
-            BrowseTarget::Output(_)
+            BrowseTarget::Subgroup(_)
+            | BrowseTarget::Output(_)
             | BrowseTarget::Message(_)
             | BrowseTarget::CodeBlock { .. }
             | BrowseTarget::RunSummary(_) => {

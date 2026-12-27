@@ -164,8 +164,8 @@ use tokio::time::timeout;
 use tool_detail::{DetailAvailability, ToolDetailPresentation};
 use transcript::{TranscriptEntryId, TranscriptEntryKind, TranscriptRole};
 use transcript_view::{
-    BrowseTarget, RowPosition, TranscriptRowCache, TranscriptRowKind, TranscriptViewAction,
-    TranscriptViewport, Verbosity, card_run_for,
+    BrowseTarget, CardGroups, RowPosition, TranscriptRowCache, TranscriptRowKind,
+    TranscriptViewAction, TranscriptViewport, Verbosity,
 };
 use ui::{ComposerLayoutCache, ConnectionInfo};
 use wisp_client::ClientError;
@@ -3825,9 +3825,11 @@ impl LiveUi {
     }
 
     fn visible_browse_targets(&mut self) -> Vec<BrowseTarget> {
-        let rows = self
-            .transcript_viewport
-            .visible_rows(&self.state.transcript, &mut self.transcript_row_cache);
+        let rows = ui::visible_transcript_rows(
+            &self.state,
+            &mut self.transcript_viewport,
+            &mut self.transcript_row_cache,
+        );
         let mut entries = Vec::new();
         let mut seen = HashSet::new();
         let mut code_blocks_by_entry: HashMap<TranscriptEntryId, Vec<markdown::CodeBlock>> =
@@ -3863,10 +3865,9 @@ impl LiveUi {
                 }
                 continue;
             }
-            if !matches!(
-                row.kind,
-                TranscriptRowKind::Header | TranscriptRowKind::Content
-            ) {
+            // A pinned label alone can fill a very short viewport. Only offer
+            // the message when some of its content is actually visible.
+            if row.kind != TranscriptRowKind::Content {
                 continue;
             }
             let Some(entry) = self.state.transcript.entry(row.anchor.entry_id) else {
@@ -3878,9 +3879,6 @@ impl LiveUi {
             let message_target = BrowseTarget::Message(entry.id);
             if seen.insert(message_target) {
                 entries.push(message_target);
-            }
-            if row.kind != TranscriptRowKind::Content {
-                continue;
             }
             let Some(code_offset) = row
                 .spans
@@ -4076,12 +4074,13 @@ impl LiveUi {
                 };
                 (!text.is_empty()).then(|| ("output".into(), text.to_owned()))
             }
-            BrowseTarget::Group(entry_id) => {
-                let verbosity = self.transcript_row_cache.fold().verbosity();
-                let (_, members) = card_run_for(&self.state.transcript, entry_id, verbosity)?;
-                let lines = members
-                    .into_iter()
-                    .filter_map(|id| self.state.transcript.entry(id))
+            BrowseTarget::Group(entry_id) | BrowseTarget::Subgroup(entry_id) => {
+                let groups = self.browse_groups(entry_id)?;
+                let lines = groups
+                    .for_target(target)?
+                    .members
+                    .iter()
+                    .filter_map(|id| self.state.transcript.entry(*id))
                     .filter_map(|entry| entry.tool_card())
                     .map(|card| {
                         if card.action_arguments.is_empty() {
@@ -4134,13 +4133,26 @@ impl LiveUi {
         self.open_turn_diff(turn, writer, limit).await
     }
 
-    fn selected_closed_group(&self) -> Option<TranscriptEntryId> {
-        let BrowseTarget::Group(selected) = self.browse_selected? else {
-            return None;
-        };
-        let verbosity = self.transcript_row_cache.fold().verbosity();
-        let (start, members) = card_run_for(&self.state.transcript, selected, verbosity)?;
-        (!self.transcript_row_cache.fold().is_run_expanded(&members)).then_some(start)
+    fn browse_groups(&self, entry: TranscriptEntryId) -> Option<CardGroups> {
+        CardGroups::for_entry(
+            &self.state.transcript,
+            entry,
+            self.transcript_row_cache.fold().verbosity(),
+        )
+    }
+
+    /// Leave the live tail only if expanding would push the control out of view.
+    fn expand_browse_group(&mut self, group: transcript_view::CardGroup<'_>) {
+        if group.is_open(self.transcript_row_cache.fold()) {
+            return;
+        }
+        group.set_open(self.transcript_row_cache.fold_mut(), true);
+        if self.transcript_viewport.follows_tail()
+            && self.transcript_viewport.is_sized()
+            && !self.visible_browse_targets().contains(&group.target)
+        {
+            self.transcript_viewport.reveal_group(group);
+        }
     }
 
     fn expand_selected_fold(&mut self) {
@@ -4148,10 +4160,12 @@ impl LiveUi {
             return;
         };
         match selected {
-            BrowseTarget::Group(_) => {
-                if let Some(start) = self.selected_closed_group() {
-                    self.transcript_row_cache.fold_mut().expand_group(start);
-                    self.browse_selected = Some(BrowseTarget::Group(start));
+            BrowseTarget::Group(entry) | BrowseTarget::Subgroup(entry) => {
+                if let Some(groups) = self.browse_groups(entry)
+                    && let Some(group) = groups.for_target(selected)
+                {
+                    self.expand_browse_group(group);
+                    self.browse_selected = Some(group.target);
                 }
             }
             BrowseTarget::Entry(entry) => self.transcript_row_cache.fold_mut().expand(entry),
@@ -4173,43 +4187,44 @@ impl LiveUi {
     /// card was expanded on its own.
     fn toggle_clicked_fold(&mut self, target: BrowseTarget) {
         let entry = target.entry_id();
-        let verbosity = self.transcript_row_cache.fold().verbosity();
-        let group = matches!(target, BrowseTarget::Group(_))
-            .then(|| card_run_for(&self.state.transcript, entry, verbosity))
-            .flatten();
-        let entry_expanded = self
-            .state
-            .transcript
-            .entry(entry)
-            .is_some_and(|e| self.transcript_row_cache.fold().is_entry_expanded(e));
-        let fold = self.transcript_row_cache.fold_mut();
-        let mut selected = entry;
-        if matches!(target, BrowseTarget::Output(_)) {
+        let selected = if matches!(target, BrowseTarget::Group(_) | BrowseTarget::Subgroup(_)) {
+            let Some(groups) = self.browse_groups(entry) else {
+                return;
+            };
+            let Some(group) = groups.for_target(target) else {
+                return;
+            };
+            if group.is_open(self.transcript_row_cache.fold()) {
+                group.set_open(self.transcript_row_cache.fold_mut(), false);
+            } else {
+                self.expand_browse_group(group);
+            }
+            group.target
+        } else if matches!(target, BrowseTarget::Output(_)) {
+            let fold = self.transcript_row_cache.fold_mut();
             if fold.is_output_expanded(entry) {
                 fold.collapse_output(entry);
             } else {
                 fold.expand_output(entry);
             }
             self.transcript_viewport.reveal_output(entry);
-        } else if matches!(target, BrowseTarget::Group(_)) {
-            if let Some((start, members)) = group {
-                if fold.is_run_expanded(&members) {
-                    fold.collapse_group(&members);
-                } else {
-                    fold.expand_group(start);
-                }
-                selected = start;
-            }
-        } else if entry_expanded {
-            fold.collapse(entry);
+            target
         } else {
-            fold.expand(entry);
-        }
+            let fold = self.transcript_row_cache.fold_mut();
+            if self
+                .state
+                .transcript
+                .entry(entry)
+                .is_some_and(|e| fold.is_entry_expanded(e))
+            {
+                fold.collapse(entry);
+            } else {
+                fold.expand(entry);
+            }
+            target
+        };
         if self.browse_selected.is_some() {
-            self.browse_selected = Some(match target {
-                BrowseTarget::Group(_) => BrowseTarget::Group(selected),
-                _ => target,
-            });
+            self.browse_selected = Some(selected);
         }
         self.render_pending = true;
     }
@@ -4225,7 +4240,6 @@ impl LiveUi {
             return;
         }
         let entry = selected.entry_id();
-        let verbosity = self.transcript_row_cache.fold().verbosity();
         let entry_expanded = self
             .state
             .transcript
@@ -4236,13 +4250,18 @@ impl LiveUi {
             self.transcript_viewport.reveal_output(entry);
         } else if matches!(selected, BrowseTarget::Entry(_)) && entry_expanded {
             self.transcript_row_cache.fold_mut().collapse(entry);
-        } else if let Some((start, members)) =
-            card_run_for(&self.state.transcript, entry, verbosity)
-        {
-            self.transcript_row_cache
-                .fold_mut()
-                .collapse_group(&members);
-            self.browse_selected = Some(BrowseTarget::Group(start));
+        } else if let Some(groups) = self.browse_groups(entry) {
+            // Left closes the nearest open level, even when all three rows share an ID.
+            let fold = self.transcript_row_cache.fold_mut();
+            let group = groups
+                .subgroup()
+                .filter(|inner| !matches!(selected, BrowseTarget::Group(_)) && inner.is_open(fold))
+                .unwrap_or_else(|| groups.outer());
+            group.set_open(fold, false);
+            self.browse_selected = Some(group.target);
+            // A jump or search may have placed a now-hidden member at the top.
+            self.transcript_viewport
+                .reanchor(&self.state.transcript, &mut self.transcript_row_cache);
         }
         self.notice = Some(self.browse_notice());
         self.render_pending = true;
@@ -4300,12 +4319,14 @@ impl LiveUi {
     /// current start.
     fn current_browse_target(&self, target: BrowseTarget) -> BrowseTarget {
         match target {
-            BrowseTarget::Group(entry) => card_run_for(
-                &self.state.transcript,
-                entry,
-                self.transcript_row_cache.fold().verbosity(),
-            )
-            .map_or(target, |(start, _)| BrowseTarget::Group(start)),
+            BrowseTarget::Group(entry) | BrowseTarget::Subgroup(entry) => {
+                self.browse_groups(entry).map_or(target, |groups| {
+                    groups
+                        .for_target(target)
+                        .unwrap_or_else(|| groups.outer())
+                        .target
+                })
+            }
             BrowseTarget::Entry(_)
             | BrowseTarget::Output(_)
             | BrowseTarget::Message(_)
@@ -4320,9 +4341,12 @@ impl LiveUi {
         }
         let previous = self.browse_selected.expect("checked above");
         let selected = self.current_browse_target(previous);
-        if let (BrowseTarget::Group(from), BrowseTarget::Group(to)) = (previous, selected) {
-            self.transcript_viewport.follow_moved_group_header(from, to);
-        }
+        self.transcript_viewport.follow_moved_group_header(
+            &self.state.transcript,
+            self.transcript_row_cache.fold(),
+            previous,
+            selected,
+        );
         let entries = self.visible_browse_targets();
         if entries.contains(&selected) {
             self.browse_selected = Some(selected);
@@ -5381,13 +5405,7 @@ impl LiveUi {
     /// transcript.
     fn reveal_card(&mut self, entry: TranscriptEntryId) {
         let fold = self.transcript_row_cache.fold_mut();
-        if let Some((start, members)) =
-            card_run_for(&self.state.transcript, entry, fold.verbosity())
-        {
-            if !fold.is_run_expanded(&members) {
-                fold.expand_group(start);
-            }
-        }
+        fold.reveal_groups(&self.state.transcript, entry);
         fold.expand(entry);
         self.transcript_viewport.reveal_entry(entry);
     }
@@ -5716,16 +5734,14 @@ impl LiveUi {
                 ) {
                     return Ok(LoopControl::Continue);
                 }
-                if let Some(target @ BrowseTarget::Output(_)) = self.browse_selected {
+                if let Some(
+                    target @ (BrowseTarget::Output(_)
+                    | BrowseTarget::Group(_)
+                    | BrowseTarget::Subgroup(_)),
+                ) = self.browse_selected
+                {
                     self.toggle_clicked_fold(target);
-                    return Ok(LoopControl::Continue);
-                }
-                if matches!(self.browse_selected, Some(BrowseTarget::Group(_))) {
-                    if self.selected_closed_group().is_some() {
-                        self.expand_selected_fold();
-                    } else {
-                        self.collapse_selected_fold();
-                    }
+                    self.notice = Some(self.browse_notice());
                     return Ok(LoopControl::Continue);
                 }
                 let selected = self.browse_selected.map(BrowseTarget::entry_id);
@@ -5748,6 +5764,7 @@ impl LiveUi {
                 if let Some(
                     target @ (BrowseTarget::Entry(_)
                     | BrowseTarget::Group(_)
+                    | BrowseTarget::Subgroup(_)
                     | BrowseTarget::Output(_)),
                 ) = self.browse_selected
                 {
