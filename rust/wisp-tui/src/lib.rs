@@ -2280,7 +2280,10 @@ impl LiveUi {
                         &self.bindings,
                         palette,
                         Some(connection),
-                        painted.conversation.prefix_visible(),
+                        self.state
+                            .pending_approval
+                            .as_ref()
+                            .map(|pending| (pending, painted.conversation.prefix_visible())),
                     );
                 }
                 return;
@@ -2351,9 +2354,9 @@ impl LiveUi {
             } else {
                 None
             };
-            let docked_height = if overlay == Some(OverlayKind::Discovery)
-                && matches!(self.discovery_view, Some(DiscoveryView::Permissions(_)))
-            {
+            let permissions_open = overlay == Some(OverlayKind::Discovery)
+                && matches!(self.discovery_view, Some(DiscoveryView::Permissions(_)));
+            let docked_height = if permissions_open {
                 Some(discovery_view::permissions_panel_height(&self.state))
             } else if overlay == Some(OverlayKind::Discovery)
                 && matches!(self.discovery_view, Some(DiscoveryView::Codemode(_)))
@@ -2406,9 +2409,14 @@ impl LiveUi {
                 .map(side_panel::overlay_area),
                 None => ui::overlay_area(body),
             };
-            let Some((kind, area)) = overlay.zip(area) else {
+            let Some((kind, mut area)) = overlay.zip(area) else {
                 return;
             };
+            // The four numbered modes need four rows plus borders and up to
+            // two rows of hints. Cover the composer if the dock cannot fit them.
+            if permissions_open && area.height < 8 {
+                area.height = column.height.min(8);
+            }
             ui::clear_overlay(frame, area, palette);
             painted.popup = Some(area);
             popup_rect.set(Some(area));
@@ -10820,6 +10828,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut live_ui = LiveUi {
             state,
@@ -11197,6 +11207,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut live_ui = LiveUi {
             state,
@@ -11284,6 +11296,8 @@ mod tests {
             grants_allowed: false,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         }
     }
 
@@ -11875,6 +11889,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
         let connection = ConnectionInfo {
@@ -11994,6 +12010,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut approval_ui = LiveUi {
             state: approval_state,
@@ -12173,6 +12191,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             }));
 
         let control = approval_ui
@@ -13066,6 +13086,8 @@ mod tests {
                     grants_allowed: true,
                     session_only_yolo: false,
                     command_prefix: None,
+                    prompt_reason: None,
+                    outside_sandbox: false,
                 })),
                 &writer_tx,
                 MAX_APPLICATION_FRAME_BYTES,

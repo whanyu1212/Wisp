@@ -1456,6 +1456,13 @@ impl BackendEvent {
                     grants_allowed,
                     session_only_yolo,
                     command_prefix,
+                    prompt_reason: optional_bounded_display_string_field(
+                        value,
+                        &event_type,
+                        "prompt_reason",
+                        540,
+                    )?,
+                    outside_sandbox: bool_field_or(value, &event_type, "outside_sandbox", false)?,
                 })
             }
             // A proxied call's target is resolved before any approval; its card shows
@@ -3212,6 +3219,8 @@ fn project_live_approval_requested(
         grants_allowed: payload.grants_allowed,
         session_only_yolo: payload.session_only_yolo,
         command_prefix: payload.command_prefix.clone(),
+        prompt_reason: payload.prompt_reason.as_deref().cloned(),
+        outside_sandbox: payload.outside_sandbox,
     })
 }
 

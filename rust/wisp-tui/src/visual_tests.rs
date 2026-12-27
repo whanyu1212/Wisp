@@ -175,6 +175,8 @@ fn fixture(scenario: &str) -> LiveUi {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: true,
         });
     }
     if scenario == "mcp" {
@@ -3582,6 +3584,8 @@ fn approval_dock_renders_inline_edit_diff_and_bash_prefix_choice() {
         grants_allowed: true,
         session_only_yolo: false,
         command_prefix: Some("uv run pytest".into()),
+        prompt_reason: None,
+        outside_sandbox: true,
     });
     let bash_buf = draw(&mut ui, 90, 24);
     let _ = row_containing(&bash_buf, "$ uv run pytest");

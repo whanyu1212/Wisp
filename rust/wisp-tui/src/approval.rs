@@ -31,6 +31,31 @@ pub(super) fn digit(index: usize) -> &'static str {
     ["1", "2", "3"][index]
 }
 
+/// Keep the dock and scrollable help tied to the same request, even when the
+/// project's permission snapshot refreshes while a decision is pending.
+pub(super) fn explanation(pending: &PendingApproval) -> Vec<String> {
+    let mut lines = Vec::new();
+    if pending.name == "bash"
+        && let Some(cwd) = pending
+            .arguments
+            .get("cwd")
+            .and_then(|value| value.as_str())
+    {
+        // Quote whitespace and literal backslashes before terminal sanitization:
+        // a tab, spaces and the two characters `\t` can name different folders.
+        let path = if cwd.contains(['"', '\\']) || cwd.chars().any(char::is_whitespace) {
+            format!("{cwd:?}")
+        } else {
+            cwd.to_owned()
+        };
+        lines.push(format!("cwd: {}", crate::ui::sanitize_for_terminal(&path)));
+    }
+    if let Some(reason) = &pending.prompt_reason {
+        lines.push(crate::ui::sanitize_for_terminal(reason).replace('\n', " "));
+    }
+    lines
+}
+
 impl Choice {
     pub fn shortcut(self) -> (char, &'static str) {
         match self {

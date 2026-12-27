@@ -675,7 +675,7 @@ class ConfiguredToolExecutor:
                         return
                     else:
                         async with aclosing(
-                            self._approval_events(tool_call, tool, target)
+                            self._approval_events(tool_call, tool, target, automatic.review)
                         ) as approvals:
                             async for event in approvals:
                                 yield event
@@ -710,8 +710,34 @@ class ConfiguredToolExecutor:
 
         yield self._prepare_outcome(tool_call, outcome, target=self.resolve_target(tool_call))
 
+    def _approval_reason(self, tool: Tool, review: ToolApprovalReviewed | None) -> str:
+        if confirms_every_call(tool):
+            return "This change requires confirmation every time."
+        if review is not None:
+            return f"Auto commands: {review.reason}"
+        mode = self._approval_policy.mode
+        if mode == "ask":
+            return "Ask mode requires approval."
+        if mode == "auto":
+            if tool.safety == "command":
+                return "Auto edits: commands require approval."
+            return "Auto edits: this call is not an eligible workspace edit."
+        if mode == "auto_commands":
+            if type(tool) is not BashTool:
+                return (
+                    "Auto commands only covers eligible workspace edits and local shell commands."
+                )
+            if self._command_reviewer is None:
+                return "Auto commands: no command reviewer is available."
+            return "Auto commands could not approve this call."
+        return "This call requires approval."
+
     async def _approval_events(
-        self, tool_call: ToolCall, tool: Tool, target: str | None
+        self,
+        tool_call: ToolCall,
+        tool: Tool,
+        target: str | None,
+        review: ToolApprovalReviewed | None,
     ) -> AsyncGenerator[ToolApprovalRequested | ToolApprovalResolved, None]:
         """Prepare, publish and settle one approval, cancelling abandoned requests."""
 
@@ -729,6 +755,13 @@ class ConfiguredToolExecutor:
                 grants_allowed=not confirms_every_call(tool),
                 session_only_yolo=self._approval_policy.session_only_yolo,
                 command_prefix=self._approval_policy.suggested_command_prefix(tool, arguments),
+                prompt_reason=self._approval_reason(tool, review),
+                outside_sandbox=(
+                    type(tool) is BashTool
+                    and target is None
+                    and arguments.get("operation") in (None, "run", "start")
+                    and self._context.command_sandbox is None
+                ),
             )
             decision = await self._approval_policy.await_approval(
                 tool, call_id=tool_call.call_id, arguments=arguments
@@ -1207,7 +1240,9 @@ class ConfiguredToolExecutor:
                         )
                 else:
                     async with self._nested_approval_lock:
-                        denied = await self._approve_codemode_call(tool_call, tool, target)
+                        denied = await self._approve_codemode_call(
+                            tool_call, tool, target, automatic.review
+                        )
                     if denied is not None:
                         return replace(denied, approval_note=automatic.note)
             name = target or tool_call.name
@@ -1296,7 +1331,11 @@ class ConfiguredToolExecutor:
         return _failure_outcome(log.ended_first, failure_code="policy_denied")
 
     async def _approve_codemode_call(
-        self, tool_call: ToolCall, tool: Tool, target: str | None
+        self,
+        tool_call: ToolCall,
+        tool: Tool,
+        target: str | None,
+        review: ToolApprovalReviewed | None,
     ) -> _ToolRunOutcome | None:
         """Deliver a child's approval reliably; clear it when its script is interrupted."""
 
@@ -1317,7 +1356,7 @@ class ConfiguredToolExecutor:
                 log.approvals[scope] = finished
             try:
                 return await self._request_codemode_approval(
-                    tool_call, tool, target, self._progress_sink
+                    tool_call, tool, target, review, self._progress_sink
                 )
             finally:
                 finished.set()
@@ -1326,13 +1365,20 @@ class ConfiguredToolExecutor:
         return _failure_outcome("The script has ended", failure_code="approval_denied")
 
     async def _request_codemode_approval(
-        self, tool_call: ToolCall, tool: Tool, target: str | None, sink: LiveEventSink
+        self,
+        tool_call: ToolCall,
+        tool: Tool,
+        target: str | None,
+        review: ToolApprovalReviewed | None,
+        sink: LiveEventSink,
     ) -> _ToolRunOutcome | None:
         """Forward one child approval and clear its prompt on an interrupted delivery."""
 
         settled = False
         try:
-            async with aclosing(self._approval_events(tool_call, tool, target)) as approvals:
+            async with aclosing(
+                self._approval_events(tool_call, tool, target, review)
+            ) as approvals:
                 async for event in approvals:
                     # Approval delivery is required, unlike best-effort progress.
                     await sink(event)

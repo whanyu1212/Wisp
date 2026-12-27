@@ -663,6 +663,10 @@ pub struct PendingApproval {
     pub session_only_yolo: bool,
     /// Canonical bash command prefix that can be saved as a per-project allow rule.
     pub command_prefix: Option<String>,
+    /// The backend's explanation for this exact call, even for a nested request.
+    pub prompt_reason: Option<String>,
+    /// Only a positive assertion identifies an unrestricted shell launch.
+    pub outside_sandbox: bool,
 }
 
 /// One queue item retained by the reducer.
@@ -7603,6 +7607,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             });
             let mut ids = DeterministicIds::default();
             let effects = reduce(
@@ -7645,6 +7651,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             });
             let effects = reduce(
                 &mut state,
@@ -8102,6 +8110,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut ids = DeterministicIds::default();
         reduce(&mut state, UiAction::Permissions(None), &mut ids).unwrap();
@@ -8219,6 +8229,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         state.current_command = Some(ActiveCommand {
             id: "prompt-1".into(),
@@ -8274,6 +8286,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let before = state.clone();
         let mut ids = DeterministicIds::default();
@@ -11334,6 +11348,8 @@ mod tests {
                     grants_allowed: true,
                     session_only_yolo: false,
                     command_prefix: None,
+                    prompt_reason: None,
+                    outside_sandbox: false,
                 })),
                 &mut ids,
             )
@@ -11457,6 +11473,8 @@ mod tests {
                                 grants_allowed: true,
                                 session_only_yolo: false,
                                 command_prefix: None,
+                                prompt_reason: None,
+                                outside_sandbox: false,
                             },
                         )),
                         &mut ids,
@@ -11520,6 +11538,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             })),
             &mut ids,
         )
@@ -11565,6 +11585,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             })),
             &mut ids,
         )
@@ -11779,6 +11801,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             })),
             &mut ids,
         )
@@ -11995,6 +12019,8 @@ mod tests {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             })),
             &mut ids,
         )
@@ -12029,6 +12055,8 @@ mod tests {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut ids = DeterministicIds::default();
         let effects = reduce(&mut state, UiAction::Cancel, &mut ids).unwrap();
@@ -12069,6 +12097,8 @@ mod tests {
             grants_allowed: false,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         });
         let mut ids = DeterministicIds::default();
         let effects = reduce(

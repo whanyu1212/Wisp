@@ -41,6 +41,8 @@ fn approval(id: &str) -> UiAction {
         grants_allowed: true,
         session_only_yolo: false,
         command_prefix: None,
+        prompt_reason: None,
+        outside_sandbox: false,
     }))
 }
 fn draw(ui: &mut LiveUi) {

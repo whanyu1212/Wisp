@@ -1091,6 +1091,8 @@ async fn theme_toggles_preserve_unsendable_approval_trust_and_cancellation_notic
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             })
         };
         ui.dispatch(UiAction::BackendEvent(event), &writer, 1)

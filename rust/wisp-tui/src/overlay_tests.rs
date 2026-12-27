@@ -545,6 +545,8 @@ async fn decisions_preempt_every_overlay_even_before_the_next_frame() {
                         grants_allowed: true,
                         session_only_yolo: false,
                         command_prefix: None,
+                        prompt_reason: None,
+                        outside_sandbox: false,
                     })
                 };
                 let draft = ui.editor.clone();
@@ -1093,6 +1095,8 @@ async fn panel_overlay_yields_to_ctrl_c_decisions_and_overlays() {
             grants_allowed: true,
             session_only_yolo: false,
             command_prefix: None,
+            prompt_reason: None,
+            outside_sandbox: false,
         })),
         &writer,
         8192,
@@ -2262,6 +2266,8 @@ async fn key_help_footer_and_outside_clicks_close_without_answering_decision() {
                 grants_allowed: true,
                 session_only_yolo: false,
                 command_prefix: None,
+                prompt_reason: None,
+                outside_sandbox: false,
             });
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();

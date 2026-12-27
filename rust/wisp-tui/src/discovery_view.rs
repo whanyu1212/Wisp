@@ -93,10 +93,10 @@ impl ChoiceView {
 }
 
 const PERMISSION_CHOICES: [(char, &str, PermissionMode); 4] = [
-    ('1', "Ask before changes", PermissionMode::Ask),
+    ('1', "Ask before changes and commands", PermissionMode::Ask),
     (
         '2',
-        "Auto edits — workspace edits; ask before commands",
+        "Auto edits — eligible workspace edits only",
         PermissionMode::Auto,
     ),
     (
@@ -106,7 +106,7 @@ const PERMISSION_CHOICES: [(char, &str, PermissionMode); 4] = [
     ),
     (
         '4',
-        "YOLO — allow tools without asking",
+        "YOLO — unrestricted commands; skip routine prompts",
         PermissionMode::Yolo,
     ),
 ];
@@ -827,7 +827,12 @@ fn render_permissions(
         );
     }
     let layout = Dialog {
-        title: "Project permissions",
+        // Below five body rows the choices alone can fill the dialog.
+        title: if !rules.is_empty() && area.height < 9 {
+            "Rules bypass Ask"
+        } else {
+            "Project permissions"
+        },
         tabs: &[],
         filter: None,
         hints: &hints,
@@ -842,8 +847,18 @@ fn render_permissions(
     );
     let width = usize::from(inner.width);
     let muted = Style::default().fg(palette.muted);
+    let choices = PERMISSION_CHOICES.map(|(key, label, mode)| {
+        let text = if width >= 36 {
+            label
+        } else if mode == PermissionMode::Ask {
+            "Ask"
+        } else {
+            label.split_once(" — ").map_or(label, |(name, _)| name)
+        };
+        (key, text, mode)
+    });
     let mut lines = choice_lines(
-        &PERMISSION_CHOICES,
+        &choices,
         view.selected,
         snapshot.map(|snapshot| snapshot.mode),
         width,
@@ -891,7 +906,17 @@ fn render_permissions(
         });
     let footer_rows = 1 + usize::from(status.is_some()) + 1 + usize::from(project_row.is_some());
     let mut visible_rules: std::ops::Range<usize> = 0..0;
-    if !rules.is_empty() {
+    if !rules.is_empty() && area.height >= 9 {
+        // A wrapped footer or short terminal can leave no room to list rules.
+        // Changing the mode still keeps every rule in effect.
+        let warning = [
+            "Saved prefixes allow other arguments outside the sandbox, even in Ask.",
+            "Rules bypass Ask and run outside the sandbox.",
+        ]
+        .into_iter()
+        .find(|text| text.width() <= width)
+        .unwrap_or("Rules bypass Ask");
+        lines.push(Line::styled(warning, Style::default().fg(palette.warning)));
         let fixed_rows = PERMISSION_CHOICES.len() + 2 + footer_rows;
         let slots = usize::from(inner.height).saturating_sub(fixed_rows);
         let window = slots.min(rules.len());
@@ -905,7 +930,6 @@ fn render_permissions(
                 .min(max_start);
             let end = start + window;
             visible_rules = start..end;
-            lines.push(Line::default());
             let heading = if rules.len() > window {
                 format!(
                     "Saved command rules ({}–{} of {})",
@@ -937,7 +961,7 @@ fn render_permissions(
     let scope = if snapshot.is_some_and(|snapshot| snapshot.session_only_yolo) {
         "Elevated modes are not saved here. Changing mode clears grants."
     } else {
-        "Saved for this project. Changing mode clears temporary grants."
+        "Project default. Mode changes clear session grants, keep saved rules."
     };
     lines.push(Line::styled(terminal_row(scope, width), muted));
     lines.extend(project_row);
@@ -968,7 +992,11 @@ fn choice_lines<T: PartialEq>(
         .iter()
         .enumerate()
         .map(|(index, (key, label, value))| {
-            let suffix = (current.as_ref() == Some(value)).then_some("  current");
+            let suffix = (current.as_ref() == Some(value)).then_some(if width < 30 {
+                " *"
+            } else {
+                "  current"
+            });
             crate::ui::choice_line_with_suffix(
                 &key.to_string(),
                 label,
@@ -1132,7 +1160,8 @@ pub(crate) fn permissions_panel_height(state: &UiState) -> u16 {
     let project = snapshot.is_some_and(|snapshot| snapshot.project_path.is_some());
     let rules = snapshot.map_or(0, |snapshot| snapshot.command_allow_rules.len());
     let rule_rows = if rules > 0 {
-        u16::try_from(rules.min(8) + 2).unwrap_or(10)
+        // Reserve the warning, heading and a second footer row for wrapped keys.
+        u16::try_from(rules.min(8) + 3).unwrap_or(11)
     } else {
         0
     };
@@ -1523,6 +1552,10 @@ mod tests {
         );
         assert!(text.contains("cargo test"), "{text}");
         assert!(text.contains("uv run pytest"), "{text}");
+        assert!(
+            text.contains("other arguments outside the sandbox, even in Ask."),
+            "{text}"
+        );
 
         // Move past the 4 modes onto the first saved rule (`cargo test`), then press `d`.
         for _ in 0..5 {
@@ -1538,6 +1571,25 @@ mod tests {
             DiscoveryAction::Refresh(UiAction::RevokeCommandRule(ref prefix))
                 if prefix == "cargo test"
         ));
+    }
+
+    #[test]
+    fn saved_rules_warn_in_ask() {
+        let mut state = UiState::new("fake".into(), None, None);
+        state.permissions.snapshot = Some(Arc::new(wisp_protocol::events::PermissionState {
+            mode: PermissionMode::Ask,
+            saved_mode: Some(PermissionMode::Ask),
+            project_path: Some("/projects/wisp".into()),
+            session_only_yolo: false,
+            command_allow_rules: vec!["cargo test".into()],
+        }));
+        let mut view = DiscoveryView::permissions();
+        let screen = draw(&mut view, &state, 56, permissions_panel_height(&state));
+        assert!(screen.contains("cargo test"), "{screen}");
+        for (width, height) in [(56, 13), (30, 9), (30, 8)] {
+            let compact = draw(&mut view, &state, width, height);
+            assert!(compact.contains("Rules bypass Ask"), "{compact}");
+        }
     }
 
     #[test]

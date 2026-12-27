@@ -1538,6 +1538,7 @@ pub fn bounded_tool_arguments_map(name: &str, arguments: &Map<String, Value>) ->
         "bash" => &[
             "operation",
             "command",
+            "cwd",
             "process_id",
             "wait_seconds",
             "until",
