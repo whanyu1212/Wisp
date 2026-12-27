@@ -53,7 +53,7 @@ fn inputs(source: ScriptedEvents, mouse_enabled: bool) -> (Result<(), Error>, Ve
     );
     let mut received = Vec::new();
     while let Ok(input) = receiver.try_recv() {
-        received.push(input);
+        received.push(input.input);
     }
     (result, received)
 }
@@ -96,6 +96,27 @@ fn input_forwards_focus_ignores_releases() {
         matches!(&received[..], [Input::Focus(true), Input::Key(a), Input::Key(b), Input::Paste(text), Input::Redraw, Input::Focus(false)]
         if *a == key && *b == repeat && text == "paste\ntext")
     );
+}
+
+#[test]
+fn input_burst_survives_backpressure() {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let (stop, stop_rx) = watch::channel(false);
+    drop(stop);
+    let down = Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let approve = Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    let source = ScriptedEvents::new([down.clone(), down, approve]);
+    let producer = std::thread::spawn(move || {
+        input_task(sender, stop_rx, &InputGate::default(), false, source)
+    });
+    let first = receiver.blocking_recv().unwrap();
+    let paint = std::time::Instant::now();
+    receiver.blocking_recv().unwrap();
+    let last = receiver.blocking_recv().unwrap();
+    producer.join().unwrap().unwrap();
+    assert!(matches!(last.input, Input::Key(key) if key.code == KeyCode::Char('y')));
+    assert_eq!(last.read_at, first.read_at);
+    assert!(last.read_at <= paint);
 }
 
 #[test]

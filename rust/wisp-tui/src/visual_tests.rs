@@ -177,6 +177,7 @@ fn fixture(scenario: &str) -> LiveUi {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: true,
+            inspection: None,
         });
     }
     if scenario == "mcp" {
@@ -3586,6 +3587,7 @@ fn approval_dock_renders_inline_edit_diff_and_bash_prefix_choice() {
         command_prefix: Some("uv run pytest".into()),
         prompt_reason: None,
         outside_sandbox: true,
+        inspection: None,
     });
     let bash_buf = draw(&mut ui, 90, 24);
     let _ = row_containing(&bash_buf, "$ uv run pytest");

@@ -547,6 +547,7 @@ async fn decisions_preempt_every_overlay_even_before_the_next_frame() {
                         command_prefix: None,
                         prompt_reason: None,
                         outside_sandbox: false,
+                        inspection: None,
                     })
                 };
                 let draft = ui.editor.clone();
@@ -1097,6 +1098,7 @@ async fn panel_overlay_yields_to_ctrl_c_decisions_and_overlays() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         8192,
@@ -2268,6 +2270,7 @@ async fn key_help_footer_and_outside_clicks_close_without_answering_decision() {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             });
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();

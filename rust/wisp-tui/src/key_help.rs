@@ -82,6 +82,9 @@ impl KeyHelp {
                     "Approval: {}; or ↑↓ then Enter.",
                     crate::approval::shortcuts(choices, prefix_visible)
                 )));
+                if !choices.contains(&crate::approval::Choice::Confirm) {
+                    rows.push(Line::raw("i inspects the request. Scroll with ↑↓ or PgUp/PgDn; Esc returns to approval."));
+                }
                 if choices.contains(&crate::approval::Choice::SavePrefix) {
                     rows.push(Line::raw(
                         "A saved prefix covers simple commands with other arguments in this project.",

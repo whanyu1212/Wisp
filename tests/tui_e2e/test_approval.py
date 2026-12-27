@@ -152,6 +152,17 @@ _DOWN = b"\x1b[B"
     ("steps", "answer_key", "approved", "scope"),
     [
         pytest.param(
+            (
+                (b"i", "Shell command"),
+                (b"1yp\r", "Read only"),
+                (b"\x1b", "Always allow `cargo test` (saved)"),
+            ),
+            b"p",
+            True,
+            "command_prefix_project",
+            id="inspect-before-saving",
+        ),
+        pytest.param(
             ((_DOWN, "› 1  Allow once"), (_DOWN, "› 2  Deny")),
             b"\r",
             False,

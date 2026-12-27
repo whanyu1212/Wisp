@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod approval;
+mod approval_inspection;
 mod attention;
 #[cfg(test)]
 mod background_strip_tests;
@@ -513,6 +514,7 @@ struct LiveUi {
     state: UiState,
     bindings: Bindings,
     key_help: Option<key_help::KeyHelp>,
+    inspection: Option<approval_inspection::Inspection>,
     theme: ThemeSelection,
     theme_preferences: Option<ThemePreferences>,
     theme_picker: Option<ThemePicker>,
@@ -633,6 +635,7 @@ impl Default for LiveUi {
             state: UiState::unconfigured().with_frontend_label(TUI_FRONTEND_LABEL),
             bindings: Bindings::default(),
             key_help: None,
+            inspection: None,
             theme: ThemeSelection::default(),
             theme_preferences: None,
             theme_picker: None,
@@ -1544,6 +1547,10 @@ impl LiveUi {
         );
         let transcript_generation = self.state.transcript.generation();
         let previous_decision = self.current_decision_context();
+        let new_request = matches!(
+            &action,
+            UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(_))
+        );
         let finished_call = match &action {
             UiAction::BackendEvent(BackendEvent::ToolResult(result)) => {
                 Some(result.call_id.clone())
@@ -1586,7 +1593,7 @@ impl LiveUi {
                 picker.selection_failed(error);
             }
         }
-        if previous_decision != self.current_decision_context() {
+        if new_request || previous_decision != self.current_decision_context() {
             if self.notice.as_deref() == Some(approval::KEY_HINT) {
                 self.notice = None;
             }
@@ -1596,6 +1603,9 @@ impl LiveUi {
             self.decision_choice = None;
             self.rendered_decision_choice = None;
             self.key_help = None;
+            if self.inspection.take().is_some() && self.notice.is_none() {
+                self.notice = Some("Request expired. No decision sent.".into());
+            }
             self.mouse_frame = None;
         }
         for effect in &effects {
@@ -2184,6 +2194,17 @@ impl LiveUi {
             // The top bar keeps the frame's first row in every layout; the conversation,
             // the side panel, and popups lay out in the body beneath it.
             let (top_bar_area, body) = top_bar::split(frame.area());
+            // A reader frame publishes no approval choices, prefix or transcript
+            // targets. Returning to the dock requires a fresh paint to approve.
+            if let Some(reader) = &mut self.inspection
+                && ui::decision_context_visible(body)
+            {
+                top_bar::render(frame, top_bar_area, &self.state, &self.side_panel, palette);
+                painted.popup = Some(body);
+                popup_rect.set(Some(body));
+                painted.dialog_controls = reader.render(frame, body, palette);
+                return;
+            }
             // Popup focus does not change the background's geometry or scroll intent.
             painted.conversation = ui::render_interactive(
                 frame,
@@ -3247,6 +3268,11 @@ impl LiveUi {
         limit: usize,
         quit_if_idle: bool,
     ) -> Result<LoopControl, Error> {
+        // Keyboard and external interrupts both leave inspection before the
+        // cancellation policy runs, including when the denial cannot be sent.
+        if self.inspection.take().is_some() {
+            self.invalidate_rendered_frame();
+        }
         if self.unsendable_current_response() {
             return Ok(LoopControl::Exit);
         }
@@ -6105,6 +6131,12 @@ impl LiveUi {
             }
             self.request_pointer_shape();
         }
+        if self.inspection.is_some() {
+            if matches!(&input, Input::Key(key) if is_ctrl_c(*key)) {
+                return self.interrupt(writer, limit, true).await;
+            }
+            return self.handle_inspection_input(input);
+        }
         if matches!(&input, Input::Key(key) if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL)
         {
             if self.key_help.is_some() {
@@ -7239,6 +7271,10 @@ impl LiveUi {
         writer: &mpsc::Sender<WriterMessage>,
         limit: usize,
     ) -> Result<LoopControl, Error> {
+        if printable_char(key) == Some('i') {
+            self.inspect_approval();
+            return Ok(LoopControl::Continue);
+        }
         let Some(choices) = self.state.pending_approval.as_ref().map(approval::choices) else {
             return Ok(LoopControl::Continue);
         };
@@ -8140,17 +8176,23 @@ fn collect_move_run(
 }
 
 fn input_task(
-    sender: mpsc::Sender<Input>,
+    sender: mpsc::Sender<event_loop::QueuedInput>,
     mut stop: watch::Receiver<bool>,
     gate: &InputGate,
     mouse_enabled: bool,
     mut source: impl runtime::EventSource,
 ) -> Result<(), Error> {
     let mut deferred = None;
+    let mut batch_started = None;
     while !*stop.borrow() {
         // While an editor owns the terminal, nothing here may read it.
         gate.hold(|| *stop.borrow());
-        if deferred.is_none() && !source.poll(Duration::from_millis(50))? {
+        // Crossterm can parse several events in one poll. Keep the original
+        // timestamp through channel backpressure until its buffer runs dry.
+        if deferred.is_none() && batch_started.is_some() && !source.poll(Duration::ZERO)? {
+            batch_started = None;
+        }
+        if batch_started.is_none() && !source.poll(Duration::from_millis(50))? {
             match stop.has_changed() {
                 Ok(true) => {
                     let _ = stop.borrow_and_update();
@@ -8160,28 +8202,30 @@ fn input_task(
             }
             continue;
         }
+        let read_at = *batch_started.get_or_insert_with(std::time::Instant::now);
         let terminal_event = deferred.take().map_or_else(|| source.read(), Ok);
+        let send = |input| sender.blocking_send(event_loop::QueuedInput { input, read_at });
         match terminal_event {
             Ok(Event::Key(key))
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
             {
-                if sender.blocking_send(Input::Key(key)).is_err() {
+                if send(Input::Key(key)).is_err() {
                     return Ok(());
                 }
             }
             Ok(Event::Paste(pasted)) => {
-                if sender.blocking_send(Input::Paste(pasted)).is_err() {
+                if send(Input::Paste(pasted)).is_err() {
                     return Ok(());
                 }
             }
             Ok(Event::Resize(_, _)) => {
-                if sender.blocking_send(Input::Redraw).is_err() {
+                if send(Input::Redraw).is_err() {
                     return Ok(());
                 }
             }
             Ok(event @ (Event::FocusGained | Event::FocusLost)) => {
                 let focused = matches!(event, Event::FocusGained);
-                if sender.blocking_send(Input::Focus(focused)).is_err() {
+                if send(Input::Focus(focused)).is_err() {
                     return Ok(());
                 }
             }
@@ -8204,7 +8248,7 @@ fn input_task(
                     })?;
                     deferred = next;
                     if let Some(earlier) = earlier_column
-                        && sender.blocking_send(Input::Mouse(earlier)).is_err()
+                        && send(Input::Mouse(earlier)).is_err()
                     {
                         return Ok(());
                     }
@@ -8212,13 +8256,13 @@ fn input_task(
                 } else {
                     Input::Mouse(event)
                 };
-                if sender.blocking_send(input).is_err() {
+                if send(input).is_err() {
                     return Ok(());
                 }
             }
             Ok(_) => {}
             Err(error) => {
-                let _ = sender.blocking_send(Input::Error(error));
+                let _ = send(Input::Error(error));
                 return Ok(());
             }
         }
@@ -10830,6 +10874,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut live_ui = LiveUi {
             state,
@@ -11209,6 +11254,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut live_ui = LiveUi {
             state,
@@ -11298,6 +11344,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         }
     }
 
@@ -11891,6 +11938,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
         let connection = ConnectionInfo {
@@ -12012,6 +12060,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut approval_ui = LiveUi {
             state: approval_state,
@@ -12193,6 +12242,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             }));
 
         let control = approval_ui
@@ -13088,6 +13138,7 @@ mod tests {
                     command_prefix: None,
                     prompt_reason: None,
                     outside_sandbox: false,
+                    inspection: None,
                 })),
                 &writer_tx,
                 MAX_APPLICATION_FRAME_BYTES,

@@ -340,6 +340,7 @@ pub(crate) struct Conversation {
     pub welcome_rows: Vec<WelcomeRow>,
     /// Painted choice rows in the docked approval panel while waiting for approval.
     pub decision_choices: Vec<DecisionChoiceRow>,
+    pub inspect_request: Option<Rect>,
     /// Whether the footer notice is too long for its row and scrolls, so the
     /// footer needs repainting while it stays on screen.
     pub notice_scrolls: bool,
@@ -523,6 +524,17 @@ impl LiveUi {
             return Ok(control);
         }
         if self.state.view_status == ViewStatus::WaitingForApproval {
+            if event.kind == MouseEventKind::Down(MouseButton::Left)
+                && event.modifiers.is_empty()
+                && self
+                    .mouse_frame
+                    .as_ref()
+                    .and_then(|frame| frame.conversation.inspect_request)
+                    .is_some_and(|area| contains(area, event))
+            {
+                self.inspect_approval();
+                return Ok(LoopControl::Continue);
+            }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
                 && event.modifiers == KeyModifiers::NONE
                 && let Some(choice) = self.mouse_frame.as_ref().and_then(|frame| {

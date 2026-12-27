@@ -648,6 +648,24 @@ pub struct ActiveCommand {
     pub command_type: ActiveCommandType,
 }
 
+/// Arguments retained only for inspection of the current request. The transcript
+/// receives the much smaller card projection, never this copy.
+#[derive(Clone, PartialEq)]
+pub struct ApprovalArguments(std::sync::Arc<serde_json::Map<String, Value>>);
+
+impl std::fmt::Debug for ApprovalArguments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApprovalArguments(<redacted>)")
+    }
+}
+
+impl ApprovalArguments {
+    /// Original arguments of the effective tool, including exact line endings.
+    pub fn fields(&self) -> &serde_json::Map<String, Value> {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingApproval {
     pub call_id: String,
@@ -667,6 +685,9 @@ pub struct PendingApproval {
     pub prompt_reason: Option<String>,
     /// Only a positive assertion identifies an unrestricted shell launch.
     pub outside_sandbox: bool,
+    /// Absent when the input exceeded the inspection budget or requires a
+    /// dedicated confirmation, which has its own complete-or-disabled display.
+    pub inspection: Option<ApprovalArguments>,
 }
 
 /// One queue item retained by the reducer.
@@ -7609,6 +7630,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             });
             let mut ids = DeterministicIds::default();
             let effects = reduce(
@@ -7653,6 +7675,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             });
             let effects = reduce(
                 &mut state,
@@ -8112,6 +8135,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut ids = DeterministicIds::default();
         reduce(&mut state, UiAction::Permissions(None), &mut ids).unwrap();
@@ -8231,6 +8255,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         state.current_command = Some(ActiveCommand {
             id: "prompt-1".into(),
@@ -8288,6 +8313,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let before = state.clone();
         let mut ids = DeterministicIds::default();
@@ -10510,6 +10536,33 @@ mod tests {
     }
 
     #[test]
+    fn inspection_keeps_nested_arguments() {
+        let arguments = serde_json::json!({
+            "command": format!("echo {} tail", "x".repeat(500)),
+            "options": {"tags": ["inspect-only"]}
+        });
+        let event = serde_json::json!({
+            "type":"tool.approval.requested", "timestamp":"2026-01-02T03:04:05Z",
+            "call_id":"proxied", "name":"mcp_call", "target":"bash",
+            "arguments":{"name":"bash","arguments":arguments}, "safety":"command"
+        });
+        let live = wisp_protocol::events::deserialize(event.clone()).unwrap();
+        for projected in [
+            BackendEvent::from_live(&live).unwrap(),
+            BackendEvent::from_projection_value(&event).unwrap(),
+        ] {
+            let BackendEvent::ToolApprovalRequested(pending) = projected else {
+                panic!("expected approval");
+            };
+            let retained = pending.inspection.unwrap();
+            assert_eq!(retained.fields(), arguments.as_object().unwrap());
+            assert!(!format!("{retained:?}").contains("inspect-only"));
+            assert!(!pending.arguments.to_string().contains("tail"));
+            assert!(pending.arguments.get("options").is_none());
+        }
+    }
+
+    #[test]
     fn proxied_approval_names_target() {
         // On-demand MCP's `mcp_call` asks to approve the tool it runs; the panel and
         // the session grant it offers must name that tool, not the proxy.
@@ -11350,6 +11403,7 @@ mod tests {
                     command_prefix: None,
                     prompt_reason: None,
                     outside_sandbox: false,
+                    inspection: None,
                 })),
                 &mut ids,
             )
@@ -11475,6 +11529,7 @@ mod tests {
                                 command_prefix: None,
                                 prompt_reason: None,
                                 outside_sandbox: false,
+                                inspection: None,
                             },
                         )),
                         &mut ids,
@@ -11540,6 +11595,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             })),
             &mut ids,
         )
@@ -11587,6 +11643,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             })),
             &mut ids,
         )
@@ -11803,6 +11860,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             })),
             &mut ids,
         )
@@ -12021,6 +12079,7 @@ mod tests {
                 command_prefix: None,
                 prompt_reason: None,
                 outside_sandbox: false,
+                inspection: None,
             })),
             &mut ids,
         )
@@ -12057,6 +12116,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut ids = DeterministicIds::default();
         let effects = reduce(&mut state, UiAction::Cancel, &mut ids).unwrap();
@@ -12099,6 +12159,7 @@ mod tests {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         });
         let mut ids = DeterministicIds::default();
         let effects = reduce(

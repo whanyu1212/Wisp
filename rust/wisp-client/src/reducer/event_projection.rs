@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::{
-    BackendEvent, CatalogNavigation, MessageContentKind, PendingApproval,
+    ApprovalArguments, BackendEvent, CatalogNavigation, MessageContentKind, PendingApproval,
     QUEUE_CONTENT_BYTES_LIMIT, QUEUE_MESSAGE_LIMIT, QueueRemovalOperation, SESSION_CATALOG_LIMIT,
     SESSION_ENTRY_COUNT_MAX, SESSION_ID_MAX_BYTES, SESSION_LABEL_MAX_BYTES, SESSION_PATH_MAX_BYTES,
     SESSION_TREE_PAGE_LIMIT, SESSION_UPDATED_AT_MAX_BYTES, SessionDeletion, SessionDerivation,
@@ -18,8 +18,8 @@ use crate::tool_cards::{
     bounded_tool_name, proxied_arguments, proxied_arguments_map,
 };
 use crate::tool_detail::{
-    capture_write_before, capture_write_before_str, edit_locations_from_wire, parse_edit_locations,
-    project_tool_detail_source,
+    ToolDetailSource, capture_write_before, capture_write_before_str, edit_locations_from_wire,
+    parse_edit_locations, project_tool_detail_source,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1435,14 +1435,14 @@ impl BackendEvent {
                 let session_only_yolo =
                     bool_field_or(value, &event_type, "session_only_yolo", false)?;
                 let command_prefix = optional_string_field(value, &event_type, "command_prefix")?;
+                let fields = arguments
+                    .as_object()
+                    .expect("object_field returned an object");
+                let detail_source = project_tool_detail_source(raw_name, fields);
                 Self::ToolApprovalRequested(PendingApproval {
                     call_id: string_field(value, &event_type, "call_id")?,
-                    detail_source: project_tool_detail_source(
-                        raw_name,
-                        arguments
-                            .as_object()
-                            .expect("object_field returned an object"),
-                    ),
+                    inspection: inspection_arguments(grants_allowed, fields, &detail_source),
+                    detail_source,
                     // A confirmation shows exactly what it confirms, so its arguments
                     // are kept whole (the backend validated and bounded them before
                     // asking); one too large to keep is dropped and cannot be confirmed.
@@ -3205,6 +3205,7 @@ fn project_live_approval_requested(
         None => (payload.name.as_str(), &payload.arguments),
     };
     let detail_source = project_tool_detail_source(raw_name, arguments);
+    let inspection = inspection_arguments(payload.grants_allowed, arguments, &detail_source);
     let arguments = if payload.grants_allowed {
         bounded_tool_arguments_map(raw_name, arguments)
     } else {
@@ -3212,6 +3213,7 @@ fn project_live_approval_requested(
     };
     BackendEvent::ToolApprovalRequested(PendingApproval {
         call_id: payload.call_id.clone(),
+        inspection,
         detail_source,
         arguments,
         name: bounded_tool_name(raw_name),
@@ -3222,6 +3224,26 @@ fn project_live_approval_requested(
         prompt_reason: payload.prompt_reason.as_deref().cloned(),
         outside_sandbox: payload.outside_sandbox,
     })
+}
+
+fn inspection_arguments(
+    grants_allowed: bool,
+    arguments: &serde_json::Map<String, Value>,
+    source: &ToolDetailSource,
+) -> Option<ApprovalArguments> {
+    if !grants_allowed {
+        return None;
+    }
+    // Card previews clip arguments and normalize line endings. Keep the original
+    // input, allowing for the already validated file payload in addition to the
+    // ordinary argument budget (an edit can contain both sides of a file).
+    let limit = match source {
+        ToolDetailSource::Write(_) => TOOL_OUTPUT_MAX_BYTES * 2,
+        ToolDetailSource::Edit(_) => TOOL_OUTPUT_MAX_BYTES * 3,
+        _ => TOOL_OUTPUT_MAX_BYTES,
+    };
+    (serde_json::to_vec(arguments).ok()?.len() <= limit)
+        .then(|| ApprovalArguments(Arc::new(arguments.clone())))
 }
 
 fn optional_project_tail(value: Option<&str>) -> (Option<String>, u64) {

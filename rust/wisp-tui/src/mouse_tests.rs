@@ -369,6 +369,7 @@ async fn failed_cancellation_warning_is_not_replaced_by_mouse_history_requests()
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         128,
@@ -1103,6 +1104,7 @@ async fn approval_clicks_cannot_approve_deny_or_cancel() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         8192,
@@ -1134,6 +1136,7 @@ async fn approval_click_on_painted_choice_confirms_and_outside_clicks_stay_inert
             command_prefix: Some("cargo test".into()),
             prompt_reason: None,
             outside_sandbox: true,
+            inspection: None,
         })),
         &writer,
         8192,
@@ -1175,6 +1178,49 @@ async fn approval_click_on_painted_choice_confirms_and_outside_clicks_stay_inert
     assert_eq!(sent["call_id"], "approval-prefix");
     assert_eq!(sent["approved"], true);
     assert_eq!(sent["scope"], "command_prefix_project");
+}
+
+#[tokio::test]
+async fn inspection_clicks_stay_read_only() {
+    let (writer, mut receiver) = mpsc::channel(16);
+    let mut ui = ui("draft");
+    let request = BackendEvent::from_projection_value(&serde_json::json!({
+        "type":"tool.approval.requested", "name":"write", "call_id":"write",
+        "arguments":{"path":"notes","content":"notes\n".repeat(50)}, "safety":"mutating"
+    }))
+    .unwrap();
+    ui.dispatch(UiAction::BackendEvent(request), &writer, 8192)
+        .await
+        .unwrap();
+    let screen = draw(&mut ui, 90, 24);
+    let dock = &ui.mouse_frame.as_ref().unwrap().conversation;
+    let inspect = dock.inspect_request.unwrap();
+    assert_eq!(screen[(inspect.x, inspect.y)].symbol(), "i");
+    let allow = dock.decision_choices[0].area;
+    ui.handle_input(click(inspect.x, inspect.y), &writer, 8192)
+        .await
+        .unwrap();
+    let first = draw(&mut ui, 90, 24);
+    ui.handle_input(click(allow.x, allow.y), &writer, 8192)
+        .await
+        .unwrap();
+    ui.handle_input(
+        Input::Mouse(event(MouseEventKind::ScrollDown, 10, 5)),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    let scrolled = draw(&mut ui, 90, 24);
+    assert_ne!(row_text(&first, 2), row_text(&scrolled, 2));
+    let (x, y) = dialog_key_point(&ui, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
+    ui.handle_input(click(allow.x, allow.y), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(ui.inspection.is_none());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(ui.editor.text(), "draft");
 }
 
 #[tokio::test]
@@ -1821,6 +1867,7 @@ async fn an_approval_arriving_mid_drag_ends_the_selection_without_copying() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         8192,
@@ -1899,6 +1946,7 @@ async fn scrolling_during_a_decision_never_replaces_its_notice() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         300,
@@ -2005,6 +2053,7 @@ async fn the_jump_label_is_inert_while_a_decision_is_docked() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         8192,
@@ -2056,6 +2105,7 @@ async fn a_release_keeps_the_recovery_notice_of_an_unsendable_response() {
             command_prefix: None,
             prompt_reason: None,
             outside_sandbox: false,
+            inspection: None,
         })),
         &writer,
         128,
