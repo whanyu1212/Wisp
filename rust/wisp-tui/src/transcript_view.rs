@@ -1940,18 +1940,26 @@ impl TranscriptRowCache {
                 CardGroupKey::Explore => "Explored".to_owned(),
                 CardGroupKey::Tool(_, _) => entry.tool_card()?.action_verb(),
                 CardGroupKey::Process => PROCESS_LABEL.to_owned(),
-                CardGroupKey::Work => "Worked".to_owned(),
+                CardGroupKey::Work => "Activity".to_owned(),
                 CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
             };
-            let counts = group_counts(transcript, &kind, &members);
-            let mut source = format!("{marker}{label}{ACTION_GAP}{counts}");
+            let mut source = format!("{marker}{label}{ACTION_GAP}");
+            let budget = width.saturating_sub(source.width());
+            source.push_str(&group_counts(transcript, &kind, &members, budget));
             let count_end = source.len();
-            let (row_width, fold_hint) = if width >= ACTION_COLUMNS_BESIDE_HINT + hint.width() {
+            // In Low the counts are the whole summary. Drop optional hints and timing first.
+            let minimum = if kind == CardGroupKey::Work {
+                source.width()
+            } else {
+                ACTION_COLUMNS_BESIDE_HINT
+            };
+            let (row_width, fold_hint) = if width >= minimum + hint.width() {
                 (width - hint.width(), hint)
             } else {
                 (width, FoldHint::None)
             };
-            let (row_width, trailing) = group_span_trailing(transcript, &members, row_width);
+            let (row_width, trailing) =
+                group_span_trailing(transcript, &members, row_width, minimum);
             // Every member of a process group passed, so the header carries the note
             // each member's own row shows.
             let outcome_note = match kind {
@@ -1960,8 +1968,7 @@ impl TranscriptRowCache {
             };
             let outcome_width = outcome_note.as_ref().map_or(0, |note| note.width() + 3);
             // Keep the outcome counts ahead of argument previews in the width budget.
-            // Process members have no arguments to preview.
-            if !expanded && kind != CardGroupKey::Process {
+            if !expanded && matches!(kind, CardGroupKey::Explore | CardGroupKey::Tool(..)) {
                 let budget = row_width.saturating_sub(self.action_columns(&source) + outcome_width);
                 source.push_str(&self.group_preview(transcript, &members, budget));
             }
@@ -1999,7 +2006,8 @@ impl TranscriptRowCache {
         } else {
             (width, FoldHint::None)
         };
-        let (row_width, trailing) = group_span_trailing(transcript, &members, row_width);
+        let (row_width, trailing) =
+            group_span_trailing(transcript, &members, row_width, ACTION_COLUMNS_BESIDE_HINT);
         let mut header = McpGroupHeader::new(transcript, &members, false)?;
         if self.action_columns(&header.source[..header.count_end]) > row_width {
             header = McpGroupHeader::new(transcript, &members, true)?;
@@ -5269,11 +5277,12 @@ fn group_preview_items(transcript: &Transcript, members: &[TranscriptEntryId]) -
 /// What a group's line says it covers, in the terms of what its calls touched:
 /// `4 files, 1 search` for exploration, `2 files` for edits and writes, `3 commands` for
 /// shell calls and background processes, and `3 times` for any other tool. Files and
-/// folders count once however often a call names them.
+/// folders count once however often a call names them. Low counts each action instead.
 fn group_counts(
     transcript: &Transcript,
     kind: &CardGroupKey,
     members: &[TranscriptEntryId],
+    budget: usize,
 ) -> String {
     let cards = || {
         members
@@ -5320,20 +5329,77 @@ fn group_counts(
         CardGroupKey::Tool(name, _) if matches!(name.as_str(), "edit" | "write") => {
             counted(targets(&[name.as_str()]), "file", "files").unwrap_or_default()
         }
-        CardGroupKey::Work => {
-            let has_process = members.iter().any(|id| {
-                transcript
-                    .entry(*id)
-                    .and_then(TranscriptEntry::process_card)
-                    .is_some()
-            });
-            if has_process {
-                format!("{} actions", members.len())
-            } else {
-                format!("{} tools", members.len())
+        CardGroupKey::Work => ActivityCounts::collect(transcript, members).summary(budget),
+        CardGroupKey::Tool(_, _) | CardGroupKey::Mcp(_, _) => format!("{} times", members.len()),
+    }
+}
+
+/// One completed action per card, including one command per coalesced background process.
+#[derive(Default, Hash)]
+struct ActivityCounts {
+    edits: usize,
+    commands: usize,
+    reads: usize,
+    searches: usize,
+    listings: usize,
+    other: usize,
+}
+
+impl ActivityCounts {
+    fn collect(transcript: &Transcript, members: &[TranscriptEntryId]) -> Self {
+        let mut counts = Self::default();
+        for entry in members.iter().filter_map(|id| transcript.entry(*id)) {
+            let Some(card) = entry.tool_card() else {
+                // Only successful process cards can join a work group without a tool card.
+                counts.commands += 1;
+                continue;
+            };
+            match card.name.as_str() {
+                "edit" | "write" => counts.edits += 1,
+                "bash" => counts.commands += 1,
+                "read" | "read_output" | "read_saved_session" => counts.reads += 1,
+                "grep" | "find" | "tool_search" | "mcp_search" => counts.searches += 1,
+                "ls" => counts.listings += 1,
+                _ => counts.other += 1,
             }
         }
-        CardGroupKey::Tool(_, _) | CardGroupKey::Mcp(_, _) => format!("{} times", members.len()),
+        counts
+    }
+
+    /// Keep whole categories in priority order. The suffix counts omitted actions.
+    fn summary(&self, budget: usize) -> String {
+        let categories = [
+            (self.edits, "edit", "edits"),
+            (self.commands, "command", "commands"),
+            (self.reads, "read", "reads"),
+            (self.searches, "search", "searches"),
+            (self.listings, "listing", "listings"),
+            (self.other, "other tool", "other tools"),
+        ];
+        let mut remaining: usize = categories.iter().map(|(count, ..)| count).sum();
+        let mut summary = String::new();
+        for (count, one, many) in categories {
+            if count == 0 {
+                continue;
+            }
+            let noun = if count == 1 { one } else { many };
+            let separator = if summary.is_empty() { "" } else { ", " };
+            let item = format!("{separator}{count} {noun}");
+            let rest = remaining - count;
+            // All labels are ASCII. Reserve the space, plus sign and remaining digits.
+            let reserve = rest
+                .checked_ilog10()
+                .map_or(0, |log| " +".len() + 1 + log as usize);
+            if summary.len() + item.len() + reserve > budget {
+                if summary.is_empty() {
+                    return format!("{remaining} actions");
+                }
+                return format!("{summary} +{remaining}");
+            }
+            summary.push_str(&item);
+            remaining = rest;
+        }
+        summary
     }
 }
 
@@ -5355,26 +5421,25 @@ fn card_group_signature(
     if start != entry.id {
         return None;
     }
-    let header = match card_group_key(entry, verbosity)? {
-        CardGroupKey::Explore
-        | CardGroupKey::Tool(_, _)
-        | CardGroupKey::Process
-        | CardGroupKey::Work => {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let key = card_group_key(entry, verbosity)?;
+    match key {
+        CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
             // A closed group counts and previews its members, so both key the row too.
-            let key = card_group_key(entry, verbosity)?;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            group_counts(transcript, &key, &members).hash(&mut hasher);
+            group_counts(transcript, &key, &members, usize::MAX).hash(&mut hasher);
             group_outcomes(transcript, &members).hash(&mut hasher);
             group_preview_items(transcript, &members).hash(&mut hasher);
-            Some(hasher.finish())
+        }
+        CardGroupKey::Work => {
+            ActivityCounts::collect(transcript, &members).hash(&mut hasher);
         }
         CardGroupKey::Mcp(_, _) => {
-            McpGroupHeader::new(transcript, &members, false).map(|header| header.signature())
+            McpGroupHeader::new(transcript, &members, false)?
+                .signature()
+                .hash(&mut hasher);
         }
-    }?;
+    }
     // The header's span changes as members finish, apart from what the row shows.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    header.hash(&mut hasher);
     group_span_ms(transcript, &members).hash(&mut hasher);
     Some(hasher.finish())
 }
@@ -5402,13 +5467,14 @@ fn group_span_trailing(
     transcript: &Transcript,
     members: &[TranscriptEntryId],
     row_width: usize,
+    minimum: usize,
 ) -> (usize, Option<String>) {
     let Some(span) = group_span_ms(transcript, members).map(crate::tool_cards::format_duration)
     else {
         return (row_width, None);
     };
     let reserved = span.width() + TRAILING_GAP;
-    if row_width >= ACTION_COLUMNS_BESIDE_HINT + reserved {
+    if row_width >= minimum + reserved {
         (row_width - reserved, Some(span))
     } else {
         (row_width, None)
@@ -12386,6 +12452,71 @@ mod tests {
     }
 
     #[test]
+    fn low_activity_respects_conversation_boundaries() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("inspect".into());
+        finished_read(&mut transcript, "first.rs");
+        tool_only_reply(&mut transcript, 1);
+        finished_read(&mut transcript, "second.rs");
+        transcript.complete_message(2, "Checking the tests.".into());
+        finished_read(&mut transcript, "tests.rs");
+        finished_read(&mut transcript, "lib.rs");
+        transcript.append_prompt("check the build too".into());
+        finished_read(&mut transcript, "build.rs");
+        finished_read(&mut transcript, "Cargo.toml");
+
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        let rows = walked_rows(&transcript, &mut cache);
+        let conversation: Vec<_> = rows
+            .iter()
+            .map(String::as_str)
+            .filter(|text| !matches!(*text, "" | "you" | "wisp"))
+            .collect();
+        assert_eq!(
+            conversation,
+            [
+                "inspect",
+                "• Activity 2 reads",
+                "Checking the tests.",
+                "• Activity 2 reads",
+                "check the build too",
+                "• Activity 2 reads",
+            ]
+        );
+    }
+
+    #[test]
+    fn low_activity_keeps_decisions_visible() {
+        let mut transcript = Transcript::default();
+        let ids = process_cards(&mut transcript, &[PASSED]);
+        finished_read(&mut transcript, "lib.rs");
+        let pending = transcript.observe_approval_requested(crate::tool_cards::ToolCallInput {
+            call_id: "check".into(),
+            name: "bash".into(),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            arguments: serde_json::json!({"command": "cargo test"}),
+        });
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        for status in ["awaiting approval", "denied"] {
+            let rows = rows_of(&transcript, &mut cache);
+            assert!(rows.iter().any(|row| row.anchor.entry_id == ids[0]
+                && row.plain_text() == "• Activity 1 command, 1 read"));
+            assert!(
+                rows.iter().any(|row| row.anchor.entry_id == pending
+                    && row.kind == TranscriptRowKind::CardAction
+                    && row.plain_text().contains(status)),
+                "{:?}",
+                row_text(&rows)
+            );
+            if status == "awaiting approval" {
+                transcript.observe_approval_resolved("check", false, None);
+            }
+        }
+    }
+
+    #[test]
     fn low_verbosity_hides_completed_thoughts_groups_mixed_tools_and_preserves_errors() {
         use crate::tool_cards::{ToolCallInput, ToolResultInput};
         use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
@@ -12490,7 +12621,7 @@ mod tests {
                 .any(|row| row.kind == TranscriptRowKind::Thought),
             "completed thought should be hidden in low verbosity: {texts:?}"
         );
-        // Heterogeneous successful tools (read + edit + passing bash) collapse into one Worked group.
+        // Heterogeneous successful tools collapse into one activity group.
         let (_, members) = card_run_for(&transcript, read_id, Verbosity::Low).unwrap();
         assert_eq!(members, [read_id, edit_id, pass_bash]);
         assert!(
@@ -12500,8 +12631,8 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|row| row.kind == TranscriptRowKind::CardGroup
-                    && row.plain_text().contains("Worked 3 tools")),
-            "expected Worked group row in {texts:?}"
+                    && row.plain_text() == "• Activity 1 edit, 1 command, 1 read"),
+            "expected activity counts in {texts:?}"
         );
         assert!(
             texts
@@ -12704,7 +12835,7 @@ mod tests {
             rows.first()
                 .unwrap()
                 .plain_text()
-                .contains("Worked 2 tools"),
+                .contains("Activity 2 reads"),
             "hidden thought-only anchor should advance to the grouped tool row: {:?}",
             row_text(&rows)
         );
