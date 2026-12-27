@@ -71,8 +71,16 @@ tool, and primary subject, such as `linear/list_issues · astro`; pagination and
 arguments remain in expanded detail. Consecutive calls to the same MCP tool show a compact count,
 such as `linear/get_issue · 5 times`. Expanding the group reveals each call. While a call is open,
 the group follows its subject with `· 4 of 5 done`; approval, denial, and failure stay visible.
-Consecutive `read` / `grep` / `find` / `ls` cards group as exploration activity. Thinking streams
-as a collapsed `thought` row.
+
+Consecutive `read` / `grep` / `find` / `ls` cards form exploration groups. In `/verbosity low`,
+open a mixed `Activity` row to see those groups alongside individual edits and commands.
+An activity containing only exploration opens directly to its calls. In `medium`, exploration
+and the `thought` row start collapsed. In `high`, successful exploration starts expanded.
+
+Click a group header or select it with `F6` and `Tab`, then press `Enter` to toggle it.
+`Right` opens the selected row. `Left` closes it, then closes the enclosing group on the
+next press. Reopening an activity restores the groups and cards you had open inside it.
+Jumping to a search match opens the groups containing that match.
 
 A collapsed card keeps its action to one row, ending in `…` when needed; status and counts stay
 visible. F6 browses visible rows: Right expands, Left collapses, and Enter opens retained file

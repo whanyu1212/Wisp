@@ -1,5 +1,8 @@
 //! Bounded styled projection and viewport navigation for transcripts.
 
+mod groups;
+pub(crate) use groups::{CardGroup, CardGroups};
+
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::sync::Arc;
 
@@ -47,6 +50,8 @@ pub(crate) fn status_marker(status: ToolStatus) -> &'static str {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RowPosition {
     Header,
+    /// Exploration beginning at the same card as its enclosing activity.
+    Subgroup,
     Thought,
     ThoughtContent(usize),
     /// The tool row of the reply's web search at this index into
@@ -116,6 +121,7 @@ pub struct RowAnchor {
 pub enum BrowseTarget {
     Entry(TranscriptEntryId),
     Group(TranscriptEntryId),
+    Subgroup(TranscriptEntryId),
     Output(TranscriptEntryId),
     Message(TranscriptEntryId),
     CodeBlock {
@@ -130,6 +136,7 @@ impl BrowseTarget {
         match self {
             Self::Entry(id)
             | Self::Group(id)
+            | Self::Subgroup(id)
             | Self::Output(id)
             | Self::Message(id)
             | Self::CodeBlock { entry_id: id, .. }
@@ -138,7 +145,9 @@ impl BrowseTarget {
     }
 
     pub fn for_row(row: &TranscriptRow) -> Self {
-        if row.kind == TranscriptRowKind::CardGroup {
+        if row.kind == TranscriptRowKind::CardGroup && row.group_gutter != RowGutter::None {
+            Self::Subgroup(row.anchor.entry_id)
+        } else if row.kind == TranscriptRowKind::CardGroup {
             Self::Group(row.anchor.entry_id)
         } else if row.kind == TranscriptRowKind::CardOmission && row.fold_arrow.is_some() {
             Self::Output(row.anchor.entry_id)
@@ -249,6 +258,18 @@ pub enum RowGutter {
     Connector,
     /// `RESULT_INDENT`, on every later detail or omission row.
     Indent,
+    NestedConnector,
+    NestedIndent,
+}
+
+impl RowGutter {
+    fn remaining_width(self, width: usize) -> usize {
+        match self {
+            Self::None => width,
+            Self::Connector | Self::Indent => result_width(width),
+            Self::NestedConnector | Self::NestedIndent => result_width(result_width(width)),
+        }
+    }
 }
 
 /// Metadata describing one row slice of an image thumbnail for post-overlay rendering.
@@ -471,7 +492,7 @@ pub struct FoldState {
     verbosity: Verbosity,
     expanded: HashSet<TranscriptEntryId>,
     collapsed: HashSet<TranscriptEntryId>,
-    expanded_groups: HashSet<TranscriptEntryId>,
+    group_overrides: HashSet<BrowseTarget>,
     expanded_output: HashSet<TranscriptEntryId>,
     /// Whether a click folds rows, so fold hints say "click" instead of naming the arrow
     /// keys. It changes the hints' reserved width, so a change rewraps like a fold.
@@ -493,7 +514,7 @@ impl FoldState {
             self.verbosity = verbosity;
             self.expanded.clear();
             self.collapsed.clear();
-            self.expanded_groups.clear();
+            self.group_overrides.clear();
             self.expanded_output.clear();
             self.bump();
         }
@@ -525,14 +546,14 @@ impl FoldState {
     pub fn clear(&mut self) {
         if self.expanded.is_empty()
             && self.collapsed.is_empty()
-            && self.expanded_groups.is_empty()
+            && self.group_overrides.is_empty()
             && self.expanded_output.is_empty()
         {
             return;
         }
         self.expanded.clear();
         self.collapsed.clear();
-        self.expanded_groups.clear();
+        self.group_overrides.clear();
         self.expanded_output.clear();
         self.bump();
     }
@@ -606,30 +627,26 @@ impl FoldState {
         }
     }
 
+    #[cfg(test)]
     pub fn is_group_expanded(&self, start: TranscriptEntryId) -> bool {
-        self.expanded_groups.contains(&start)
+        self.is_run_expanded(&[start])
     }
 
     /// A completion may prepend calls to an open group. Preserve its expansion by
     /// recognizing the previous start anywhere in the current run.
+    #[cfg(test)]
     pub fn is_run_expanded(&self, members: &[TranscriptEntryId]) -> bool {
-        members.iter().any(|id| self.is_group_expanded(*id))
+        groups::CardGroup::outer(members).is_open(self)
     }
 
+    #[cfg(test)]
     pub fn expand_group(&mut self, start: TranscriptEntryId) {
-        if self.expanded_groups.insert(start) {
-            self.bump();
-        }
+        groups::CardGroup::outer(&[start]).set_open(self, true);
     }
 
+    #[cfg(test)]
     pub fn collapse_group(&mut self, members: &[TranscriptEntryId]) {
-        let mut changed = false;
-        for id in members {
-            changed |= self.expanded_groups.remove(id);
-        }
-        if changed {
-            self.bump();
-        }
+        groups::CardGroup::outer(members).set_open(self, false);
     }
 
     fn bump(&mut self) {
@@ -1425,38 +1442,20 @@ impl TranscriptRowCache {
                 position: RowPosition::Header,
             })
         };
-        let group_gutter = group_member_gutter(&self.fold, transcript, entry, anchor);
-        let width = match group_gutter {
-            RowGutter::None => width,
-            _ => result_width(width),
-        };
+        let groups = groups_for_row(&self.fold, transcript, entry, anchor);
+        let group_gutter = groups
+            .as_ref()
+            .map_or(RowGutter::None, |groups| groups.gutter(&self.fold, anchor));
+        let width = group_gutter.remaining_width(width);
+        let header = groups.as_ref().and_then(|groups| groups.header(anchor));
         let mut projected = match anchor.position {
-            RowPosition::Header if !matches!(entry.kind, TranscriptEntryKind::Message) => {
-                if let Some(row) = self.build_group_row(transcript, entry, anchor, width) {
-                    row
-                } else {
-                    self.build_card_row(transcript, entry, anchor, CardSection::Action, 0, width)?
-                }
+            RowPosition::Header | RowPosition::Subgroup if header.is_some() => {
+                self.build_group_row(transcript, entry, groups.as_ref()?, header?, width)?
             }
-            RowPosition::Header => match reply_lead_for(entry, verbosity) {
-                ReplyLead::Thought => self.build_thought_row(transcript, entry, anchor, width),
-                ReplyLead::Working => self.build_content_row(transcript, entry, anchor, 0, width),
-                ReplyLead::Label | ReplyLead::Hidden => ProjectedRow {
-                    row: TranscriptRow::plain(
-                        anchor,
-                        entry.role,
-                        TranscriptRowKind::Header,
-                        match entry.role {
-                            TranscriptRole::User => "you",
-                            TranscriptRole::Assistant => "wisp",
-                            TranscriptRole::Tool => unreachable!("cards use card action rows"),
-                        }
-                        .into(),
-                        0,
-                    ),
-                    next: self.after_header(transcript, entry, width),
-                },
-            },
+            RowPosition::Header if !matches!(entry.kind, TranscriptEntryKind::Message) => {
+                self.build_card_row(transcript, entry, anchor, CardSection::Action, 0, width)?
+            }
+            RowPosition::Header => self.build_message_header(transcript, entry, anchor, width),
             RowPosition::Thought if thought_shows(entry, verbosity) => {
                 self.build_thought_row(transcript, entry, anchor, width)
             }
@@ -1614,9 +1613,8 @@ impl TranscriptRowCache {
             _ => return None,
         };
         projected.row.group_gutter = group_gutter;
-        let group_signature = (projected.row.kind == TranscriptRowKind::CardGroup)
-            .then(|| card_group_signature(transcript, entry, verbosity))
-            .flatten();
+        let group_signature =
+            header.and_then(|group| card_group_signature(transcript, entry, group, verbosity));
         Some(CachedRow {
             row: projected.row,
             next: projected.next,
@@ -1637,6 +1635,36 @@ impl TranscriptRowCache {
             RowPosition::Markdown(self.markdown_snapshot(entry, width).position_at(offset))
         } else {
             RowPosition::Content(offset)
+        }
+    }
+
+    fn build_message_header(
+        &mut self,
+        transcript: &Transcript,
+        entry: &TranscriptEntry,
+        anchor: RowAnchor,
+        width: usize,
+    ) -> ProjectedRow {
+        match reply_lead_for(entry, self.fold.verbosity()) {
+            ReplyLead::Thought => self.build_thought_row(transcript, entry, anchor, width),
+            ReplyLead::Working => self.build_content_row(transcript, entry, anchor, 0, width),
+            ReplyLead::Label | ReplyLead::Hidden => {
+                let label = match entry.role {
+                    TranscriptRole::User => "you",
+                    TranscriptRole::Assistant => "wisp",
+                    TranscriptRole::Tool => unreachable!("cards use card action rows"),
+                };
+                ProjectedRow {
+                    row: TranscriptRow::plain(
+                        anchor,
+                        entry.role,
+                        TranscriptRowKind::Header,
+                        label.into(),
+                        0,
+                    ),
+                    next: self.after_header(transcript, entry, width),
+                }
+            }
         }
     }
 
@@ -1904,18 +1932,17 @@ impl TranscriptRowCache {
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
-        anchor: RowAnchor,
+        groups: &CardGroups,
+        group: groups::CardGroup<'_>,
         width: usize,
     ) -> Option<ProjectedRow> {
         let verbosity = self.fold.verbosity();
-        let (start, members) = card_run_for(transcript, entry.id, verbosity)?;
-        if start != entry.id {
-            return None;
-        }
-        let expanded = self.fold.is_run_expanded(&members);
+        let anchor = group.anchor;
+        let members = group.members;
+        let expanded = group.is_open(&self.fold);
         let last = transcript.entry(*members.last()?)?;
         let next = if expanded {
-            Some(card_action_anchor(entry.id))
+            Some(groups.first_child(group))
         } else {
             separator_after(&self.fold, &self.image_previews, transcript, last)
         };
@@ -1924,10 +1951,10 @@ impl TranscriptRowCache {
         } else {
             self.fold.expand_hint()
         };
-        let kind = card_group_key(entry, verbosity)?;
+        let kind = group.kind(entry, verbosity)?;
         if !matches!(kind, CardGroupKey::Mcp(_, _)) {
-            let outcomes = group_outcomes(transcript, &members);
-            let tone = explore_group_tone(transcript, &members);
+            let outcomes = group_outcomes(transcript, members);
+            let tone = explore_group_tone(transcript, members);
             let marker = status_marker(match tone {
                 TranscriptRowTone::Success => ToolStatus::Done,
                 TranscriptRowTone::Error => ToolStatus::Error,
@@ -1945,7 +1972,7 @@ impl TranscriptRowCache {
             };
             let mut source = format!("{marker}{label}{ACTION_GAP}");
             let budget = width.saturating_sub(source.width());
-            source.push_str(&group_counts(transcript, &kind, &members, budget));
+            source.push_str(&group_counts(transcript, &kind, members, budget));
             let count_end = source.len();
             // In Low the counts are the whole summary. Drop optional hints and timing first.
             let minimum = if kind == CardGroupKey::Work {
@@ -1959,7 +1986,7 @@ impl TranscriptRowCache {
                 (width, FoldHint::None)
             };
             let (row_width, trailing) =
-                group_span_trailing(transcript, &members, row_width, minimum);
+                group_span_trailing(transcript, members, row_width, minimum);
             // Every member of a process group passed, so the header carries the note
             // each member's own row shows.
             let outcome_note = match kind {
@@ -1970,7 +1997,7 @@ impl TranscriptRowCache {
             // Keep the outcome counts ahead of argument previews in the width budget.
             if !expanded && matches!(kind, CardGroupKey::Explore | CardGroupKey::Tool(..)) {
                 let budget = row_width.saturating_sub(self.action_columns(&source) + outcome_width);
-                source.push_str(&self.group_preview(transcript, &members, budget));
+                source.push_str(&self.group_preview(transcript, members, budget));
             }
             let outcome_start = push_status_note(&mut source, outcome_note.as_deref());
             let spans = self.single_action_row_spans(
@@ -2007,10 +2034,10 @@ impl TranscriptRowCache {
             (width, FoldHint::None)
         };
         let (row_width, trailing) =
-            group_span_trailing(transcript, &members, row_width, ACTION_COLUMNS_BESIDE_HINT);
-        let mut header = McpGroupHeader::new(transcript, &members, false)?;
+            group_span_trailing(transcript, members, row_width, ACTION_COLUMNS_BESIDE_HINT);
+        let mut header = McpGroupHeader::new(transcript, members, false)?;
         if self.action_columns(&header.source[..header.count_end]) > row_width {
-            header = McpGroupHeader::new(transcript, &members, true)?;
+            header = McpGroupHeader::new(transcript, members, true)?;
         }
         let spans = self.single_action_row_spans(
             &header.source,
@@ -3574,15 +3601,20 @@ impl TranscriptRowCache {
         let verbosity = self.fold.verbosity();
         let entry = transcript.entry(anchor.entry_id)?;
         match anchor.position {
+            RowPosition::Subgroup | RowPosition::Thought => Some(RowAnchor {
+                entry_id: entry.id,
+                position: RowPosition::Header,
+            }),
             RowPosition::Header => {
                 let previous = shown_before_for(transcript, entry.id, verbosity)?;
                 if stacks_flush(&self.fold, &self.image_previews, transcript, previous) {
                     // A flush card follows the previous card's last row directly: walk that
                     // card's rows, from its closed group's line when it has one.
-                    let owner = collapsed_group_start(&self.fold, transcript, previous.id)
-                        .and_then(|start| transcript.entry(start))
-                        .unwrap_or(previous);
-                    return self.card_anchor_before(transcript, owner, anchor, width);
+                    if let Some(group) = collapsed_group_start(&self.fold, transcript, previous.id)
+                    {
+                        return Some(group);
+                    }
+                    return self.card_anchor_before(transcript, previous, anchor, width);
                 }
                 Some(
                     if let Some(lead_in) = user_lead_in(transcript, previous, verbosity) {
@@ -3599,10 +3631,6 @@ impl TranscriptRowCache {
                     },
                 )
             }
-            RowPosition::Thought => Some(RowAnchor {
-                entry_id: entry.id,
-                position: RowPosition::Header,
-            }),
             RowPosition::ThoughtContent(_) => {
                 self.thought_anchor_before(transcript, entry, anchor, width)
             }
@@ -3636,14 +3664,10 @@ impl TranscriptRowCache {
                     });
                 }
                 if index > 0 {
-                    let effective_width =
-                        if group_member_gutter(&self.fold, transcript, entry, anchor)
-                            != RowGutter::None
-                        {
-                            result_width(width)
-                        } else {
-                            width
-                        };
+                    let effective_width = groups_for_row(&self.fold, transcript, entry, anchor)
+                        .map_or(width, |groups| {
+                            groups.gutter(&self.fold, anchor).remaining_width(width)
+                        });
                     let layout = self.image_layout(entry, effective_width);
                     let prev_idx = index - 1;
                     let (_, _, prev_height) = layout.get(usize::from(prev_idx))?;
@@ -3676,14 +3700,7 @@ impl TranscriptRowCache {
                 })
             }
             RowPosition::Spacer | RowPosition::RunSummary | RowPosition::DirectoryChange => {
-                if let Some(start) = collapsed_group_start(&self.fold, transcript, entry.id) {
-                    Some(RowAnchor {
-                        entry_id: start,
-                        position: RowPosition::Header,
-                    })
-                } else {
-                    Some(self.last_anchor(transcript, entry, width))
-                }
+                Some(self.last_anchor(transcript, entry, width))
             }
         }
     }
@@ -3886,10 +3903,7 @@ impl TranscriptRowCache {
     ) -> RowAnchor {
         if !matches!(entry.kind, TranscriptEntryKind::Message) {
             if let Some(start) = collapsed_group_start(&self.fold, transcript, entry.id) {
-                return RowAnchor {
-                    entry_id: start,
-                    position: RowPosition::Header,
-                };
+                return start;
             }
             let mut current = RowAnchor {
                 entry_id: entry.id,
@@ -5414,33 +5428,31 @@ fn shown_arguments(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
 fn card_group_signature(
     transcript: &Transcript,
     entry: &TranscriptEntry,
+    group: groups::CardGroup<'_>,
     verbosity: Verbosity,
 ) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let (start, members) = card_run_for(transcript, entry.id, verbosity)?;
-    if start != entry.id {
-        return None;
-    }
+    let members = group.members;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let key = card_group_key(entry, verbosity)?;
+    let key = group.kind(entry, verbosity)?;
     match key {
         CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
             // A closed group counts and previews its members, so both key the row too.
-            group_counts(transcript, &key, &members, usize::MAX).hash(&mut hasher);
-            group_outcomes(transcript, &members).hash(&mut hasher);
-            group_preview_items(transcript, &members).hash(&mut hasher);
+            group_counts(transcript, &key, members, usize::MAX).hash(&mut hasher);
+            group_outcomes(transcript, members).hash(&mut hasher);
+            group_preview_items(transcript, members).hash(&mut hasher);
         }
         CardGroupKey::Work => {
-            ActivityCounts::collect(transcript, &members).hash(&mut hasher);
+            ActivityCounts::collect(transcript, members).hash(&mut hasher);
         }
         CardGroupKey::Mcp(_, _) => {
-            McpGroupHeader::new(transcript, &members, false)?
+            McpGroupHeader::new(transcript, members, false)?
                 .signature()
                 .hash(&mut hasher);
         }
     }
     // The header's span changes as members finish, apart from what the row shows.
-    group_span_ms(transcript, &members).hash(&mut hasher);
+    group_span_ms(transcript, members).hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -5530,36 +5542,24 @@ fn explore_tone_rank(tone: TranscriptRowTone) -> u8 {
     }
 }
 
-/// The outer gutter of a row in an open group's member card: `└ ` on the first
-/// member's action row, so the members hang under the group's line, and an indent on
-/// every other row of a member. The group's own line, and rows of a card outside an open
-/// group, have none.
-fn group_member_gutter(
+/// Only card contents belong to groups. Gaps, turn totals and dividers stay outside.
+fn groups_for_row(
     fold: &FoldState,
     transcript: &Transcript,
     entry: &TranscriptEntry,
     anchor: RowAnchor,
-) -> RowGutter {
+) -> Option<CardGroups> {
     if !matches!(
         anchor.position,
-        RowPosition::Header | RowPosition::Card(_) | RowPosition::Image { .. }
+        RowPosition::Header
+            | RowPosition::Subgroup
+            | RowPosition::Card(_)
+            | RowPosition::Image { .. }
     ) || matches!(entry.kind, TranscriptEntryKind::Message)
     {
-        return RowGutter::None;
+        return None;
     }
-    let Some((start, members)) = card_run_for(transcript, entry.id, fold.verbosity()) else {
-        return RowGutter::None;
-    };
-    if !fold.is_run_expanded(&members)
-        || (start == entry.id && anchor.position == RowPosition::Header)
-    {
-        return RowGutter::None;
-    }
-    if start == entry.id && anchor == card_action_anchor(entry.id) {
-        RowGutter::Connector
-    } else {
-        RowGutter::Indent
-    }
+    CardGroups::for_entry(transcript, entry.id, fold.verbosity())
 }
 
 /// The first row of a card's `section`.
@@ -5589,6 +5589,7 @@ fn card_header_cache_valid(
     image_previews: &HashMap<TranscriptEntryId, Vec<crate::terminal_images::ImagePreviewMeta>>,
     entry: &TranscriptEntry,
     cached: &CachedRow,
+    groups: Option<&CardGroups>,
 ) -> bool {
     if cached.entry_revision != entry.revision() {
         return false;
@@ -5596,17 +5597,18 @@ fn card_header_cache_valid(
     match cached.row.kind {
         TranscriptRowKind::CardGroup => {
             let verbosity = fold.verbosity();
-            let Some((start, members)) = card_run_for(transcript, entry.id, verbosity) else {
+            let Some(groups) = groups else {
                 return false;
             };
-            if start != entry.id {
+            let Some(group) = groups.header(cached.row.anchor) else {
                 return false;
-            }
+            };
+            let members = group.members;
             let Some(last) = members.last().copied().and_then(|id| transcript.entry(id)) else {
                 return false;
             };
-            let next = if fold.is_run_expanded(&members) {
-                Some(card_action_anchor(entry.id))
+            let next = if group.is_open(fold) {
+                Some(groups.first_child(group))
             } else {
                 separator_after(fold, image_previews, transcript, last)
             };
@@ -5614,16 +5616,16 @@ fn card_header_cache_valid(
                 return false;
             }
             cached.group_signature.is_some()
-                && cached.group_signature == card_group_signature(transcript, entry, verbosity)
+                && cached.group_signature
+                    == card_group_signature(transcript, entry, group, verbosity)
                 && (matches!(
                     card_group_key(entry, verbosity),
                     Some(CardGroupKey::Mcp(_, _))
-                ) || cached.row.tone == explore_group_tone(transcript, &members))
+                ) || cached.row.tone == explore_group_tone(transcript, members))
         }
         TranscriptRowKind::CardAction => {
             cached.row.anchor.position != RowPosition::Header
-                || card_run_for(transcript, entry.id, fold.verbosity())
-                    .is_none_or(|(start, _)| start != entry.id)
+                || groups.is_none_or(|groups| groups.header(cached.row.anchor).is_none())
         }
         _ => false,
     }
@@ -5676,6 +5678,9 @@ pub struct TranscriptViewport {
     unseen_output: bool,
     width: usize,
     height: usize,
+    /// A pinned prompt shares the viewport with an expanded list. Scroll the
+    /// list by the rows actually available to it, including when rejoining live output.
+    group_height: Option<usize>,
     reader_generation: u64,
     // False until a paint gives the viewport its real size.
     sized: bool,
@@ -5689,6 +5694,7 @@ impl Default for TranscriptViewport {
             unseen_output: false,
             width: 1,
             height: 1,
+            group_height: None,
             reader_generation: 0,
             sized: false,
         }
@@ -5696,6 +5702,24 @@ impl Default for TranscriptViewport {
 }
 
 impl TranscriptViewport {
+    pub(crate) fn geometry(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    pub(crate) fn set_group_height(&mut self, height: Option<usize>) {
+        self.group_height = height.map(|height| height.max(1));
+    }
+
+    fn scroll_height(&self) -> usize {
+        self.group_height.unwrap_or(self.height)
+    }
+
+    pub(crate) fn reveal_group(&mut self, group: groups::CardGroup<'_>) {
+        self.top = Some(group.anchor);
+        self.follow_tail = false;
+        self.reader_generation = self.reader_generation.wrapping_add(1);
+    }
+
     pub(crate) fn reanchor_entry(&mut self, from: TranscriptEntryId, to: TranscriptEntryId) {
         if !self.follow_tail && self.top.is_some_and(|anchor| anchor.entry_id == from) {
             self.top = Some(RowAnchor {
@@ -5709,15 +5733,28 @@ impl TranscriptViewport {
     /// header moves to it; the old start's `Header` anchor now draws a member card.
     pub(crate) fn follow_moved_group_header(
         &mut self,
-        from: TranscriptEntryId,
-        to: TranscriptEntryId,
+        transcript: &Transcript,
+        fold: &FoldState,
+        previous: BrowseTarget,
+        selected: BrowseTarget,
     ) {
-        let header = |entry_id| RowAnchor {
-            entry_id,
-            position: RowPosition::Header,
+        if self.follow_tail || previous == selected {
+            return;
+        }
+        let from = previous.entry_id();
+        let Some(groups) = CardGroups::for_entry(transcript, from, fold.verbosity()) else {
+            return;
         };
-        if !self.follow_tail && self.top == Some(header(from)) {
-            self.top = Some(header(to));
+        // OutputChanged may already have normalized the old start onto a closed
+        // exploration row inside the merged activity. Follow the selected level.
+        if let Some(group) = groups.for_target(selected)
+            && self.top.is_some_and(|top| {
+                (top.entry_id == from
+                    && matches!(top.position, RowPosition::Header | RowPosition::Subgroup))
+                    || Some(top) == groups.collapsed(fold)
+            })
+        {
+            self.top = Some(group.anchor);
         }
     }
 
@@ -5741,11 +5778,7 @@ impl TranscriptViewport {
             });
         }
         if !matches!(entry.kind, TranscriptEntryKind::Message) {
-            if let Some((start, _)) =
-                card_run_for(transcript, anchor.entry_id, cache.fold().verbosity())
-            {
-                cache.fold_mut().expand_group(start);
-            }
+            cache.fold_mut().reveal_groups(transcript, entry.id);
             cache.fold_mut().expand(anchor.entry_id);
             cache.fold_mut().expand_output(anchor.entry_id);
         }
@@ -5846,6 +5879,7 @@ impl TranscriptViewport {
         }
         self.width = width;
         self.height = height;
+        self.group_height = None;
         self.reader_generation = self.reader_generation.wrapping_add(1);
         if !self.follow_tail {
             self.top = self.top.and_then(|anchor| {
@@ -5881,7 +5915,7 @@ impl TranscriptViewport {
     ) -> NavigationOutcome {
         let requested_rows = match action {
             TranscriptViewAction::PageUp | TranscriptViewAction::PageDown => {
-                self.height.saturating_sub(1).max(1)
+                self.scroll_height().saturating_sub(1).max(1)
             }
             TranscriptViewAction::ScrollLines(lines) => lines.unsigned_abs() as usize,
             _ => 0,
@@ -5947,11 +5981,11 @@ impl TranscriptViewport {
                 0
             }
             TranscriptViewAction::PageUp => {
-                let amount = self.height.saturating_sub(1).max(1);
+                let amount = self.scroll_height().saturating_sub(1).max(1);
                 self.scroll_up(transcript, cache, amount)
             }
             TranscriptViewAction::PageDown => {
-                let amount = self.height.saturating_sub(1).max(1);
+                let amount = self.scroll_height().saturating_sub(1).max(1);
                 self.scroll_down(transcript, cache, amount, !newer_history_available)
             }
             TranscriptViewAction::Home => {
@@ -6059,7 +6093,7 @@ impl TranscriptViewport {
         cache: &mut TranscriptRowCache,
         amount: usize,
     ) -> usize {
-        if self.top.is_none() {
+        if self.top.is_none() || (self.follow_tail && self.group_height.is_some()) {
             self.top = self.tail_top(transcript, cache);
         }
         let Some(mut top) = self.top else {
@@ -6165,7 +6199,7 @@ impl TranscriptViewport {
     ) -> Option<RowAnchor> {
         let entry = last_shown_for(transcript, cache.fold().verbosity())?;
         let mut top = cache.end_anchor(transcript, entry, self.width);
-        for _ in 1..self.height {
+        for _ in 1..self.scroll_height() {
             let Some(previous) = cache.previous_anchor(transcript, top, self.width) else {
                 break;
             };
@@ -6214,7 +6248,11 @@ fn cached_row_valid(
     markdown: Option<&MarkdownSnapshot>,
 ) -> bool {
     // Opening or closing a group, or a run gaining members, moves a card in or out of it.
-    if cached.row.group_gutter != group_member_gutter(fold, transcript, entry, cached.row.anchor) {
+    let groups = groups_for_row(fold, transcript, entry, cached.row.anchor);
+    let gutter = groups.as_ref().map_or(RowGutter::None, |groups| {
+        groups.gutter(fold, cached.row.anchor)
+    });
+    if cached.row.group_gutter != gutter {
         return false;
     }
     if cached.row.kind == TranscriptRowKind::Content
@@ -6232,7 +6270,14 @@ fn cached_row_valid(
         cached.row.kind,
         TranscriptRowKind::CardAction | TranscriptRowKind::CardGroup
     ) {
-        return card_header_cache_valid(transcript, fold, image_previews, entry, cached);
+        return card_header_cache_valid(
+            transcript,
+            fold,
+            image_previews,
+            entry,
+            cached,
+            groups.as_ref(),
+        );
     }
     if cached.entry_revision == entry.revision() {
         return true;
@@ -6439,11 +6484,7 @@ fn normalize_anchor(
         // after it, or at the end of the one before.
         (ReplyLead::Hidden, _) => {
             return match shown_after_for(transcript, entry.id, verbosity) {
-                Some(next) => Some(RowAnchor {
-                    entry_id: collapsed_group_start(&cache.fold, transcript, next.id)
-                        .unwrap_or(next.id),
-                    position: RowPosition::Header,
-                }),
+                Some(next) => Some(visible_header(&cache.fold, transcript, next.id)),
                 None => shown_before_for(transcript, entry.id, verbosity)
                     .map(|previous| cache.end_anchor(transcript, previous, width)),
             };
@@ -6468,11 +6509,18 @@ fn normalize_anchor(
     }
     match anchor.position {
         RowPosition::Header if !matches!(entry.kind, TranscriptEntryKind::Message) => {
-            Some(RowAnchor {
-                entry_id: collapsed_group_start(&cache.fold, transcript, entry.id)
-                    .unwrap_or(entry.id),
-                position: RowPosition::Header,
-            })
+            Some(visible_header(&cache.fold, transcript, entry.id))
+        }
+        RowPosition::Subgroup => {
+            let groups = CardGroups::for_entry(transcript, entry.id, verbosity);
+            groups
+                .as_ref()
+                .and_then(|groups| {
+                    groups
+                        .collapsed(&cache.fold)
+                        .or_else(|| groups.subgroup().map(|inner| inner.anchor))
+                })
+                .or(lead_row)
         }
         RowPosition::Thought | RowPosition::ThoughtContent(_)
             if !thought_shows(entry, verbosity) =>
@@ -6512,17 +6560,12 @@ fn normalize_anchor(
         }
         RowPosition::Image { index, row } => {
             if let Some(start) = collapsed_group_start(&cache.fold, transcript, entry.id) {
-                return Some(RowAnchor {
-                    entry_id: start,
-                    position: RowPosition::Header,
-                });
+                return Some(start);
             }
-            let effective_width =
-                if group_member_gutter(&cache.fold, transcript, entry, anchor) != RowGutter::None {
-                    result_width(width)
-                } else {
-                    width
-                };
+            let effective_width = groups_for_row(&cache.fold, transcript, entry, anchor)
+                .map_or(width, |groups| {
+                    groups.gutter(&cache.fold, anchor).remaining_width(width)
+                });
             let layout = cache.image_layout(entry, effective_width);
             if layout.is_empty() {
                 return Some(cache.last_anchor(transcript, entry, width));
@@ -6547,10 +6590,7 @@ fn normalize_anchor(
         // cards can fold the owner into a collapsed group, which is drawn from its start.
         RowPosition::UserLeadIn if user_lead_in(transcript, entry, verbosity) != Some(anchor) => {
             if let Some(start) = collapsed_group_start(&cache.fold, transcript, entry.id) {
-                return Some(RowAnchor {
-                    entry_id: start,
-                    position: RowPosition::Header,
-                });
+                return Some(start);
             }
             Some(
                 match separator_after(&cache.fold, &cache.image_previews, transcript, entry) {
@@ -6584,11 +6624,8 @@ fn normalize_anchor(
         RowPosition::Spacer
             if stacks_flush(&cache.fold, &cache.image_previews, transcript, entry) =>
         {
-            shown_after_for(transcript, entry.id, verbosity).map(|next| RowAnchor {
-                entry_id: collapsed_group_start(&cache.fold, transcript, next.id)
-                    .unwrap_or(next.id),
-                position: RowPosition::Header,
-            })
+            shown_after_for(transcript, entry.id, verbosity)
+                .map(|next| visible_header(&cache.fold, transcript, next.id))
         }
         // A summary that is no longer shown resumes at the entry's own gap or last row.
         RowPosition::RunSummary if entry.run_summary().is_none() => {
@@ -6633,23 +6670,27 @@ fn normalize_card_anchor(
     position: CardPosition,
     width: usize,
 ) -> Option<RowAnchor> {
-    let collapsed_group = collapsed_group_start(&cache.fold, transcript, entry.id);
-    let action = if card_run_for(transcript, entry.id, cache.fold.verbosity())
-        .is_some_and(|(start, members)| start == entry.id && cache.fold.is_run_expanded(&members))
+    let groups = CardGroups::for_entry(transcript, entry.id, cache.fold.verbosity());
+    let header = RowAnchor {
+        entry_id: entry.id,
+        position: RowPosition::Header,
+    };
+    if let Some(collapsed) = groups
+        .as_ref()
+        .and_then(|groups| groups.collapsed(&cache.fold))
     {
+        return Some(collapsed);
+    }
+    let action = if groups.is_some_and(|groups| groups.header(header).is_some()) {
         card_action_anchor(entry.id)
     } else {
-        RowAnchor {
-            entry_id: collapsed_group.unwrap_or(entry.id),
-            position: RowPosition::Header,
-        }
+        header
     };
     let projection = cache.card_snapshot(entry)?;
     if matches!(
         position.section,
         CardSection::ErrorPeek | CardSection::ErrorPeekHint
-    ) && collapsed_group.is_none()
-    {
+    ) {
         let peek = RowAnchor {
             entry_id: entry.id,
             position: RowPosition::Card(position),
@@ -6660,9 +6701,7 @@ fn normalize_card_anchor(
             action
         });
     }
-    if (!cache.fold.is_card_expanded(entry) && !projection.inline_detail)
-        || collapsed_group.is_some()
-    {
+    if !cache.fold.is_card_expanded(entry) && !projection.inline_detail {
         return Some(action);
     }
     let normalized = RowAnchor {
@@ -6727,6 +6766,7 @@ fn row_position_offset(position: RowPosition) -> Option<usize> {
         RowPosition::Markdown(position) => Some(position.output_offset),
         RowPosition::ThoughtContent(offset) => Some(offset),
         RowPosition::Header
+        | RowPosition::Subgroup
         | RowPosition::Evidence(_)
         | RowPosition::Thought
         | RowPosition::Card(_)
@@ -7106,18 +7146,21 @@ enum CardGroupKey {
     Work,
 }
 
+fn is_exploration(entry: &TranscriptEntry) -> bool {
+    entry
+        .tool_card()
+        .is_some_and(|card| matches!(card.name.as_str(), "read" | "grep" | "find" | "ls"))
+}
+
 /// The specialized group a card can join.
 fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardGroupKey> {
-    if verbosity == Verbosity::High {
-        return None;
-    }
     if let Some(process) = entry.process_card() {
         let passed =
             process.display_state == ProcessDisplayState::Completed && process.exit_code == Some(0);
         return passed.then_some(match verbosity {
             Verbosity::Low => CardGroupKey::Work,
             Verbosity::Medium => CardGroupKey::Process,
-            Verbosity::High => unreachable!(),
+            Verbosity::High => return None,
         });
     }
     let card = entry.tool_card()?;
@@ -7127,7 +7170,11 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
     if verbosity == Verbosity::Low {
         return (card.status == ToolStatus::Done).then_some(CardGroupKey::Work);
     }
-    if matches!(card.name.as_str(), "read" | "grep" | "find" | "ls") {
+    if verbosity == Verbosity::High {
+        return (card.status == ToolStatus::Done && is_exploration(entry))
+            .then_some(CardGroupKey::Explore);
+    }
+    if is_exploration(entry) {
         Some(CardGroupKey::Explore)
     } else if card.mcp_target().is_some() {
         Some(CardGroupKey::Mcp(card.name.clone(), card.friendly_verb()))
@@ -7199,9 +7246,23 @@ fn collapsed_group_start(
     fold: &FoldState,
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
-) -> Option<TranscriptEntryId> {
-    let (start, members) = card_run_for(transcript, entry_id, fold.verbosity())?;
-    (!fold.is_run_expanded(&members)).then_some(start)
+) -> Option<RowAnchor> {
+    CardGroups::for_entry(transcript, entry_id, fold.verbosity())?.collapsed(fold)
+}
+
+fn visible_header(
+    fold: &FoldState,
+    transcript: &Transcript,
+    entry_id: TranscriptEntryId,
+) -> RowAnchor {
+    let header = RowAnchor {
+        entry_id,
+        position: RowPosition::Header,
+    };
+    // Header still denotes the open activity when its first subgroup is closed.
+    collapsed_group_start(fold, transcript, entry_id)
+        .filter(|anchor| anchor.entry_id != entry_id)
+        .unwrap_or(header)
 }
 
 fn is_line_break(grapheme: &str) -> bool {
@@ -10054,6 +10115,7 @@ mod tests {
             unseen_output: false,
             width: 40,
             height: 5,
+            group_height: None,
             reader_generation: 0,
             sized: true,
         };
@@ -10148,6 +10210,7 @@ mod tests {
             unseen_output: false,
             width: 10,
             height: 4,
+            group_height: None,
             reader_generation: 0,
             sized: true,
         };
@@ -12452,6 +12515,74 @@ mod tests {
     }
 
     #[test]
+    fn nested_groups_scroll_both_ways() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("inspect".into());
+        let first = finished_read(&mut transcript, "a.rs");
+        finished_read(&mut transcript, "b.rs");
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        cache.fold_mut().expand_group(first);
+        let reads = walked_rows(&transcript, &mut cache);
+        assert!(reads.iter().any(|row| row.contains("Read a.rs")));
+        assert!(!reads.iter().any(|row| row.contains("Explored")));
+
+        transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "check".into(),
+            name: "bash".into(),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            arguments: serde_json::json!({"command": "cargo check"}),
+        });
+        let mut result = tool_result("check", "ok");
+        result.name = "bash".into();
+        transcript.observe_tool_result(result);
+        let second = finished_read(&mut transcript, "c.rs");
+        let last = finished_read(&mut transcript, "d.rs");
+        let (anchors, rows) = walked(&transcript, &mut cache);
+        assert_eq!(
+            rows.iter()
+                .filter(|s| s.contains("Explored 2 files"))
+                .count(),
+            2,
+            "{rows:?}"
+        );
+        assert_eq!(anchors.last().unwrap().entry_id, second);
+        assert!(
+            anchors
+                .iter()
+                .any(|a| a.entry_id == first && a.position == RowPosition::Subgroup)
+        );
+        assert!(!rows.iter().any(|s| s.contains("• Read")), "{rows:?}");
+
+        let mut viewport = TranscriptViewport::default();
+        viewport.set_geometry(&transcript, &mut cache, 40, 10);
+        viewport.reveal_match(
+            &transcript,
+            &mut cache,
+            RowAnchor {
+                entry_id: last,
+                position: RowPosition::Header,
+            },
+        );
+        assert!(
+            viewport.visible_rows(&transcript, &mut cache)[0]
+                .plain_text()
+                .contains("Read d.rs")
+        );
+        let rows = walked_rows(&transcript, &mut cache);
+        assert!(!rows.iter().any(|s| s.contains("Read a.rs")));
+        assert!(rows.iter().any(|s| s.contains("Read c.rs")));
+        assert!(rows.iter().any(|s| s.contains("Read d.rs")));
+        cache.fold_mut().reveal_groups(&transcript, first);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert_eq!(
+            rows.iter().filter(|s| s.contains("• Read")).count(),
+            4,
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn low_activity_respects_conversation_boundaries() {
         let mut transcript = Transcript::default();
         transcript.append_prompt("inspect".into());
@@ -12656,7 +12787,7 @@ mod tests {
     }
 
     #[test]
-    fn high_verbosity_expands_thoughts_and_bash_disables_grouping_and_shows_full_diff() {
+    fn high_opens_exploration_and_details() {
         use crate::tool_cards::ToolCallInput;
         use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
 
@@ -12742,12 +12873,19 @@ mod tests {
         let texts = row_text(&rows);
 
         assert!(texts.iter().any(|l| l.contains("Line two of thought")));
-        assert!(
-            !rows.iter().any(|r| r.kind == TranscriptRowKind::CardGroup),
-            "high verbosity must disable tool auto-grouping: {texts:?}"
-        );
-        assert!(card_run_for(&transcript, read_a, Verbosity::High).is_none());
-        assert!(card_run_for(&transcript, read_b, Verbosity::High).is_none());
+        let groups: Vec<_> = rows
+            .iter()
+            .filter(|r| r.kind == TranscriptRowKind::CardGroup)
+            .collect();
+        assert_eq!(groups.len(), 1, "{texts:?}");
+        assert_eq!(groups[0].plain_text(), "• Explored 2 files");
+        assert_eq!(groups[0].fold_hint, FoldHint::Collapse);
+        for id in [read_a, read_b] {
+            assert!(
+                rows.iter()
+                    .any(|r| r.anchor.entry_id == id && r.kind == TranscriptRowKind::CardAction)
+            );
+        }
         assert!(
             texts.iter().any(|l| l.contains("n5")),
             "full diff preview should show all changed lines: {texts:?}"

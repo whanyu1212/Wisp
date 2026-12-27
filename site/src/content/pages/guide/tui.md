@@ -210,9 +210,11 @@ are never written into session history.
   - `low` hides completed thoughts and inline diffs. Consecutive successful calls share an
     expandable row such as `Activity 2 edits, 7 commands, 4 reads`. Counts reflect operations,
     so reading one file twice counts as two reads. On narrow screens, `+4` means four more
-    actions. Replies, prompts, failures, and pending approvals stay separate.
+    actions. Expand the row to see commands, edits, and [exploration groups](tui/sessions.md).
+    Replies, prompts, failures, and pending approvals stay separate.
   - `medium` (default) groups exploration calls and shows compact diff previews.
-  - `high` expands thoughts, `bash` output, and full retained diffs inline.
+  - `high` opens successful exploration groups by default. You can still collapse them.
+    Thoughts, `bash` output, and full retained diffs expand inline.
 
 Local presentation preferences save atomically to `~/.wisp/tui.json` (never `settings.json`, RPC,
 or session files). Set `NO_COLOR` for contrast-safe monochrome rendering. For `WISP_TUI_*`
