@@ -1,7 +1,10 @@
 //! Terminal-independent, bounded tool and managed-process presentation state.
 
 mod action_label;
-pub use action_label::{ActionLabel, Verb};
+pub use action_label::{ActionKind, ActionLabel, Verb};
+mod command;
+pub use command::CommandSummary;
+use command::command_summary;
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -304,6 +307,10 @@ pub struct ToolCardSnapshot {
     pub name: String,
     pub action_arguments: String,
     pub command_summary: Option<CommandSummary>,
+    /// A `start` operation is distinct from running a command whose first word is `start`.
+    background_start: bool,
+    /// Creation is known even when the write was empty or its diff was too large.
+    created: bool,
     /// The concise display subject; full bounded arguments remain in `action_arguments`.
     pub action_label: Option<ActionLabel>,
     pub process_id: Option<String>,
@@ -412,6 +419,8 @@ impl ToolCardSnapshot {
             name: bounded_tool_name(&input.name),
             action_arguments: format_tool_arguments(&input.name, &input.arguments),
             command_summary: command_summary(input),
+            background_start: is_background_start(input),
+            created: false,
             action_label: ActionLabel::from_call(input),
             process_id: None,
             status,
@@ -496,7 +505,10 @@ impl ToolCardSnapshot {
                 _ => false,
             };
         if self.arguments_available
-            && (self.name != name || self.action_arguments != action_arguments || script_differs)
+            && (self.name != name
+                || self.action_arguments != action_arguments
+                || self.background_start != is_background_start(input)
+                || script_differs)
         {
             self.status = ToolStatus::Error;
             self.detail = "conflicting tool lifecycle metadata".into();
@@ -516,6 +528,7 @@ impl ToolCardSnapshot {
         self.name = name;
         self.action_arguments = action_arguments;
         self.command_summary = command_summary(input);
+        self.background_start = is_background_start(input);
         self.action_label = ActionLabel::from_call(input);
         self.loaded_skill = skill_name_of_call(&input.name, &input.arguments);
         self.arguments_available = true;
@@ -543,6 +556,7 @@ impl ToolCardSnapshot {
         self.name = bounded_tool_name(&resolved.name);
         self.action_arguments = format_tool_arguments(&resolved.name, &resolved.arguments);
         self.command_summary = command_summary(resolved);
+        self.background_start = is_background_start(resolved);
         self.action_label = ActionLabel::from_call(resolved);
         self.detail_source = resolved.detail_source.clone();
         self.loaded_skill = skill_name_of_call(&resolved.name, &resolved.arguments);
@@ -662,6 +676,10 @@ impl ToolCardSnapshot {
         self.failure_code = input.failure_code.as_deref().map(bounded_reason);
         self.retryable = input.retryable;
         let result_name_matches = self.name == bounded_tool_name(&input.name);
+        self.created = self.status == ToolStatus::Done
+            && result_name_matches
+            && self.name == "write"
+            && input.created;
         if self.status == ToolStatus::Done
             && result_name_matches
             && matches!(&self.detail_source, ToolDetailSource::Grep(_))
@@ -906,6 +924,64 @@ impl ToolCardSnapshot {
             .flatten()
     }
 
+    /// A semantic verb for both the row and its activity summary. A missing before
+    /// snapshot or an unchanged write cannot substantiate an edit.
+    pub fn verb(&self) -> Option<Verb> {
+        if let Some(label) = &self.action_label
+            && (self.arguments_available || self.mcp_target().is_none())
+        {
+            return Some(label.verb);
+        }
+        Some(match self.name.as_str() {
+            "bash" if self.background_start => Verb::Start,
+            "bash" => Verb::Run,
+            "read" | "read_output" => Verb::Read,
+            "read_saved_session" => Verb::ReadSession,
+            "grep" | "find" => Verb::Search,
+            "ls" => Verb::List,
+            "edit" => Verb::Edit,
+            "write" if self.created => Verb::Create,
+            "write"
+                if matches!(&self.structured_detail, DetailAvailability::LiveRetained(diff)
+                if diff.kind == crate::tool_detail::DetailPresentationKind::DiffModify) =>
+            {
+                Verb::Edit
+            }
+            "write" => Verb::Write,
+            _ if self.mcp_target().is_some() => Verb::Call,
+            _ => return None,
+        })
+    }
+
+    /// Classify the action without parsing display text or implying success.
+    pub fn action_kind(&self) -> ActionKind {
+        if let Some(script) = &self.script {
+            return match script.host {
+                crate::script_card::NestedHost::Script => ActionKind::Script,
+                crate::script_card::NestedHost::Subagent => ActionKind::Delegation,
+            };
+        }
+        let Some(verb) = self.verb() else {
+            return ActionKind::Other;
+        };
+        match verb {
+            Verb::Read | Verb::ReadSession | Verb::Request => ActionKind::Read,
+            Verb::Search => ActionKind::Search,
+            Verb::List => ActionKind::List,
+            Verb::Create => ActionKind::Create,
+            Verb::Edit => ActionKind::Edit,
+            Verb::Write => ActionKind::Write,
+            Verb::Start => ActionKind::Start,
+            Verb::Run => self
+                .command_summary
+                .map_or(ActionKind::Command, |summary| summary.kind),
+            Verb::Open | Verb::Click | Verb::Type | Verb::Capture => ActionKind::Browser,
+            Verb::Load => ActionKind::Skill,
+            Verb::Propose => ActionKind::Proposal,
+            Verb::Call => ActionKind::Mcp,
+        }
+    }
+
     /// The verb that opens the card's action line, in the form its status calls for: in
     /// flight (`Running`), finished (`Ran`), or never run (`Run`, as in
     /// `Run cargo test · denied`). Another tool is named by its own name.
@@ -916,46 +992,18 @@ impl ToolCardSnapshot {
         if let Some(script) = &self.script {
             return script.action_verb(self.status);
         }
-        let (in_flight, finished, never_ran) = if let Some(label) = self
-            .action_label
-            .as_ref()
-            .filter(|_| self.arguments_available || self.mcp_target().is_none())
-        {
-            label.verb.forms()
-        } else {
-            match self.name.as_str() {
-                "bash" => ("Running", "Ran", "Run"),
-                "read" => ("Reading", "Read", "Read"),
-                "read_saved_session" => (
-                    "Reading saved session",
-                    "Read saved session",
-                    "Read saved session",
-                ),
-                "grep" | "find" => ("Searching", "Searched", "Search"),
-                "ls" => ("Listing", "Listed", "List"),
-                "edit" => ("Editing", "Edited", "Edit"),
-                "write" => ("Writing", "Wrote", "Write"),
-                _ if self.mcp_target().is_some() => ("Calling", "Called", "Call"),
-                name => {
-                    let name = clip_chars(&one_line(name), TOOL_LABEL_MAX_CHARS);
-                    return if self.status == ToolStatus::Error {
-                        format!("{name} failed:")
-                    } else {
-                        name
-                    };
-                }
-            }
+        let Some(verb) = self.verb() else {
+            let name = clip_chars(&one_line(&self.name), TOOL_LABEL_MAX_CHARS);
+            return if self.status == ToolStatus::Error {
+                format!("{name} failed:")
+            } else {
+                name
+            };
         };
+        let (in_flight, finished, never_ran) = verb.forms();
         match self.status {
             ToolStatus::Requested | ToolStatus::Running => in_flight,
-            ToolStatus::Error
-                if self
-                    .action_label
-                    .as_ref()
-                    .is_some_and(|label| label.verb == Verb::Propose) =>
-            {
-                "Proposal failed:"
-            }
+            ToolStatus::Error if verb == Verb::Propose => "Proposal failed:",
             ToolStatus::Error if !self.command_exited_nonzero => {
                 return format!("{never_ran} failed:");
             }
@@ -1033,16 +1081,23 @@ impl ToolCardSnapshot {
         if let Some(script) = &self.script {
             return script.subject();
         }
+        let arguments = if self.background_start {
+            self.action_arguments
+                .strip_prefix("start ")
+                .unwrap_or(&self.action_arguments)
+        } else {
+            &self.action_arguments
+        };
         let cwd = self.display_base.as_deref().map(str::to_owned).or_else(|| {
             std::env::current_dir()
                 .ok()
                 .map(|root| root.display().to_string())
         });
         let Some(cwd) = cwd.as_deref().filter(|cwd| cwd.len() > 1) else {
-            return self.action_arguments.clone();
+            return arguments.to_owned();
         };
         match self.name.as_str() {
-            "bash" => workspace_relative_command(&self.action_arguments, cwd),
+            "bash" => workspace_relative_command(arguments, cwd),
             "read" | "edit" | "write" | "ls" => match self
                 .action_arguments
                 .strip_prefix(cwd)
@@ -1901,67 +1956,14 @@ fn format_find(arguments: &Map<String, Value>) -> String {
     let pattern = string_value(arguments, "pattern", "*");
     let path = path_value(arguments, "path", ".");
     format!(
-        "filenames for {} in {path}",
+        "for files matching “{}” in {path}",
         clip_chars(&one_line(&pattern), 64)
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CommandSummary(u16);
-
-impl CommandSummary {
-    fn label(self) -> String {
-        [
-            "Python tests",
-            "Python quality checks",
-            "Rust tests",
-            "Rust build",
-            "Rust lint checks",
-            "npm test",
-            "npm run check",
-            "Browser tests",
-        ]
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, label)| (self.0 & (1 << index) != 0).then_some(label))
-        .collect::<Vec<_>>()
-        .join(" · ")
-    }
-}
-
-// Classify the complete source command before display normalization or clipping.
-fn command_summary(input: &ToolCallInput) -> Option<CommandSummary> {
-    if input.name != "bash" {
-        return None;
-    }
-    summarize_command(input.arguments.get("command")?.as_str()?)
-}
-
-fn summarize_command(command: &str) -> Option<CommandSummary> {
-    if command.contains([';', '|', '`', '$', '\n', '\r', '>', '<', '\'', '"']) {
-        return None;
-    }
-    let mut flags = 0;
-    for part in command.split("&&") {
-        if part.contains('&') {
-            return None;
-        }
-        let words = part.split_whitespace().collect::<Vec<_>>();
-        let words = words.strip_prefix(&["uv", "run"]).unwrap_or(&words);
-        flags |= match words {
-            ["pytest", ..] => 1,
-            ["ruff" | "mypy", ..] => 2,
-            ["cargo", "test", ..] => 4,
-            ["cargo", "build", ..] => 8,
-            ["cargo", "clippy", ..] => 16,
-            ["npm", "test", ..] => 32,
-            ["npm", "run", "check", ..] => 64,
-            ["npm", "run", "test:browser", ..] | ["npx", "playwright", "test", ..] => 128,
-            ["cd", _] => continue,
-            _ => return None,
-        };
-    }
-    (flags != 0).then_some(CommandSummary(flags))
+fn is_background_start(input: &ToolCallInput) -> bool {
+    input.name == "bash"
+        && input.arguments.get("operation").and_then(Value::as_str) == Some("start")
 }
 
 fn format_bash(arguments: &Map<String, Value>) -> String {
@@ -2362,17 +2364,14 @@ pub fn logical_line_count(source: &str) -> u64 {
 /// relative. Once the command changes folder (`cd`, `pushd`), relative paths would
 /// read against the wrong folder, so the rest is shown as written.
 fn workspace_relative_command(command: &str, cwd: &str) -> String {
-    let (start, rest) = command
-        .strip_prefix("start ")
-        .map_or(("", command), |rest| ("start ", rest));
-    let rest = strip_redundant_cd(rest, cwd).unwrap_or(rest);
+    let rest = strip_redundant_cd(command, cwd).unwrap_or(command);
     let changes_folder = rest
         .split(|character: char| {
             character.is_whitespace() || matches!(character, ';' | '&' | '|' | '(')
         })
         .any(|word| matches!(word, "cd" | "pushd" | "popd"));
     if changes_folder {
-        return format!("{start}{rest}");
+        return rest.to_owned();
     }
     let prefix = format!("{cwd}/");
     let mut shown = String::with_capacity(rest.len());
@@ -2398,7 +2397,7 @@ fn workspace_relative_command(command: &str, cwd: &str) -> String {
         }
     }
     shown.push_str(remaining);
-    format!("{start}{shown}")
+    shown
 }
 
 /// The command after a leading `cd <cwd> && `, when the target is exactly `cwd`
@@ -2446,6 +2445,7 @@ pub fn format_duration(milliseconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::command::summarize_command;
     use super::*;
 
     #[test]
@@ -2476,9 +2476,10 @@ mod tests {
         let shown = |command: &str| workspace_relative_command(command, cwd);
         assert_eq!(shown("cd /Users/ana/Wisp && cargo test"), "cargo test");
         assert_eq!(shown("cd '/Users/ana/Wisp/' && git status"), "git status");
+        // Only a leading cd is redundant. Here `start` is part of the command.
         assert_eq!(
             shown("start cd /Users/ana/Wisp && npm run dev"),
-            "start npm run dev"
+            "start cd /Users/ana/Wisp && npm run dev"
         );
         // A cd that changes folder stays, and paths after it are shown as written.
         assert_eq!(
@@ -2563,6 +2564,130 @@ mod tests {
         for (milliseconds, label) in cases {
             assert_eq!(format_duration(milliseconds), label);
         }
+    }
+
+    #[test]
+    fn command_kinds_preserve_invocations() {
+        use ActionKind::{Build, Check, Command, Format, Test};
+        for (command, expected) in [
+            ("cargo test --workspace", Test),
+            ("cargo check", Check),
+            ("cargo fmt --all --check", Check),
+            ("cargo fmt", Format),
+            ("uv run ruff format --check .", Check),
+            ("ruff format .", Format),
+            ("ruff format -- --check", Format),
+            ("ruff check --fix-only .", Format),
+            ("git diff --check", Check),
+            ("git diff -- --check", Command),
+            ("cd site && npm run build", Build),
+            ("cargo test && cargo build", Command),
+            ("pytest --collect-only", Command),
+            ("cargo test --no-run", Command),
+            ("cargo test && deploy", Command),
+            ("pytest # && cargo build", Command),
+            ("ruff --version", Command),
+        ] {
+            let input = ToolCallInput {
+                call_id: "cmd".into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({"command":command}),
+                detail_source: ToolDetailSource::None,
+            };
+            let card = ToolCardSnapshot::requested(&input, ToolStatus::Done);
+            assert_eq!(card.action_kind(), expected, "{command}");
+            assert_eq!(card.action_verb(), "Ran");
+            assert_eq!(card.action_line_arguments(), command);
+        }
+    }
+
+    #[test]
+    fn listings_stay_generic() {
+        let listings = [
+            "cargo test -- --list",
+            "cargo test -- --help",
+            "npx playwright test --list",
+            "npm run test:browser -- --list",
+            "uv run ruff check --show-files",
+            "ruff check --show-settings .",
+        ];
+        let mislabeled = listings
+            .into_iter()
+            .filter(|command| summarize_command(command).is_some())
+            .collect::<Vec<_>>();
+        assert!(mislabeled.is_empty(), "{mislabeled:?}");
+    }
+
+    #[test]
+    fn background_preserves_literal_start() {
+        for (command, expected) in [
+            ("cd /repo && npm run dev", "npm run dev"),
+            ("start cd /repo && echo ok", "start cd /repo && echo ok"),
+        ] {
+            let input = ToolCallInput {
+                call_id: "start".into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({"operation":"start", "command":command}),
+                detail_source: ToolDetailSource::None,
+            };
+            let mut card = ToolCardSnapshot::requested(&input, ToolStatus::Done);
+            card.display_base = Some("/repo".into());
+            assert_eq!(card.action_verb(), "Started");
+            assert_eq!(card.action_line_arguments(), expected);
+        }
+    }
+
+    #[test]
+    fn clipped_commands_stay_generic() {
+        let arguments =
+            serde_json::json!({"command": format!("pytest {} && deploy", "x".repeat(300))});
+        let input = ToolCallInput {
+            call_id: "long".into(),
+            name: "bash".into(),
+            arguments: bounded_tool_arguments("bash", &arguments),
+            detail_source: ToolDetailSource::None,
+        };
+        let card = ToolCardSnapshot::requested(&input, ToolStatus::Done);
+        assert_eq!(card.action_kind(), ActionKind::Command);
+        assert_eq!(card.display_arguments(), card.action_arguments);
+    }
+
+    #[test]
+    fn starts_preserve_execution_state() {
+        let mut input = ToolCallInput {
+            call_id: "start".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"operation":"start", "command":"cargo test", "cwd":"site"}),
+            detail_source: ToolDetailSource::None,
+        };
+        for (status, verb) in [
+            (ToolStatus::Running, "Starting"),
+            (ToolStatus::Done, "Started"),
+            (ToolStatus::AwaitingApproval, "Start"),
+            (ToolStatus::Denied, "Start"),
+            (ToolStatus::Cancelled, "Start"),
+            (ToolStatus::Error, "Start failed:"),
+        ] {
+            let card = ToolCardSnapshot::requested(&input, status);
+            assert_eq!(card.action_kind(), ActionKind::Start);
+            assert_eq!(card.action_verb(), verb);
+            assert_eq!(card.action_line_arguments(), "(cwd: site) cargo test");
+        }
+        input.arguments = serde_json::json!({"command":"start cargo test"});
+        let card = ToolCardSnapshot::requested(&input, ToolStatus::Done);
+        assert_eq!(card.action_verb(), "Ran");
+        assert_eq!(card.action_line_arguments(), "start cargo test");
+    }
+
+    #[test]
+    fn failed_writes_never_claim_creation() {
+        let mut failed = result("denied");
+        failed.name = "write".into();
+        failed.created = true;
+        failed.is_error = true;
+        let card = ToolCardSnapshot::result_without_request(&failed);
+        assert_eq!(card.action_verb(), "Write failed:");
+        assert_eq!(card.action_kind(), ActionKind::Write);
     }
 
     #[test]

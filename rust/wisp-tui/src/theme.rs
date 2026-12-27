@@ -866,11 +866,11 @@ fn tool_hue_category(label: &str) -> Option<&'static str> {
         "Search" | "Searched" | "Searching" => Some("Search"),
         "List" | "Listed" | "Listing" => Some("List"),
         "Explore" | "Explored" | "Exploring" | "Activity" => Some("Explore"),
-        "Bash" | "Shell" | "!" | "Run" | "Ran" | "Running" | "Script" | "Run codemode"
-        | "Ran codemode" | "Running codemode" => Some("Bash"),
+        "Bash" | "Shell" | "!" | "Run" | "Ran" | "Running" | "Start" | "Starting" | "Started"
+        | "Script" | "Run codemode" | "Ran codemode" | "Running codemode" => Some("Bash"),
         "Edit" | "Edited" | "Editing" | "Propose" | "Proposed" | "Proposing" => Some("Edit"),
-        "Write" | "Wrote" | "Writing" | "Type" | "Typed" | "Typing" | "Click" | "Clicked"
-        | "Clicking" | "Capture" | "Captured" | "Capturing" => Some("Write"),
+        "Write" | "Wrote" | "Writing" | "Created" | "Type" | "Typed" | "Typing" | "Click"
+        | "Clicked" | "Clicking" | "Capture" | "Captured" | "Capturing" => Some("Write"),
         "MCP" | "Call" | "Called" | "Calling" | "Calls to" | "Request" | "Requested"
         | "Requesting" | "Subagent" | "Delegate" | "Delegated" | "Delegating" => Some("MCP"),
         "Process" | "Background" => Some("Process"),

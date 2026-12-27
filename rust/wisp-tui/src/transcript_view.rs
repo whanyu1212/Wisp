@@ -13,7 +13,7 @@ use crate::markdown::{
     IncrementalMarkdownState, MarkdownDocument, MarkdownWork, SourceAffinity, TranscriptSpan,
     TranscriptSpanStyle,
 };
-use crate::tool_cards::{ProcessDisplayState, ToolStatus};
+use crate::tool_cards::{ActionKind, ProcessDisplayState, ToolStatus};
 use crate::tool_detail::{
     DetailAvailability, DetailPresentationKind, DetailRow, DetailRowKind, ToolDetailPresentation,
 };
@@ -1965,7 +1965,7 @@ impl TranscriptRowCache {
                 CardGroupKey::Explore if outcomes.is_open() => "Exploring".to_owned(),
                 CardGroupKey::Explore if outcomes.noteworthy() => "Explore".to_owned(),
                 CardGroupKey::Explore => "Explored".to_owned(),
-                CardGroupKey::Tool(_, _) => entry.tool_card()?.action_verb(),
+                CardGroupKey::Tool(_, _) => tool_group_verb(transcript, members)?,
                 CardGroupKey::Process => PROCESS_LABEL.to_owned(),
                 CardGroupKey::Work => "Activity".to_owned(),
                 CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
@@ -4357,7 +4357,7 @@ fn push_script_calls(
     let calls = &script.calls;
     while index < calls.len() {
         let call = &calls[index];
-        let call_verb = script_call_friendly_verb(call);
+        let call_verb = script_call_verb(call);
         let mut run = 1;
         if !matches!(
             call.state,
@@ -4366,7 +4366,7 @@ fn push_script_calls(
             while calls.get(index + run).is_some_and(|next| {
                 next.tool == call.tool
                     && next.state == call.state
-                    && script_call_friendly_verb(next) == call_verb
+                    && script_call_verb(next) == call_verb
             }) {
                 run += 1;
             }
@@ -4420,9 +4420,7 @@ fn push_script_calls(
     }
 }
 
-fn script_call_friendly_verb(
-    call: &crate::script_card::ScriptCall,
-) -> Option<crate::tool_cards::Verb> {
+fn script_call_verb(call: &crate::script_card::ScriptCall) -> Option<crate::tool_cards::Verb> {
     if !call.arguments.is_object() {
         return None;
     }
@@ -4432,7 +4430,7 @@ fn script_call_friendly_verb(
         arguments: call.arguments.clone(),
         detail_source: crate::tool_detail::ToolDetailSource::None,
     };
-    crate::tool_cards::ToolCardSnapshot::requested(&input, ToolStatus::Done).friendly_verb()
+    crate::tool_cards::ToolCardSnapshot::requested(&input, ToolStatus::Done).verb()
 }
 
 /// A call's row as a direct call of the same tool would read: its mark, verb and
@@ -5274,6 +5272,26 @@ impl McpGroupHeader {
 /// Widest a single member may appear in a closed group's preview.
 const GROUP_PREVIEW_ITEM_COLUMNS: usize = 40;
 
+/// Medium keeps repeated invocations together. A group can contain both new and
+/// existing files, or a mix of foreground commands and background starts.
+fn tool_group_verb(transcript: &Transcript, members: &[TranscriptEntryId]) -> Option<String> {
+    let mut cards = members
+        .iter()
+        .filter_map(|id| transcript.entry(*id)?.tool_card());
+    let first = cards.next()?;
+    let mixed_label = match first.name.as_str() {
+        "write" => "Wrote",
+        "bash" => "Bash",
+        _ => return Some(first.action_verb()),
+    };
+    let verb = first.verb();
+    if cards.any(|card| card.verb() != verb) {
+        Some(mixed_label.into())
+    } else {
+        Some(first.action_verb())
+    }
+}
+
 /// Each member's arguments for a closed group's preview, in order: the same text the
 /// member's own row shows after its verb, so a closed group and its open members read
 /// alike. The group's counts say what kind each is.
@@ -5351,11 +5369,19 @@ fn group_counts(
 /// One completed action per card, including one command per coalesced background process.
 #[derive(Default, Hash)]
 struct ActivityCounts {
+    creations: usize,
     edits: usize,
+    writes: usize,
+    checks: usize,
+    builds: usize,
     commands: usize,
     reads: usize,
     searches: usize,
     listings: usize,
+    browser: usize,
+    skills: usize,
+    proposals: usize,
+    mcp: usize,
     other: usize,
 }
 
@@ -5368,13 +5394,25 @@ impl ActivityCounts {
                 counts.commands += 1;
                 continue;
             };
-            match card.name.as_str() {
-                "edit" | "write" => counts.edits += 1,
-                "bash" => counts.commands += 1,
-                "read" | "read_output" | "read_saved_session" => counts.reads += 1,
-                "grep" | "find" | "tool_search" | "mcp_search" => counts.searches += 1,
-                "ls" => counts.listings += 1,
-                _ => counts.other += 1,
+            match card.action_kind() {
+                ActionKind::Create => counts.creations += 1,
+                ActionKind::Edit => counts.edits += 1,
+                ActionKind::Write => counts.writes += 1,
+                ActionKind::Test | ActionKind::Check => counts.checks += 1,
+                ActionKind::Build => counts.builds += 1,
+                ActionKind::Command | ActionKind::Start | ActionKind::Format => {
+                    counts.commands += 1
+                }
+                ActionKind::Read => counts.reads += 1,
+                ActionKind::Search => counts.searches += 1,
+                ActionKind::List => counts.listings += 1,
+                ActionKind::Browser => counts.browser += 1,
+                ActionKind::Skill => counts.skills += 1,
+                ActionKind::Proposal => counts.proposals += 1,
+                ActionKind::Mcp => counts.mcp += 1,
+                ActionKind::Other | ActionKind::Script | ActionKind::Delegation => {
+                    counts.other += 1
+                }
             }
         }
         counts
@@ -5383,11 +5421,19 @@ impl ActivityCounts {
     /// Keep whole categories in priority order. The suffix counts omitted actions.
     fn summary(&self, budget: usize) -> String {
         let categories = [
+            (self.creations, "creation", "creations"),
             (self.edits, "edit", "edits"),
+            (self.writes, "write", "writes"),
+            (self.checks, "check", "checks"),
+            (self.builds, "build", "builds"),
             (self.commands, "command", "commands"),
             (self.reads, "read", "reads"),
             (self.searches, "search", "searches"),
             (self.listings, "listing", "listings"),
+            (self.browser, "browser action", "browser actions"),
+            (self.skills, "skill", "skills"),
+            (self.proposals, "proposal", "proposals"),
+            (self.mcp, "MCP call", "MCP calls"),
             (self.other, "other tool", "other tools"),
         ];
         let mut remaining: usize = categories.iter().map(|(count, ..)| count).sum();
@@ -5437,6 +5483,10 @@ fn card_group_signature(
     let key = group.kind(entry, verbosity)?;
     match key {
         CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
+            if matches!(&key, CardGroupKey::Tool(name, _) if matches!(name.as_str(), "write" | "bash"))
+            {
+                tool_group_verb(transcript, members)?.hash(&mut hasher);
+            }
             // A closed group counts and previews its members, so both key the row too.
             group_counts(transcript, &key, members, usize::MAX).hash(&mut hasher);
             group_outcomes(transcript, members).hash(&mut hasher);
@@ -8247,7 +8297,7 @@ mod tests {
         let rows = walked_rows(&transcript, &mut cache);
         for expected in [
             "• Explored 2 searches",
-            "• Searched filenames for *.rs in src",
+            "• Searched for files matching “*.rs” in src",
             "• Searched text for “TODO” in src",
         ] {
             assert!(rows.iter().any(|row| row == expected), "{rows:?}");
@@ -12618,6 +12668,105 @@ mod tests {
     }
 
     #[test]
+    fn mixed_writes_keep_accurate_headers() {
+        let mut transcript = Transcript::default();
+        for (path, created) in [("a.rs", true), ("b.rs", false)] {
+            transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: path.into(),
+                name: "write".into(),
+                arguments: serde_json::json!({"path":path}),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+            });
+            let mut result = tool_result(path, "ok");
+            result.name = "write".into();
+            result.created = created;
+            transcript.observe_tool_result(result);
+        }
+        let mut cache = TranscriptRowCache::default();
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Wrote 2 files · a.rs, b.rs"]
+        );
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Activity 1 creation, 1 write"]
+        );
+        cache.fold_mut().expand_group(transcript.entries()[0].id);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert!(rows.iter().any(|row| row == "• Created a.rs"), "{rows:?}");
+        assert!(rows.iter().any(|row| row == "• Wrote b.rs"), "{rows:?}");
+    }
+
+    #[test]
+    fn activity_counts_recognized_actions() {
+        use serde_json::json;
+
+        for (calls, expected) in [
+            (
+                vec![
+                    ("tool_search", json!({"query":""})),
+                    ("mcp_search", json!({"query":"docs"})),
+                    ("tool_describe", json!({"name":"read"})),
+                    ("mcp__linear__list_issues", json!({"query":"open"})),
+                    (
+                        "mcp__exa__web_fetch_exa",
+                        json!({"url":"https://example.org"}),
+                    ),
+                ],
+                "2 reads, 2 searches, 1 listing",
+            ),
+            (
+                vec![
+                    ("bash", json!({"command":"cargo test && cargo clippy"})),
+                    ("bash", json!({"command":"git diff --check"})),
+                    ("bash", json!({"command":"cargo build"})),
+                    ("bash", json!({"command":"uv run ruff check --fix"})),
+                    ("bash", json!({"command":"cargo test && deploy"})),
+                ],
+                "2 checks, 1 build, 2 commands",
+            ),
+            (
+                vec![
+                    ("skill", json!({"name":"dev"})),
+                    ("skill", json!({"name":"dev","resource":"test.md"})),
+                    ("mcp__playwright__browser_click", json!({"ref":"e1"})),
+                    ("browser_screenshot", json!({})),
+                ],
+                "1 read, 2 browser actions, 1 skill",
+            ),
+            (
+                vec![
+                    ("propose_mcp_server", json!({"name":"docs"})),
+                    ("mcp__custom__get_issue", json!({})),
+                    ("get_extension_data", json!({})),
+                ],
+                "1 proposal, 1 MCP call, 1 other tool",
+            ),
+        ] {
+            let mut transcript = Transcript::default();
+            for (index, (name, arguments)) in calls.into_iter().enumerate() {
+                let id = index.to_string();
+                transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+                    call_id: id.clone(),
+                    name: name.into(),
+                    arguments,
+                    detail_source: crate::tool_detail::ToolDetailSource::None,
+                });
+                let mut result = tool_result(&id, "ok");
+                result.name = name.into();
+                transcript.observe_tool_result(result);
+            }
+            let mut cache = TranscriptRowCache::default();
+            cache.fold_mut().set_verbosity(Verbosity::Low);
+            assert_eq!(
+                row_text(&rows_of(&transcript, &mut cache)),
+                [format!("• Activity {expected}")]
+            );
+        }
+    }
+
+    #[test]
     fn low_activity_keeps_decisions_visible() {
         let mut transcript = Transcript::default();
         let ids = process_cards(&mut transcript, &[PASSED]);
@@ -12762,7 +12911,7 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|row| row.kind == TranscriptRowKind::CardGroup
-                    && row.plain_text() == "• Activity 1 edit, 1 command, 1 read"),
+                    && row.plain_text() == "• Activity 1 edit, 1 check, 1 read"),
             "expected activity counts in {texts:?}"
         );
         assert!(

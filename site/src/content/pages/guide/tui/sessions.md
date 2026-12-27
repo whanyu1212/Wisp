@@ -84,10 +84,11 @@ Jumping to a search match opens the groups containing that match.
 
 A collapsed card keeps its action to one row, ending in `…` when needed; status and counts stay
 visible. F6 browses visible rows: Right expands, Left collapses, and Enter opens retained file
-detail. Paths under the launch directory display relatively. Familiar shell commands use concise
-summaries such as `Python tests`, `Rust build`, or `npm test · npm run check`; expanding shows the
-original bounded command. Process rows reuse the originating task name, such as
-`Browser tests · passed`, with process IDs, poll counts, and exit codes in expanded detail.
+detail. Paths under the launch directory display relatively. The transcript shows the command
+itself, such as `Ran cargo test` or `Started npm run dev`. The activity indicator and side panel
+can use shorter labels such as `Rust tests` or `npm test · npm run check`. In Low, a chain of
+commands counts as one action. Formatters that can change files and unrecognized commands count
+as commands. A background process keeps its own status, such as `Background Browser tests · exit 0`.
 
 Expanded shell and process cards show a framed output tail without fading. Click the
 `N earlier lines` row, or select it with `F6`/`Tab` and press `Right` or `Enter`, to show earlier

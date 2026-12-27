@@ -273,6 +273,7 @@ fn fixture(scenario: &str) -> LiveUi {
             let mut finished = result.clone();
             finished.call_id = call_id;
             finished.name = name.into();
+            finished.created = name == "write";
             ui.state.transcript.observe_tool_result(finished);
         }
         ui.state.transcript.complete_message(
@@ -823,9 +824,12 @@ fn low_activity_survives_resize() {
     for width in [30, 40, 80, 150, 40] {
         let buffer = draw(&mut ui, width, 32);
         let summary = match width {
-            30 => "• Activity 2 edits +11",
-            40 => "• Activity 2 edits, 7 commands +4",
-            _ => "• Activity 2 edits, 7 commands, 1 read, 1 search, 1 listing, 1 other tool",
+            30 => "• Activity 1 creation +12",
+            40 => "• Activity 1 creation, 1 edit +11",
+            80 => "• Activity 1 creation, 1 edit, 1 check, 6 commands, 1 read, 1 search +2",
+            _ => {
+                "• Activity 1 creation, 1 edit, 1 check, 6 commands, 1 read, 1 search, 1 listing, 1 MCP call"
+            }
         };
         row_containing(&buffer, summary);
         row_containing(&buffer, "Updated the project");
@@ -2499,6 +2503,35 @@ fn finished_script_folds_to_one_line() {
         "{row:?}"
     );
     assert!(!screen_text(&buffer).contains("Returned"));
+}
+
+#[test]
+fn nested_calls_keep_distinct_verbs() {
+    let mut done = finished_script("ok", false);
+    done["nested_calls"] = json!([
+        nested(
+            "1",
+            "bash",
+            json!({"operation":"start","command":"npm test"}),
+            None
+        ),
+        nested("2", "bash", json!({"command":"cargo test"}), None),
+        nested("3", "write", json!({"path":"notes.md"}), None),
+        nested("4", "find", json!({"pattern":"*.rs","path":"src"}), None),
+    ]);
+    let text = screen_text(&script_card(
+        &[script_call(Some("inspect")), done],
+        true,
+        100,
+    ));
+    for row in [
+        "Started npm test",
+        "Ran cargo test",
+        "Wrote notes.md",
+        "Searched for files matching “*.rs” in src",
+    ] {
+        assert!(text.contains(row), "{row}: {text}");
+    }
 }
 
 #[test]

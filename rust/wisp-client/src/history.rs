@@ -1237,6 +1237,30 @@ mod tests {
     }
 
     #[test]
+    fn reopened_writes_use_result_evidence() {
+        for (metadata, verb) in [
+            (json!({"created": true}), "Created"),
+            (json!({"before_text":"old"}), "Edited"),
+            (json!({"before_text":"new"}), "Wrote"),
+            (json!({}), "Wrote"),
+        ] {
+            let mut call = message("assistant", "");
+            call["tool_calls"] = json!([{"call_id":"w","name":"write","arguments":{"path":"file.txt","content":"new"}}]);
+            let mut result = message("tool", "done");
+            result["tool_call_id"] = json!("w");
+            result["tool_name"] = json!("write");
+            result["tool_result"] = metadata;
+            let history = project_rpc_messages(&[call, result]).unwrap();
+            let card = history
+                .entries()
+                .iter()
+                .find_map(|entry| entry.tool_card())
+                .unwrap();
+            assert_eq!(card.action_verb(), verb);
+        }
+    }
+
+    #[test]
     fn reopened_server_proposal_names_the_proposed_change() {
         let mut call = message("assistant", "");
         call["tool_calls"] = json!([{"call_id":"p","name":"propose_mcp_server_change","arguments":{"name":"linear","action":"disable"}}]);

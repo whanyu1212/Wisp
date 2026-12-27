@@ -2614,7 +2614,7 @@ fn late_read_moves_activity_header() {
         ui.transcript_viewport.scrolled_top().unwrap().entry_id,
         start
     );
-    cell_of(&buffer, "Activity 1 command, 3 reads");
+    cell_of(&buffer, "Activity 1 check, 3 reads");
 }
 
 #[tokio::test]
