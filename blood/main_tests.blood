@@ -4,7 +4,7 @@ test "preview uses Ember accents" {
     let app = tui.TestApp.new<bool>(80, 24)
     let chat = conversation(false)
     app.draw { mut v => draw(mut chat, mut v) }
-    assert app.contains("Wisp 0.20.0")
+    assert app.contains("Wisp 0.21.0")
     assert app.contains("Prepare a help draft") && !app.contains("/resume")
     assert app.contains("Offline preview")
     assert app.contains("Type a message")

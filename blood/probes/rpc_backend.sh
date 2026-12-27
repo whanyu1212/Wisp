@@ -7,13 +7,13 @@ if test "$SCENARIO" = real; then exec "$WISP_EXE" "$@"; fi
 
 IFS= read -r hello
 case "$hello" in
-    *rpc.handshake.request*wisp-blood*0.20.0*) ;;
+    *rpc.handshake.request*wisp-blood*0.21.0*) ;;
     *) exit 3 ;;
 esac
 echo 'PRIVATE_STDERR' >&2
 case "$SCENARIO" in
     reject)
-        echo '{"type":"rpc.handshake.rejected","backend_package_version":"0.20.0","code":"invalid_handshake","message":"PRIVATE_REASON"}'
+        echo '{"type":"rpc.handshake.rejected","backend_package_version":"0.21.0","code":"invalid_handshake","message":"PRIVATE_REASON"}'
         exec sleep 30 ;;
     pending|success)
         # The test types and presses Enter before releasing the handshake.
@@ -21,7 +21,7 @@ case "$SCENARIO" in
         read -r _ < release ;;
 esac
 
-version=0.20.0
+version=0.21.0
 if test "$SCENARIO" = mismatch; then version=0.19.0; fi
 printf '{"type":"rpc.handshake.accepted","backend_package_version":"%s",' "$version"
 dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null
