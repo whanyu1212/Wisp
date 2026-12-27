@@ -7,6 +7,30 @@ use super::{
     generic_non_string_keys, mcp_subject, one_line,
 };
 
+/// What an action represents for presentation, independent of its outcome or folding.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ActionKind {
+    Read,
+    Search,
+    List,
+    Create,
+    Edit,
+    Write,
+    Command,
+    Start,
+    Test,
+    Check,
+    Build,
+    Format,
+    Browser,
+    Skill,
+    Proposal,
+    Mcp,
+    Script,
+    Delegation,
+    Other,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verb {
     Open,
@@ -20,6 +44,12 @@ pub enum Verb {
     Load,
     Request,
     Call,
+    ReadSession,
+    Create,
+    Edit,
+    Write,
+    Run,
+    Start,
 }
 
 impl Verb {
@@ -36,6 +66,16 @@ impl Verb {
             Self::Load => ("Loading", "Loaded", "Load"),
             Self::Request => ("Requesting", "Requested", "Request"),
             Self::Call => ("Calling", "Called", "Call"),
+            Self::ReadSession => (
+                "Reading saved session",
+                "Read saved session",
+                "Read saved session",
+            ),
+            Self::Create => ("Creating", "Created", "Create"),
+            Self::Edit => ("Editing", "Edited", "Edit"),
+            Self::Write => ("Writing", "Wrote", "Write"),
+            Self::Run => ("Running", "Ran", "Run"),
+            Self::Start => ("Starting", "Started", "Start"),
         }
     }
 }

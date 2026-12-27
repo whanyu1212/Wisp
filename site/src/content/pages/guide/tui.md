@@ -44,9 +44,12 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   pacing).
 - **Truthful tool labels:** Every tool call reads as a concise action line with a status mark (`•`
   done, `✗` failed, `⊘` denied/cancelled, or a spinner while running) that distinguishes what was
-  requested from what actually happened—for example `Searched filenames for *.rs in src` vs.
-  `Searched text for "TODO" in src`, `Proposed disabling MCP server linear` (a request, not an
-  applied change), or `Edit failed: src/main.rs · stale input`. Consecutive reads, repeated
+  requested from what actually happened—for example `Searched for files matching “*.rs” in src`,
+  `Searched text for “TODO” in src`, or `Edit failed: src/main.rs · stale input`. A successful
+  write shows `Created` for a new file, `Edited` for a confirmed modification, and `Wrote` when
+  the contents are unchanged or the available history cannot establish a change.
+  `Proposed disabling MCP server linear` describes a request; it leaves the outcome open.
+  Consecutive reads, repeated
   commands, and repeated MCP calls fold cleanly, while failures and retries stay explicit instead of
   being hidden by a later success. Codemode scripts and subagent delegations keep their task title
   and nested call counts (`F6` + `→` or a click expands any card; `Enter` opens full detail).
@@ -208,8 +211,10 @@ are never written into session history.
   Adal Mark Braille, or Random. Use `/logo wisp-braille` to restore the default.
 - `/verbosity [low|medium|high]` switches transcript detail live without touching saved history:
   - `low` hides completed thoughts and inline diffs. Consecutive successful calls share an
-    expandable row such as `Activity 2 edits, 7 commands, 4 reads`. Counts reflect operations,
-    so reading one file twice counts as two reads. On narrow screens, `+4` means four more
+    expandable row such as `Activity 1 creation, 2 edits, 3 checks, 4 reads`. Counts reflect
+    operations, so reading one file twice counts as two reads. Recognized tests, lint runs and
+    type checks count as checks. Builds have their own count. Recognized MCP reads, searches and
+    listings count alongside local ones. On narrow screens, `+4` means four more
     actions. Expand the row to see commands, edits, and [exploration groups](tui/sessions.md).
     Replies, prompts, failures, and pending approvals stay separate.
   - `medium` (default) groups exploration calls and shows compact diff previews.
