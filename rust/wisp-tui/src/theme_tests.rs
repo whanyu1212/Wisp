@@ -1732,7 +1732,7 @@ fn verbosity_fold_toggling_and_low_rail_spacer() {
         );
     }
 
-    // Expand the Worked group, then toggle the edit card open to verify manual diff expansion in Low.
+    // Expand the activity group, then toggle the edit card open to verify manual diff expansion in Low.
     ui.toggle_clicked_fold(BrowseTarget::Group(edit_id));
     assert!(!text(&draw(&mut ui, 100, 30)).contains("new_val"));
     ui.toggle_clicked_fold(BrowseTarget::Entry(edit_id));

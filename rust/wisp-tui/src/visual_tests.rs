@@ -815,6 +815,32 @@ fn saved_session_share_layout() {
 }
 
 #[test]
+fn low_activity_survives_resize() {
+    let mut ui = fixture("activity-rail");
+    ui.transcript_row_cache
+        .fold_mut()
+        .set_verbosity(crate::transcript_view::Verbosity::Low);
+    for width in [30, 40, 80, 150, 40] {
+        let buffer = draw(&mut ui, width, 32);
+        let summary = match width {
+            30 => "• Activity 2 edits +11",
+            40 => "• Activity 2 edits, 7 commands +4",
+            _ => "• Activity 2 edits, 7 commands, 1 read, 1 search, 1 listing, 1 other tool",
+        };
+        row_containing(&buffer, summary);
+        row_containing(&buffer, "Updated the project");
+        assert!(!screen_text(&buffer).contains("AGENTS.md"));
+    }
+
+    let group = BrowseTarget::Group(ui.state.transcript.entries()[1].id);
+    ui.toggle_clicked_fold(group);
+    let expanded = draw(&mut ui, 80, 48);
+    row_containing(&expanded, "AGENTS.md");
+    row_containing(&expanded, "git diff --check");
+    row_containing(&expanded, "README.md");
+}
+
+#[test]
 fn tool_activity_matches_the_mockup_across_themes_and_resize() {
     for selected in theme::themes() {
         for no_color in [false, true] {

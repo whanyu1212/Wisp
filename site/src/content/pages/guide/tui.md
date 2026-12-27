@@ -207,9 +207,12 @@ are never written into session history.
   animation. Wisp remembers your choice of Wisp Braille, Classic WISP, Adal Braille,
   Adal Mark Braille, or Random. Use `/logo wisp-braille` to restore the default.
 - `/verbosity [low|medium|high]` switches transcript detail live without touching saved history:
-  `low` hides completed thoughts and inline diffs and collapses consecutive successful tools;
-  `medium` (default) groups exploration calls with compact diff previews; `high` expands thoughts,
-  `bash` output, and full retained diffs inline.
+  - `low` hides completed thoughts and inline diffs. Consecutive successful calls share an
+    expandable row such as `Activity 2 edits, 7 commands, 4 reads`. Counts reflect operations,
+    so reading one file twice counts as two reads. On narrow screens, `+4` means four more
+    actions. Replies, prompts, failures, and pending approvals stay separate.
+  - `medium` (default) groups exploration calls and shows compact diff previews.
+  - `high` expands thoughts, `bash` output, and full retained diffs inline.
 
 Local presentation preferences save atomically to `~/.wisp/tui.json` (never `settings.json`, RPC,
 or session files). Set `NO_COLOR` for contrast-safe monochrome rendering. For `WISP_TUI_*`
