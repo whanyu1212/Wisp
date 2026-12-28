@@ -184,6 +184,19 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.23.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.23.0`.
+Session entries remain at version 6 and event envelopes at version 1. Generated titles use
+the same display-name records as `/name`. Existing sessions need no migration.
+
+RPC clients should handle `rpc.session.title_generated` outside a command response. Match
+both `session_id` and `session_path` before displaying `name`: the user may have switched
+sessions while the request was running. `rpc.messages` includes `session_name` so clients
+can restore the title on startup. `get_settings` and `update_settings` support the user-only
+`auto_session_title` setting. See [automatic session titles](../guide/sessions.md#automatic-session-titles)
+and the [0.23.0 release checklist](../maintainers/releases/0.23.0-release.md).
+
 ## Wisp 0.22.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.22.0`.

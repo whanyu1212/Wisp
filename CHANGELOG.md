@@ -10,7 +10,36 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.22.0 — Unreleased
+## 0.23.0 — Unreleased
+
+- **Find sessions by title.** If the active provider has a `title_model`, Wisp asks that
+  lightweight model for a title after the first successful exchange in a new interactive
+  session. The title appears in the top bar and `/resume`. Otherwise the top bar keeps
+  the first prompt. Later turns and resumes never trigger a second request. `/name` and
+  `/name --clear` take precedence.
+
+  This is one extra, potentially billable request. It includes up to 2,000 characters of
+  the prompt and 1,000 of the reply. Set `"auto_session_title": false` in
+  `~/.wisp/settings.json` or `WISP_AUTO_SESSION_TITLE=0` to disable it.
+
+- **See active work first.** The Session panel puts running commands, subagents, items
+  needing attention and changed files first. Press `Tab` to move between sections and
+  `Enter` on a heading to fold it. Wisp remembers which sections you keep open.
+
+- **More room for the transcript.** The composer footer fits on one row and adapts to
+  terminal width. From the composer, press `Ctrl+G` then `h` to read recent notices.
+
+- **Experimental client retired.** The source-only Blood client and its toolchain
+  requirements have been removed. The Rust TUI remains the default.
+
+- **Compatibility.** Upgrade the backend and clients together to `0.23.0`. Live RPC adds
+  `rpc.session.title_generated`, `session_name` on `rpc.messages` and `auto_session_title`
+  in settings. Session entries (6) and event envelopes (1) keep their versions.
+
+<!-- Keeps links to the pre-release "0.22.0 — Unreleased" heading working. -->
+<a id="0220--unreleased"></a>
+
+## 0.22.0 — 2026-12-28
 
 - **Quieter transcript by default.** Low verbosity groups routine work and keeps edits
   and checks visible individually. Select an edit with `F6` and `Tab`, then press `Enter`
