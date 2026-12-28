@@ -438,6 +438,7 @@ pub struct TranscriptEntry {
     running_since: Option<Instant>,
     /// Display-only web searches the provider ran for this reply, at most 32.
     searches: Vec<crate::web_search::WebSearch>,
+    called_tools: bool,
     cost: Option<crate::web_search::MessageCost>,
     /// Only the closing entry of a finished run needs storage for its summary.
     run_summary: Option<Box<RunSummary>>,
@@ -499,6 +500,11 @@ impl TranscriptEntry {
     /// above the reply text.
     pub fn searches(&self) -> &[crate::web_search::WebSearch] {
         &self.searches
+    }
+
+    /// Whether this reply led to a tool call, even one folded into an earlier process card.
+    pub fn called_tools(&self) -> bool {
+        self.called_tools
     }
 
     /// The totals that close this entry's turn, once the entry is fully shown. The
@@ -1925,6 +1931,17 @@ impl Transcript {
             }
         }
 
+        // Record the response boundary before a poll can reuse an earlier card.
+        // Enrichment and late results for existing calls must leave newer replies alone.
+        if let Some(id) = self
+            .active_response
+            .map(|(_, id)| id)
+            .or(self.completed_response)
+        {
+            let reply = self.entry_mut(id);
+            reply.called_tools = true;
+            Self::bump_revision(reply);
+        }
         self.prepare_non_message_entry();
         if !self.prepare_unresolved_tool_binding(&input.call_id) {
             let mut card = ToolCardSnapshot::requested(input, initial_status);
@@ -2575,6 +2592,7 @@ impl Transcript {
                 images: Vec::new(),
                 thinking: String::new(),
                 searches: Vec::new(),
+                called_tools: false,
                 cost: None,
                 run_summary: None,
                 moved_to: None,
@@ -3300,6 +3318,7 @@ impl Transcript {
             images,
             thinking: String::new(),
             searches: Vec::new(),
+            called_tools: false,
             cost: None,
             run_summary: None,
             moved_to: None,
@@ -3400,6 +3419,7 @@ impl Transcript {
             images: Vec::new(),
             thinking: String::new(),
             searches: Vec::new(),
+            called_tools: false,
             cost: None,
             run_summary: None,
             moved_to: None,

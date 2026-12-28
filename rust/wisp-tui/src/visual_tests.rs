@@ -1814,6 +1814,43 @@ fn composer_wraps_prose_at_word_boundaries_without_changing_the_prompt() {
 }
 
 #[test]
+fn tools_quiet_earlier_prose() {
+    for (theme, no_color) in [
+        (theme::default_theme(), false),
+        (theme::paper_theme(), false),
+        (theme::default_theme(), true),
+    ] {
+        let mut ui = fixture("new-turn");
+        ui.theme.active = theme;
+        ui.no_color = no_color;
+        let palette = ui.palette();
+        ui.state.transcript.append_message_delta(2, "Checking.");
+        let streaming = draw(&mut ui, 80, 24);
+        let label = row_containing(&streaming, "wisp");
+        let text = row_containing(&streaming, "Checking.");
+        assert_eq!(text, label + 1);
+        assert_eq!(streaming[(2, label)].symbol(), "▎");
+        assert_eq!(streaming[(3, label)].fg, palette.assistant_color());
+        assert!(streaming[(3, label)].modifier.contains(Modifier::BOLD));
+        if !no_color {
+            assert_ne!(streaming[(3, label)].fg, palette.primary);
+        }
+        ui.state.transcript.complete_message(2, "Checking.".into());
+        ui.state.transcript.observe_tool_call(ToolCallInput {
+            call_id: "read".into(),
+            name: "read".into(),
+            arguments: json!({"path":"src.rs"}),
+            detail_source: tool_detail::ToolDetailSource::None,
+        });
+        let working = draw(&mut ui, 80, 24);
+        assert_eq!(row_containing(&working, "Checking."), text);
+        assert_eq!(working[(3, text)].fg, palette.muted);
+        assert_eq!(row_containing(&working, "src.rs"), text + 1);
+        assert!(!screen_text(&working).contains("wisp"));
+    }
+}
+
+#[test]
 fn streamed_reply_stops_activity_without_changing_transcript_padding() {
     for (width, height) in [(100, 30), (80, 24), (40, 17), (30, 9)] {
         let mut ui = fixture("working");
