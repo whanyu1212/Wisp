@@ -100,8 +100,10 @@ every card.
 
 While following the tail, the latest user prompt stays pinned at the top of the conversation pane
 until you scroll away. The live view contains only that prompt and the replies and tools that
-follow it; older turns remain in scrollback. A clipped assistant reply keeps its `wisp` label
-visible.
+follow it; older turns remain in scrollback. The `wisp` label sits immediately above the reply
+text, after any thoughts or web searches. It stays visible when a long reply scrolls past the
+top of the live view. If another tool or reply follows in the same turn, the earlier text
+becomes a muted progress update. Its label leaves a blank line so the text stays in place.
 
 Before reply text arrives, a working row animates below the transcript, for example
 `⠹ Thinking · 12s · Esc to interrupt`. It shows a braille spinner, what the agent is waiting on
@@ -111,8 +113,7 @@ time are dropped rather than clipped. Once text starts streaming, the working ro
 prompt fails, the reason stays as a red `✗ Prompt failed: …` row under the transcript until the
 next command starts, and the composer stays usable, so you can fix the cause and retry; for missing
 credentials the message names `/connect`. Only a lost connection to the backend ends the session.
-The `wisp` label stays visible at the live tail during intervening tool calls, and the working row
-returns after the final result while another model step is pending. A completed poll whose
+The working row returns after the final result while another model step is pending. A completed poll whose
 background process remains alive does not suppress this separate model activity. Compaction keeps
 its separate activity row.
 

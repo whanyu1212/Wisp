@@ -192,6 +192,17 @@ impl Palette {
             .add_modifier(Modifier::BOLD)
     }
 
+    /// A cool accent shared by the assistant label and its short rail marker.
+    pub fn assistant_color(self) -> Color {
+        if self.monochrome {
+            return self.foreground;
+        }
+        self.readable_on(
+            mix(Color::Rgb(158, 196, 223), self.secondary, 0.2),
+            self.background,
+        )
+    }
+
     /// A tool-specific label: the tool's hue on the plain background, in bold, so a column
     /// of stacked rows reads as labels rather than blocks. Where the hue is too faint on the
     /// background, the text moves toward the foreground until it reads; monochrome palettes

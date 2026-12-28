@@ -1020,38 +1020,24 @@ fn clipped_tail_assistant_header(
     rows: &[TranscriptRow],
     row_cache: &mut TranscriptRowCache,
     width: usize,
-    active_reply: Option<TranscriptEntryId>,
 ) -> Option<TranscriptRow> {
-    let assistant = active_reply
-        .and_then(|id| state.transcript.entry(id))
-        .or_else(|| state.transcript.entries().last())?;
-    // Only a reply with text has a label to keep in view.
-    if assistant.role != TranscriptRole::Assistant
-        || crate::transcript_view::reply_lead_for(assistant, row_cache.fold().verbosity())
-            != crate::transcript_view::ReplyLead::Label
-        || (active_reply.is_none()
-            && !rows.iter().any(|row| {
-                row.anchor.entry_id == assistant.id
-                    && !matches!(
-                        row.kind,
-                        TranscriptRowKind::Header | TranscriptRowKind::Spacer
-                    )
-            }))
-        || rows
-            .iter()
-            .any(|row| row.anchor.entry_id == assistant.id && row.kind == TranscriptRowKind::Header)
+    let verbosity = row_cache.fold().verbosity();
+    let assistant = crate::transcript_view::last_shown_for(&state.transcript, verbosity)?;
+    let label = crate::transcript_view::reply_label_anchor(assistant, verbosity)?;
+    // A code fence's trailing newline can leave an empty content row.
+    // Pin the label only if some reply text will still be visible.
+    if rows.iter().any(|row| row.anchor == label)
+        || !rows.iter().any(|row| {
+            row.anchor.entry_id == assistant.id
+                && row.kind == TranscriptRowKind::Content
+                && row.spans.iter().any(|span| !span.text.trim().is_empty())
+        })
     {
         return None;
     }
     row_cache
-        .row_at(
-            &state.transcript,
-            RowAnchor {
-                entry_id: assistant.id,
-                position: RowPosition::Header,
-            },
-            width,
-        )
+        .row_at(&state.transcript, label, width)
+        .filter(|cached| cached.row.kind == TranscriptRowKind::Header)
         .map(|cached| cached.row)
 }
 
@@ -1095,12 +1081,12 @@ pub(crate) fn visible_transcript_rows(
             .entry_index(row.anchor.entry_id)
             .is_some_and(|index| index > user_index)
     });
-    let has_reply = crate::transcript_view::shown_after_for(
-        &state.transcript,
-        user_id,
-        row_cache.fold().verbosity(),
-    )
-    .is_some();
+    let verbosity = row_cache.fold().verbosity();
+    let first_reply =
+        crate::transcript_view::shown_after_for(&state.transcript, user_id, verbosity);
+    let has_reply = first_reply.is_some();
+    let prompt_gap =
+        first_reply.is_some_and(|next| crate::transcript_view::needs_prompt_gap(next, verbosity));
     let base_reply_reserve = if has_reply {
         visible_lines.saturating_sub(1).min(2)
     } else {
@@ -1112,7 +1098,7 @@ pub(crate) fn visible_transcript_rows(
     let reply_overflows = rows
         .len()
         .saturating_add(user_rows.len())
-        .saturating_add(usize::from(has_reply) * 2)
+        .saturating_add(usize::from(has_reply) + usize::from(prompt_gap))
         > visible_lines;
     let reply_reserve = if has_reply && has_images && reply_overflows {
         base_reply_reserve.max(visible_lines / 2)
@@ -1128,7 +1114,7 @@ pub(crate) fn visible_transcript_rows(
         spacer.image = None;
         user_rows.push(spacer.clone());
         // The plain gap that separates the pinned prompt from its reply, as in place.
-        if has_reply && visible_lines > user_rows.len() + base_reply_reserve {
+        if prompt_gap && visible_lines > user_rows.len() + base_reply_reserve {
             spacer.role = TranscriptRole::Assistant;
             spacer.anchor.position = RowPosition::UserLeadOut;
             user_rows.push(spacer);
@@ -1144,29 +1130,31 @@ pub(crate) fn visible_transcript_rows(
         matches!(BrowseTarget::for_row(row), BrowseTarget::Output(_))
             || (within_output && row_cache.fold().is_output_expanded(row.anchor.entry_id))
     }));
-    let clip = |rows: &mut Vec<TranscriptRow>, budget| {
+    let visible_range = |budget| {
         if anchored {
             // Preserve the group or output anchor while the reader scrolls.
-            rows.truncate(budget);
-        } else if rows.len() > budget {
-            rows.drain(..rows.len() - budget);
+            0..rows.len().min(budget)
+        } else {
+            rows.len().saturating_sub(budget)..rows.len()
         }
     };
-    clip(&mut rows, tail_budget);
+    // Check the rows that would remain after pinning. In a short viewport the
+    // label must never displace the only line of text above a run summary.
+    let mut visible = visible_range(tail_budget);
     if tail_budget >= 2
         && let Some(header) = clipped_tail_assistant_header(
             state,
-            &rows,
+            &rows[visible_range(tail_budget - 1)],
             row_cache,
             content_width,
-            active_reply(state),
         )
+        && rows[visible.start].anchor != header.anchor
     {
-        clip(&mut rows, tail_budget - 1);
+        visible = visible_range(tail_budget - 1);
         user_rows.push(header);
     }
     viewport.set_group_height(grouped.then_some(visible_lines.saturating_sub(user_rows.len())));
-    user_rows.append(&mut rows);
+    user_rows.extend(rows.drain(visible));
     user_rows
 }
 
@@ -1433,23 +1421,6 @@ fn render_jump_to_latest(
         area,
     );
     Some(area)
-}
-
-fn active_reply(state: &UiState) -> Option<TranscriptEntryId> {
-    if state.configuration_active()
-        || state.view_status != ViewStatus::Running
-        || state.interaction_status == crate::reducer::InteractionStatus::Compacting
-    {
-        return None;
-    }
-    state
-        .transcript
-        .entries()
-        .iter()
-        .rev()
-        .take_while(|entry| entry.role != TranscriptRole::User)
-        .find(|entry| entry.role == TranscriptRole::Assistant && !entry.content.is_empty())
-        .map(|entry| entry.id)
 }
 
 fn tool_in_progress(entry: &TranscriptEntry) -> bool {
@@ -1992,6 +1963,9 @@ fn turn_rail(
     if prompts.first.is_none_or(|first| index < first) {
         return None;
     }
+    if row.kind == TranscriptRowKind::Header && row.role == TranscriptRole::Assistant {
+        return Some(("▎", palette.assistant_color()));
+    }
     let running = state.view_status == ViewStatus::Running
         && prompts.latest.is_some_and(|prompt| index > prompt);
     Some((
@@ -2180,9 +2154,10 @@ fn render_transcript_row(
         paint_row_fill(frame, content, &row, code, base, palette);
     }
     let style = match row.kind {
-        TranscriptRowKind::Header
-            if matches!(row.role, TranscriptRole::User | TranscriptRole::Assistant) =>
-        {
+        TranscriptRowKind::Header if row.role == TranscriptRole::Assistant => base
+            .patch(palette.speaker_label())
+            .fg(palette.assistant_color()),
+        TranscriptRowKind::Header if row.role == TranscriptRole::User => {
             base.patch(palette.speaker_label())
         }
         TranscriptRowKind::CardAction
@@ -6324,6 +6299,9 @@ mod tests {
         for (width, height) in [(80, 18), (36, 12)] {
             let mut state = UiState::new("fake".into(), None, None);
             state.transcript.append_prompt("LATEST-USER".into());
+            state
+                .transcript
+                .append_thinking_delta(1, "checking context");
             state.transcript.complete_message(
                 1,
                 (0..80)
@@ -6335,7 +6313,32 @@ mod tests {
 
             let rendered = render_to_string(width, height, &state, &PromptEditor::default());
             assert!(rendered.contains("LATEST-USER"), "{rendered}");
+            assert_eq!(rendered.matches("wisp").count(), 1, "{rendered}");
+            assert!(!rendered.contains("checking context"), "{rendered}");
             assert!(rendered.contains("FINAL-ASSISTANT-LINE"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn tiny_tail_preserves_answer() {
+        for (height, reply, expected, from_end) in [
+            (4, "Done.", "Done.", 2),
+            (6, "```rust\nrun();\n```", "run();", 3),
+        ] {
+            let mut state = UiState::new("fake".into(), None, None);
+            state.transcript.append_prompt("go".into());
+            state.transcript.complete_message(1, reply.into());
+            assert!(
+                state
+                    .transcript
+                    .attach_run_summary(crate::transcript::RunTotals::finished(2000, 0))
+            );
+            let mut viewport = TranscriptViewport::default();
+            let mut cache = TranscriptRowCache::default();
+            viewport.set_geometry(&state.transcript, &mut cache, 40, height);
+            let rows = visible_transcript_rows(&state, &mut viewport, &mut cache);
+            assert_eq!(rows.last().unwrap().kind, TranscriptRowKind::RunSummary);
+            assert_eq!(rows[rows.len() - from_end].plain_text(), expected);
         }
     }
 

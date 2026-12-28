@@ -40,7 +40,8 @@ pub enum RowPosition {
     Header,
     /// Exploration beginning at the same card as its enclosing activity.
     Subgroup,
-    Thought,
+    /// The speaker row when thoughts or web searches occupy the entry's `Header`.
+    ReplyLabel,
     ThoughtContent(usize),
     /// The tool row of the reply's web search at this index into
     /// `TranscriptEntry::searches`. It sits after any thought and before the reply text.
@@ -984,18 +985,32 @@ struct MarkdownSnapshot {
 }
 
 impl MarkdownSnapshot {
+    /// The only gap whose size depends on the following block's type.
+    fn heading_example(document: &MarkdownDocument, index: usize) -> bool {
+        use crate::markdown::BlockStyle;
+        index > 0
+            && document
+                .blocks
+                .get(index)
+                .and_then(|block| block.spans.first())
+                .is_some_and(|span| span.style.block == BlockStyle::Code)
+            && document.blocks[index - 1]
+                .spans
+                .last()
+                .is_some_and(|span| matches!(span.style.block, BlockStyle::Heading(_)))
+    }
+
     fn new(document: MarkdownDocument, stable_blocks: usize, presentation_identity: u64) -> Self {
         let mut block_starts = Vec::with_capacity(document.blocks.len());
         let mut output_len = 0_usize;
         for (index, block) in document.blocks.iter().enumerate() {
             if index > 0 {
-                // One blank row between blocks. Fenced code already contributes
-                // its final source newline; prose needs both line boundaries.
-                let previous_ends_line = document.blocks[index - 1]
-                    .spans
-                    .last()
-                    .is_some_and(|span| ends_with_line_break(&span.text));
-                output_len = output_len.saturating_add(if previous_ends_line { 1 } else { 2 });
+                // Keep a heading with its example. Other blocks have a blank row
+                // between them; fenced code already contributes a final newline.
+                let previous = document.blocks[index - 1].spans.last();
+                let single_break = Self::heading_example(&document, index)
+                    || previous.is_some_and(|span| ends_with_line_break(&span.text));
+                output_len = output_len.saturating_add(if single_break { 1 } else { 2 });
             }
             block_starts.push(output_len);
             output_len = output_len.saturating_add(
@@ -1378,6 +1393,28 @@ impl TranscriptRowCache {
         width: usize,
     ) -> Option<CachedRow> {
         let entry = transcript.entry(anchor.entry_id)?;
+        let mut cached = self.layout_row(transcript, entry, anchor, width)?;
+        // A following call can change the emphasis of an entire cached reply. Keep
+        // its layout and source anchors intact, including the row the label occupied.
+        if cached.row.tone == TranscriptRowTone::Assistant
+            && is_progress(transcript, entry, self.fold.verbosity())
+        {
+            if cached.row.kind == TranscriptRowKind::Header {
+                cached.row.kind = TranscriptRowKind::Spacer;
+                cached.row.spans.clear();
+            }
+            cached.row.tone = TranscriptRowTone::Muted;
+        }
+        Some(cached)
+    }
+
+    fn layout_row(
+        &mut self,
+        transcript: &Transcript,
+        entry: &TranscriptEntry,
+        anchor: RowAnchor,
+        width: usize,
+    ) -> Option<CachedRow> {
         let key = self.row_key(entry, width, anchor.position);
         let markdown_snapshot = uses_markdown(entry).then(|| self.markdown_snapshot(entry, width));
         if let Some(cached) = self.rows.get(&key).cloned() {
@@ -1443,8 +1480,8 @@ impl TranscriptRowCache {
                 self.build_card_row(transcript, entry, anchor, CardSection::Action, 0, width)?
             }
             RowPosition::Header => self.build_message_header(transcript, entry, anchor, width),
-            RowPosition::Thought if thought_shows(entry, verbosity) => {
-                self.build_thought_row(transcript, entry, anchor, width)
+            RowPosition::ReplyLabel if reply_label_anchor(entry, verbosity) == Some(anchor) => {
+                self.build_speaker_row(transcript, entry, anchor, width)
             }
             RowPosition::ThoughtContent(start)
                 if thought_shows(entry, verbosity)
@@ -1634,40 +1671,36 @@ impl TranscriptRowCache {
     ) -> ProjectedRow {
         match reply_lead_for(entry, self.fold.verbosity()) {
             ReplyLead::Thought => self.build_thought_row(transcript, entry, anchor, width),
+            ReplyLead::Evidence => self.build_evidence_row(transcript, entry, anchor, 0, width),
             ReplyLead::Working => self.build_content_row(transcript, entry, anchor, 0, width),
             ReplyLead::Label | ReplyLead::Hidden => {
-                let label = match entry.role {
-                    TranscriptRole::User => "you",
-                    TranscriptRole::Assistant => "wisp",
-                    TranscriptRole::Tool => unreachable!("cards use card action rows"),
-                };
-                ProjectedRow {
-                    row: TranscriptRow::plain(
-                        anchor,
-                        entry.role,
-                        TranscriptRowKind::Header,
-                        label.into(),
-                        0,
-                    ),
-                    next: self.after_header(transcript, entry, width),
-                }
+                self.build_speaker_row(transcript, entry, anchor, width)
             }
         }
     }
 
-    fn after_header(
+    fn build_speaker_row(
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
+        anchor: RowAnchor,
         width: usize,
-    ) -> Option<RowAnchor> {
-        if !thought_shows(entry, self.fold.verbosity()) {
-            return self.after_thought(transcript, entry, width);
+    ) -> ProjectedRow {
+        let label = match entry.role {
+            TranscriptRole::User => "you",
+            TranscriptRole::Assistant => "wisp",
+            TranscriptRole::Tool => unreachable!("cards use card action rows"),
+        };
+        ProjectedRow {
+            row: TranscriptRow::plain(
+                anchor,
+                entry.role,
+                TranscriptRowKind::Header,
+                label.into(),
+                0,
+            ),
+            next: self.message_body(transcript, entry, width),
         }
-        Some(RowAnchor {
-            entry_id: entry.id,
-            position: RowPosition::Thought,
-        })
     }
 
     /// What follows a reply's thought: its searches, then its text, or the separator when
@@ -1684,18 +1717,21 @@ impl TranscriptRowCache {
                 position: RowPosition::Evidence(0),
             });
         }
-        if hides_body(entry) {
-            return self.after_entry_body(transcript, entry);
-        }
-        Some(RowAnchor {
-            entry_id: entry.id,
-            position: self.position_for_offset(entry, 0, width),
-        })
+        self.after_evidence(transcript, entry, width)
     }
 
-    /// What follows a reply's searches: its text, or the separator when a finished reply
-    /// has no text to show, so searches alone do not end on a blank row.
+    /// The speaker belongs directly above prose, after all the reply's activity.
     fn after_evidence(
+        &mut self,
+        transcript: &Transcript,
+        entry: &TranscriptEntry,
+        width: usize,
+    ) -> Option<RowAnchor> {
+        reply_label_anchor(entry, self.fold.verbosity())
+            .or_else(|| self.message_body(transcript, entry, width))
+    }
+
+    fn message_body(
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
@@ -3092,7 +3128,7 @@ impl TranscriptRowCache {
                 ..MarkdownCacheEntry::default()
             });
         }
-        let (old_bytes, build, presentation_changed) = {
+        let (old_bytes, build, presentation_changed, gap_changed) = {
             let cached = self
                 .markdown
                 .get_mut(&key)
@@ -3117,9 +3153,19 @@ impl TranscriptRowCache {
             if let Some(build) = &build {
                 cached.state_presentation_epoch = Some(build.presentation_epoch);
             }
-            (old_bytes, build, presentation_changed)
+            // The first mutable block can turn into a fence in one delta. Its
+            // preceding heading was stable, but its cached successor no longer is.
+            let gap_changed = build.as_ref().is_some_and(|build| {
+                MarkdownSnapshot::heading_example(&cached.parsed_document, cached.stable_blocks)
+                    != MarkdownSnapshot::heading_example(&build.document, cached.stable_blocks)
+            });
+            (old_bytes, build, presentation_changed, gap_changed)
         };
-        if presentation_changed {
+        if gap_changed {
+            self.predecessors.retain(|key, _| key.entry_id != entry.id);
+            self.furthest_content.retain(|key, _| key.0 != entry.id);
+        }
+        if presentation_changed || gap_changed {
             let presentation_identity = self.allocate_markdown_presentation_identity();
             self.markdown
                 .get_mut(&key)
@@ -3583,13 +3629,17 @@ impl TranscriptRowCache {
         let verbosity = self.fold.verbosity();
         let entry = transcript.entry(anchor.entry_id)?;
         match anchor.position {
-            RowPosition::Subgroup | RowPosition::Thought => Some(RowAnchor {
+            RowPosition::Subgroup => Some(RowAnchor {
                 entry_id: entry.id,
                 position: RowPosition::Header,
             }),
+            RowPosition::ReplyLabel => Some(self.before_label_anchor(transcript, entry, width)),
             RowPosition::Header => {
                 let previous = shown_before_for(transcript, entry.id, verbosity)?;
                 if stacks_flush(&self.fold, &self.image_previews, transcript, previous) {
+                    if matches!(previous.kind, TranscriptEntryKind::Message) {
+                        return Some(self.last_anchor(transcript, previous, width));
+                    }
                     // A flush card follows the previous card's last row directly: walk that
                     // card's rows, from its closed group's line when it has one.
                     if let Some(group) = collapsed_group_start(&self.fold, transcript, previous.id)
@@ -3613,14 +3663,11 @@ impl TranscriptRowCache {
                     },
                 )
             }
-            RowPosition::ThoughtContent(_) => {
-                self.thought_anchor_before(transcript, entry, anchor, width)
+            RowPosition::ThoughtContent(offset) => {
+                Some(self.last_thought_row(transcript, entry, width, Some(offset)))
             }
-            RowPosition::Evidence(0) => Some(self.before_evidence_anchor(transcript, entry, width)),
-            RowPosition::Evidence(index) => Some(RowAnchor {
-                entry_id: entry.id,
-                position: RowPosition::Evidence(index - 1),
-            }),
+            RowPosition::Evidence(0) => Some(self.last_thought_row(transcript, entry, width, None)),
+            RowPosition::Evidence(index) => Some(evidence_anchor(entry, verbosity, index - 1)),
             RowPosition::Content(offset) => {
                 let start = 0;
                 if offset <= start {
@@ -3807,74 +3854,55 @@ impl TranscriptRowCache {
         }
     }
 
-    /// The row before a reply's text: its last search row, else its thought's last row
-    /// or its header.
+    /// Prose follows the speaker row. A working note follows activity directly.
     fn before_body_anchor(
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
         width: usize,
     ) -> RowAnchor {
-        match entry.searches().len() {
-            0 => self.before_evidence_anchor(transcript, entry, width),
-            searches => RowAnchor {
-                entry_id: entry.id,
-                position: RowPosition::Evidence(searches - 1),
-            },
-        }
+        reply_label_anchor(entry, self.fold.verbosity())
+            .unwrap_or_else(|| self.before_label_anchor(transcript, entry, width))
     }
 
-    /// The row before a reply's searches: its thought's last row, or its header.
-    fn before_evidence_anchor(
+    fn before_label_anchor(
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
         width: usize,
     ) -> RowAnchor {
-        let verbosity = self.fold.verbosity();
-        if !thought_shows(entry, verbosity) {
-            return RowAnchor {
-                entry_id: entry.id,
-                position: RowPosition::Header,
-            };
-        }
-        if !self.fold.is_thought_expanded(entry.id) {
-            return thought_anchor_for(entry, verbosity);
-        }
-        let mut current = thought_anchor_for(entry, verbosity);
-        loop {
-            let Some(cached) = self.row_at(transcript, current, width) else {
-                return current;
-            };
-            let Some(next) = cached.next else {
-                return current;
-            };
-            match next.position {
-                RowPosition::Thought | RowPosition::ThoughtContent(_) => current = next,
-                _ => return current,
-            }
+        match entry.searches().len() {
+            0 => self.last_thought_row(transcript, entry, width, None),
+            searches => evidence_anchor(entry, self.fold.verbosity(), searches - 1),
         }
     }
 
-    fn thought_anchor_before(
+    /// Walk the expanded thought up to the requested offset or the end. A
+    /// collapsed or absent thought leaves only the entry's leading row.
+    fn last_thought_row(
         &mut self,
         transcript: &Transcript,
         entry: &TranscriptEntry,
-        target: RowAnchor,
         width: usize,
-    ) -> Option<RowAnchor> {
-        let mut current = thought_anchor_for(entry, self.fold.verbosity());
-        loop {
-            let cached = self.row_at(transcript, current, width)?;
-            let next = cached.next?;
-            if next == target {
-                return Some(current);
-            }
-            match next.position {
-                RowPosition::Thought | RowPosition::ThoughtContent(_) => current = next,
-                _ => return Some(current),
-            }
+        before: Option<usize>,
+    ) -> RowAnchor {
+        let verbosity = self.fold.verbosity();
+        let mut current = RowAnchor {
+            entry_id: entry.id,
+            position: RowPosition::Header,
+        };
+        if !thought_shows(entry, verbosity) || !self.fold.is_thought_expanded(entry.id) {
+            return current;
         }
+        while let Some(next) = self
+            .row_at(transcript, current, width)
+            .and_then(|row| row.next)
+            && let RowPosition::ThoughtContent(offset) = next.position
+            && before.is_none_or(|limit| offset < limit)
+        {
+            current = next;
+        }
+        current
     }
 
     fn last_anchor(
@@ -6521,18 +6549,18 @@ fn normalize_anchor(
                     .map(|previous| cache.end_anchor(transcript, previous, width)),
             };
         }
-        // The thought leads a reply with no text from the row its label would take.
-        (ReplyLead::Thought, RowPosition::Thought) => return lead_row,
+        (_, RowPosition::ReplyLabel) => return reply_label_anchor(entry, verbosity).or(lead_row),
+        (ReplyLead::Evidence, RowPosition::Evidence(0)) => return lead_row,
         // Its working note is gone once it finishes without text.
-        (ReplyLead::Thought, RowPosition::Content(_) | RowPosition::Markdown(_))
-            if hides_body(entry) =>
-        {
+        (
+            ReplyLead::Thought | ReplyLead::Evidence,
+            RowPosition::Content(_) | RowPosition::Markdown(_),
+        ) if hides_body(entry) => {
             return Some(cache.last_anchor(transcript, entry, width));
         }
         (
             ReplyLead::Working,
-            RowPosition::Thought
-            | RowPosition::ThoughtContent(_)
+            RowPosition::ThoughtContent(_)
             | RowPosition::Evidence(_)
             | RowPosition::Content(_)
             | RowPosition::Markdown(_),
@@ -6554,13 +6582,10 @@ fn normalize_anchor(
                 })
                 .or(lead_row)
         }
-        RowPosition::Thought | RowPosition::ThoughtContent(_)
-            if !thought_shows(entry, verbosity) =>
+        RowPosition::ThoughtContent(_)
+            if !thought_shows(entry, verbosity) || !cache.fold.is_thought_expanded(entry.id) =>
         {
             lead_row
-        }
-        RowPosition::ThoughtContent(_) if !cache.fold.is_thought_expanded(entry.id) => {
-            Some(thought_anchor_for(entry, verbosity))
         }
         RowPosition::Markdown(position) if uses_markdown(entry) => {
             normalize_markdown_anchor(transcript, cache, entry, position, width, normalization)
@@ -6800,7 +6825,7 @@ fn row_position_offset(position: RowPosition) -> Option<usize> {
         RowPosition::Header
         | RowPosition::Subgroup
         | RowPosition::Evidence(_)
-        | RowPosition::Thought
+        | RowPosition::ReplyLabel
         | RowPosition::Card(_)
         | RowPosition::Image { .. }
         | RowPosition::Spacer
@@ -6839,11 +6864,13 @@ fn hides_body(entry: &TranscriptEntry) -> bool {
 /// thought, or its working note, leads its rows the way an action line leads a card, so
 /// thoughts and tool calls read as one list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplyLead {
-    /// The speaker label, as every prompt and every reply with text has.
+enum ReplyLead {
+    /// A prompt or a reply without preceding activity.
     Label,
     /// The thought row, drawn at the entry's `Header` position.
     Thought,
+    /// The first web search when no thought is visible.
+    Evidence,
     /// The `working…` note of a reply that has produced nothing yet, drawn at `Header`.
     Working,
     /// No rows: a finished reply that only called tools. Its entry stays in the
@@ -6855,18 +6882,19 @@ fn thought_shows(entry: &TranscriptEntry, verbosity: Verbosity) -> bool {
     !entry.thinking().is_empty() && (verbosity != Verbosity::Low || entry.is_thinking())
 }
 
-pub(crate) fn reply_lead_for(entry: &TranscriptEntry, verbosity: Verbosity) -> ReplyLead {
+fn reply_lead_for(entry: &TranscriptEntry, verbosity: Verbosity) -> ReplyLead {
     if entry.role != TranscriptRole::Assistant
         || !matches!(entry.kind, TranscriptEntryKind::Message)
-        || !entry.display_content().is_empty()
     {
         return ReplyLead::Label;
     }
     if thought_shows(entry, verbosity) {
         return ReplyLead::Thought;
     }
-    // Searches without a thought keep the label above them.
     if !entry.searches().is_empty() {
+        return ReplyLead::Evidence;
+    }
+    if !entry.display_content().is_empty() {
         return ReplyLead::Label;
     }
     if entry.state != TranscriptEntryState::Complete {
@@ -6880,16 +6908,45 @@ pub(crate) fn reply_lead_for(entry: &TranscriptEntry, verbosity: Verbosity) -> R
     }
 }
 
-/// Where a reply's thought row is: at `Header` when the thought leads the reply.
-fn thought_anchor_for(entry: &TranscriptEntry, verbosity: Verbosity) -> RowAnchor {
+fn evidence_anchor(entry: &TranscriptEntry, verbosity: Verbosity, index: usize) -> RowAnchor {
     RowAnchor {
         entry_id: entry.id,
-        position: if reply_lead_for(entry, verbosity) == ReplyLead::Thought {
+        position: if index == 0 && !thought_shows(entry, verbosity) {
             RowPosition::Header
         } else {
-            RowPosition::Thought
+            RowPosition::Evidence(index)
         },
     }
+}
+
+pub(crate) fn reply_label_anchor(
+    entry: &TranscriptEntry,
+    verbosity: Verbosity,
+) -> Option<RowAnchor> {
+    if entry.role != TranscriptRole::Assistant || entry.display_content().is_empty() {
+        return None;
+    }
+    Some(RowAnchor {
+        entry_id: entry.id,
+        position: if matches!(
+            reply_lead_for(entry, verbosity),
+            ReplyLead::Thought | ReplyLead::Evidence
+        ) {
+            RowPosition::ReplyLabel
+        } else {
+            RowPosition::Header
+        },
+    })
+}
+
+/// Later activity in this turn makes the preceding text a progress update.
+/// A new prompt or a closed turn leaves the previous answer emphasized.
+fn is_progress(transcript: &Transcript, entry: &TranscriptEntry, verbosity: Verbosity) -> bool {
+    entry.called_tools()
+        || (entry.run_summary().is_none()
+            && entry.moved_to().is_none()
+            && shown_after_for(transcript, entry.id, verbosity)
+                .is_some_and(|next| next.role != TranscriptRole::User))
 }
 
 fn is_shown_for(entry: &TranscriptEntry, verbosity: Verbosity) -> bool {
@@ -6929,7 +6986,10 @@ fn first_shown_for(transcript: &Transcript, verbosity: Verbosity) -> Option<&Tra
         .find(|entry| is_shown_for(entry, verbosity))
 }
 
-fn last_shown_for(transcript: &Transcript, verbosity: Verbosity) -> Option<&TranscriptEntry> {
+pub(crate) fn last_shown_for(
+    transcript: &Transcript,
+    verbosity: Verbosity,
+) -> Option<&TranscriptEntry> {
     transcript
         .entries()
         .iter()
@@ -7032,8 +7092,7 @@ fn after_run_summary(
     spacer_after(transcript, entry, verbosity)
 }
 
-/// Whether the card after `entry` follows with no gap row: both are cards and `entry`
-/// shows only its one-line action, so a run of quiet calls reads as one list. A card
+/// A progress update runs straight into its tools. A run of quiet calls reads as one list. A card
 /// showing rows below its action (expanded, a diff preview, or a failed command's peek)
 /// keeps a blank row before the next. A member of a closed group shows nothing of its
 /// own, so the group's line stacks like a card's.
@@ -7099,15 +7158,17 @@ fn spacer_after(
     })
 }
 
-/// Whether `next` follows `entry` as part of one list of activity: each is a tool or
-/// process card, or a reply led by its thought or working note. One next to a prompt or to
-/// a reply's text keeps a blank row; see [`stacks_flush`] for when two keep none.
+/// Whether the entries can share a list of activity. The gap before an answer
+/// stays put if a later call turns that answer into a progress update.
 fn cards_stack(entry: &TranscriptEntry, next: &TranscriptEntry, verbosity: Verbosity) -> bool {
+    if entry.role == TranscriptRole::Assistant && !entry.display_content().is_empty() {
+        return !matches!(next.kind, TranscriptEntryKind::Message);
+    }
     let activity = |entry: &TranscriptEntry| {
         !matches!(entry.kind, TranscriptEntryKind::Message)
             || matches!(
                 reply_lead_for(entry, verbosity),
-                ReplyLead::Thought | ReplyLead::Working
+                ReplyLead::Thought | ReplyLead::Evidence | ReplyLead::Working
             )
     };
     activity(entry) && activity(next)
@@ -7130,15 +7191,21 @@ fn user_lead_in(
         })
 }
 
-/// The plain gap owned by a user's prompt when a reply or card follows it, below the prompt's
-/// highlighted surface. A prompt followed by another prompt continues the surface instead.
+/// A direct reply's speaker row already separates its prose from the prompt.
+/// Activity needs a plain gap; adjacent prompts share the highlighted surface.
+pub(crate) fn needs_prompt_gap(next: &TranscriptEntry, verbosity: Verbosity) -> bool {
+    next.role != TranscriptRole::User
+        && reply_label_anchor(next, verbosity)
+            .is_none_or(|anchor| anchor.position != RowPosition::Header)
+}
+
 fn user_lead_out(
     transcript: &Transcript,
     entry: &TranscriptEntry,
     verbosity: Verbosity,
 ) -> Option<RowAnchor> {
     shown_after_for(transcript, entry.id, verbosity)
-        .filter(|next| entry.role == TranscriptRole::User && next.role != TranscriptRole::User)
+        .filter(|next| entry.role == TranscriptRole::User && needs_prompt_gap(next, verbosity))
         .map(|_| RowAnchor {
             entry_id: entry.id,
             position: RowPosition::UserLeadOut,
@@ -7800,22 +7867,22 @@ mod tests {
             let text = row_text(&rows);
             let header = text.iter().position(|row| row == "wisp").expect("header");
             assert_eq!(
-                text[header + 1..header + 3],
+                text[header - 2..header],
                 [
                     "• Searched the web for “docs” · example.com, docs.rs".to_owned(),
                     "• Opened docs.rs".to_owned(),
                 ],
                 "{text:#?}"
             );
-            assert_eq!(rows[header + 1].kind, TranscriptRowKind::Evidence);
+            assert_eq!(rows[header - 2].kind, TranscriptRowKind::Evidence);
             assert_eq!(
-                rows[header + 1].tone,
+                rows[header - 2].tone,
                 TranscriptRowTone::Action(ActionFamily::External, ActionMark::Done)
             );
-            assert!(text[header + 3].starts_with("word") || text[header + 3] == "done");
+            assert!(text[header + 1].starts_with("word") || text[header + 1] == "done");
             // Walking back from the reply's first row passes every search row.
-            let mut anchor = rows[header + 3].anchor;
-            for expected in (header..header + 3).rev() {
+            let mut anchor = rows[header + 1].anchor;
+            for expected in (header - 2..=header).rev() {
                 anchor = cache.previous_anchor(&transcript, anchor, 60).unwrap();
                 assert_eq!(anchor, rows[expected].anchor);
             }
@@ -7832,7 +7899,7 @@ mod tests {
                 &transcript,
                 RowAnchor {
                     entry_id: transcript.entries()[1].id,
-                    position: RowPosition::Evidence(0),
+                    position: RowPosition::Header,
                 },
                 47,
             )
@@ -7931,7 +7998,7 @@ mod tests {
         assert_eq!(body(&rows), before);
         let thought = RowAnchor {
             entry_id: reply,
-            position: RowPosition::Thought,
+            position: RowPosition::Header,
         };
         let evidence = RowAnchor {
             entry_id: reply,
@@ -7953,7 +8020,11 @@ mod tests {
             .iter()
             .position(|row| row.kind == TranscriptRowKind::Evidence)
             .unwrap();
-        assert_eq!(text[searched + 1], "first part", "{text:#?}");
+        assert_eq!(
+            &text[searched + 1..searched + 3],
+            ["wisp", "first part"],
+            "{text:#?}"
+        );
     }
 
     #[test]
@@ -7961,6 +8032,7 @@ mod tests {
         let mut transcript = searched_reply("", None, &[docs_search()]);
         assert!(transcript.attach_run_summary(RunTotals::finished(4_000, 0)));
         let text = row_text(&tail_rows(&transcript));
+        assert!(!text.iter().any(|row| row == "wisp"), "{text:#?}");
         assert_eq!(
             text[text.len() - 2..],
             [
@@ -8252,7 +8324,7 @@ mod tests {
         assert_eq!(
             walked_rows(&transcript, &mut cache),
             [
-                "you", "go", "", "", group, "", "", "you", "next", "", "", "wisp", "done"
+                "you", "go", "", "", group, "", "", "you", "next", "", "wisp", "done"
             ]
         );
 
@@ -8393,6 +8465,97 @@ mod tests {
     }
 
     #[test]
+    fn progress_keeps_text_anchored() {
+        for verbosity in [Verbosity::Low, Verbosity::Medium, Verbosity::High] {
+            let mut transcript = Transcript::default();
+            transcript.append_prompt("go".into());
+            let mut cache = TranscriptRowCache::default();
+            cache.fold_mut().set_verbosity(verbosity);
+            transcript.append_message_delta(1, "Checking.");
+            let (streaming, rows) = walked(&transcript, &mut cache);
+            assert_eq!(rows, ["you", "go", "", "wisp", "Checking."]);
+            transcript.complete_message(1, "Checking.".into());
+            finished_read(&mut transcript, "src.rs");
+            let (progress, rows) = walked(&transcript, &mut cache);
+            assert_eq!(&progress[..streaming.len()], streaming);
+            assert_eq!(
+                &rows[..6],
+                ["you", "go", "", "", "Checking.", "• Read src.rs"]
+            );
+
+            transcript.complete_message(2, "Done.".into());
+            transcript.append_prompt("why?".into());
+            transcript.complete_message(3, "Because.".into());
+            let rows = walked_rows(&transcript, &mut cache);
+            let answers = rows
+                .windows(2)
+                .filter(|pair| pair[0] == "wisp")
+                .map(|pair| pair[1].as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(answers, ["Done.", "Because."]);
+        }
+    }
+
+    #[test]
+    fn searches_survive_thought_folding() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("go".into());
+        let reply = transcript.append_thinking_delta(1, "plan\nverify");
+        transcript.observe_search(1, crate::web_search::search(&docs_search()));
+        transcript.complete_message(1, "Found it.".into());
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_verbosity(Verbosity::High);
+        let (anchors, rows) = walked(&transcript, &mut cache);
+        let search = rows
+            .iter()
+            .position(|row| row.contains("Searched"))
+            .unwrap();
+        assert_eq!(&rows[search - 2..search], ["plan", "verify"]);
+        assert_eq!(&rows[search + 1..], ["wisp", "Found it."]);
+
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        let top = normalized(&transcript, &mut cache, reply, anchors[search].position, 80);
+        let (low, rows) = walked(&transcript, &mut cache);
+        let search = rows
+            .iter()
+            .position(|row| row.contains("Searched"))
+            .unwrap();
+        assert_eq!(top, Some(low[search]));
+        assert_eq!(&rows[search + 1..], ["wisp", "Found it."]);
+        assert!(!rows.iter().any(|row| row.contains("plan")));
+    }
+
+    #[test]
+    fn streaming_fence_keeps_code() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("example".into());
+        transcript.append_message_delta(1, "## Example\n\n~~");
+        let mut cache = TranscriptRowCache::default();
+        let before = rows_of(&transcript, &mut cache);
+        assert!(row_text(&before).contains(&"Example".to_owned()));
+        transcript.append_message_delta(1, "~\nabc\n~~~\n\nAfter");
+        let after = rows_of(&transcript, &mut cache);
+        let fresh = rows_of(&transcript, &mut TranscriptRowCache::default());
+        assert_eq!(row_text(&after), row_text(&fresh));
+        assert!(row_text(&after).contains(&"abc".to_owned()));
+        assert_eq!(after, fresh);
+    }
+
+    #[test]
+    fn heading_keeps_its_example() {
+        let mut transcript = Transcript::default();
+        transcript.complete_message(
+            1,
+            "Intro\n\n## Example\n\n```rust\nrun();\n```\n\nAfter".into(),
+        );
+        let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+        assert_eq!(
+            rows,
+            ["wisp", "Intro", "", "Example", "run();", "", "After"]
+        );
+    }
+
+    #[test]
     fn thought_leads_textless_reply() {
         let mut transcript = Transcript::default();
         transcript.append_prompt("go".into());
@@ -8410,10 +8573,10 @@ mod tests {
         let unlabelled = rows.iter().position(|row| row.contains("Plan")).unwrap();
         assert_eq!(rows[unlabelled - 1], "• Read a.rs");
         assert_eq!(rows[unlabelled + 1], "• Read b.rs");
-        assert_eq!(rows.iter().filter(|row| *row == "wisp").count(), 2);
+        assert_eq!(rows.iter().filter(|row| *row == "wisp").count(), 1);
         let labelled = rows.iter().position(|row| row.contains("wrap up")).unwrap();
-        assert_eq!(&rows[labelled - 2..labelled], ["", "wisp"]);
-        assert_eq!(rows[labelled + 1], "Done.");
+        assert_eq!(rows[labelled - 1], "• Read b.rs");
+        assert_eq!(&rows[labelled + 1..labelled + 3], ["wisp", "Done."]);
 
         // Expanded, its text follows it and a gap sets it apart from the next card.
         cache.fold_mut().expand(thought);
@@ -9892,6 +10055,35 @@ mod tests {
     }
 
     #[test]
+    fn reused_poll_quiets_update() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("poll".into());
+        let poll = |id: &str| crate::tool_cards::ToolCallInput {
+            call_id: id.into(),
+            name: "bash".into(),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            arguments: serde_json::json!({"operation": "poll", "process_id": "job"}),
+        };
+        let card = transcript.observe_tool_call(poll("first"));
+        let mut result = tool_result("first", "");
+        result.name = "bash".into();
+        result.process_id = Some("job".into());
+        result.process_state = Some("running".into());
+        transcript.observe_tool_result(result);
+        transcript.complete_message(2, "Checking again.".into());
+        let mut cache = TranscriptRowCache::default();
+        assert!(
+            walked_rows(&transcript, &mut cache)
+                .iter()
+                .any(|row| row == "wisp")
+        );
+        assert_eq!(transcript.observe_tool_call(poll("second")), card);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert!(!rows.iter().any(|row| row == "wisp"), "{rows:?}");
+        assert_eq!(rows.last().unwrap(), "Checking again.");
+    }
+
+    #[test]
     fn process_card_coalesces_calls_and_bounds_terminal_safe_tail_rows() {
         let mut transcript = Transcript::default();
         transcript.append_prompt("poll".into());
@@ -10396,11 +10588,16 @@ mod tests {
         assert!(tail.iter().any(|row| row.plain_text() == "line-39"));
 
         viewport.reduce(TranscriptViewAction::PageUp, &transcript, &mut cache);
-        let anchored = viewport.visible_rows(&transcript, &mut cache);
+        let mut anchored = viewport.visible_rows(&transcript, &mut cache);
         assert!(!viewport.follows_tail());
 
         transcript.append_message_delta(2, "new output");
         viewport.reduce(TranscriptViewAction::OutputChanged, &transcript, &mut cache);
+        // Only the earlier reply's emphasis changes while reading scrollback.
+        for row in &mut anchored {
+            assert_eq!(row.tone, TranscriptRowTone::Assistant);
+            row.tone = TranscriptRowTone::Muted;
+        }
         assert_eq!(viewport.visible_rows(&transcript, &mut cache), anchored);
         assert!(viewport.has_unseen_output());
 
@@ -12305,6 +12502,7 @@ mod tests {
     fn stale_gap_rows_find_neighbours() {
         let mut transcript = Transcript::default();
         let prompt = transcript.append_prompt("first".into());
+        finished_read(&mut transcript, "a.rs");
         let reply = transcript.complete_message(1, "done".into()).unwrap();
         let mut cache = TranscriptRowCache::default();
         let end = cache.last_anchor(&transcript, transcript.entry(reply).unwrap(), 40);
