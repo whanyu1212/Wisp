@@ -19,29 +19,30 @@ from benchmarks.rust_tui_pty import FRAME_END
 pytestmark = pytest.mark.benchmark
 
 
-def test_blood_negotiates_split_frames(monkeypatch: pytest.MonkeyPatch) -> None:
-    terminal = probe.Terminal(42, Mock(), blood=True)
+def test_replay_split_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    terminal = probe.Terminal(42, Mock())
     chunks = iter(
         [
             probe.SYNC_QUERY[:-1],
-            b"pType a message Connecting" + probe.SHOW_CURSOR + b"Enter send" + FRAME_END[:-1],
-            b"l" + b"You   Zq7Probe" + FRAME_END,
+            "p\x1b[1;1H› Ask Wisp anything…\x1b[2;1Hidle ctx ~?".encode() + FRAME_END,
+            b"\x1b[2;1Hidle ctx ~100" + FRAME_END[:-1],
+            FRAME_END[-1:] + "\x1b[1;1H▎Zq7Probe".encode() + FRAME_END,
         ]
     )
     send = Mock()
     monkeypatch.setattr(terminal, "send", send)
     monkeypatch.setattr(select, "select", lambda *args: ([42], [], []))
     monkeypatch.setattr(os, "read", lambda *_: next(chunks))
-    clock = iter([10, 20, 30])
+    clock = iter([10, 20, 30, 40])
     monkeypatch.setattr(time, "monotonic_ns", lambda: next(clock))
 
-    assert terminal.startup() == (20, 20, 30)
-    assert terminal.prompt_echo() == 30
+    assert terminal.startup() == (20, 20, 40)
+    assert terminal.prompt_echo() == 40
     send.assert_called_once_with(b"\x1b[?2026;2$y")
 
 
 def test_echo_excludes_stale_draft() -> None:
-    terminal = probe.Terminal(42, Mock(), blood=False)
+    terminal = probe.Terminal(42, Mock())
     terminal.frames = iter([(20, "› Zq7Probe"), (30, "› Zq7Probe"), (40, "▎Zq7Probe\nAx5Begin")])
     assert terminal.wait(probe.PROMPT) == 20
     assert terminal.prompt_echo() == 40
@@ -49,7 +50,7 @@ def test_echo_excludes_stale_draft() -> None:
 
 
 def test_editor_precedes_submit_readiness() -> None:
-    terminal = probe.Terminal(42, Mock(), blood=False)
+    terminal = probe.Terminal(42, Mock())
 
     def frames() -> Iterator[tuple[int, str]]:
         yield 10, "Loading session history"
@@ -65,7 +66,7 @@ def test_editor_precedes_submit_readiness() -> None:
 
 @pytest.mark.process
 def test_stalled_backend_is_stopped() -> None:
-    # Simulate Blood's separate backend process group and a frontend crash.
+    # Simulate a frontend crash with a backend in a separate process group.
     child = """
 import os, signal
 if os.fork() == 0:
@@ -93,7 +94,7 @@ if os.fork() == 0:
 
 
 def test_rejects_terminal_echo(monkeypatch: pytest.MonkeyPatch) -> None:
-    terminal = probe.Terminal(42, Mock(), blood=False)
+    terminal = probe.Terminal(42, Mock())
     monkeypatch.setattr(termios, "tcgetattr", lambda _: [0, 0, 0, termios.ECHO])
     with pytest.raises(RuntimeError, match="echo"):
         terminal.send(b"probe")
@@ -103,13 +104,14 @@ def test_rejects_terminal_echo(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_input_overlaps_backend_stream(
     tmp_path: Path, backend_end: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    terminal = probe.Terminal(42, Mock(), blood=True)
+    terminal = probe.Terminal(42, Mock())
+    terminal.screen.feed("› Ask Wisp anything…\x1b[2;1Hidle ctx ~100".encode() + FRAME_END)
     terminal.frames = iter(
         [
-            (10, "Type a message Connecting"),
-            (20, "Enter send"),
+            (10, "Loading session history"),
+            (20, "\n".join(terminal.screen.rows())),
             (30, probe.PROMPT),
-            (50, f"You   {probe.PROMPT}"),
+            (50, f"▎{probe.PROMPT}"),
             (60, probe.FIRST),
             (80, probe.DRAFT),
             (90, probe.LAST),
@@ -128,11 +130,10 @@ def test_input_overlaps_backend_stream(
         assert sample.stream_input_ms == 10 / 1e6
 
 
-@pytest.mark.parametrize("blood", [True, False])
-def test_offline_turn_restores_terminal(blood: bool) -> None:
-    key = "BLOOD_TUI_BINARY_UNDER_TEST" if blood else "RUST_TUI_BINARY_UNDER_TEST"
+def test_offline_turn_restores_terminal() -> None:
+    key = "RUST_TUI_BINARY_UNDER_TEST"
     if not (binary := os.environ.get(key)):
         pytest.skip(f"set {key} for a PTY smoke test")
-    sample = probe.run_sample(Path(binary), blood=blood)
+    sample = probe.run_sample(Path(binary))
     assert 0 < sample.launch_to_paint_ms <= sample.launch_to_editor_ms <= sample.launch_to_ready_ms
     assert 0 <= sample.submit_to_echo_ms <= sample.submit_to_first_ms < sample.submit_to_final_ms

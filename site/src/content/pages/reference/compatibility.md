@@ -187,9 +187,8 @@ migration or containment advice.
 ## Wisp 0.22.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.22.0`.
-Rebuild the experimental Blood client if you use it. The live RPC schema, session entries
-(version 6) and event envelopes (version 1) are unchanged from `0.21.0`. Existing sessions
-need no migration.
+The live RPC schema, session entries (version 6) and event envelopes (version 1)
+are unchanged from `0.21.0`. Existing sessions need no migration.
 
 The Rust TUI now defaults to Low when the saved verbosity is missing or invalid. Existing
 choices still apply. Use `/verbosity medium` to restore automatic inline diff previews.
@@ -200,8 +199,8 @@ the project in its workspace configuration. See the
 ## Wisp 0.21.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.21.0`.
-Rebuild the experimental Blood client if you use it. Wisp 0.21.0 reads 0.20.0 sessions
-without migration. Session entries remain at version 6 and event envelopes at version 1.
+Wisp 0.21.0 reads 0.20.0 sessions without migration. Session entries remain at
+version 6 and event envelopes at version 1.
 
 - `tool.approval.requested` adds `prompt_reason` and `outside_sandbox`. A true
   `outside_sandbox` means approval would launch a local command outside Seatbelt.

@@ -28,18 +28,34 @@ relying on them.
 | [rust_tui_transport_pressure.md](evidence/rust_tui_transport_pressure.md) | Rust TUI transport bounds: 64-event inbound queue, 64 MiB frames, five-second deadlines |
 | [rust_tui_hydration_evidence.md](evidence/rust_tui_hydration_evidence.md) | Saved-history startup time before and after larger history pages |
 | [rust_tui_startup_evidence.md](evidence/rust_tui_startup_evidence.md) | Fresh-launch stage breakdown and Python `-X importtime` attribution (HY-288) |
-| [blood_tui_decision.md](evidence/blood_tui_decision.md) | Why Blood remains experimental, what it costs to maintain and when to revisit the decision |
-| [tui_responsiveness.md](evidence/tui_responsiveness.md) | Blood and Ratatui first paint, readiness, input and streamed reply timing in matched PTYs |
+| [tui_responsiveness.md](evidence/tui_responsiveness.md) | Historical PTY comparison of Ratatui and the retired Blood preview |
 | [rust_tui_memory_evidence.md](evidence/rust_tui_memory_evidence.md) | Per-process memory with 0, 10,000 and 50,000 saved messages |
 | [rust_tui_e2e_evidence.md](evidence/rust_tui_e2e_evidence.md), [rust_tui_interaction_evidence.md](evidence/rust_tui_interaction_evidence.md) | The Rust/Textual comparisons made just before the Textual frontend was retired |
 | [rust_tui_transcript_evidence.md](evidence/rust_tui_transcript_evidence.md) | The last recorded transcript-benchmark results (2026-09-03) |
-| [tui_scaling.md](evidence/tui_scaling.md) | Blood and Ratatui redraw, scroll, resize and peak RSS at 10k, 50k and 100k messages |
+| [tui_scaling.md](evidence/tui_scaling.md) | Historical transcript scaling comparison at 10k, 50k and 100k messages |
+
+The Blood preview has been retired. Its [original evaluation](https://github.com/whanyu1212/Wisp/blob/v0.21.0/benchmarks/evidence/blood_tui_decision.md)
+and source remain available in the 0.21.0 tag.
 
 Reports about the retired Python/Textual frontend, and the superseded Rust TUI rollout records for
 #467 and #470, were removed on 2026-10-18. Read them in the
 [last tree that had them](https://github.com/whanyu1212/Wisp/tree/1724ce5df7f4592e47fce67ec67f90920f076244/benchmarks).
 When you record new evidence, add it to `evidence/` and to this table, and delete reports whose
 decision or subject no longer exists.
+
+## Ratatui responsiveness
+
+Build the terminal client and measure first paint, readiness, input echo and streamed replies
+in fresh 100×24 PTYs with the offline fake provider:
+
+```sh
+cargo build --release --locked -p wisp-tui
+uv run python -m benchmarks.tui_responsiveness --ratatui target/release/wisp-tui --runs 10
+```
+
+The JSON report contains individual timings under `samples.ratatui` and distributions under
+`summary.ratatui`. For in-memory redraw, scroll and resize costs, see
+[headless transcript scaling](tui_scaling.md).
 
 ## JSONL-RPC delta egress
 

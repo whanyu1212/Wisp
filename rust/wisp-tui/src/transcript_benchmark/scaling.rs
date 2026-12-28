@@ -1,4 +1,4 @@
-//! Matched with blood/transcript_scaling.blood. Each process measures one history.
+//! Measure redraw, scroll and resize costs for one transcript size per process.
 
 use super::{BenchmarkError, benchmark_connection};
 use crate::LiveUi;
