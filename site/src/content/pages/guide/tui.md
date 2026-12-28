@@ -56,8 +56,10 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
 - **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Every `edit` or `write` card
   shows a syntax-highlighted inline diff preview (select a card with `F6` and press `Enter` to
   review that single edit's retained before/after diff), and the bottom of the turn rail summarizes
-  the turn's net change (`╰ +N −M in K files`). Press `Alt+G` (or click / press `Enter` on the turn
-  summary row) to open `/diff` filtered to the files touched in that turn—showing each file's
+  successful edits (`╰ +N −M in K files · 41s`). A failed or cancelled turn starts its summary
+  with `✗ Failed` or `⊘ Cancelled`, even when some edits succeeded. Press `Alt+G` to review the
+  latest editing turn, or click / press `Enter` on an earlier change summary to open `/diff`
+  filtered to the files touched in that turn—showing each file's
   cumulative working-tree diff against `HEAD` with hunk headers, syntax and word-level highlights,
   folded unchanged regions, and side-by-side split view on wide terminals. Run `/diff` directly for
   the full working tree against `HEAD`.
@@ -216,10 +218,18 @@ are never written into session history.
     type checks count as checks. Builds have their own count. Recognized MCP reads, searches and
     listings count alongside local ones. On narrow screens, `+4` means four more
     actions. Expand the row to see commands, edits, and [exploration groups](tui/sessions.md).
-    Replies, prompts, failures, and pending approvals stay separate.
-  - `medium` (default) groups exploration calls and shows compact diff previews.
+    Replies, prompts, failures, and pending approvals stay separate. Turn summaries focus on
+    outcomes, edits, and elapsed time.
+  - `medium` (default) groups exploration calls and shows compact diff previews. Turn summaries
+    add tool counts. When settings change, the summary shows the mode and, for editing turns,
+    the model and reasoning effort.
   - `high` opens successful exploration groups by default. You can still collapse them.
-    Thoughts, `bash` output, and full retained diffs expand inline.
+    Thoughts, `bash` output, and full retained diffs expand inline. Summaries repeat the settings
+    and include streaming speed and the final reply's cost when available.
+
+Turn summaries stay on one line. As the transcript narrows, Wisp drops extra details first,
+then shortens file counts (`3f` means three files). A failed command stays visible on its card
+even if Wisp retries successfully and completes the turn.
 
 Local presentation preferences save atomically to `~/.wisp/tui.json` (never `settings.json`, RPC,
 or session files). Set `NO_COLOR` for contrast-safe monochrome rendering. For `WISP_TUI_*`
