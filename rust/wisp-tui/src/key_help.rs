@@ -210,12 +210,12 @@ impl KeyHelp {
                 &["Up/Down/Page/Home/End scroll; r refreshes; Esc/Ctrl+C closes."]
             }
             Owner::Overlay(OverlayKind::SidePanel) => &[
-                "Side panel: Session (status, context, turns), Files (repo tree & preview), and Shortcuts.",
+                "Side panel: Session (activity, changes, context) and Files (repo tree & preview).",
                 "Press [ or ] to switch tabs; Tab/Shift+Tab move sections; Up/Down/Home/End select.",
                 "In Files: click or Enter previews, e opens your editor, / filters, @ attaches path to prompt.",
                 "Files: d opens /diff, f expands/restores, r refreshes.",
-                "In Session: f/t open turn waterfall (< > turns, ←/→ fold, Enter inspects); Enter opens /queue, /diff, or /mcp.",
-                "Ctrl+P or Esc closes it; on a wide terminal it stays docked beside the transcript.",
+                "In Session: Enter toggles a heading or opens a row. ←/→ fold/unfold; f/t open the timeline.",
+                "Ctrl+P toggles visibility. Esc returns to your draft; the wide panel stays docked.",
             ],
             Owner::Overlay(OverlayKind::Detail) => &[
                 "Details: arrows/Page/Home/End scroll; Esc returns to card browse.",

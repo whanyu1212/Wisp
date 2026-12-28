@@ -1752,6 +1752,52 @@ fn verbosity_fold_toggling_and_low_rail_spacer() {
 }
 
 #[test]
+fn concurrent_section_saves_merge() {
+    let home = TestHome::new();
+    let store = home.store();
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for section in ["context", "mcp"] {
+            let start = &start;
+            let store = &store;
+            scope.spawn(move || {
+                start.wait();
+                store.save_side_panel_section(section, true).unwrap();
+            });
+        }
+        start.wait();
+        store.save_side_panel_width(Some(58)).unwrap();
+    });
+    assert_eq!(store.load_side_panel_width(), Some(58));
+    assert_eq!(
+        home.document()["side_panel_sections"],
+        json!({"context": true,"mcp":true})
+    );
+}
+
+#[test]
+fn section_choices_merge_independently() {
+    let home = TestHome::new();
+    home.write(br#"{"side_panel_width":58,"side_panel_sections":{"mcp":true,"queue":"invalid","unknown":18446744073709551617}}"#);
+    let store = home.store();
+    let loaded = store.load_side_panel_sections();
+    assert_eq!(loaded.get("mcp"), Some(&true));
+    assert!(!loaded.contains_key("queue"));
+    store.save_side_panel_section("running", false).unwrap();
+    store.save_side_panel_section("context", true).unwrap();
+    let saved = home.store().load_side_panel_sections();
+    assert_eq!(saved.get("mcp"), Some(&true));
+    assert_eq!(saved.get("running"), Some(&false));
+    assert_eq!(saved.get("context"), Some(&true));
+    assert_eq!(store.load_side_panel_width(), Some(58));
+    assert!(
+        fs::read_to_string(home.path())
+            .unwrap()
+            .contains("18446744073709551617")
+    );
+}
+
+#[test]
 fn side_panel_width_round_trips_and_validates_bounds() {
     let home = TestHome::new();
     let store = home.store();
@@ -1798,6 +1844,39 @@ fn side_panel_width_round_trips_and_validates_bounds() {
         home.write(invalid);
         assert_eq!(store.load_side_panel_width(), None);
     }
+}
+
+#[tokio::test]
+async fn session_folds_survive_restart() {
+    let home = TestHome::new();
+    let (writer, _receiver) = mpsc::channel(16);
+    let fresh = || {
+        let mut app = ui(&home);
+        app.side_panel =
+            side_panel::SidePanel::with_preferences(None, home.store().load_side_panel_sections());
+        app.state
+            .transcript
+            .append_prompt("Inspect settings".into());
+        app.state.transcript.complete_message(1, "Done".into());
+        app
+    };
+    let mut app = fresh();
+    assert!(text(&draw(&mut app, 180, 32)).contains(" Recent turns"));
+    app.handle_input(key(KeyCode::F(8)), &writer, 8192)
+        .await
+        .unwrap();
+    draw(&mut app, 180, 32);
+    app.handle_input(key(KeyCode::Left), &writer, 8192)
+        .await
+        .unwrap();
+    let mut restored = fresh();
+    let screen = text(&draw(&mut restored, 180, 32));
+    assert!(screen.contains(" Recent turns"));
+    assert!(!screen.contains("#1 Inspect settings"));
+    assert_eq!(
+        home.document()["side_panel_sections"],
+        json!({"recent_turns": false})
+    );
 }
 
 #[tokio::test]

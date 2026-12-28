@@ -62,16 +62,13 @@ pub(super) fn extract(state: &UiState) -> Option<Plan> {
     None
 }
 
-/// Render the `Plan` section, or `None` when the session has no active checklist.
-/// When `compact` is true (while live work is running), shows only the active or
-/// next pending step alongside the overall progress count.
+/// Keep the current step in view even when earlier steps fill the panel.
 pub(super) fn plan_lines(
-    state: &UiState,
-    compact: bool,
+    plan: &Plan,
     width: usize,
+    visible_steps: usize,
     palette: Palette,
-) -> Option<Vec<Line<'static>>> {
-    let plan = extract(state)?;
+) -> Vec<Line<'static>> {
     let muted = Style::default().fg(palette.muted);
     let progress = format!("{} of {}", plan.done_count(), plan.total());
     let mut lines = vec![spread(
@@ -79,7 +76,7 @@ pub(super) fn plan_lines(
         vec![Span::styled(progress, muted)],
         width,
     )];
-    let render_item = |item: &PlanItem, right: Option<String>, room: usize| {
+    let render_item = |item: &PlanItem| {
         let (mark, mark_style, text_style) = match item.status {
             PlanItemStatus::Done => ("✓ ", Style::default().fg(palette.success), muted),
             PlanItemStatus::InProgress => (
@@ -93,49 +90,42 @@ pub(super) fn plan_lines(
         };
         let left = vec![
             Span::styled(mark, mark_style),
-            Span::styled(ui::clip_columns(&item.text, room), text_style),
+            Span::styled(
+                ui::clip_columns(&item.text, width.saturating_sub(2)),
+                text_style,
+            ),
         ];
-        if let Some(right_text) = right {
-            spread(left, vec![Span::styled(right_text, muted)], width)
-        } else {
-            Line::from(left)
-        }
+        Line::from(left)
     };
-    if compact {
-        let focus = plan
-            .items
-            .iter()
-            .find(|item| item.status == PlanItemStatus::InProgress)
-            .or_else(|| {
-                plan.items
-                    .iter()
-                    .find(|item| item.status == PlanItemStatus::Pending)
-            })
-            .or_else(|| plan.items.last())?;
-        let remaining = plan
-            .items
-            .iter()
-            .filter(|item| item.status != PlanItemStatus::Done)
-            .count()
-            .saturating_sub(1);
-        let right = (remaining > 0).then(|| format!("+{remaining} next"));
-        let room = width
-            .saturating_sub(2)
-            .saturating_sub(right.as_ref().map_or(0, |text| text.width() + 1));
-        lines.push(render_item(focus, right, room));
-        return Some(lines);
+    let current = plan
+        .items
+        .iter()
+        .position(|item| item.status == PlanItemStatus::InProgress)
+        .or_else(|| {
+            plan.items
+                .iter()
+                .position(|item| item.status == PlanItemStatus::Pending)
+        })
+        .unwrap_or(0);
+    let window = visible_steps.clamp(1, MAX_PLAN_ROWS);
+    let start = current
+        .saturating_sub(window / 2)
+        .min(plan.total().saturating_sub(window));
+    for item in plan.items.iter().skip(start).take(MAX_PLAN_ROWS) {
+        lines.push(render_item(item));
     }
-    let text_room = width.saturating_sub(2);
-    for item in plan.items.iter().take(MAX_PLAN_ROWS) {
-        lines.push(render_item(item, None, text_room));
-    }
-    if plan.items.len() > MAX_PLAN_ROWS {
+    if start > 0 || plan.total() > MAX_PLAN_ROWS {
         lines.push(Line::styled(
-            format!("+{} more", plan.items.len() - MAX_PLAN_ROWS),
+            format!(
+                "Steps {}–{} of {}",
+                start + 1,
+                (start + MAX_PLAN_ROWS).min(plan.total()),
+                plan.total()
+            ),
             muted,
         ));
     }
-    Some(lines)
+    lines
 }
 
 /// Extract structured or Markdown todo/plan items from a tool call whose name or
@@ -274,6 +264,32 @@ fn extract_from_markdown(markdown: &str) -> Option<Vec<PlanItem>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_plans_show_current_step() {
+        let mut items = vec![
+            PlanItem {
+                text: "Completed".into(),
+                status: PlanItemStatus::Done
+            };
+            MAX_PLAN_ROWS
+        ];
+        items.push(PlanItem {
+            text: "Verify results".into(),
+            status: PlanItemStatus::InProgress,
+        });
+        items.push(PlanItem {
+            text: "Ship".into(),
+            status: PlanItemStatus::Pending,
+        });
+        let lines = plan_lines(&Plan { items }, 40, MAX_PLAN_ROWS, Palette::default());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.to_string().contains("● Verify results"))
+        );
+        assert!(lines.len() <= MAX_PLAN_ROWS + 2);
+    }
 
     #[test]
     fn extracts_markdown_task_list_and_ignores_code_blocks() {

@@ -1,5 +1,5 @@
 //! The side panel: live work (plan, running subagents and background processes,
-//! approvals, queue, attention, context, and a one-line inventory summary), beside
+//! approvals, queue, attention, context, and foldable inventories), beside
 //! the transcript on a wide terminal or over it as an overlay opened with Ctrl+P.
 //!
 //! The panel only reads state. The reducer keeps its data loaded while it is on
@@ -77,8 +77,8 @@ pub(crate) enum PanelMode {
 }
 
 impl PanelMode {
-    /// Every view, in the order the top bar lists their tabs.
-    pub(crate) const ALL: [Self; 3] = [Self::LiveWork, Self::Files, Self::Shortcuts];
+    /// Shortcuts is a transient reference opened through contextual help.
+    pub(crate) const ALL: [Self; 2] = [Self::LiveWork, Self::Files];
 
     /// The view's tab label.
     pub(crate) fn label(self) -> &'static str {
@@ -90,14 +90,12 @@ impl PanelMode {
     }
 
     fn cycle(self, forward: bool) -> Self {
-        let idx = Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0);
-        let len = Self::ALL.len();
-        let next = if forward {
-            (idx + 1) % len
-        } else {
-            (idx + len - 1) % len
-        };
-        Self::ALL[next]
+        match self {
+            Self::LiveWork => Self::Files,
+            Self::Files => Self::LiveWork,
+            Self::Shortcuts if forward => Self::LiveWork,
+            Self::Shortcuts => Self::Files,
+        }
     }
 }
 
@@ -173,12 +171,12 @@ pub(crate) struct SidePanel {
     output_from_dock: bool,
     /// Whether the next paint scrolls the peek that just opened into view.
     reveal_peek: Cell<bool>,
-    /// Open inline peek drawer for `MCP`, `skills`, or `plugins`.
-    inventory_drawer: Option<InventoryPane>,
-    /// Whether the next paint scrolls the inventory drawer that just opened into view.
-    reveal_inventory: Cell<bool>,
-    /// Whether live background work was active on the previous frame.
-    was_live_active: bool,
+    /// Only explicit choices override the adaptive defaults.
+    sections: std::collections::BTreeMap<String, bool>,
+    changed_section: Option<(&'static str, bool)>,
+    reveal_section: Cell<Option<Section>>,
+    /// `/ps` temporarily opens Running even when the user normally keeps it folded.
+    show_processes: bool,
     /// Whether focus moved to the background processes since the reducer was last
     /// asked to read them.
     processes_wanted: bool,
@@ -205,8 +203,10 @@ struct Painted {
 pub(crate) enum Disclosure {
     /// The peek of a background process, by its id.
     Process(String),
-    /// The inline inventory peek drawer under the Session chip bar.
-    Inventory(InventoryPane),
+    Section {
+        section: Section,
+        open: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -231,8 +231,8 @@ struct Resize {
 
 /// A section of the panel that focus can land on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Section {
-    /// The `[Expand]` / `[Restore]` row atop the panel.
+pub(crate) enum Section {
+    /// The `[Expand]` / `[Restore]` row in Files and the timeline.
     Controls,
     Header,
     Queue,
@@ -241,7 +241,28 @@ enum Section {
     Context,
     ChangedFiles,
     Timeline,
-    Inventory,
+    Plan,
+    Mcp,
+    Skills,
+    Plugins,
+}
+
+impl Section {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Attention => "attention",
+            Self::ChangedFiles => "changed_files",
+            Self::Plan => "plan",
+            Self::Queue => "queue",
+            Self::Timeline => "recent_turns",
+            Self::Context => "context",
+            Self::Mcp => "mcp",
+            Self::Skills => "skills",
+            Self::Plugins => "plugins",
+            Self::Header | Self::Controls => unreachable!("fixed rows cannot fold"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,9 +314,13 @@ pub(crate) enum OverlayKey {
 }
 
 impl SidePanel {
-    pub(crate) fn with_saved_width(width: Option<u16>) -> Self {
+    pub(crate) fn with_preferences(
+        width: Option<u16>,
+        sections: std::collections::BTreeMap<String, bool>,
+    ) -> Self {
         Self {
             dragged_width: width.filter(|&w| w >= PANEL_WIDTH),
+            sections,
             ..Self::default()
         }
     }
@@ -304,18 +329,28 @@ impl SidePanel {
         self.width_to_persist.take()
     }
 
-    /// Collapse an open inline inventory drawer once when live background work starts,
-    /// while still permitting the user to reopen it manually during a run.
-    pub(crate) fn sync_live_activity(&mut self, state: &UiState) {
-        let live = running::has_running_items(state);
-        if !self.was_live_active && live {
-            self.inventory_drawer = None;
-        }
-        self.was_live_active = live;
+    pub(crate) fn take_section_change(&mut self) -> Option<(&'static str, bool)> {
+        self.changed_section.take()
     }
 
-    pub(crate) fn close_inventory_drawer(&mut self) {
-        self.inventory_drawer = None;
+    fn is_open(&self, section: Section, default: bool) -> bool {
+        (section == Section::Running && self.show_processes)
+            || self.sections.get(section.key()).copied().unwrap_or(default)
+    }
+
+    fn set_open(&mut self, section: Section, open: bool) {
+        // In the dock the watched process is independent of other sections.
+        // A focused peek, however, owns the keyboard cursor.
+        if self.overlay || section == Section::Running {
+            self.close_peek();
+        }
+        if section == Section::Running {
+            self.show_processes = false;
+        }
+        self.sections.insert(section.key().into(), open);
+        self.changed_section = Some((section.key(), open));
+        self.cursor = Some(Cursor { section, row: 0 });
+        self.reveal_section.set(Some(section));
     }
 
     pub(crate) fn docked(&self) -> bool {
@@ -339,7 +374,7 @@ impl SidePanel {
         self.expanded = !self.expanded;
         self.scroll.set(0);
         self.close_peek();
-        self.inventory_drawer = None;
+        self.show_processes = false;
         if self.expanded {
             self.hidden = false;
             self.overlay = true;
@@ -362,7 +397,7 @@ impl SidePanel {
         self.mode = mode;
         self.timeline_open = false;
         self.close_peek();
-        self.inventory_drawer = None;
+        self.show_processes = false;
         self.cursor = None;
         self.scroll.set(0);
         if docks(self.width) {
@@ -380,6 +415,9 @@ impl SidePanel {
     /// the panel again when the background strip opened it over a hidden one.
     pub(crate) fn close(&mut self) {
         self.close_overlay();
+        if self.mode == PanelMode::Shortcuts {
+            self.mode = PanelMode::LiveWork;
+        }
         if docks(self.width) {
             self.hidden = true;
         }
@@ -398,9 +436,6 @@ impl SidePanel {
             self.close();
         } else {
             self.show(mode);
-            if mode == PanelMode::Shortcuts {
-                self.focus();
-            }
         }
     }
 
@@ -418,7 +453,7 @@ impl SidePanel {
     pub(crate) fn toggle(&mut self) {
         self.expanded = false;
         self.timeline_open = false;
-        self.inventory_drawer = None;
+        self.show_processes = false;
         if docks(self.width) {
             self.close_peek();
             self.rehide = false;
@@ -441,6 +476,7 @@ impl SidePanel {
         self.overlay = true;
         self.rehide = false;
         self.cursor = None;
+        self.scroll.set(0);
     }
 
     /// Focuses the panel on its first background process, as the strip under the
@@ -454,11 +490,11 @@ impl SidePanel {
         self.mode = PanelMode::LiveWork;
         self.expanded = false;
         self.timeline_open = false;
-        self.inventory_drawer = None;
+        self.show_processes = true;
         self.rehide = hidden;
         self.cursor = Some(Cursor {
             section: Section::Running,
-            row: 0,
+            row: 1,
         });
         self.processes_wanted = true;
     }
@@ -500,6 +536,7 @@ impl SidePanel {
             && !self.overlay
             && self.mode == PanelMode::LiveWork
             && !self.timeline_active()
+            && self.is_open(Section::Running, true)
             && let Some(first) = state.background_processes.running().first()
             && self.peek.as_ref() != Some(&first.process_id)
         {
@@ -629,26 +666,6 @@ impl SidePanel {
         if let Some(handled) = self.peek_key(key, focused.as_ref(), state) {
             return handled;
         }
-        if let Some(PanelAction::Toggle(Disclosure::Inventory(pane))) = focused.as_ref()
-            && self.inventory_drawer == Some(*pane)
-        {
-            match key {
-                KeyCode::Enter => return OverlayKey::Open(pane.target()),
-                KeyCode::Esc => {
-                    self.inventory_drawer = None;
-                    return OverlayKey::Moved;
-                }
-                _ => {}
-            }
-        }
-        if self.mode == PanelMode::LiveWork
-            && !self.timeline_active()
-            && key == KeyCode::Esc
-            && self.inventory_drawer.is_some()
-        {
-            self.inventory_drawer = None;
-            return OverlayKey::Moved;
-        }
         if key == KeyCode::Esc {
             if self.mode == PanelMode::Files && self.files_view.borrow().has_filter() {
                 return self.handle_files_key(key, state);
@@ -665,13 +682,13 @@ impl SidePanel {
             self.cursor = None;
             self.scroll.set(0);
             self.close_peek();
-            self.inventory_drawer = None;
+            self.show_processes = false;
             return OverlayKey::Moved;
         }
         if self.mode == PanelMode::LiveWork && key == KeyCode::Char('t') {
             self.scroll.set(0);
             self.close_peek();
-            self.inventory_drawer = None;
+            self.show_processes = false;
             if self.expanded {
                 self.expanded = false;
                 self.timeline_open = false;
@@ -716,11 +733,34 @@ impl SidePanel {
                 section: sections[(position + sections.len() - 1) % sections.len()],
                 row: 0,
             },
-            KeyCode::Up | KeyCode::Left => Cursor {
+            KeyCode::Left | KeyCode::Right => {
+                if let PanelAction::Toggle(Disclosure::Section { section, open }) = targets[0] {
+                    let expand = key == KeyCode::Right;
+                    if expand != open {
+                        self.set_open(section, expand);
+                    }
+                    return OverlayKey::Moved;
+                }
+                return OverlayKey::Ignored;
+            }
+            KeyCode::Up if cursor.row == 0 && position > 0 => {
+                let section = sections[position - 1];
+                Cursor {
+                    section,
+                    row: self.targets(section, state).len() - 1,
+                }
+            }
+            KeyCode::Down if cursor.row + 1 == targets.len() && position + 1 < sections.len() => {
+                Cursor {
+                    section: sections[position + 1],
+                    row: 0,
+                }
+            }
+            KeyCode::Up => Cursor {
                 row: cursor.row.saturating_sub(1),
                 ..cursor
             },
-            KeyCode::Down | KeyCode::Right => Cursor {
+            KeyCode::Down => Cursor {
                 row: (cursor.row + 1).min(targets.len() - 1),
                 ..cursor
             },
@@ -825,17 +865,12 @@ impl SidePanel {
                 self.overlay = true;
                 self.scroll.set(0);
                 self.close_peek();
-                self.inventory_drawer = None;
+                self.show_processes = false;
                 OverlayKey::Moved
             }
             PanelAction::Open(target) => OverlayKey::Open(target),
-            PanelAction::Toggle(Disclosure::Inventory(pane)) => {
-                if self.inventory_drawer == Some(pane) {
-                    self.inventory_drawer = None;
-                } else {
-                    self.inventory_drawer = Some(pane);
-                    self.reveal_inventory.set(true);
-                }
+            PanelAction::Toggle(Disclosure::Section { section, open }) => {
+                self.set_open(section, !open);
                 OverlayKey::Moved
             }
             PanelAction::Toggle(Disclosure::Process(process_id)) => {
@@ -1016,6 +1051,7 @@ impl SidePanel {
 
     pub(crate) fn close_overlay(&mut self) {
         self.overlay = false;
+        self.show_processes = false;
         self.expanded = false;
         self.timeline_open = false;
         self.close_peek();
@@ -1038,6 +1074,7 @@ impl SidePanel {
             && docks(width)
         {
             self.overlay = false;
+            self.show_processes = false;
             // A panel the background strip opened over a hidden one stays hidden.
             self.hidden = std::mem::take(&mut self.rehide);
         }
@@ -1392,29 +1429,6 @@ impl FileSummary {
     }
 }
 
-/// What leads the panel: the session at idle, the run while one is going, or the
-/// decision it waits on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Focus {
-    Idle,
-    Running,
-    Approval,
-}
-
-impl Focus {
-    fn of(state: &UiState) -> Self {
-        if state.pending_approval.is_some() {
-            Self::Approval
-        } else if ui::run_in_status_line(state) {
-            Self::Running
-        } else {
-            // A project trust prompt keeps the idle layout: it comes before any run,
-            // and the header's status label says what it waits on.
-            Self::Idle
-        }
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
@@ -1580,9 +1594,13 @@ fn render_panel_with_surface(
     let block = if overlay {
         Block::default()
             .borders(Borders::ALL)
-            .border_style(palette.border())
+            .border_style(if panel.overlay_open() {
+                Style::default().fg(palette.primary)
+            } else {
+                palette.border()
+            })
             .padding(Padding::horizontal(1))
-    } else if panel.resizing() {
+    } else if panel.resizing() || panel.overlay_open() {
         // Highlight the left edge while dragging without shifting content.
         Block::default()
             .borders(Borders::LEFT)
@@ -1636,8 +1654,7 @@ fn render_panel_with_surface(
     }
 
     let docked = force_docked_surface || (panel.docked() && !panel.expanded());
-    let focus = Focus::of(state);
-    let footer_height = usize::from(panel.overlay_open());
+    let footer_height = usize::from(inner.height > 1);
     let body_rect = Rect {
         height: inner.height.saturating_sub(footer_height as u16),
         ..inner
@@ -1651,59 +1668,16 @@ fn render_panel_with_surface(
     let body_width = usize::from(row_rect.width);
     let body_height = usize::from(row_rect.height);
 
-    let live_active = running::has_running_items(state);
-    let (header, branch_row) = header_lines(
-        state,
-        bindings,
-        docked,
-        panel.overlay_open(),
-        body_width,
-        palette,
-    );
-    let approval = (focus == Focus::Approval)
-        .then(|| approval_lines(state, body_width, palette))
-        .flatten();
-    let plan = plan::plan_lines(state, live_active, body_width, palette);
-    let queue = (focus != Focus::Idle)
-        .then(|| {
-            queue_lines(
-                state,
-                focus == Focus::Approval,
-                bindings,
-                body_width,
-                palette,
-            )
-        })
-        .flatten();
-
-    let mut workspace = PanelRows::new(body_width, palette);
-    reading::attention_rows(&mut workspace, state, panel, body_width, palette);
-    reading::context_line(
-        &mut workspace,
-        state,
-        docked,
-        live_active,
-        body_width,
-        palette,
-    );
-    let (max_changed_files, max_recent_turns) = if live_active {
-        (
-            reading::COMPACT_CHANGED_FILE_ROWS,
-            reading::COMPACT_RECENT_TURNS,
-        )
-    } else {
-        (reading::MAX_CHANGED_FILE_ROWS, reading::MAX_RECENT_TURNS)
-    };
-    reading::changed_files_rows(
-        &mut workspace,
-        panel,
-        max_changed_files,
-        body_width,
-        palette,
-    );
-    reading::recent_turns_rows(&mut workspace, state, max_recent_turns, body_width, palette);
-    let inventory_span =
-        inventory::inventory_section(&mut workspace, state, panel, body_width, palette);
+    // Use the same two columns for each disclosure marker and its body indent.
+    let width = body_width.saturating_sub(2);
+    let mut rows = PanelRows::new(width, palette);
+    let (header, branch_row) = header_lines(state, bindings, docked, width, palette);
+    if !header.is_empty() {
+        rows.section(Section::Header, header);
+        if let Some(row) = branch_row {
+            rows.action(row, PanelAction::Open(Target::Tree));
+        }
+    }
 
     // With focus, as `/ps` and the background strip open it, every running/finished
     // item is listed so each can be selected; the docked panel bounds each bucket.
@@ -1712,95 +1686,77 @@ fn render_panel_with_surface(
     } else {
         (running::MAX_RUNNING_ROWS, running::MAX_FINISHED_ROWS)
     };
-    let mut running = running::running_lines(
+    let running_open = panel.is_open(Section::Running, true);
+    let running_rows = |peek_lines| {
+        running::running_lines(
+            state,
+            panel,
+            shown_active,
+            shown_finished,
+            peek_lines,
+            width,
+            palette,
+        )
+    };
+    let mut running = running_rows(peek::MIN_PEEK_LINES);
+    let idle = state.pending_approval.is_none()
+        && !ui::run_in_status_line(state)
+        && !running.as_ref().is_some_and(|items| items.active);
+    let reserved = rows.lines.len()
+        + running
+            .as_ref()
+            .map_or(0, |items| items.lines.len() + usize::from(running_open));
+    let workspace = workspace_rows(
         state,
         panel,
-        shown_active,
-        shown_finished,
-        peek::MIN_PEEK_LINES,
-        body_width,
+        bindings,
+        width,
         palette,
+        idle,
+        body_height.saturating_sub(reserved),
     );
-    if let Some(base_running) = &running
-        && base_running.peek.is_some()
+
+    // Grow the live output only into space left by the other visible sections.
+    if let Some(base) = &running
+        && base.peek.is_some()
     {
-        let non_running_rows = header.len()
-            + approval.as_ref().map_or(0, |lines| 1 + lines.len())
-            + plan.as_ref().map_or(0, |lines| 1 + lines.len())
-            + queue.as_ref().map_or(0, |lines| 1 + lines.len())
-            + usize::from(!workspace.lines.is_empty())
-            + workspace.lines.len();
-        let baseline_rows = non_running_rows + 1 + base_running.lines.len();
-        let spare = body_height.saturating_sub(baseline_rows);
-        let expanded_peek = (usize::from(peek::MIN_PEEK_LINES) + spare)
-            .min(usize::from(peek::MAX_PEEK_LINES)) as u16;
-        if expanded_peek > peek::MIN_PEEK_LINES {
-            running = running::running_lines(
-                state,
-                panel,
-                shown_active,
-                shown_finished,
-                expanded_peek,
-                body_width,
-                palette,
-            );
+        let used = rows.lines.len()
+            + workspace.lines.len()
+            + base.lines.len()
+            + usize::from(workspace.starts_open());
+        let spare = body_height.saturating_sub(used);
+        if spare > 0 {
+            let expanded =
+                (usize::from(peek::MIN_PEEK_LINES) + spare).min(usize::from(peek::MAX_PEEK_LINES));
+            running = running_rows(expanded as u16);
         }
     }
 
-    let mut rows = PanelRows::new(body_width, palette);
-    rows.section(Section::Header, header);
-    if let Some(row) = branch_row {
-        rows.action(row, PanelAction::Open(Target::Tree));
-    }
-    if let Some(lines) = approval {
-        rows.section(Section::Queue, lines);
-    }
-
-    let push_running = |rows: &mut PanelRows, running: Option<running::RunningRows>| {
-        let running = running?;
-        rows.section(Section::Running, running.lines);
-        let start = rows.current.map_or(0, |(start, _)| start);
-        let span = running
+    let mut peek_span = None;
+    let mut peek_confirming = false;
+    if let Some(running) = running
+        && rows.disclosure(Section::Running, running.lines, running_open)
+    {
+        let start = rows.current.unwrap().0;
+        peek_span = running
             .peek
             .map(|(first, last)| (start + first, start + last));
+        peek_confirming = running.peek_confirming;
         for (line, action) in running.actions {
             rows.action(line, action);
         }
-        Some((span, running.peek_confirming))
-    };
-
-    let (peek_span, peek_confirming) = if live_active {
-        let pushed = push_running(&mut rows, running);
-        if let Some(plan) = plan {
-            rows.section(Section::Running, plan);
-        }
-        pushed.unwrap_or((None, false))
-    } else {
-        if let Some(plan) = plan {
-            rows.section(Section::Running, plan);
-        }
-        push_running(&mut rows, running).unwrap_or((None, false))
-    };
-
-    if let Some(lines) = queue {
-        let count = (state.queued_steering() + state.queued_follow_ups()).min(MAX_QUEUE_ROWS + 1);
-        rows.section(Section::Queue, lines);
-        for index in 1..=count {
-            rows.action(index, PanelAction::Open(Target::Queue));
-        }
     }
-    let workspace_offset =
-        rows.lines.len() + usize::from(!rows.lines.is_empty() && !workspace.lines.is_empty());
-    let inventory_span =
-        inventory_span.map(|(first, last)| (workspace_offset + first, workspace_offset + last));
-    rows.append_with_divider(workspace);
+    rows.append(workspace);
 
     let max_scroll = rows.lines.len().saturating_sub(body_height);
     let mut offset = panel.scroll.get().min(max_scroll);
-    // A peek or drawer that just opened scrolls into view, its header/process row first if it must.
+    // Reveal as much of the expanded section or peek as fits, keeping its heading in view.
     for (first, last) in [
         peek_span.filter(|_| panel.reveal_peek.take()),
-        inventory_span.filter(|_| panel.reveal_inventory.take()),
+        panel
+            .reveal_section
+            .take()
+            .and_then(|section| rows.span(section)),
     ]
     .into_iter()
     .flatten()
@@ -1822,7 +1778,11 @@ fn render_panel_with_surface(
                 return None;
             }
             Some(peek::expand_button(
-                row_rect,
+                Rect {
+                    x: row_rect.x.saturating_add(2),
+                    width: width as u16,
+                    ..row_rect
+                },
                 row_rect.y + y as u16,
                 panel.overlay_open(),
             ))
@@ -1871,22 +1831,92 @@ fn render_panel_with_surface(
             height: footer_height as u16,
             ..inner
         };
-        let hint_text = if panel.expanded {
-            "Esc close · Tab sections · f restore · Enter"
+        let hint = if panel.overlay_open() {
+            ui::keycap_hints("↑↓ move · Enter open · Esc return", palette).spans
         } else {
-            "Esc close · Tab sections · Enter"
+            let mut hints = Vec::new();
+            for (action, label) in [
+                (KeyAction::FocusPanel, "focus"),
+                (KeyAction::TogglePanel, "hide"),
+            ] {
+                let key = ui::primary_label(bindings, action);
+                if key != "Unbound" {
+                    hints.push(format!("{key} {label}"));
+                }
+            }
+            ui::keycap_hints(&hints.join(" · "), palette).spans
         };
-        let hint = ui::keycap_hints(hint_text, palette).spans;
         let more = if max_scroll > 0 {
             format!(" {}/{}", offset + 1, max_scroll + 1)
         } else {
             String::new()
         };
         frame.render_widget(
-            Paragraph::new(spread(hint, vec![Span::styled(more, muted)], width)),
+            Paragraph::new(spread(
+                hint,
+                vec![Span::styled(more, muted)],
+                usize::from(inner.width),
+            )),
             footer,
         );
     }
+}
+
+/// Session sections below Running, in reading and keyboard order.
+fn workspace_rows(
+    state: &UiState,
+    panel: &SidePanel,
+    bindings: &Bindings,
+    width: usize,
+    palette: Palette,
+    idle: bool,
+    height: usize,
+) -> PanelRows {
+    let mut workspace = PanelRows::new(width, palette);
+    let approval = approval_lines(state, width, palette);
+    reading::attention_rows(&mut workspace, state, panel, approval, width, palette);
+    reading::changed_files_rows(
+        &mut workspace,
+        panel,
+        reading::MAX_CHANGED_FILE_ROWS,
+        width,
+        palette,
+    );
+    if let Some(plan) = plan::extract(state) {
+        let open = panel.is_open(Section::Plan, plan.done_count() < plan.total());
+        let first_step = workspace.lines.len() + usize::from(workspace.last_open) + 1;
+        let visible_steps = height.saturating_sub(first_step);
+        workspace.disclosure(
+            Section::Plan,
+            plan::plan_lines(&plan, width, visible_steps, palette),
+            open,
+        );
+    }
+    if let Some(lines) = queue_lines(
+        state,
+        state.pending_approval.is_some(),
+        bindings,
+        width,
+        palette,
+    ) && workspace.disclosure(Section::Queue, lines, panel.is_open(Section::Queue, false))
+    {
+        let count = (state.queued_steering() + state.queued_follow_ups()).min(MAX_QUEUE_ROWS + 1);
+        for index in 1..=count {
+            workspace.action(index, PanelAction::Open(Target::Queue));
+        }
+    }
+    reading::recent_turns_rows(
+        &mut workspace,
+        state,
+        panel.is_open(Section::Timeline, idle),
+        reading::MAX_RECENT_TURNS,
+        width,
+        palette,
+    );
+    reading::context_line(&mut workspace, state, panel, width, palette);
+    inventory::inventory_section(&mut workspace, state, panel, width, palette);
+
+    workspace
 }
 
 /// A row with `left` at the start and `right` against the end; the left side is
@@ -1986,36 +2016,14 @@ fn header_lines(
     state: &UiState,
     bindings: &Bindings,
     docked: bool,
-    focused: bool,
     width: usize,
     palette: Palette,
 ) -> (Vec<Line<'static>>, Option<usize>) {
     let muted = Style::default().fg(palette.muted);
     let mut lines = if docked {
-        let mut left = vec![Span::styled(
-            "Session",
-            Style::default()
-                .fg(palette.foreground)
-                .add_modifier(Modifier::BOLD),
-        )];
-        if let Some(cost) = crate::context_view::session_cost(state) {
-            left.push(Span::styled(format!(" · {cost}"), muted));
-        }
-        let right = if !focused {
-            match ui::primary_label(bindings, KeyAction::FocusPanel).as_str() {
-                "Unbound" => Vec::new(),
-                key => vec![Span::styled(format!("{key} focus"), palette.keycap())],
-            }
-        } else {
-            Vec::new()
-        };
-        vec![spread(left, right, width)]
+        Vec::new()
     } else {
-        let title = session_title(state);
-        let mut overlay_lines = vec![Line::styled(
-            ui::clip_columns(&title, width),
-            Style::default().add_modifier(Modifier::BOLD),
-        )];
+        let mut overlay_lines = Vec::new();
         let workspace = ui::footer_workspace_parts(state);
         if !workspace.is_empty() {
             overlay_lines.push(Line::styled(
@@ -2327,49 +2335,83 @@ mod shortcuts;
 mod terminal_output;
 mod timeline;
 
-pub(crate) use inventory::InventoryPane;
-
 #[derive(Default)]
 struct PanelRows {
     lines: Vec<Line<'static>>,
     actions: Vec<ActionHit>,
     current: Option<(usize, Section)>,
     width: usize,
+    last_open: bool,
     palette: Palette,
 }
 
 impl PanelRows {
     fn new(width: usize, palette: Palette) -> Self {
         Self {
-            lines: Vec::new(),
-            actions: Vec::new(),
-            current: None,
             width,
             palette,
+            ..Self::default()
         }
     }
 
     fn section(&mut self, kind: Section, lines: Vec<Line<'static>>) {
-        if !self.lines.is_empty() {
-            self.lines.push(Line::default());
-        }
         self.current = Some((self.lines.len(), kind));
         self.lines.extend(lines);
     }
 
-    fn append_with_divider(&mut self, mut other: PanelRows) {
-        if other.lines.is_empty() {
-            return;
+    /// Register the heading first so folded bodies contribute no mouse or keyboard targets.
+    fn disclosure(&mut self, section: Section, mut lines: Vec<Line<'static>>, open: bool) -> bool {
+        if open && self.last_open {
+            self.divider();
         }
-        if !self.lines.is_empty() {
-            if self.width > 0 {
-                self.lines.push(Line::styled(
-                    "─".repeat(self.width),
-                    Style::default().fg(self.palette.rail()),
-                ));
-            } else {
-                self.lines.push(Line::default());
+        self.last_open = open;
+        if !open {
+            lines.truncate(1);
+            if let Some(title) = lines.first_mut().and_then(|line| line.spans.first_mut())
+                && title.style.fg == Some(self.palette.heading_1)
+            {
+                title.style = title.style.fg(self.palette.foreground);
             }
+        }
+        for (i, line) in lines.iter_mut().enumerate() {
+            let prefix = match (i, open) {
+                (0, true) => " ",
+                (0, false) => " ",
+                _ => "  ",
+            };
+            line.spans.insert(
+                0,
+                Span::styled(prefix, Style::default().fg(self.palette.muted)),
+            );
+        }
+        self.section(section, lines);
+        self.action(
+            0,
+            PanelAction::Toggle(Disclosure::Section { section, open }),
+        );
+        open
+    }
+
+    fn span(&self, section: Section) -> Option<(usize, usize)> {
+        let start = self.actions.iter().find(|hit| hit.section == section)?.line;
+        let end = self
+            .actions
+            .iter()
+            .find(|hit| hit.line > start && hit.section != section)
+            .map_or(self.lines.len(), |hit| hit.line);
+        Some((start, end.saturating_sub(1)))
+    }
+
+    fn starts_open(&self) -> bool {
+        matches!(
+            self.actions.first().map(|hit| &hit.action),
+            Some(PanelAction::Toggle(Disclosure::Section { open: true, .. }))
+        )
+    }
+
+    fn append(&mut self, mut other: PanelRows) {
+        if self.last_open && other.starts_open() {
+            self.divider();
         }
         let offset = self.lines.len();
         self.lines.extend(other.lines);
@@ -2377,6 +2419,13 @@ impl PanelRows {
             hit.line += offset;
         }
         self.actions.extend(other.actions);
+    }
+
+    fn divider(&mut self) {
+        self.lines.push(Line::styled(
+            "─".repeat(self.width + 2),
+            Style::default().fg(self.palette.rail()),
+        ));
     }
 
     fn action(&mut self, row: usize, action: PanelAction) {
@@ -2403,7 +2452,8 @@ impl PanelRows {
         }
     }
 
-    fn push(&mut self, line: Line<'static>, action: Option<PanelAction>) {
+    fn push(&mut self, mut line: Line<'static>, action: Option<PanelAction>) {
+        line.spans.insert(0, Span::raw("  "));
         if let Some(action) = action {
             let (_, kind) = self.current.expect("section before row");
             self.actions.push(ActionHit {
@@ -2624,15 +2674,14 @@ mod tests {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
         for expected in [
-            "Session · $1.84",
+            "73% · $1.84",
             "F8 focus",
-            "Context · 198.8K / 272K (73%)",
-            "/context",
-            "Changed files · 2",
+            " Context",
+            " Changed files",
             "M src/lib.rs",
             "? notes.md",
-            "Turns · 2",
-            "2 MCP",
+            " Recent turns",
+            " MCP",
         ] {
             assert!(panel.contains(expected), "{expected}\n{panel}");
         }
@@ -2708,26 +2757,42 @@ mod tests {
         lone.git_diff.snapshot = Some(changes(Vec::new()));
         let docked = panel_text(&screen(&lone, &mut SidePanel::default(), 200), 200);
         let focused = overlay_text(&lone);
-        assert!(docked.contains("Session"), "{docked}");
+        assert!(!docked.contains("Session"), "{docked}");
+        assert!(docked.contains("F8 focus"), "{docked}");
         assert!(!docked.contains("why does codex time out"), "{docked}");
-        assert!(focused.contains("why does codex time out"), "{focused}");
+        assert!(!focused.contains("why does codex time out"), "{focused}");
         for text in [&docked, &focused] {
             for absent in [
                 "Plan",
                 "Running",
                 "Queue",
-                "Attention",
+                "Needs attention",
                 "Context",
                 "Changed files",
                 "MCP",
                 "skills",
                 "No changes",
                 "reading…",
-                "Turns",
+                "Recent turns",
             ] {
                 assert!(!text.contains(absent), "{absent}\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn short_panel_shows_next_step() {
+        let mut state = running();
+        state.transcript.complete_message(
+            2,
+            format!("Plan:\n{}- [ ] Verify tests", "- [x] Finished\n".repeat(8)),
+        );
+        let text = panel_text(
+            &screen_of_height(&state, &mut SidePanel::default(), 200, 13),
+            200,
+        );
+        assert!(text.contains("8 of 9"), "{text}");
+        assert!(text.contains("○ Verify tests"), "{text}");
     }
 
     #[test]
@@ -2775,8 +2840,8 @@ mod tests {
         for panel in [&docked, &focused] {
             for expected in [
                 "Running",
-                "1 ● cargo watch -x test",
-                "● audit side panel tests",
+                "1  cargo watch -x test",
+                " audit side panel tests",
                 "1 call",
                 "Reading side_panel.rs",
                 "Plan",
@@ -2785,14 +2850,22 @@ mod tests {
             ] {
                 assert!(panel.contains(expected), "{expected}\n{panel}");
             }
-            assert!(row_of(panel, "Running") < row_of(panel, "Plan"), "{panel}");
-            assert!(row_of(panel, "Plan") < row_of(panel, "context"), "{panel}");
+            assert!(
+                row_of(panel, "Running") < row_of(panel, "Changed files"),
+                "{panel}"
+            );
+            assert!(
+                row_of(panel, "Changed files") < row_of(panel, "Plan"),
+                "{panel}"
+            );
+            assert!(row_of(panel, "Plan") < row_of(panel, "Context"), "{panel}");
         }
 
-        // First row in Running is the background process (so focus_background lands on it);
+        // The first child in Running is the background process;
         // Down moves to the subagent and Enter opens its transcript card.
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Running);
+        panel.key(KeyCode::Down, &state);
         panel.key(KeyCode::Down, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
@@ -2806,15 +2879,38 @@ mod tests {
     }
 
     #[test]
+    fn failure_links_to_tool() {
+        let mut state = running();
+        backend(
+            &mut state,
+            crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "tool.result", "call_id": "push-1", "name": "bash",
+                "output": "failed", "is_error": true
+            }))
+            .unwrap(),
+        );
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Attention);
+        panel.key(KeyCode::Down, &state);
+        assert_eq!(
+            panel.key(KeyCode::Enter, &state),
+            OverlayKey::Open(Target::ToolCall("push-1".into()))
+        );
+        state.transcript.append_prompt("Try again".into());
+        paint_overlay(&state, &panel);
+        assert!(!panel.sections(&state).contains(&Section::Attention));
+    }
+
+    #[test]
     fn attention_states_status_in_words() {
         let mut state = reading_session();
         let healthy = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(!healthy.contains("Attention"), "{healthy}");
+        assert!(!healthy.contains("Needs attention"), "{healthy}");
         assert!(!healthy.contains("Disconnected"), "{healthy}");
 
         set_linear(&mut state, McpServerStatus::Disconnected);
         let disconnected = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(disconnected.contains("Attention"), "{disconnected}");
+        assert!(disconnected.contains("Needs attention"), "{disconnected}");
         assert!(disconnected.contains("linear"), "{disconnected}");
         assert!(
             disconnected.contains("Disconnected · /mcp"),
@@ -2827,7 +2923,7 @@ mod tests {
 
         set_linear(&mut state, McpServerStatus::Disabled);
         let disabled = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(!disabled.contains("Attention"), "{disabled}");
+        assert!(!disabled.contains("Needs attention"), "{disabled}");
     }
 
     #[test]
@@ -2859,7 +2955,7 @@ mod tests {
                     (0..52)
                         .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>()
-                        .contains("/context")
+                        .contains("Context")
                 })
                 .expect("context line");
             let pct_x = (0..52)
@@ -2872,17 +2968,28 @@ mod tests {
         assert_eq!(color_for(92_000), palette.error);
     }
 
+    fn expanded_context() -> SidePanel {
+        let mut panel = SidePanel::default();
+        panel.set_open(Section::Context, true);
+        panel
+    }
+
     #[test]
     fn context_section_renders_bar_sparkline_and_telemetry() {
         let mut state = session();
         state.context.budget.as_mut().unwrap().reserve_tokens = 20_000;
         // Without turns or run totals, only summary + segmented bar render.
-        let basic = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(basic.contains("Context · 198.8K / 272K (73%)"), "{basic}");
+        let basic = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
+        assert!(basic.contains("198.8K / 272K (73%)"), "{basic}");
         assert!(basic.contains('━'), "{basic}");
         assert!(basic.contains('┃'), "{basic}");
         assert!(basic.contains('╍'), "{basic}");
-        assert!(!basic.contains("turns "), "{basic}");
+        assert!(
+            !basic
+                .lines()
+                .any(|line| line.trim_start().starts_with("turns ")),
+            "{basic}"
+        );
         assert!(!basic.contains("tok/s"), "{basic}");
 
         // With turns and finished run totals (throughput + duration), the 3-line layout appears.
@@ -2916,7 +3023,7 @@ mod tests {
         totals.model_ms = Some(1_000);
         state.transcript.attach_run_summary(totals);
 
-        let rich = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let rich = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
         assert!(rich.contains("turns "), "{rich}");
         assert!(rich.contains("1.4s"), "{rich}");
         assert!(rich.contains("Speed"), "{rich}");
@@ -2928,15 +3035,18 @@ mod tests {
         state
             .transcript
             .attach_run_summary(crate::transcript::RunTotals::finished(1_400, 1));
-        let duration_only = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let duration_only = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
         assert!(duration_only.contains("turns "), "{duration_only}");
         assert!(!duration_only.contains("tok/s"), "{duration_only}");
         assert!(!duration_only.contains("Speed"), "{duration_only}");
         assert!(duration_only.contains("1.4s"), "{duration_only}");
 
-        // Row 0 still holds focus and opens `/context` on Enter.
+        // The first detail row opens the full context view.
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Context);
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
+        paint_overlay(&state, &panel);
+        panel.key(KeyCode::Down, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Context)
@@ -2968,16 +3078,16 @@ mod tests {
             ..Default::default()
         }));
 
-        // Collapsed by default: zero drawer rows, chips show chevrons.
+        // Collapsed headings keep inventory totals visible.
         let mut panel = SidePanel::default();
         let closed = panel_text(&screen(&state, &mut panel, 200), 200);
-        assert!(closed.contains("2 MCP ›"), "{closed}");
-        assert!(closed.contains("3 skills ›"), "{closed}");
-        assert!(closed.contains("1 plugin ›"), "{closed}");
+        let closed = closed.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(closed.contains(" MCP 2"), "{closed}");
+        assert!(closed.contains(" Skills 3"), "{closed}");
+        assert!(closed.contains(" Plugins 1"), "{closed}");
         assert!(!closed.contains("demo@market"), "{closed}");
 
-        // Clicking an inventory chip while docked opens the inline drawer without
-        // stealing focus from the composer, switches cleanly, and collapses back to 0 rows.
+        // Inspect the inventory without taking focus from the composer.
         screen(&state, &mut panel, 200);
         let hit_for = |panel: &SidePanel, action: &PanelAction| -> (u16, u16) {
             let painted = panel.painted.borrow();
@@ -2991,12 +3101,15 @@ mod tests {
         };
         let (x, y) = hit_for(
             &panel,
-            &PanelAction::Toggle(Disclosure::Inventory(InventoryPane::Plugins)),
+            &PanelAction::Toggle(Disclosure::Section {
+                section: Section::Plugins,
+                open: false,
+            }),
         );
         assert_eq!(panel.click(x, y), OverlayKey::Moved);
         assert!(!panel.overlay_open());
         let open_plugins = panel_text(&screen(&state, &mut panel, 200), 200);
-        assert!(open_plugins.contains("1 plugin ⌄"), "{open_plugins}");
+        assert!(open_plugins.contains(" Plugins"), "{open_plugins}");
         assert!(open_plugins.contains("demo@market"), "{open_plugins}");
         assert!(open_plugins.contains("/plugin"), "{open_plugins}");
 
@@ -3004,10 +3117,13 @@ mod tests {
         let (fx, fy) = hit_for(&panel, &PanelAction::Open(Target::Plugins));
         assert_eq!(panel.click(fx, fy), OverlayKey::Open(Target::Plugins));
 
-        // Clicking the same chip again collapses it back to zero drawer rows.
+        // Clicking the same heading folds the inventory.
         let (px, py) = hit_for(
             &panel,
-            &PanelAction::Toggle(Disclosure::Inventory(InventoryPane::Plugins)),
+            &PanelAction::Toggle(Disclosure::Section {
+                section: Section::Plugins,
+                open: true,
+            }),
         );
         assert_eq!(panel.click(px, py), OverlayKey::Moved);
         let collapsed_again = panel_text(&screen(&state, &mut panel, 200), 200);
@@ -3016,32 +3132,29 @@ mod tests {
             "{collapsed_again}"
         );
 
-        // Keyboard navigation peeks on first Enter and opens the full dialog on second Enter.
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Inventory);
-        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
-        assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Mcp)
-        );
-        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Moved);
-        assert_eq!(panel.inventory_drawer, None);
-
-        panel.key(KeyCode::Right, &state);
-        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
-        assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Skills)
-        );
+        for (section, target) in [
+            (Section::Mcp, Target::Mcp),
+            (Section::Skills, Target::Skills),
+        ] {
+            focus_section(&mut panel, &state, section);
+            assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
+            paint_overlay(&state, &panel);
+            panel.key(KeyCode::Down, &state);
+            assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Open(target));
+        }
+        assert!(panel.is_open(Section::Mcp, false));
+        assert!(panel.is_open(Section::Skills, false));
+        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
     }
 
     #[test]
-    fn inventory_drawer_auto_collapses_when_run_starts_and_can_reopen_during_run() {
+    fn folds_survive_background_activity() {
         let mut state = reading_session();
-        let mut panel = SidePanel::default();
-        panel.sync_live_activity(&state);
-        panel.inventory_drawer = Some(InventoryPane::Mcp);
-
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Mcp);
+        panel.key(KeyCode::Right, &state);
+        assert_eq!(panel.take_section_change(), Some(("mcp", true)));
         state
             .transcript
             .observe_tool_call(crate::tool_cards::ToolCallInput {
@@ -3051,30 +3164,21 @@ mod tests {
                 arguments: serde_json::json!({"task": "work"}),
             });
 
-        // Edge transition from idle to running auto-collapses any open drawer.
-        panel.sync_live_activity(&state);
-        assert_eq!(panel.inventory_drawer, None);
-
-        // User can explicitly reopen a drawer mid-run and it stays open across frames.
-        panel.activate(PanelAction::Toggle(Disclosure::Inventory(
-            InventoryPane::Skills,
-        )));
-        panel.sync_live_activity(&state);
-        assert_eq!(panel.inventory_drawer, Some(InventoryPane::Skills));
-
-        // Switching tabs resets the drawer so Esc on Files works on the first keypress.
+        paint_overlay(&state, &panel);
+        assert!(
+            panel
+                .targets(Section::Mcp, &state)
+                .contains(&PanelAction::Open(Target::Mcp))
+        );
+        assert_eq!(panel.take_section_change(), None);
         panel.show(PanelMode::Files);
         panel.focus();
-        assert_eq!(panel.inventory_drawer, None);
         assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
-
-        // Even if a drawer were somehow still set under Timeline, Esc is not swallowed to Moved.
         panel.show(PanelMode::LiveWork);
         panel.focus();
-        panel.inventory_drawer = Some(InventoryPane::Mcp);
         panel.timeline_open = true;
         assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
-        assert_eq!(panel.inventory_drawer, Some(InventoryPane::Mcp));
+        assert!(panel.is_open(Section::Mcp, false));
     }
 
     #[test]
@@ -3446,7 +3550,10 @@ mod tests {
         Arc::get_mut(&mut snapshot).unwrap().truncated = true;
         state.git_diff.snapshot = Some(snapshot);
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(panel.contains("Changed files · 1+"), "{panel}");
+        assert!(
+            panel.contains("1+") && panel.contains("Changed files"),
+            "{panel}"
+        );
         assert!(panel.contains("partial snapshot · /diff"), "{panel}");
 
         let mut empty = changes(Vec::new());
@@ -3454,7 +3561,12 @@ mod tests {
         state.git_diff.snapshot = Some(empty);
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(!panel.contains("No changes"), "{panel}");
-        assert!(panel.contains("Changed files · 0+"), "{panel}");
+        assert!(
+            panel
+                .lines()
+                .any(|line| line.contains("Changed files") && line.ends_with("0+")),
+            "{panel}"
+        );
         assert!(panel.contains("partial snapshot · /diff"), "{panel}");
     }
 
@@ -3735,8 +3847,8 @@ mod tests {
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
 
         assert!(panel.contains("Running"), "{panel}");
-        assert!(panel.contains("1 ● npm run dev"), "{panel}");
-        assert!(panel.contains("2 ● gh pr checks 1 --watch"), "{panel}");
+        assert!(panel.contains("1  npm run dev"), "{panel}");
+        assert!(panel.contains("2  gh pr checks 1 --watch"), "{panel}");
         assert!(
             !panel.contains('\u{1b}') && !panel.contains('\u{7}'),
             "{panel:?}"
@@ -3745,6 +3857,7 @@ mod tests {
         // Enter on a row opens its peek.
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Running);
+        panel.key(KeyCode::Down, &state);
         assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert_eq!(panel.peek.as_deref(), Some("server"));
     }
@@ -3767,11 +3880,26 @@ mod tests {
 
         // Docked, the clean exit is only counted.
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(docked.contains("Running"), "{docked}");
+        assert!(docked.contains("Finished"), "{docked}");
+        assert!(!docked.contains("Running"), "{docked}");
         assert!(docked.contains("2 ended"), "{docked}");
         assert!(docked.contains("✗ make tests"), "{docked}");
         assert!(!docked.contains("make lint"), "{docked}");
         assert!(docked.contains("+1 more · /ps"), "{docked}");
+
+        // A previously watched successful command keeps its final output while
+        // the composer owns focus, even when another section opens.
+        let mut panel = SidePanel {
+            peek: Some("lint".into()),
+            ..Default::default()
+        };
+        let visible = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(visible.contains("✓ make lint"), "{visible}");
+        panel.set_open(Section::Context, true);
+        let visible = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(visible.contains("✓ make lint"), "{visible}");
+        panel.set_open(Section::Running, false);
+        assert!(panel.peek.is_none());
 
         // Opened over the conversation, as `/ps` opens it, both are listed cleanly.
         let focused = overlay_text(&state);
@@ -3796,7 +3924,11 @@ mod tests {
             &["also check the docs"],
             &["then draft release notes"],
         );
-        let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let mut view = SidePanel::default();
+        let folded = panel_text(&screen(&state, &mut view, 200), 200);
+        assert!(folded.contains(" Queue 2") && !folded.contains("also check the docs"));
+        view.set_open(Section::Queue, true);
+        let panel = panel_text(&screen(&state, &mut view, 200), 200);
         for expected in [
             "Queue 2",
             "delivered in order",
@@ -3815,7 +3947,7 @@ mod tests {
         );
         assert_eq!(row_of(&panel, "2 ⏎ follow-up then draft"), steer + 1);
         assert!(
-            row_of(&panel, "Queue") < row_of(&panel, "context"),
+            row_of(&panel, "Queue") < row_of(&panel, "Context"),
             "{panel}"
         );
     }
@@ -3823,7 +3955,10 @@ mod tests {
     #[test]
     fn approval_leads_with_decision() {
         let state = approving();
-        let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let mut view = SidePanel::default();
+        view.set_open(Section::Attention, false);
+        view.set_open(Section::Queue, true);
+        let panel = panel_text(&screen(&state, &mut view, 200), 200);
         for expected in [
             "Needs approval",
             "Bash git push -u origin fix/timeouts",
@@ -3840,7 +3975,7 @@ mod tests {
             "{panel}"
         );
         assert!(
-            row_of(&panel, "Queue") < row_of(&panel, "context"),
+            row_of(&panel, "Queue") < row_of(&panel, "Context"),
             "{panel}"
         );
         // The run is paused, not running, and the mode is stated once.
@@ -3880,9 +4015,9 @@ mod tests {
     fn overlay_follows_state() {
         let panel = overlay_text(&running());
         assert!(!has_now(&panel), "{panel}");
-        assert!(panel.contains("context"), "{panel}");
+        assert!(panel.contains("Context"), "{panel}");
         assert!(
-            panel.contains("Esc close · Tab sections · Enter"),
+            panel.contains("↑↓ move · Enter open · Esc return"),
             "{panel}"
         );
         let panel = overlay_text(&approving());
@@ -3891,7 +4026,7 @@ mod tests {
             "{panel}"
         );
         assert!(
-            row_of(&panel, "Queue") < row_of(&panel, "context"),
+            row_of(&panel, "Queue") < row_of(&panel, "Context"),
             "{panel}"
         );
     }
@@ -3923,7 +4058,7 @@ mod tests {
     }
 
     fn focus_section(panel: &mut SidePanel, state: &UiState, section: Section) {
-        for _ in 0..8 {
+        for _ in 0..12 {
             if panel
                 .focused(state)
                 .is_some_and(|cursor| cursor.section == section)
@@ -3949,26 +4084,20 @@ mod tests {
             OverlayKey::Open(Target::Tree)
         );
         for section in [
-            Section::Queue,
-            Section::Context,
             Section::ChangedFiles,
+            Section::Queue,
             Section::Timeline,
-            Section::Inventory,
+            Section::Context,
+            Section::Mcp,
             Section::Header,
         ] {
             panel.key(KeyCode::Tab, &state);
             assert_eq!(panel.focused(&state).unwrap().section, section);
         }
         panel.key(KeyCode::BackTab, &state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Inventory);
-        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
-        assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Mcp)
-        );
-        assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Moved);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Mcp);
         panel.key(KeyCode::BackTab, &state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Timeline);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Context);
         assert_eq!(panel.key(KeyCode::Char('x'), &state), OverlayKey::Ignored);
         assert_eq!(panel.key(KeyCode::Esc, &state), OverlayKey::Close);
     }
@@ -3996,7 +4125,7 @@ mod tests {
 
         // The docked panel shows five and points at /ps for the rest.
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(docked.contains("5 ● job 5"), "{docked}");
+        assert!(docked.contains("5  job 5"), "{docked}");
         assert!(!docked.contains("job 6"), "{docked}");
         assert!(docked.contains("+3 more · /ps"), "{docked}");
 
@@ -4031,7 +4160,11 @@ mod tests {
             .unwrap(),
         );
         let mut panel = SidePanel::default();
-        panel.observe_width(140);
+        panel.observe_width(200);
+        panel.set_open(Section::Running, false);
+        assert_eq!(panel.take_section_change(), Some(("running", false)));
+        assert_eq!(panel.peek_change(&state), None);
+        assert!(!panel_text(&screen(&state, &mut panel, 200), 200).contains(""));
         panel.focus_background();
         paint_overlay(&state, &panel);
 
@@ -4039,6 +4172,10 @@ mod tests {
         assert_eq!(panel.focused(&state).unwrap().section, Section::Running);
         panel.key(KeyCode::Enter, &state);
         assert_eq!(panel.peek.as_deref(), Some("server"));
+        panel.close_overlay();
+        assert_eq!(panel.peek_change(&state), None);
+        assert!(!panel.is_open(Section::Running, true));
+        assert_eq!(panel.take_section_change(), None);
     }
 
     #[test]
@@ -4046,15 +4183,18 @@ mod tests {
         let mut state = running();
         queue(&mut state, &["steer"], &[]);
         let mut panel = overlay(&state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Queue);
+        focus_section(&mut panel, &state, Section::Queue);
         queue(&mut state, &[], &[]);
         paint_overlay(&state, &panel);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Context);
-        focus_section(&mut panel, &state, Section::ChangedFiles);
         assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Diff(None))
+            panel.focused(&state).unwrap().section,
+            Section::ChangedFiles
         );
+        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
+        paint_overlay(&state, &panel);
+        assert_eq!(panel.targets(Section::ChangedFiles, &state).len(), 1);
+        panel.key(KeyCode::Right, &state);
+        paint_overlay(&state, &panel);
         panel.key(KeyCode::End, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
@@ -4109,6 +4249,9 @@ mod tests {
         let follow_ups: Vec<&str> = follow_ups.iter().map(String::as_str).collect();
         queue(&mut state, &[], &follow_ups);
         let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Queue);
+        panel.key(KeyCode::Right, &state);
+        paint_overlay(&state, &panel);
         // The queue's row counting the rest is the last one focus reaches.
         panel.key(KeyCode::End, &state);
         assert_eq!(
@@ -4130,11 +4273,17 @@ mod tests {
         let state = session();
         let selection = Palette::default().selection().bg;
         let panel = overlay(&state);
-        assert_eq!(row_background(&panel, &state, 140, "context"), selection);
+        assert_eq!(
+            row_background(&panel, &state, 140, "Changed files"),
+            selection
+        );
         let mut docked = SidePanel::default();
         docked.observe_width(200);
         docked.sync_files(&state.git_diff);
-        assert_ne!(row_background(&docked, &state, 200, "context"), selection);
+        assert_ne!(
+            row_background(&docked, &state, 200, "Changed files"),
+            selection
+        );
     }
 
     #[test]
@@ -4311,7 +4460,7 @@ mod tests {
             turns: Vec::new(),
             largest: Vec::new(),
         });
-        let wide = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let wide = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
         for expected in [
             "■ messages",
             "148K",
@@ -4327,7 +4476,7 @@ mod tests {
         assert!(!wide.contains("■ skills"), "{wide}");
 
         // Narrow overlays (< 36 cols inner) stack one legend entry per row without panicking.
-        let mut narrow_panel = SidePanel::default();
+        let mut narrow_panel = expanded_context();
         narrow_panel.observe_width(34);
         narrow_panel.focus();
         let mut terminal = Terminal::new(TestBackend::new(34, 30)).unwrap();
@@ -4371,7 +4520,7 @@ mod tests {
 
         let panel_txt = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(
-            panel_txt.contains("Changed files · 6 · +6 −0"),
+            panel_txt.contains("6 · +6 −0") && panel_txt.contains("Changed files"),
             "{panel_txt}"
         );
         assert!(panel_txt.contains("+1 more · /diff"), "{panel_txt}");
@@ -4410,7 +4559,11 @@ mod tests {
         let _ = state.transcript.complete_message(3, "Done.".into());
 
         let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("Turns · 3"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Recent turns") && line.ends_with('3')),
+            "{text}"
+        );
         assert!(text.contains("t timeline"), "{text}");
         assert!(!text.contains('\x1b'), "{text}");
         assert!(
@@ -4420,6 +4573,7 @@ mod tests {
 
         let mut panel = overlay(&state);
         focus_section(&mut panel, &state, Section::Timeline);
+        panel.key(KeyCode::End, &state);
         assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert!(panel.timeline_active());
 
@@ -4434,7 +4588,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_chips_reflect_skill_warnings() {
+    fn inventory_reflects_skill_warnings() {
         let mut state = reading_session();
         Arc::make_mut(state.skills.snapshot.as_mut().unwrap()).diagnostics =
             vec![wisp_protocol::events::SkillDiagnostic {
@@ -4445,30 +4599,23 @@ mod tests {
                 message: "symlink".into(),
             }];
         let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("3 skills ⚠ 1"), "{text}");
+        assert!(text.contains("3 ⚠ 1"), "{text}");
         assert!(
             text.lines()
                 .any(|line| line.contains("Skills") && line.contains("⚠ 1")),
             "{text}"
         );
 
-        // Narrow inventory rows omit chips when width cannot hold mark + label + chevron (min 7 cols),
-        // even if a drawer was left selected.
-        let open_panel = SidePanel {
-            inventory_drawer: Some(InventoryPane::Skills),
-            ..SidePanel::default()
-        };
+        let mut open_panel = SidePanel::default();
+        open_panel.set_open(Section::Skills, true);
         for narrow_width in [5, 6] {
             let mut narrow_rows = PanelRows::new(narrow_width, Palette::default());
-            assert!(
-                inventory::inventory_section(
-                    &mut narrow_rows,
-                    &state,
-                    &open_panel,
-                    narrow_width,
-                    Palette::default(),
-                )
-                .is_none()
+            inventory::inventory_section(
+                &mut narrow_rows,
+                &state,
+                &open_panel,
+                narrow_width,
+                Palette::default(),
             );
             assert!(narrow_rows.lines.is_empty(), "width={narrow_width}");
             assert!(narrow_rows.actions.is_empty(), "width={narrow_width}");
@@ -4504,7 +4651,11 @@ mod tests {
         let _ = state.transcript.append_message_delta(1, "partial answer");
 
         let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(text.contains("Turns · 1"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Recent turns") && line.ends_with('1')),
+            "{text}"
+        );
         assert!(text.contains("#1 streaming question"), "{text}");
         assert!(text.contains("running"), "{text}");
     }
@@ -4566,7 +4717,7 @@ mod tests {
         panel.observe_width(200);
         panel.peek_change(&state);
         assert_eq!(panel.peek.as_deref(), Some("server"));
-        let short = panel_text(&screen_of_height(&state, &mut panel, 200, 22), 200);
+        let short = panel_text(&screen_of_height(&state, &mut panel, 200, 16), 200);
         let tall = panel_text(&screen_of_height(&state, &mut panel, 200, 50), 200);
         let short_count = (0..18)
             .filter(|i| short.contains(&format!("output-row-{i:02}")))
@@ -4585,7 +4736,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_layout_condenses_while_running_and_expands_when_idle() {
+    fn file_rows_stay_stable() {
         let mut state = with_split(running());
         state.current_command = Some(crate::reducer::ActiveCommand {
             id: "prompt-1".into(),
@@ -4641,10 +4792,10 @@ mod tests {
         );
         assert!(!active.contains("■ messages"), "{active}");
         assert!(active.contains("c.rs"), "{active}");
-        assert!(!active.contains("d.rs"), "{active}");
-        assert!(active.contains("+1 more · /diff"), "{active}");
+        assert!(active.contains("d.rs"), "{active}");
+        assert!(!active.contains("+1 more · /diff"), "{active}");
 
-        // Once the subagent completes, full context legend and file rows return.
+        // Completion leaves manual disclosures and the file limit unchanged.
         backend(
             &mut state,
             crate::reducer::BackendEvent::from_projection_value(&serde_json::json!({
@@ -4657,12 +4808,12 @@ mod tests {
             .unwrap(),
         );
         let idle = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(idle.contains("■ messages"), "{idle}");
+        assert!(!idle.contains("■ messages"), "{idle}");
         assert!(idle.contains("d.rs"), "{idle}");
     }
 
     #[test]
-    fn running_markers_use_accent_contrast() {
+    fn rocket_uses_secondary_color() {
         let mut state = running();
         state
             .transcript
@@ -4691,10 +4842,10 @@ mod tests {
                     .contains("check accent dot")
             })
             .expect("subagent row");
-        let dot_x = (0..200)
-            .find(|&x| buffer[(x, y)].symbol() == "●")
-            .expect("running dot");
-        assert_eq!(buffer[(dot_x, y)].fg, palette.accent);
+        let rocket_x = (0..200)
+            .find(|&x| buffer[(x, y)].symbol() == "")
+            .expect("subagent rocket");
+        assert_eq!(buffer[(rocket_x, y)].fg, palette.secondary);
         assert_ne!(palette.accent, palette.secondary);
     }
 
@@ -4754,7 +4905,7 @@ mod tests {
     }
 
     #[test]
-    fn speed_and_cache_cards_render_side_by_side_stack_narrow_and_condense_running() {
+    fn telemetry_adapts_to_width() {
         let mut state = session();
         {
             let stats = state.context.stats.as_mut().unwrap();
@@ -4776,7 +4927,7 @@ mod tests {
         state.transcript.attach_run_summary(totals);
 
         // Wide docked panel renders `Speed` and `Cache` on the same row band.
-        let wide_rows = screen(&state, &mut SidePanel::default(), 200);
+        let wide_rows = screen(&state, &mut expanded_context(), 200);
         let wide = panel_text(&wide_rows, 200);
         assert!(
             wide.lines()
@@ -4789,7 +4940,7 @@ mod tests {
         assert!(wide.contains("new 26K"), "{wide}");
 
         // Narrow overlay (< 40 inner cols) stacks `Speed` above `Cache` on separate lines.
-        let mut narrow_panel = SidePanel::default();
+        let mut narrow_panel = expanded_context();
         narrow_panel.observe_width(90);
         narrow_panel.toggle();
         narrow_panel.sync_files(&state.git_diff);
@@ -4829,7 +4980,7 @@ mod tests {
         assert!(speed_idx < cache_idx, "{narrow}");
         assert!(!narrow.lines().nth(speed_idx).unwrap().contains("Cache"));
 
-        // While running, cards collapse into a single compact telemetry row.
+        // The expanded cards stay available during a run.
         state
             .transcript
             .observe_tool_call(crate::tool_cards::ToolCallInput {
@@ -4838,9 +4989,12 @@ mod tests {
                 detail_source: crate::tool_detail::ToolDetailSource::None,
                 arguments: serde_json::json!({"task": "check compact telemetry"}),
             });
-        let running = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(running.contains("84.5% cache · 50.0 tok/s"), "{running}");
-        assert!(!running.contains("read 142K"), "{running}");
+        let running = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
+        assert!(
+            running.contains("84.5% hit") && running.contains("50.0 tok/s"),
+            "{running}"
+        );
+        assert!(running.contains("read 142K"), "{running}");
     }
 
     #[test]
@@ -4849,7 +5003,7 @@ mod tests {
         const RELEASE: MouseEventKind = MouseEventKind::Up(crossterm::event::MouseButton::Left);
 
         let now = Instant::now();
-        let mut panel = SidePanel::with_saved_width(Some(60));
+        let mut panel = SidePanel::with_preferences(Some(60), Default::default());
         panel.observe_width(200);
         assert_eq!(panel.docked_width(200), 60);
         assert_eq!(panel.take_width_to_persist(), None);

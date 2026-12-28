@@ -112,17 +112,23 @@ from per-call tool approval.
 ## Side panel and keyboard shortcuts {#side-panel}
 
 A one-row top bar keeps the session name on the left and the **`Session`** and
-**`Files`** tabs on the right, followed by **Shortcuts** when space permits. Click any tab to open or close the panel, press `Ctrl+P` to toggle
-it, `F8` to focus it (`[` / `]` switch tabs, `Esc` returns to the composer), or `f` to expand the
-active tab into a centered overlay.
+**`Files`** tabs on the right. Click a tab or press `Ctrl+P` to show or hide the panel.
+Press `F8` to move keyboard focus into it. The active tab changes colour and the panel border
+lights up. Use `[` / `]` to switch tabs, `f` to expand the active view and `Esc` to return to
+your draft.
 
 On wide terminals, the side panel docks beside the transcript—growing automatically up to a
 `76`-column cap while preserving the `100`-column prose measure—and its left border can be dragged
 wider (double-click to reset). Narrow terminals open it as a `44`-column overlay.
 
-- **`Session`:** Live run activity, context gauge and token-growth sparkline, auto-expanding MCP
-  server and skill inventories, session-touched files (`◆`, click to jump to the edit card),
-  running background processes (`/ps`), and recent turns (`Ctrl+T` opens `/tree`). Press `t` (or
+- **`Session`:** Running commands and subagents, items needing attention and changed files
+  come first. Select a file to open its diff. An unfinished plan opens automatically, and recent
+  turns open when idle. Expand Context for token usage, speed and cache details. Queue, MCP,
+  Skills and Plugins also expand independently. Empty sections disappear.
+  Click a heading or press `Enter` to fold or unfold it. `↑` / `↓` move between rows,
+  `Tab` / `Shift+Tab` jump between sections and `←` / `→` fold or unfold the current section.
+  Wisp remembers your choices in `~/.wisp/tui.json`. `/ps` temporarily reveals background
+  processes even if you folded Running. `Ctrl+T` opens `/tree`. Press `t` (or
   expand with `f`) to open the **parallel turn and subagent swimlane waterfall timeline**, showing
   wall-clock Gantt spans for parallel tool batches, nested subagent calls, and codemode scripts.
 - **`Files`:** Session-touched files above a lazy-loaded project file tree with Git status and
@@ -130,7 +136,7 @@ wider (double-click to reset). Narrow terminals open it as a `44`-column overlay
   or press `Enter` for a read-only inline preview, press `e` to open it in `$VISUAL` / `$EDITOR` /
   `vi` (returning with an updated preview on save), `/` for a project-wide filename filter, and `r`
   to refresh.
-- **Shortcuts:** Open the keyboard reference from the top bar, or press `Ctrl+G` then `k` from the
+- **Shortcuts:** Press `Ctrl+G` then `k` from the
   composer. Expand groups with `Enter`, or press `/` and filter by action or key. The reference
   shows your configured bindings. With the reference focused on a wide terminal, press `Ctrl+C`
   or click the composer to keep writing with the reference beside the conversation. On narrow

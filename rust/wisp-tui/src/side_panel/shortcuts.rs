@@ -118,6 +118,14 @@ fn catalog(bindings: &Bindings) -> [Vec<Shortcut>; Group::ALL.len()] {
     groups[Panels as usize].extend([
         (1, Shortcut::fixed("Switch panel tabs", "[ / ]")),
         (2, Shortcut::fixed("Expand or restore panel", "f")),
+        (
+            3,
+            Shortcut::fixed("Fold or unfold Session section", "← / →"),
+        ),
+        (
+            4,
+            Shortcut::fixed("Next or previous section", "Tab / Shift+Tab"),
+        ),
     ]);
     groups[BackgroundProcesses as usize].extend([
         (1, Shortcut::fixed("Expand focused output", "f")),
@@ -707,7 +715,7 @@ mod tests {
             ("▾ Essentials", "4"),
             ("▸ Input", "6"),
             ("▸ Conversation", "12"),
-            ("▸ Panels", "4"),
+            ("▸ Panels", "6"),
             ("▸ Background processes", "5"),
         ] {
             assert!(

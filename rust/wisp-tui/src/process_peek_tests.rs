@@ -163,7 +163,7 @@ async fn peek_shows_latest_output() {
     let rows = draw(&mut ui);
     let at = rows
         .iter()
-        .position(|row| row.contains("1 ● npm run dev"))
+        .position(|row| row.contains("1  npm run dev"))
         .expect("process row");
     assert!(rows[at + 1].contains("│ compiling"), "{rows:#?}");
     assert!(rows[at + 2].contains("│ ready on :3000"), "{rows:#?}");
@@ -451,7 +451,7 @@ async fn low_peek_scrolls_into_view() {
 
     let rows = draw_at(&mut ui, height);
     assert!(
-        rows.iter().any(|row| row.contains("8 ● job 8")),
+        rows.iter().any(|row| row.contains("8  job 8")),
         "{rows:#?}"
     );
     assert!(

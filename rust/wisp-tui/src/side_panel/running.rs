@@ -15,6 +15,7 @@ const MAX_SUBAGENT_NESTED_CALLS: usize = 2;
 /// The `Running` section's lines, its actionable rows, and the line span of an
 /// open background-process peek.
 pub(super) struct RunningRows {
+    pub(super) active: bool,
     pub(super) lines: Vec<Line<'static>>,
     pub(super) actions: Vec<(usize, PanelAction)>,
     pub(super) peek: Option<(usize, usize)>,
@@ -35,14 +36,6 @@ struct SubagentRow<'a> {
     total_calls: usize,
     recent_calls: Vec<NestedCallPreview>,
     latest_line: Option<String>,
-}
-
-/// Whether any background process or subagent is currently running.
-pub(super) fn has_running_items(state: &UiState) -> bool {
-    !state.background_processes.running().is_empty()
-        || collect_subagents(state)
-            .iter()
-            .any(|item| !item.status.terminal())
 }
 
 /// `Running`: active subagents and background processes with elapsed time, nested
@@ -77,7 +70,7 @@ pub(super) fn running_lines(
     }
 
     let muted = Style::default().fg(palette.muted);
-    let live_dot = Style::default()
+    let command_icon = Style::default()
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
     let count = match (total_running, total_finished) {
@@ -85,14 +78,36 @@ pub(super) fn running_lines(
         (0, done) => format!("{done} ended"),
         (running, done) => format!("{running} active · {done} done"),
     };
-    let mut lines = vec![spread(
-        vec![heading("Running", palette)],
+    let heading = spread(
+        vec![Span::styled(
+            if total_running == 0 {
+                "Finished"
+            } else {
+                "Running"
+            },
+            Style::default()
+                .fg(if total_running == 0 {
+                    palette.muted
+                } else {
+                    palette.primary
+                })
+                .bold(),
+        )],
         vec![Span::styled(count, muted)],
         width,
-    )];
-    let mut actions = Vec::new();
-    let mut peek_span = None;
-    let mut peek_confirming = false;
+    );
+    let mut rows = RunningRows {
+        active: total_running > 0,
+        lines: vec![heading],
+        actions: Vec::new(),
+        peek: None,
+        peek_confirming: false,
+    };
+    if !panel.is_open(Section::Running, true) {
+        return Some(rows);
+    }
+    let lines = &mut rows.lines;
+    let actions = &mut rows.actions;
     let mut active_listed = 0usize;
     let mut finished_listed = 0usize;
 
@@ -120,7 +135,7 @@ pub(super) fn running_lines(
             .and_then(|started| u64::try_from(now_ms.checked_sub(started)?).ok())
             .map(crate::tool_cards::format_duration)
             .unwrap_or_else(|| "running".to_owned());
-        let lead = format!("{} ● ", index + 1);
+        let lead = format!("{}  ", index + 1);
         let room = width.saturating_sub(elapsed.width() + lead.width() + 1);
         let open = peek_open(&process.process_id);
         let cmd_style = if open {
@@ -136,7 +151,7 @@ pub(super) fn running_lines(
         ));
         lines.push(spread(
             vec![
-                Span::styled(lead, live_dot),
+                Span::styled(lead, command_icon),
                 Span::styled(
                     ui::clip_columns(&first_line(&process.command), room),
                     cmd_style,
@@ -152,7 +167,7 @@ pub(super) fn running_lines(
                 .and_then(|p| p.output.as_ref())
                 .is_some_and(|o| o.process.state != ProcessDisplayState::Running);
             let gone = active_peek.is_some_and(|p| p.gone);
-            peek_confirming = panel.confirm_stop && !ended_in_peek && !gone;
+            rows.peek_confirming = panel.confirm_stop && !ended_in_peek && !gone;
             lines.extend(peek::peek_lines(
                 active_peek,
                 None,
@@ -162,7 +177,7 @@ pub(super) fn running_lines(
                 width,
                 palette,
             ));
-            peek_span = Some((first, lines.len() - 1));
+            rows.peek = Some((first, lines.len() - 1));
         } else if let Some(latest) = process_latest_line(state, &process.process_id) {
             lines.push(Line::styled(
                 format!("  {}", ui::clip_columns(&latest, width.saturating_sub(2))),
@@ -186,12 +201,13 @@ pub(super) fn running_lines(
             format!("{} {noun}", subagent.total_calls)
         });
         let state_label = match (call_summary, &subagent.elapsed) {
+            (Some(calls), Some(elapsed)) if width < 40 => format!("{calls} {elapsed}"),
             (Some(calls), Some(elapsed)) => format!("{calls} · {elapsed}"),
             (Some(calls), None) => calls,
             (None, Some(elapsed)) => elapsed.clone(),
             (None, None) => "running".to_owned(),
         };
-        let lead = "● ";
+        let lead = " ";
         let room = width.saturating_sub(state_label.width() + lead.width() + 1);
         actions.push((
             lines.len(),
@@ -199,7 +215,7 @@ pub(super) fn running_lines(
         ));
         lines.push(spread(
             vec![
-                Span::styled(lead, live_dot),
+                Span::styled(lead, Style::default().fg(palette.secondary)),
                 Span::styled(
                     ui::clip_columns(&subagent.subject, room),
                     Style::default().fg(palette.foreground),
@@ -315,7 +331,7 @@ pub(super) fn running_lines(
                 width,
                 palette,
             ));
-            peek_span = Some((first, lines.len() - 1));
+            rows.peek = Some((first, lines.len() - 1));
         }
     }
 
@@ -329,12 +345,7 @@ pub(super) fn running_lines(
         };
         lines.push(Line::styled(suffix, muted));
     }
-    Some(RunningRows {
-        lines,
-        actions,
-        peek: peek_span,
-        peek_confirming,
-    })
+    Some(rows)
 }
 
 /// Collect running subagents from anywhere in the transcript, plus finished

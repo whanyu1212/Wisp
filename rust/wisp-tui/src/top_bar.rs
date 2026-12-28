@@ -65,11 +65,6 @@ pub(crate) fn render(
     let mut targets = Vec::new();
     let mut offset = 0u16;
     for mode in PanelMode::ALL {
-        // Keep the workspace tabs reachable at the minimum frame width.
-        // The reference is also available through contextual help.
-        if mode == PanelMode::Shortcuts && inner.width < 40 {
-            continue;
-        }
         if !spans.is_empty() {
             spans.push(Span::raw(" "));
             offset += 1;
@@ -80,7 +75,9 @@ pub(crate) fn render(
             let mut style = Style::default()
                 .fg(palette.primary)
                 .add_modifier(Modifier::BOLD);
-            if panel.docked() && !panel.expanded() && palette.shows_bands() {
+            if panel.overlay_open() {
+                style = style.add_modifier(Modifier::REVERSED);
+            } else if panel.docked() && palette.shows_bands() {
                 style = style.bg(palette.surface);
             }
             style

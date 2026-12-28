@@ -1586,6 +1586,10 @@ async fn sidebar_clicks_scroll_and_keyboard_focus_keep_the_draft() {
     });
     let draft = ui.editor.text().to_owned();
     let screen = draw(&mut ui, 200, 30);
+    let (x, y) = cell_of(&screen, " Context");
+    ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
+    assert_eq!(ui.active_overlay(), None);
+    let screen = draw(&mut ui, 200, 30);
     let (x, y) = cell_of(&screen, "/context");
     ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
     assert_eq!(ui.active_overlay(), Some(OverlayKind::Context));
@@ -1697,6 +1701,9 @@ async fn unpainted_sidebar_has_no_stale_click_targets_after_resize() {
     ui.handle_input(key(KeyCode::F(8)), &writer, 8192)
         .await
         .unwrap();
+    let screen = draw(&mut ui, 100, 30);
+    let (x, y) = cell_of(&screen, " Context");
+    ui.handle_input(click(x, y), &writer, 8192).await.unwrap();
     let screen = draw(&mut ui, 100, 30);
     let (x, y) = cell_of(&screen, "/context");
     draw(&mut ui, 100, 7);
