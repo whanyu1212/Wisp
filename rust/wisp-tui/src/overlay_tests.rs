@@ -983,13 +983,13 @@ async fn panel_key_follows_width() {
     let mut ui = base();
     let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
     draw(&mut ui, &mut terminal);
-    assert!(!text(terminal.backend().buffer()).contains("Esc close · Tab sections · Enter"));
+    assert!(!text(terminal.backend().buffer()).contains("↑↓ move · Enter open · Esc return"));
     ui.handle_input(panel_key(), &writer, 8192).await.unwrap();
     assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
     draw(&mut ui, &mut terminal);
     let screen = text(terminal.backend().buffer());
     assert!(
-        screen.contains("Esc close · Tab sections · Enter"),
+        screen.contains("↑↓ move · Enter open · Esc return"),
         "{screen}"
     );
     assert!(screen.contains("keep this"), "{screen}");
@@ -1043,12 +1043,16 @@ async fn panel_enter_opens_diff() {
         .await
         .unwrap();
     assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
-    // Enter acts only on a focus the user has seen drawn.
+    // Move off the disclosure heading onto the first file. Enter acts only on
+    // a focus the user has seen drawn.
+    ui.handle_input(key(KeyCode::Down), &writer, 8192)
+        .await
+        .unwrap();
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
     assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
-    // Once drawn, Enter on the inventory summary's `1 changed` opens /diff and keeps the draft.
+    // Once drawn, Enter on the file opens /diff and keeps the draft.
     draw(&mut ui, &mut terminal);
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
@@ -1179,9 +1183,9 @@ async fn changed_file_click_shows_diff() {
                 (panel.x..panel.right())
                     .map(|column| buffer[(column, *row)].symbol())
                     .collect::<String>()
-                    .contains("Changed files")
+                    .contains(&snapshot.files[0].path)
             })
-            .expect("changed summary row");
+            .expect("changed file row");
         ui.handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),

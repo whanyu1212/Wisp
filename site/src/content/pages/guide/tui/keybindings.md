@@ -48,7 +48,7 @@ the entire default keymap; other valid user settings still apply.
 | `theme.toggle` | Unbound (`/theme`) | Switch between light and dark in the current family |
 | `panel.toggle` | Ctrl+P | Show or hide the side panel |
 | `run.background` | Ctrl+B | Move the running shell command to the background |
-| `panel.focus` | F8 | Focus the side panel (`Session`, `Files`, `Shortcuts`; `[` / `]` tabs, `t` turn timeline, `/` file filter); Esc returns to the composer |
+| `panel.focus` | F8 | Focus the side panel (`[` / `]` switch Session and Files, `Enter` toggles a section or opens a row, `t` opens the turn timeline, `/` filters files); Esc returns to the composer |
 | `panel.background` | Unbound (`Down`, `/ps`) | Focus the side panel's background processes |
 | `session.tree` | Ctrl+T | Open the session tree to switch branches (`/tree`) |
 | `transcript.browse` | F6 | Browse and copy transcript messages, code blocks, and cards |

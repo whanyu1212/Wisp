@@ -5,6 +5,7 @@ use crate::{
     theme::{self, Theme},
     transcript_view::Verbosity,
 };
+use nix::fcntl::{Flock, FlockArg};
 use serde_json::value::{RawValue, to_raw_value};
 use std::{
     collections::BTreeMap,
@@ -17,6 +18,8 @@ use std::{
 
 const MAX_PREFERENCE_BYTES: usize = 64 * 1024;
 const SIDE_PANEL_WIDTH_KEY: &str = "side_panel_width";
+const SIDE_PANEL_SECTIONS_KEY: &str = "side_panel_sections";
+type Document = BTreeMap<String, Box<RawValue>>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThemeSelection {
@@ -111,6 +114,31 @@ impl ThemePreferences {
             .unwrap_or_default()
     }
 
+    pub fn load_side_panel_sections(&self) -> BTreeMap<String, bool> {
+        self.read_document()
+            .ok()
+            .and_then(|doc| {
+                serde_json::from_str::<Document>(doc.get(SIDE_PANEL_SECTIONS_KEY)?.get()).ok()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, serde_json::from_str(value.get()).ok()?)))
+            .collect()
+    }
+
+    /// Merge just the changed section so other sessions' choices survive.
+    pub fn save_side_panel_section(&self, section: &str, open: bool) -> io::Result<()> {
+        self.update(|document| {
+            let mut sections: Document = document
+                .get(SIDE_PANEL_SECTIONS_KEY)
+                .and_then(|value| serde_json::from_str(value.get()).ok())
+                .unwrap_or_default();
+            sections.insert(section.to_owned(), to_raw_value(&open)?);
+            document.insert(SIDE_PANEL_SECTIONS_KEY.into(), to_raw_value(&sections)?);
+            Ok(())
+        })
+    }
+
     pub fn load_side_panel_width(&self) -> Option<u16> {
         self.read_document()
             .ok()
@@ -126,7 +154,7 @@ impl ThemePreferences {
     /// documents are never replaced: their unrelated preferences are unknown.
     /// Unowned values stay raw so Python-sized integers and decimal precision
     /// survive without passing through serde_json::Value's numeric representation.
-    fn read_document(&self) -> io::Result<BTreeMap<String, Box<RawValue>>> {
+    fn read_document(&self) -> io::Result<Document> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK)
@@ -151,25 +179,28 @@ impl ThemePreferences {
     }
 
     pub fn save(&self, selection: ThemeSelection) -> io::Result<()> {
-        let mut document = self.read_document()?;
-        document.insert("theme".into(), to_raw_value(&selection.active.name)?);
-        document.insert(
-            "last_dark_theme".into(),
-            to_raw_value(&selection.last_dark.name)?,
-        );
-        self.write_document(&document)
+        self.update(|document| {
+            document.insert("theme".into(), to_raw_value(&selection.active.name)?);
+            document.insert(
+                "last_dark_theme".into(),
+                to_raw_value(&selection.last_dark.name)?,
+            );
+            Ok(())
+        })
     }
 
     pub fn save_logo(&self, choice: LogoChoice) -> io::Result<()> {
-        let mut document = self.read_document()?;
-        document.insert("startup_logo".into(), to_raw_value(choice.name())?);
-        self.write_document(&document)
+        self.update(|document| {
+            document.insert("startup_logo".into(), to_raw_value(choice.name())?);
+            Ok(())
+        })
     }
 
     pub fn save_verbosity(&self, verbosity: Verbosity) -> io::Result<()> {
-        let mut document = self.read_document()?;
-        document.insert("verbosity".into(), to_raw_value(verbosity.name())?);
-        self.write_document(&document)
+        self.update(|document| {
+            document.insert("verbosity".into(), to_raw_value(verbosity.name())?);
+            Ok(())
+        })
     }
 
     pub fn save_side_panel_width(&self, width: Option<u16>) -> io::Result<()> {
@@ -184,34 +215,55 @@ impl ThemePreferences {
                 ),
             ));
         }
-        let mut document = self.read_document()?;
-        match width {
-            Some(w) => {
-                document.insert(SIDE_PANEL_WIDTH_KEY.into(), to_raw_value(&w)?);
+        self.update(|document| {
+            match width {
+                Some(w) => {
+                    document.insert(SIDE_PANEL_WIDTH_KEY.into(), to_raw_value(&w)?);
+                }
+                None => {
+                    document.remove(SIDE_PANEL_WIDTH_KEY);
+                }
             }
-            None => {
-                document.remove(SIDE_PANEL_WIDTH_KEY);
-            }
-        }
-        self.write_document(&document)
+            Ok(())
+        })
     }
 
-    fn write_document(&self, document: &BTreeMap<String, Box<RawValue>>) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(&document)?;
-        bytes.push(b'\n');
-        if bytes.len() > MAX_PREFERENCE_BYTES {
-            return Err(io::Error::other("theme preferences exceed the write limit"));
-        }
+    fn update(&self, edit: impl FnOnce(&mut Document) -> io::Result<()>) -> io::Result<()> {
         let parent = self
             .path
             .parent()
             .ok_or_else(|| io::Error::other("missing preference directory"))?;
         fs::create_dir_all(parent)?;
+        // The directory stays put across the atomic rename of tui.json.
+        let _guard = lock_preferences(File::open(parent)?)?;
+        let mut document = self.read_document()?;
+        edit(&mut document)?;
+        let mut bytes = serde_json::to_vec_pretty(&document)?;
+        bytes.push(b'\n');
+        if bytes.len() > MAX_PREFERENCE_BYTES {
+            return Err(io::Error::other("theme preferences exceed the write limit"));
+        }
         let mut staged = StagedPreference::create(parent.to_path_buf())?;
         staged.file.write_all(&bytes)?;
         staged.file.sync_all()?;
         fs::rename(&staged.path, &self.path)?;
         Ok(())
+    }
+}
+
+/// Briefly retry a concurrent save, but don't let a suspended writer freeze input.
+fn lock_preferences(mut directory: File) -> io::Result<Flock<File>> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match Flock::lock(directory, FlockArg::LockExclusiveNonblock) {
+            Ok(guard) => return Ok(guard),
+            Err((file, nix::errno::Errno::EAGAIN)) if Instant::now() < deadline => {
+                directory = file;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err((_, error)) => return Err(error.into()),
+        }
     }
 }
 

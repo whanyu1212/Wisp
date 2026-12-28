@@ -137,7 +137,7 @@ fn docked_panel_replaces_strip() {
     let rows = rows(&buffer);
     assert!(
         rows.iter()
-            .any(|row| row.contains("2 ● cargo watch -x test")),
+            .any(|row| row.contains("2  cargo watch -x test")),
         "{rows:#?}"
     );
 }
@@ -204,7 +204,7 @@ async fn down_focuses_first_process() {
             .iter()
             .position(|row| row.contains("│ reading…"))
             .expect("peek painted");
-        assert!(rows[peek - 1].contains("1 ● npm run dev"), "{rows:#?}");
+        assert!(rows[peek - 1].contains("1  npm run dev"), "{rows:#?}");
         assert_eq!(ui.editor.text(), "");
     }
 }

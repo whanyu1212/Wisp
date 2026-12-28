@@ -91,10 +91,10 @@ fn closed_panel_shows_bar() {
         let buffer = draw(&mut ui, width);
         let row = row_text(&buffer, 0);
         assert!(row.starts_with(" fix-login-redirect "), "{row:?}");
-        assert!(row.ends_with(" Session   Files   Shortcuts  "), "{row:?}");
+        assert!(row.ends_with(" Session   Files  "), "{row:?}");
         assert!(!tab_active(&ui, &buffer, "Session"));
         assert!(!tab_active(&ui, &buffer, "Files"));
-        assert!(!tab_active(&ui, &buffer, "Shortcuts"));
+        assert!(!row_text(&buffer, 0).contains("Shortcuts"));
         // The conversation starts beneath the bar.
         assert!(!row.contains("and keep the session"));
     }
@@ -106,25 +106,30 @@ fn active_tab_follows_panel() {
     let buffer = draw(&mut docked, DOCKED);
     assert!(tab_active(&docked, &buffer, "Session"));
     assert!(!tab_active(&docked, &buffer, "Files"));
-    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
+    assert!(!row_text(&buffer, 0).contains("Shortcuts"));
+    let x = tab_column(&buffer, "Session");
+    assert!(!buffer[(x, 0)].modifier.contains(Modifier::REVERSED));
+    docked.side_panel.focus();
+    let focused = draw(&mut docked, DOCKED);
+    assert!(focused[(x, 0)].modifier.contains(Modifier::REVERSED));
     docked.side_panel.show(PanelMode::Files);
     let buffer = draw(&mut docked, DOCKED);
     assert!(!tab_active(&docked, &buffer, "Session"));
     assert!(tab_active(&docked, &buffer, "Files"));
-    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
+    assert!(!row_text(&buffer, 0).contains("Shortcuts"));
     docked.side_panel.show(PanelMode::Shortcuts);
     let buffer = draw(&mut docked, DOCKED);
     assert!(!tab_active(&docked, &buffer, "Session"));
-    assert!(tab_active(&docked, &buffer, "Shortcuts"));
+    assert!(!row_text(&buffer, 0).contains("Shortcuts"));
     docked.side_panel.toggle();
     let buffer = draw(&mut docked, DOCKED);
-    assert!(!tab_active(&docked, &buffer, "Shortcuts"));
+    assert!(!row_text(&buffer, 0).contains("Shortcuts"));
 
     let mut narrow = closed(NARROW);
     narrow.side_panel.toggle();
     let buffer = draw(&mut narrow, NARROW);
     assert!(tab_active(&narrow, &buffer, "Session"));
-    assert!(!tab_active(&narrow, &buffer, "Shortcuts"));
+    assert!(!row_text(&buffer, 0).contains("Shortcuts"));
 }
 
 #[tokio::test]
@@ -137,12 +142,6 @@ async fn inactive_tab_opens_panel() {
         assert_eq!(ui.side_panel.overlay_open(), width == NARROW);
         let buffer = draw(&mut ui, width);
         assert!(tab_active(&ui, &buffer, "Files"));
-        click_tab(&mut ui, width, "Shortcuts").await;
-        assert!(ui.side_panel.visible(), "width {width}");
-        assert_eq!(ui.side_panel.mode(), PanelMode::Shortcuts);
-        assert!(ui.side_panel.overlay_open());
-        let buffer = draw(&mut ui, width);
-        assert!(tab_active(&ui, &buffer, "Shortcuts"));
         click_tab(&mut ui, width, "Session").await;
         assert!(ui.side_panel.visible(), "width {width}");
         assert_eq!(ui.side_panel.mode(), PanelMode::LiveWork);
@@ -257,6 +256,22 @@ async fn panel_starts_below_bar() {
     assert!(popup.y >= 1, "{popup:?}");
 }
 
+async fn open_reference(ui: &mut LiveUi, width: u16) {
+    let (writer, _receiver) = mpsc::channel(16);
+    draw(ui, width);
+    ui.handle_input(
+        Input::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+        &writer,
+        8192,
+    )
+    .await
+    .unwrap();
+    ui.handle_input(Input::Key(KeyCode::Char('k').into()), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(ui.side_panel.mode(), PanelMode::Shortcuts);
+}
+
 #[tokio::test]
 async fn shortcuts_preserve_composer_draft() {
     let (writer, _receiver) = mpsc::channel(16);
@@ -265,9 +280,9 @@ async fn shortcuts_preserve_composer_draft() {
         ui.handle_input(Input::Paste("keep this draft".into()), &writer, 8192)
             .await
             .unwrap();
-        click_tab(&mut ui, width, "Shortcuts").await;
+        open_reference(&mut ui, width).await;
         let buffer = draw(&mut ui, width);
-        assert!(tab_active(&ui, &buffer, "Shortcuts"));
+        assert!(!row_text(&buffer, 0).contains("Shortcuts"));
         for input in [
             Input::Key(KeyCode::Char('/').into()),
             Input::Paste("copy last".into()),
@@ -319,7 +334,7 @@ async fn help_opens_shortcuts() {
 async fn dock_keeps_reference_visible() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui();
-    click_tab(&mut ui, DOCKED, "Shortcuts").await;
+    open_reference(&mut ui, DOCKED).await;
     draw(&mut ui, DOCKED);
     // Click the conversation to give the composer focus, then type an ordinary slash.
     ui.handle_input(click(2, HEIGHT - 2), &writer, 8192)
@@ -338,7 +353,7 @@ async fn dock_keeps_reference_visible() {
 async fn resize_preserves_composer_focus() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui();
-    click_tab(&mut ui, DOCKED, "Shortcuts").await;
+    open_reference(&mut ui, DOCKED).await;
     draw(&mut ui, DOCKED);
     ui.handle_input(
         Input::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
@@ -363,7 +378,7 @@ async fn resize_preserves_composer_focus() {
 async fn filter_accepts_immediate_enter() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui();
-    click_tab(&mut ui, DOCKED, "Shortcuts").await;
+    open_reference(&mut ui, DOCKED).await;
     draw(&mut ui, DOCKED);
     for input in [
         Input::Key(KeyCode::Char('/').into()),
@@ -382,10 +397,7 @@ async fn filter_accepts_immediate_enter() {
 async fn close_button_closes_every_tab() {
     let (writer, _receiver) = mpsc::channel(16);
     for width in [DOCKED, NARROW] {
-        for tab in ["Session", "Files", "Shortcuts"] {
-            if width == NARROW && tab == "Shortcuts" {
-                continue;
-            }
+        for tab in ["Session", "Files"] {
             let mut ui = closed(width);
             click_tab(&mut ui, width, tab).await;
             assert!(ui.side_panel.visible(), "{width} {tab}");
@@ -437,22 +449,13 @@ async fn switching_docked_tabs_keeps_panel_and_conversation_geometry() {
     let before = geometry(&app);
     assert!(before.0.is_some());
 
-    for mode in [
-        PanelMode::Shortcuts,
-        PanelMode::LiveWork,
-        PanelMode::Files,
-        PanelMode::Shortcuts,
-        PanelMode::Files,
-    ] {
+    for mode in [PanelMode::Files, PanelMode::LiveWork, PanelMode::Files] {
         click_tab(&mut app, DOCKED, mode.label()).await;
         draw(&mut app, DOCKED);
         assert_eq!(geometry(&app), before, "{} first frame", mode.label());
         assert!(!app.panel_slide_active());
         assert_eq!(app.side_panel.active_tab(), Some(mode));
-        assert_eq!(
-            app.active_overlay(),
-            (mode == PanelMode::Shortcuts).then_some(OverlayKind::SidePanel)
-        );
+        assert_eq!(app.active_overlay(), None);
     }
 }
 
@@ -496,13 +499,13 @@ async fn docked_slide_animates_without_reflow_and_respects_motion() {
         .unwrap();
     assert!(!app.panel_slide_active());
 
-    // Opening Shortcuts (an overlay tab) does not trigger a docked slide behind the overlay.
+    // Opening Shortcuts from help does not trigger a docked slide behind the overlay.
     app.handle_input(Input::Focus(true), &writer, 8192)
         .await
         .unwrap();
     app.side_panel.close();
     draw(&mut app, DOCKED);
-    click_tab(&mut app, DOCKED, "Shortcuts").await;
+    open_reference(&mut app, DOCKED).await;
     assert_eq!(app.side_panel.mode(), PanelMode::Shortcuts);
     assert!(!app.panel_slide_active());
 

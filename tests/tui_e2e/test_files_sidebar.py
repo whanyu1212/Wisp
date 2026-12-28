@@ -32,13 +32,17 @@ def test_browse_and_search_files(tmp_path: Path) -> None:
     try:
         tui.wait_ready()
         tui.resize(width=152)
-        # The startup frame may already show the tabs at the old coordinates.
+        # Wait for the resized frame and the initial Git read in this non-repository.
+        # The backend admits one project read at a time, including the Files tree.
         output = tui.wait_until(
-            lambda out: any(
-                "Session   Files   Shortcuts" in row and display_width(row) > 101
-                for row in screen_rows(complete_frames(out))
+            lambda out: (
+                any(
+                    "Session   Files   ×" in row and display_width(row) > 101
+                    for row in screen_rows(complete_frames(out))
+                )
+                and screen_shows(out, "Unavailable · /diff")
             ),
-            failure="The docked side panel did not render",
+            failure="The docked Session panel did not finish its Git read",
         )
         click_label(output, "Files")
         output = tui.wait_until(

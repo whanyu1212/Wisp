@@ -1,9 +1,8 @@
-//! Clickable `Session` side-panel inventory chips (`MCP`, `skills`, `plugins`) and
-//! single inline peek drawer.
+//! Independently foldable inventories in the Session panel.
 
 use std::collections::HashSet;
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 use wisp_protocol::events::{
@@ -19,40 +18,6 @@ use crate::tool_cards::ToolStatus;
 const MAX_DRAWER_ROWS: usize = 5;
 const DRAWER_GUTTER: &str = "│ ";
 
-/// Which inventory category's inline peek drawer is currently open.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum InventoryPane {
-    Mcp,
-    Skills,
-    Plugins,
-}
-
-impl InventoryPane {
-    pub(crate) fn target(self) -> Target {
-        match self {
-            Self::Mcp => Target::Mcp,
-            Self::Skills => Target::Skills,
-            Self::Plugins => Target::Plugins,
-        }
-    }
-
-    fn slash_hint(self) -> &'static str {
-        match self {
-            Self::Mcp => "/mcp",
-            Self::Skills => "/skills",
-            Self::Plugins => "/plugin",
-        }
-    }
-}
-
-struct InventoryChip {
-    pane: InventoryPane,
-    mark: &'static str,
-    mark_color: Color,
-    label: String,
-    warn_suffix: Option<String>,
-}
-
 #[derive(Clone, Copy, Default)]
 struct McpServerActivity {
     calls: usize,
@@ -64,301 +29,107 @@ struct PluginMetrics {
     warning_count: usize,
 }
 
-/// Clickable `MCP`, `skills`, and `plugins` status chips plus an optional inline peek
-/// drawer (`InventoryPane`). Empty inventories are omitted; returns the drawer's local
-/// line span within `rows` when open.
 pub(super) fn inventory_section(
     rows: &mut PanelRows,
     state: &UiState,
     panel: &SidePanel,
     width: usize,
     palette: Palette,
-) -> Option<(usize, usize)> {
-    let mcp_activity = state
-        .mcp
-        .snapshot
-        .as_deref()
-        .map(|snapshot| collect_mcp_activity(state, snapshot));
-    let loaded_skills = state
-        .skills
-        .snapshot
-        .as_deref()
-        .map(|catalog| loaded_skill_names(state, catalog))
-        .unwrap_or_default();
-    let plugin_metrics = state
-        .plugins
-        .snapshot
-        .as_deref()
-        .map(collect_plugin_metrics);
-
-    let mut chips = Vec::new();
-    if let (Some(snapshot), Some(activity)) =
-        (state.mcp.snapshot.as_deref(), mcp_activity.as_deref())
-        && let Some(chip) = build_mcp_chip(snapshot, activity, palette)
-    {
-        chips.push(chip);
+) {
+    if width < 7 {
+        return;
     }
-    if let Some(catalog) = state.skills.snapshot.as_deref()
-        && let Some(chip) = build_skills_chip(catalog, loaded_skills.len(), palette)
-    {
-        chips.push(chip);
-    }
-    if let Some(metrics) = &plugin_metrics
-        && let Some(chip) = build_plugins_chip(metrics, palette)
-    {
-        chips.push(chip);
-    }
-
-    if chips.is_empty() || width < 7 {
-        return None;
-    }
-
-    let open_pane = panel
-        .inventory_drawer
-        .filter(|pane| chips.iter().any(|chip| chip.pane == *pane));
-
-    let (chip_lines, chip_hits) = render_chip_rows(&chips, open_pane, width, palette);
-    if chip_lines.is_empty() {
-        return None;
-    }
-
-    rows.section(Section::Inventory, chip_lines);
-    let section_start = rows.current.map_or(0, |(start, _)| start);
-    for (row_idx, start_col, end_col, pane) in chip_hits {
-        rows.action_range(
-            row_idx,
-            start_col,
-            end_col,
-            PanelAction::Toggle(Disclosure::Inventory(pane)),
-        );
-    }
-
-    let pane = open_pane?;
-    let drawer_lines = match pane {
-        InventoryPane::Mcp => mcp_drawer_lines(
-            state.mcp.snapshot.as_deref()?,
-            mcp_activity.as_deref()?,
-            width,
-            palette,
-        ),
-        InventoryPane::Skills => skills_drawer_lines(
-            state.skills.snapshot.as_deref()?,
-            &loaded_skills,
-            width,
-            palette,
-        ),
-        InventoryPane::Plugins => {
-            plugins_drawer_lines(state.plugins.snapshot.as_deref()?, width, palette)
-        }
-    };
-    if drawer_lines.is_empty() {
-        return None;
-    }
-
-    let drawer_start = rows.lines.len();
-    let footer_index = drawer_lines.len() - 1;
-    for (index, line) in drawer_lines.into_iter().enumerate() {
-        let action = (index == footer_index).then(|| PanelAction::Open(pane.target()));
-        rows.push(line, action);
-    }
-    let drawer_end = rows.lines.len().saturating_sub(1);
-    Some((section_start, drawer_end.max(drawer_start)))
-}
-
-fn build_mcp_chip(
-    snapshot: &McpStatusSnapshot,
-    activity: &[McpServerActivity],
-    palette: Palette,
-) -> Option<InventoryChip> {
-    let count = snapshot.servers.len();
-    if count == 0 {
-        return None;
-    }
-    let has_error = snapshot.servers.iter().any(|server| {
-        matches!(
-            server.status,
-            McpServerStatus::Disconnected | McpServerStatus::Unavailable
-        )
-    });
-    let any_active = activity.iter().any(|item| item.active);
-    let connecting = snapshot
-        .servers
-        .iter()
-        .any(|server| server.status == McpServerStatus::Connecting);
-    let mark_color = if has_error {
-        palette.error
-    } else if any_active {
-        palette.accent
-    } else if connecting {
-        palette.muted
-    } else {
-        palette.success
-    };
-    Some(InventoryChip {
-        pane: InventoryPane::Mcp,
-        mark: "● ",
-        mark_color,
-        label: format!("{count} MCP"),
-        warn_suffix: None,
-    })
-}
-
-fn build_skills_chip(
-    catalog: &SkillCatalogSnapshot,
-    loaded_count: usize,
-    palette: Palette,
-) -> Option<InventoryChip> {
-    let total = catalog.entries.len();
-    if total == 0 {
-        return None;
-    }
-    let word = if total == 1 { "skill" } else { "skills" };
-    let label = if loaded_count > 0 {
-        format!("{loaded_count}/{total} {word}")
-    } else {
-        format!("{total} {word}")
-    };
-    let diag = catalog.diagnostics.len();
-    let (mark_color, warn_suffix) = if diag > 0 {
-        (palette.warning, Some(format!("⚠ {diag}")))
-    } else {
-        (palette.accent, None)
-    };
-    Some(InventoryChip {
-        pane: InventoryPane::Skills,
-        mark: "● ",
-        mark_color,
-        label,
-        warn_suffix,
-    })
-}
-
-fn build_plugins_chip(metrics: &PluginMetrics, palette: Palette) -> Option<InventoryChip> {
-    if metrics.installed == 0 && metrics.warning_count == 0 {
-        return None;
-    }
-    let has_pending_or_warn = metrics.warning_count > 0;
-    let mark_color = if has_pending_or_warn {
-        palette.warning
-    } else {
-        palette.accent
-    };
-    let label = if metrics.installed > 0 {
-        let word = if metrics.installed == 1 {
-            "plugin"
-        } else {
-            "plugins"
-        };
-        format!("{} {word}", metrics.installed)
-    } else {
-        "plugins".to_owned()
-    };
-    let warn_suffix = has_pending_or_warn.then(|| format!("⚠ {}", metrics.warning_count));
-    Some(InventoryChip {
-        pane: InventoryPane::Plugins,
-        mark: "● ",
-        mark_color,
-        label,
-        warn_suffix,
-    })
-}
-
-type ChipHit = (usize, u16, u16, InventoryPane);
-
-fn render_chip_rows(
-    chips: &[InventoryChip],
-    open_pane: Option<InventoryPane>,
-    width: usize,
-    palette: Palette,
-) -> (Vec<Line<'static>>, Vec<ChipHit>) {
-    let sep = " ";
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-    let mut hits = Vec::new();
-    let mut col = 0usize;
-
-    for chip in chips {
-        let open = open_pane == Some(chip.pane);
-        let arrow = if open { " ⌄" } else { " ›" };
-        let full_label = match &chip.warn_suffix {
-            Some(warn) => format!("{} {warn}", chip.label),
-            None => chip.label.clone(),
-        };
-        // Minimum chip: `" "` + mark + 1 label char + arrow + `" "`.
-        let overhead = 2 + chip.mark.width() + arrow.width();
-        if width < overhead + 1 {
-            continue;
-        }
-        let ideal_width = overhead + full_label.width();
-
-        let need_sep = !lines.last().expect("at least one chip line").is_empty();
-        let needed_on_current = usize::from(need_sep) * sep.width() + ideal_width;
-        if need_sep && col + needed_on_current > width {
-            lines.push(Vec::new());
-            col = 0;
-        }
-
-        if !lines.last().expect("current line").is_empty() {
-            lines.last_mut().expect("current line").push(Span::raw(sep));
-            col += sep.width();
-        }
-
-        let room = width.saturating_sub(col);
-        let inner_room = room.saturating_sub(overhead);
-        let arrow_color = palette.muted;
-
-        let band_style = if palette.shows_bands() {
-            Style::default().bg(palette.panel)
-        } else {
-            Style::default()
-        };
-        let chip_style = |fg: Color| -> Style {
-            let base = Style::default().fg(fg);
-            if open {
-                palette.selected_row(base).add_modifier(Modifier::BOLD)
-            } else {
-                base.patch(band_style)
-            }
-        };
-        let base_style = chip_style(palette.foreground);
-        let mark_style = chip_style(chip.mark_color);
-        let warn_style = chip_style(palette.warning);
-        let arrow_style = chip_style(arrow_color);
-
-        let row_idx = lines.len() - 1;
-        let start_col = u16::try_from(col).unwrap_or(u16::MAX);
-        let line_spans = lines.last_mut().expect("current line");
-
-        let mut chip_spans = Vec::new();
-        chip_spans.push(Span::styled(" ", base_style));
-        chip_spans.push(Span::styled(chip.mark, mark_style));
-        if chip.label.width() <= inner_room {
-            chip_spans.push(Span::styled(chip.label.clone(), base_style));
-            let remaining = inner_room.saturating_sub(chip.label.width());
-            if let Some(warn) = &chip.warn_suffix
-                && remaining > warn.width()
-            {
-                chip_spans.push(Span::styled(format!(" {warn}"), warn_style));
-            }
-        } else {
-            chip_spans.push(Span::styled(
-                ui::clip_columns(&chip.label, inner_room),
-                base_style,
+    let inventory = |rows: &mut PanelRows, section, title: &str, count: String, warnings: usize| {
+        let mut summary = vec![Span::styled(count, Style::default().fg(palette.muted))];
+        if warnings > 0 {
+            summary.push(Span::styled(
+                format!(" ⚠ {warnings}"),
+                Style::default().fg(palette.warning),
             ));
         }
-        chip_spans.push(Span::styled(arrow, arrow_style));
-        chip_spans.push(Span::styled(" ", base_style));
-
-        let chip_width: usize = chip_spans.iter().map(|s| s.content.width()).sum();
-        line_spans.extend(chip_spans);
-        col += chip_width;
-        let end_col = u16::try_from(col).unwrap_or(u16::MAX);
-        hits.push((row_idx, start_col, end_col, chip.pane));
+        let header = spread(vec![heading(title, palette)], summary, width);
+        rows.disclosure(section, vec![header], panel.is_open(section, false))
+    };
+    if let Some(snapshot) = state.mcp.snapshot.as_deref()
+        && !snapshot.servers.is_empty()
+    {
+        let offline = snapshot
+            .servers
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    McpServerStatus::Disconnected | McpServerStatus::Unavailable
+                )
+            })
+            .count();
+        if inventory(
+            rows,
+            Section::Mcp,
+            "MCP",
+            snapshot.servers.len().to_string(),
+            offline,
+        ) {
+            let activity = collect_mcp_activity(state, snapshot);
+            drawer(
+                rows,
+                mcp_drawer_lines(snapshot, &activity, width, palette),
+                Target::Mcp,
+            );
+        }
     }
-
-    if hits.is_empty() {
-        return (Vec::new(), Vec::new());
+    if let Some(catalog) = state.skills.snapshot.as_deref()
+        && !catalog.entries.is_empty()
+    {
+        let loaded = loaded_skill_names(state, catalog);
+        let total = catalog.entries.len();
+        let count = if loaded.is_empty() {
+            total.to_string()
+        } else {
+            format!("{}/{total}", loaded.len())
+        };
+        if inventory(
+            rows,
+            Section::Skills,
+            "Skills",
+            count,
+            catalog.diagnostics.len(),
+        ) {
+            drawer(
+                rows,
+                skills_drawer_lines(catalog, &loaded, width, palette),
+                Target::Skills,
+            );
+        }
     }
-    (lines.into_iter().map(Line::from).collect(), hits)
+    if let Some(snapshot) = state.plugins.snapshot.as_deref() {
+        let metrics = collect_plugin_metrics(snapshot);
+        if (metrics.installed > 0 || metrics.warning_count > 0)
+            && inventory(
+                rows,
+                Section::Plugins,
+                "Plugins",
+                metrics.installed.to_string(),
+                metrics.warning_count,
+            )
+        {
+            drawer(
+                rows,
+                plugins_drawer_lines(snapshot, width, palette),
+                Target::Plugins,
+            );
+        }
+    }
+}
+
+fn drawer(rows: &mut PanelRows, lines: Vec<Line<'static>>, target: Target) {
+    let mut lines = lines.into_iter();
+    if let Some(footer) = lines.next_back() {
+        for line in lines {
+            rows.push(line, None);
+        }
+        rows.push(footer, Some(PanelAction::Open(target)));
+    }
 }
 
 fn collect_mcp_activity(state: &UiState, snapshot: &McpStatusSnapshot) -> Vec<McpServerActivity> {
@@ -560,7 +331,7 @@ fn mcp_drawer_lines(
     };
     lines.push(drawer_footer_row(
         Span::styled(summary, muted),
-        InventoryPane::Mcp.slash_hint(),
+        "/mcp",
         width,
         palette,
     ));
@@ -693,12 +464,7 @@ fn skills_drawer_lines(
     } else {
         Span::styled(format!("{total} available"), muted)
     };
-    lines.push(drawer_footer_row(
-        footer_left,
-        InventoryPane::Skills.slash_hint(),
-        width,
-        palette,
-    ));
+    lines.push(drawer_footer_row(footer_left, "/skills", width, palette));
 
     apply_drawer_well(lines, width, palette)
 }
@@ -822,7 +588,7 @@ fn plugins_drawer_lines(
     };
     lines.push(drawer_footer_row(
         Span::styled(summary, muted),
-        InventoryPane::Plugins.slash_hint(),
+        "/plugin",
         width,
         palette,
     ));
@@ -1053,11 +819,11 @@ mod tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("4/4 skills"), "{rendered}");
+        assert!(rendered.contains("4/4"), "{rendered}");
     }
 
     #[test]
-    fn open_chip_on_no_bands_palette_uses_uniform_reversed_foreground() {
+    fn focused_inventory_reverses_without_bands() {
         let mut state = UiState::unconfigured();
         state.mcp.snapshot = Some(Arc::new(McpStatusSnapshot {
             servers: vec![McpServerSnapshot {
@@ -1073,12 +839,11 @@ mod tests {
         }));
         let palette = Palette::default().for_depth(crate::color_depth::ColorDepth::Ansi16);
         assert!(!palette.shows_bands());
-        let panel = SidePanel {
-            inventory_drawer: Some(InventoryPane::Mcp),
-            ..SidePanel::default()
-        };
+        let mut panel = SidePanel::default();
+        panel.set_open(Section::Mcp, true);
         let mut rows = PanelRows::new(48, palette);
         inventory_section(&mut rows, &state, &panel, 48, palette);
+        mark_focus(&mut rows.lines, &rows.actions[0], 50, palette);
         for span in &rows.lines[0].spans {
             assert_eq!(span.style.fg, Some(palette.foreground), "{span:?}");
             assert!(
@@ -1089,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_wrap_cleanly_at_narrow_width_and_render_all_drawers() {
+    fn narrow_inventories_open_independently() {
         let mut state = UiState::unconfigured();
         state.mcp.snapshot = Some(Arc::new(McpStatusSnapshot {
             servers: vec![
@@ -1155,35 +920,33 @@ mod tests {
             detail_source: ToolDetailSource::None,
         });
 
-        // At 40 inner cols, all 3 chips remain reachable by wrapping across 2 lines.
+        // Each heading occupies one row even at narrow widths.
         let panel = SidePanel::default();
         let mut narrow = PanelRows::new(40, Palette::default());
-        assert!(inventory_section(&mut narrow, &state, &panel, 40, Palette::default()).is_none());
+        inventory_section(&mut narrow, &state, &panel, 40, Palette::default());
         let narrow_text = narrow
             .lines
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(narrow_text.contains("2 MCP ›"), "{narrow_text}");
-        assert!(narrow_text.contains("1 skill ›"), "{narrow_text}");
-        assert!(narrow_text.contains("2 plugins ⚠ 2 ›"), "{narrow_text}");
+        let narrow_text = narrow_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(narrow_text.contains("MCP 2"), "{narrow_text}");
+        assert!(narrow_text.contains("Skills 1"), "{narrow_text}");
+        assert!(narrow_text.contains("Plugins 2 ⚠ 2"), "{narrow_text}");
         assert_eq!(narrow.actions.len(), 3);
 
         // Each drawer renders sanitized names, domain summaries, and the slash footer action.
         for (pane, expected, footer) in [
-            (InventoryPane::Mcp, "linear", Target::Mcp),
-            (InventoryPane::Skills, "wisp-dev", Target::Skills),
-            (InventoryPane::Plugins, "1 MCP pending", Target::Plugins),
+            (Section::Mcp, "linear", Target::Mcp),
+            (Section::Skills, "wisp-dev", Target::Skills),
+            (Section::Plugins, "1 MCP pending", Target::Plugins),
         ] {
-            let mut open = SidePanel {
-                inventory_drawer: Some(pane),
-                ..SidePanel::default()
-            };
-            let _ = &mut open;
+            let mut open = SidePanel::default();
+            open.set_open(pane, true);
             let mut rows = PanelRows::new(48, Palette::default());
-            let span = inventory_section(&mut rows, &state, &open, 48, Palette::default());
-            assert!(span.is_some());
+            inventory_section(&mut rows, &state, &open, 48, Palette::default());
+            assert!(rows.span(pane).is_some());
             let body = rows
                 .lines
                 .iter()
@@ -1196,7 +959,12 @@ mod tests {
                 "{body}"
             );
             assert_eq!(
-                rows.actions.last().unwrap().action,
+                rows.actions
+                    .iter()
+                    .filter(|hit| hit.section == pane)
+                    .next_back()
+                    .unwrap()
+                    .action,
                 PanelAction::Open(footer)
             );
         }

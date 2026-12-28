@@ -8,21 +8,37 @@ use unicode_segmentation::UnicodeSegmentation;
 use wisp_protocol::events::ContextSource;
 
 pub(super) const MAX_CHANGED_FILE_ROWS: usize = 5;
-pub(super) const COMPACT_CHANGED_FILE_ROWS: usize = 3;
 pub(super) const MAX_RECENT_TURNS: usize = 4;
-pub(super) const COMPACT_RECENT_TURNS: usize = 2;
 
 /// Items that need attention, stated in words (`Disconnected · /mcp`), right-aligned.
-/// Emits nothing when every server, skill catalog, and diff snapshot is healthy.
+/// Keep a failed tool visible until the next tool or prompt supersedes it.
 pub(super) fn attention_rows(
     rows: &mut PanelRows,
     state: &UiState,
     panel: &SidePanel,
+    approval: Option<Vec<Line<'static>>>,
     width: usize,
     palette: Palette,
 ) {
     let muted = Style::default().fg(palette.muted);
     let mut entries: Vec<(Line<'static>, PanelAction)> = Vec::new();
+
+    if let Some((name, target)) = latest_failure(state) {
+        entries.push((
+            attention_spread(
+                vec![
+                    Span::styled("✗ ", Style::default().fg(palette.error)),
+                    Span::raw(name),
+                ],
+                "Failed",
+                palette.error,
+                None,
+                width,
+                palette,
+            ),
+            PanelAction::Open(target),
+        ));
+    }
 
     if let Some(snapshot) = state.mcp.snapshot.as_ref() {
         for server in &snapshot.servers {
@@ -141,17 +157,62 @@ pub(super) fn attention_rows(
         ));
     }
 
-    if entries.is_empty() {
+    let count = entries.len() + usize::from(approval.is_some());
+    if count == 0 {
         return;
     }
-
-    rows.section(
-        Section::Attention,
-        vec![Line::from(heading("Attention", palette))],
+    let title = Span::styled(
+        "Needs attention",
+        Style::default().fg(palette.warning).bold(),
     );
+    let header = spread(
+        vec![title],
+        vec![Span::styled(count.to_string(), muted)],
+        width,
+    );
+    // A pending decision always stays visible; the approval prompt owns the keyboard.
+    if !rows.disclosure(
+        Section::Attention,
+        vec![header],
+        approval.is_some() || panel.is_open(Section::Attention, true),
+    ) {
+        return;
+    }
+    for line in approval.into_iter().flatten() {
+        rows.push(line, None);
+    }
     for (line, action) in entries {
         rows.push(line, Some(action));
     }
+}
+
+fn latest_failure(state: &UiState) -> Option<(String, Target)> {
+    use crate::tool_cards::{ProcessDisplayState, ToolStatus};
+
+    let entry = state
+        .transcript
+        .entries()
+        .iter()
+        .rev()
+        .take_while(|entry| entry.role != TranscriptRole::User)
+        .find(|entry| entry.tool_card().is_some() || entry.process_card().is_some())?;
+    if let Some(card) = entry.tool_card() {
+        return (card.status == ToolStatus::Error).then(|| {
+            let label = format!("{} {}", card.action_label(), card.display_arguments());
+            (first_line(&label), Target::ToolCall(card.call_id.clone()))
+        });
+    }
+    let process = entry.process_card()?;
+    matches!(
+        process.display_state,
+        ProcessDisplayState::Failed | ProcessDisplayState::TimedOut
+    )
+    .then(|| {
+        (
+            first_line(process.task_label.as_deref().unwrap_or("Command")),
+            Target::Process(process.process_id.clone()),
+        )
+    })
 }
 
 fn attention_spread(
@@ -175,8 +236,7 @@ fn attention_spread(
 pub(super) fn context_line(
     rows: &mut PanelRows,
     state: &UiState,
-    docked: bool,
-    compact: bool,
+    panel: &SidePanel,
     width: usize,
     palette: Palette,
 ) {
@@ -188,44 +248,46 @@ pub(super) fn context_line(
         .map(|window| split.total as f64 / window as f64 * 100.0);
     let prefix = if split.approximate { "~" } else { "" };
     let tokens = compact_tokens_upper(split.total);
+    let color = ui::context_fill_color(percent.map(|p| p / 100.0), palette);
+    let muted = Style::default().fg(palette.muted);
+    let mut summary = vec![Span::styled(
+        percent.map_or_else(
+            || format!("{prefix}{tokens}"),
+            |pct| format!("{prefix}{pct:.0}%"),
+        ),
+        Style::default().fg(color),
+    )];
+    if let Some(cost) = crate::context_view::session_cost(state) {
+        summary.push(Span::styled(format!(" · {cost}"), muted));
+    }
+    let header = spread(vec![heading("Context", palette)], summary, width);
+    if !rows.disclosure(
+        Section::Context,
+        vec![header],
+        panel.is_open(Section::Context, false),
+    ) {
+        return;
+    }
     let metric = match (split.window, percent) {
         (Some(window), Some(pct)) => {
             let cap = compact_tokens_upper(window);
-            format!(" · {prefix}{tokens} / {cap} ({pct:.0}%)")
+            format!("{prefix}{tokens} / {cap} ({pct:.0}%)")
         }
-        (_, Some(pct)) => format!(" · {prefix}{tokens} · {pct:.0}%"),
-        _ => format!(" · {prefix}{tokens}"),
+        _ => format!("{prefix}{tokens}"),
     };
-    let color = ui::context_fill_color(percent.map(|p| p / 100.0), palette);
-    let muted = Style::default().fg(palette.muted);
-    let right = if !docked {
-        match crate::context_view::session_cost(state) {
-            Some(cost) => vec![
-                Span::styled(format!("{cost} · "), muted),
-                Span::styled("/context", palette.keycap()),
-            ],
-            None => vec![Span::styled("/context", palette.keycap())],
-        }
-    } else {
-        vec![Span::styled("/context", palette.keycap())]
-    };
-    rows.section(
-        Section::Context,
-        vec![spread(
-            vec![
-                heading("Context", palette),
-                Span::styled(metric, Style::default().fg(color)),
-            ],
-            right,
+    rows.push(
+        spread(
+            vec![Span::styled(metric, Style::default().fg(color))],
+            vec![Span::styled("/context", palette.keycap())],
             width,
-        )],
+        ),
+        Some(PanelAction::Open(Target::Context)),
     );
-    rows.action(0, PanelAction::Open(Target::Context));
     if split.window.is_some() && width > 0 {
         rows.push(crate::context_split::bar(&split, width, palette), None);
     }
 
-    if !compact && width > 0 {
+    if width > 0 {
         for line in legend_lines(&split, width, palette) {
             rows.push(line, None);
         }
@@ -233,11 +295,7 @@ pub(super) fn context_line(
 
     let perf = perf::PerfSummary::of(state);
     let latest_duration_ms = latest_run_totals(state).and_then(|totals| totals.duration_ms);
-    let right_text = if compact {
-        perf::compact_telemetry(&perf, latest_duration_ms)
-    } else {
-        latest_duration_ms.map(format_duration).unwrap_or_default()
-    };
+    let right_text = latest_duration_ms.map(format_duration).unwrap_or_default();
     let turn_tokens: Vec<u64> = split
         .breakdown
         .map(|breakdown| breakdown.turns.iter().map(|turn| turn.tokens).collect())
@@ -262,9 +320,7 @@ pub(super) fn context_line(
         rows.push(spread(left, right, width), None);
     }
 
-    if !compact {
-        perf::perf_rows(rows, &perf, width, palette);
-    }
+    perf::perf_rows(rows, &perf, width, palette);
 }
 
 fn legend_short_label(source: ContextSource) -> &'static str {
@@ -357,32 +413,27 @@ pub(super) fn changed_files_rows(
 
     let muted = Style::default().fg(palette.muted);
     let plus = if partial { "+" } else { "" };
-    let mut left = vec![
-        heading("Changed files", palette),
-        Span::styled(format!(" · {count}{plus}"), muted),
-    ];
+    let mut totals = vec![Span::styled(format!("{count}{plus}"), muted)];
     if summary.total_added > 0 || summary.total_deleted > 0 {
-        left.push(Span::styled(" · ", muted));
-        left.push(Span::styled(
+        totals.push(Span::styled(" · ", muted));
+        totals.push(Span::styled(
             format!("+{}", summary.total_added),
             Style::default().fg(palette.success),
         ));
-        left.push(Span::raw(" "));
-        left.push(Span::styled(
+        totals.push(Span::raw(" "));
+        totals.push(Span::styled(
             format!("−{}", summary.total_deleted),
             Style::default().fg(palette.error),
         ));
     }
-    rows.section(
+    let header = spread(vec![heading("Changed files", palette)], totals, width);
+    if !rows.disclosure(
         Section::ChangedFiles,
-        vec![spread(
-            left,
-            vec![Span::styled("/diff", palette.keycap())],
-            width,
-        )],
-    );
-    rows.action(0, PanelAction::Open(Target::Diff(None)));
-
+        vec![header],
+        panel.is_open(Section::ChangedFiles, true),
+    ) {
+        return;
+    }
     for entry in summary.entries.iter().take(max_rows) {
         let mut right = Vec::new();
         if entry.added > 0 {
@@ -440,6 +491,7 @@ pub(super) fn changed_files_rows(
 pub(super) fn recent_turns_rows(
     rows: &mut PanelRows,
     state: &UiState,
+    open: bool,
     max_rows: usize,
     width: usize,
     palette: Palette,
@@ -449,19 +501,14 @@ pub(super) fn recent_turns_rows(
         return;
     }
     let muted = Style::default().fg(palette.muted);
-    rows.section(
-        Section::Timeline,
-        vec![spread(
-            vec![
-                heading("Turns", palette),
-                Span::styled(format!(" · {total}"), muted),
-            ],
-            vec![Span::styled("t timeline", palette.keycap())],
-            width,
-        )],
+    let header = spread(
+        vec![heading("Recent turns", palette)],
+        vec![Span::styled(total.to_string(), muted)],
+        width,
     );
-    rows.action(0, PanelAction::OpenTimeline);
-
+    if !rows.disclosure(Section::Timeline, vec![header], open) {
+        return;
+    }
     for (index, turn) in turns.into_iter().enumerate() {
         let (marker, marker_color) = if turn.active {
             ("● ", palette.warning)
@@ -486,6 +533,10 @@ pub(super) fn recent_turns_rows(
             Some(PanelAction::Open(Target::Turn(turn.entry_id))),
         );
     }
+    rows.push(
+        Line::styled("t timeline", palette.keycap()),
+        Some(PanelAction::OpenTimeline),
+    );
 }
 
 fn format_turn_stats(turn: &timeline::TurnDigest) -> String {

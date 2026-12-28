@@ -2100,20 +2100,26 @@ fn documentation_mcp_capture_shows_synthetic_server_and_tools() {
 
 #[test]
 fn showcase_capture_docks_panel() {
-    let text = screen_text(&draw(&mut fixture("showcase"), 150, 34));
+    let buffer = draw(&mut fixture("showcase"), 150, 34);
+    let text = screen_text(&buffer);
     for expected in [
         "Cap the retries at three and run the client tests.",
         "demo-docs/search_docs",
         "for attempt in range(MAX_RETRIES):",
-        "Context",
-        "Changed files · 2",
         "M src/demo_app/client.py",
-        "Turns · 2",
-        "2 MCP",
-        "2 skills",
         "Ctrl+T tree",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    for (heading, summary) in [
+        (" Changed files", "2 · +3 −1"),
+        (" Recent turns", "2"),
+        (" Context", "~23%"),
+        (" MCP", "2"),
+        (" Skills", "2"),
+    ] {
+        let row = buffer_row(&buffer, row_containing(&buffer, heading));
+        assert!(row.trim_end().ends_with(summary), "{row}");
     }
 }
 
@@ -4105,7 +4111,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
 
     // Draw once at 152x24 so docked width is established before focusing with F8.
     let initial = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&initial, 0).contains("Session   Files   Shortcuts"));
+    assert!(buffer_row(&initial, 0).contains("Session   Files   ×"));
 
     // F8 focuses the side panel, and `]` switches from Session -> Files.
     press(&mut ui, &writer, KeyCode::F(8)).await;
@@ -4113,7 +4119,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
     assert_eq!(ui.side_panel.mode(), side_panel::PanelMode::Files);
 
     let docked = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&docked, 0).contains("Session   Files   Shortcuts"));
+    assert!(buffer_row(&docked, 0).contains("Session   Files   ×"));
     let header = row_containing(&docked, "Project tree");
     assert!(
         buffer_row(&docked, header)
@@ -4330,7 +4336,7 @@ async fn session_timeline_waterfall_shows_parallel_batches_and_subagents() {
 
     // Initial wide render establishes docked width and shows the Turns section header.
     let docked = draw(&mut ui, 152, 26);
-    row_containing(&docked, "Turns · 1");
+    row_containing(&docked, "Recent turns");
     row_containing(&docked, "t timeline");
 
     // Focus Session panel and expand (`F8` -> `f`) to open the full swimlane waterfall.

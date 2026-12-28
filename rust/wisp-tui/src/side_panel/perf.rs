@@ -8,7 +8,6 @@ use super::{PanelRows, clip_spans, heading, spread};
 use crate::context_split::compact_tokens_upper;
 use crate::reducer::UiState;
 use crate::theme::Palette;
-use crate::tool_cards::format_duration;
 use crate::ui::clip_columns;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -144,20 +143,6 @@ pub(super) fn format_rate(rate: f64) -> String {
     } else {
         compact_tokens_upper(rate.round() as u64)
     }
-}
-
-pub(super) fn compact_telemetry(summary: &PerfSummary, duration_ms: Option<u64>) -> String {
-    let mut parts = Vec::new();
-    if let Some(cache) = &summary.cache {
-        parts.push(format!("{} cache", cache.format_hit_percent()));
-    }
-    if let Some(speed) = &summary.speed {
-        parts.push(format!("{} tok/s", format_rate(speed.last)));
-    }
-    if let Some(duration) = duration_ms {
-        parts.push(format_duration(duration));
-    }
-    parts.join(" · ")
 }
 
 /// Render `Speed` and `Cache` telemetry cards when idle and space permits.

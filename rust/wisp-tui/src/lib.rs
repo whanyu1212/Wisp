@@ -1063,7 +1063,6 @@ impl LiveUi {
                     }
                     self.side_panel.reset_files_view();
                     self.side_panel.reset_timeline_view();
-                    self.side_panel.close_inventory_drawer();
                     self.reset_transcript_presentation();
                 }
                 UiEffect::HistoryWindowChanged { .. } | UiEffect::ReanchorTranscript { .. } => {
@@ -2011,7 +2010,6 @@ impl LiveUi {
             self.side_panel.observe_width(size.width);
         }
         self.side_panel.sync_files(&self.state.git_diff);
-        self.side_panel.sync_live_activity(&self.state);
         // A tiny terminal or a covering decision may omit the panel this frame.
         // Its previous hit regions must not outlive the pixels they described.
         self.side_panel.clear_paint();
@@ -6113,7 +6111,17 @@ impl LiveUi {
         {
             self.last_rewind_escape = None;
         }
-        self.apply_input(input, writer, limit).await
+        let result = self.apply_input(input, writer, limit).await;
+        if let Some((section, open)) = self.side_panel.take_section_change()
+            && let Some(store) = &self.theme_preferences
+            && store.save_side_panel_section(section, open).is_err()
+            && !self.unsendable_current_response()
+        {
+            self.notice = Some(
+                "Could not save the Session layout. The change applies in this window only.".into(),
+            );
+        }
+        result
     }
 
     async fn apply_input(
@@ -7853,6 +7861,8 @@ where
             let side_panel_width = theme_preferences
                 .as_ref()
                 .and_then(ThemePreferences::load_side_panel_width);
+            let sections = theme_preferences.as_ref()
+                .map(ThemePreferences::load_side_panel_sections).unwrap_or_default();
             let startup_logo = match logo_choice {
                 LogoChoice::Random => LogoChoice::choose_random(),
                 selected => selected,
@@ -7903,7 +7913,7 @@ where
                 } else {
                     LogoEntrance::Done
                 },
-                side_panel: side_panel::SidePanel::with_saved_width(side_panel_width),
+                side_panel: side_panel::SidePanel::with_preferences(side_panel_width, sections),
                 welcome_tip: Some(launch_tip()),
                 ..LiveUi::default()
             };
