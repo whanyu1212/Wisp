@@ -20,7 +20,7 @@ from typing import Annotated, TypeAlias, TypeVar, cast, get_args, get_origin
 from pydantic import BaseModel, TypeAdapter
 
 from wisp.events import KnownWispEventAdapter
-from wisp.rpc.commands import RpcCommandAdapter
+from wisp.rpc.commands import _UPDATE_SETTINGS_FIELDS, RpcCommandAdapter
 from wisp.rpc.protocol import (
     MAX_HANDSHAKE_FRAME_BYTES,
     MAX_LIVE_RPC_FRAME_BYTES,
@@ -589,6 +589,11 @@ _EVENT_FIXTURE_VALUES: dict[str, dict[str, object]] = {
         "command_id": "command-1",
         "session_id": "session-1",
         "session_path": Path("fixture.jsonl"),
+    },
+    "rpc.session.title_generated": {
+        "session_id": "session-1",
+        "session_path": Path("fixture.jsonl"),
+        "name": "Review request timeouts",
     },
     "rpc.session.selected": {
         "command_id": "command-1",
@@ -1163,31 +1168,7 @@ def _add_command_semantic_constraints(schema: JsonObject) -> None:
     clear_array["uniqueItems"] = True
     update_settings["allOf"] = cast(
         JsonValue,
-        [
-            {
-                "anyOf": [
-                    {"required": ["provider"]},
-                    {"required": ["model"]},
-                    {"required": ["effort"]},
-                    {"required": ["protected_paths"]},
-                    {"required": ["retry"]},
-                    {"required": ["codex_read_timeout_seconds"]},
-                    {"required": ["context_reserve_tokens"]},
-                    {"required": ["auto_compaction_enabled"]},
-                    {"required": ["web_search"]},
-                    {"required": ["wake_on_process_exit"]},
-                    {"required": ["codemode"]},
-                    {"required": ["codemode_presentation"]},
-                    {"required": ["subagents"]},
-                    {"required": ["subagent_model"]},
-                    {"required": ["mcp_tool_exposure"]},
-                    {"required": ["openai_compatible"]},
-                    {"required": ["tui_images"]},
-                    {"required": ["tui_keybindings"]},
-                    {"required": ["clear"]},
-                ]
-            }
-        ],
+        [{"anyOf": [{"required": [key]} for key in (*_UPDATE_SETTINGS_FIELDS, "clear")]}],
     )
 
 

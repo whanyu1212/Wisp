@@ -34,6 +34,17 @@ def test_codex_read_timeout_defaults_and_environment(monkeypatch: MonkeyPatch) -
     assert WispConfig.from_env(codex_read_timeout_seconds=42).codex_read_timeout_seconds == 42
 
 
+def test_title_setting_is_user_only(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    project = tmp_path / "project"
+    (project / ".wisp").mkdir(parents=True)
+    (project / ".wisp/settings.json").write_text('{"auto_session_title": true}')
+    (Path.home() / ".wisp").mkdir()
+    (Path.home() / ".wisp/settings.json").write_text('{"auto_session_title": false}')
+    assert not WispConfig.from_env(project_dir=project, trusted=True).auto_session_title
+    monkeypatch.setenv("WISP_AUTO_SESSION_TITLE", "1")
+    assert WispConfig.from_env(project_dir=project).auto_session_title
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "-inf", "not-a-number"])
 def test_codex_read_timeout_rejects_invalid_environment(
     monkeypatch: MonkeyPatch, value: str

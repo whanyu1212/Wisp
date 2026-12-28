@@ -71,6 +71,7 @@ KnownWispEvent = TypeAliasType(
         | sessions.RpcSessionCloned
         | sessions.RpcSessionForked
         | sessions.RpcSessionNameChanged
+        | sessions.RpcSessionTitleGenerated
         | sessions.RpcSessionTreeReported
         | sessions.RpcSessionTreeNavigated
         | sessions.RpcSessionTreeUnreverted

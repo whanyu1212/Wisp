@@ -31,6 +31,7 @@ from wisp.sessions.entries import (
 from wisp.sessions.errors import (
     MalformedSessionEntryError,
 )
+from wisp.sessions.file_io import interprocess_lock
 from wisp.sessions.jsonl import (
     AmbiguousSessionError,
     JsonlSessionStore,
@@ -165,6 +166,103 @@ def test_names_are_normalized_cleared_and_latest_wins(tmp_path: Path) -> None:
         "alpha beta",
         None,
     ]
+
+
+@pytest.mark.parametrize("manual_name", ["My own title", ""])
+def test_manual_choice_blocks_generation(tmp_path: Path, manual_name: str) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+
+    async def scenario() -> None:
+        await session.append_message(Message(role="user", content="Investigate retries"))
+        other_writer = store.load(session.session_id)
+        await other_writer.set_name(manual_name)
+        assert await session.set_initial_name("Generated title") is None
+
+    anyio.run(scenario)
+    assert store.summaries()[0].name == (manual_name or None)
+    assert len(session.read_entries()) == 2
+
+
+def test_generation_requires_existing_session(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    assert anyio.run(session.set_initial_name, "Generated title") is None
+    assert not session.path.exists()
+
+
+def test_title_preserves_activity_order(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    old, recent = store.create(), store.create()
+
+    async def scenario() -> None:
+        await old.append_message(Message(role="user", content="First"))
+        await recent.append_message(Message(role="user", content="Second"))
+        os.utime(old.path, (100, 100))
+        os.utime(recent.path, (200, 200))
+        assert await old.set_initial_name("Earlier task") is not None
+        assert store.latest().session_id == recent.session_id
+        assert old.read_name() == "Earlier task"
+        recent.path.replace(old.path)
+        # An old session handle must never append to a replacement file.
+        assert await old.set_initial_name("Wrong title") is None
+        assert store.load(old.path).read_name() is None
+
+    anyio.run(scenario)
+
+
+def test_titles_skip_busy_files(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+
+    async def scenario() -> None:
+        await session.append_message(Message(role="user", content="First"))
+        with interprocess_lock(session.path):
+            assert await session.set_initial_name("Would block") is None
+        assert session.read_name() is None
+
+    anyio.run(scenario)
+
+
+def test_title_preserves_replacement_bytes(tmp_path: Path) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    anyio.run(session.append_message, Message(role="user", content="First"))
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"unrelated data without a newline")
+    replacement.replace(session.path)
+    assert anyio.run(session.set_initial_name, "Late title") is None
+    assert session.path.read_bytes() == b"unrelated data without a newline"
+
+
+def test_title_rollback_preserves_recency(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    session = JsonlSessionStore(tmp_path).create()
+    anyio.run(session.append_message, Message(role="user", content="First"))
+    os.utime(session.path, (100, 100))
+    original = session.path.read_bytes()
+
+    def fail_first_sync(_fd: int) -> None:
+        monkeypatch.setattr(jsonl_module, "sync_file", os.fsync)
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(jsonl_module, "sync_file", fail_first_sync)
+    with pytest.raises(OSError, match="sync failed"):
+        anyio.run(session.set_initial_name, "Late title")
+    assert session.path.read_bytes() == original
+    assert session.path.stat().st_mtime == 100
+
+
+def test_title_preserves_prompt_rollback(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session = store.create()
+
+    async def scenario() -> None:
+        first = await session.append_message(Message(role="user", content="First"))
+        other = store.load(session.session_id)
+        await other.append_message(Message(role="user", content="Cancel me"), operation_id="run")
+        await session.set_initial_name("First task")
+        assert await other.restore_active_leaf_for_operation(1, first.id, operation_id="run")
+        assert other.read_active_leaf_id() == first.id
+        assert other.read_name() == "First task"
+
+    anyio.run(scenario)
 
 
 def test_name_limit_is_enforced_by_utf8_bytes(tmp_path: Path) -> None:

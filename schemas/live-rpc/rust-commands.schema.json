@@ -3243,13 +3243,21 @@
           ],
           "title": "UpdateSettingsCommandAutoCompactionEnabled"
         },
+        "auto_session_title": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            }
+          ],
+          "title": "UpdateSettingsCommandAutoSessionTitle"
+        },
         "clear": {
           "anyOf": [
             {
               "items": {
                 "$ref": "#/$defs/UserSettingKey"
               },
-              "maxItems": 18,
+              "maxItems": 19,
               "minItems": 1,
               "type": "array"
             }
@@ -3452,6 +3460,7 @@
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",

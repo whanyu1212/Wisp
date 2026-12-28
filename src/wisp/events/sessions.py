@@ -195,6 +195,7 @@ class RpcMessagesReported(WispEvent):
     command_id: str
     session_id: str | None = None
     session_path: Path | None = None
+    session_name: str | None = None
     active_leaf_id: str | None = None
     messages: tuple[RpcMessageSnapshot, ...] = ()
     truncated: bool = False
@@ -304,6 +305,15 @@ class RpcSessionNameChanged(WispEvent):
     previous_name: str | None = None
     name: str | None = None
     entry_count: int = Field(ge=0)
+
+
+class RpcSessionTitleGenerated(WispEvent):
+    """Unsolicited confirmation that an initial session title was saved."""
+
+    type: Literal["rpc.session.title_generated"] = "rpc.session.title_generated"
+    session_id: str = Field(min_length=1)
+    session_path: Path
+    name: str = Field(min_length=1)
 
 
 class RpcSessionDeleted(WispEvent):

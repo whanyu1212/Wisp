@@ -259,6 +259,7 @@ def test_rust_discovery_fixtures_round_trip_through_python_models() -> None:
 
 def test_typed_command_output_validates_but_none_is_never_a_wire_value() -> None:
     validator = Draft202012Validator(_artifact("commands.schema.json"))
+    assert validator.is_valid({"type": "update_settings", "auto_session_title": False})
     commands = (
         PromptCommand(prompt="hello, 世界"),
         CompactCommand(),
@@ -379,7 +380,8 @@ def test_event_schema_contains_every_current_discriminator_once() -> None:
     variants = cast(list[dict[str, str]], schema["oneOf"])
     references = {variant["$ref"] for variant in variants}
 
-    assert len(mapping) == 81
+    assert len(mapping) == 82
+    assert mapping["rpc.session.title_generated"] == "#/$defs/RpcSessionTitleGenerated"
     assert mapping["plugins.catalog.updated"] == "#/$defs/PluginsCatalogUpdated"
     assert mapping["tool.approval.reviewed"] == "#/$defs/ToolApprovalReviewed"
     assert len(set(mapping.values())) == len(mapping)

@@ -86,6 +86,8 @@ class ModelCatalogProviderEntry(BaseModel):
     name: str
     display_name: str
     default_model: str
+    # Optional, provider-local model for one short session title request.
+    title_model: str | None = None
     docs_url: str
     models: tuple[str, ...]
     context_windows: dict[str, int] = {}
@@ -131,6 +133,10 @@ class ModelCatalogProviderEntry(BaseModel):
             raise ValueError(
                 f"provider {self.name!r} default_model {self.default_model!r} "
                 "is not present in models"
+            )
+        if self.title_model is not None and self.title_model not in model_set:
+            raise ValueError(
+                f"provider {self.name!r} title_model {self.title_model!r} is not present in models"
             )
         for alias, target in self.model_aliases.items():
             if not alias:

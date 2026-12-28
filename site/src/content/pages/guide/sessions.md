@@ -83,9 +83,23 @@ restore the editable prompt only after the authoritative target history loads. T
 200 append-ordered nodes at a time, retains two pages (400 nodes), evicts whole oldest pages, and
 restarts at the first page whenever `/tree` is reopened.
 
-The Rust TUI also supports `/name <display name>` and `/name --clear`. The direct CLI does
-not currently expose these direct session commands; they remain available through the typed RPC
-surface.
+## Automatic session titles
+
+The TUI initially shows the first line of your prompt. After the first successful exchange
+in a new session, Wisp asks a lightweight model on the same provider for a short title.
+You can keep typing while it runs. The saved title appears in the top bar and `/resume`.
+Later turns and resuming a session never trigger another attempt.
+
+This is one extra, potentially billable request. It sends up to 2,000 characters of your
+prompt and 1,000 of the reply, without attachments, tools or the rest of the transcript.
+If the provider has no `title_model`, the request fails, or the session file is busy,
+the first prompt stays visible.
+Set `"auto_session_title": false` in `~/.wisp/settings.json` or start Wisp with
+`WISP_AUTO_SESSION_TITLE=0` to turn it off.
+
+Use `/name <display name>` to choose your own title or `/name --clear` to return to
+the first prompt. Both choices take precedence over a pending automatic title. These
+commands are available in the TUI and through typed RPC. One-shot CLI runs skip naming.
 
 > [!WARNING]
 > **Unreleased Python API change**

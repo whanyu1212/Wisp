@@ -110,6 +110,7 @@ def test_reload_applies_live_fields_and_keeps_tools_paths_and_trust(tmp_path: Pa
                 model="after",
                 context_reserve_tokens=4096,
                 auto_compaction_enabled=False,
+                auto_session_title=False,
                 web_search=True,
                 codemode=True,
                 codemode_presentation="codemode_only",
@@ -121,6 +122,7 @@ def test_reload_applies_live_fields_and_keeps_tools_paths_and_trust(tmp_path: Pa
             assert agent.model == "after"
             assert agent.context_reserve_tokens == 4096
             assert not agent.auto_compaction_enabled
+            assert not fixture.reloader.project.active_config.auto_session_title
             assert agent.web_search and agent.codemode and agent.subagents
             assert agent.codemode_presentation == "codemode_only"
             assert agent.tool_context is context and agent.tools is tools
@@ -129,6 +131,7 @@ def test_reload_applies_live_fields_and_keeps_tools_paths_and_trust(tmp_path: Pa
                 "model",
                 "context_reserve_tokens",
                 "auto_compaction_enabled",
+                "auto_session_title",
                 "web_search",
                 "codemode",
                 "codemode_presentation",

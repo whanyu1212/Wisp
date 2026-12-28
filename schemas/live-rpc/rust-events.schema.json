@@ -3098,6 +3098,11 @@
           "title": "RpcEffectiveSettingsValuesAutoCompactionEnabled",
           "type": "boolean"
         },
+        "auto_session_title": {
+          "default": true,
+          "title": "RpcEffectiveSettingsValuesAutoSessionTitle",
+          "type": "boolean"
+        },
         "codemode": {
           "anyOf": [
             {
@@ -3265,6 +3270,7 @@
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -4577,6 +4583,18 @@
           "default": null,
           "title": "RpcMessagesReportedSessionId"
         },
+        "session_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcMessagesReportedSessionName"
+        },
         "session_path": {
           "anyOf": [
             {
@@ -4627,6 +4645,7 @@
         "command_id",
         "session_id",
         "session_path",
+        "session_name",
         "active_leaf_id",
         "messages",
         "truncated",
@@ -6286,6 +6305,49 @@
       "title": "RpcSessionSummary",
       "type": "object"
     },
+    "RpcSessionTitleGenerated": {
+      "additionalProperties": false,
+      "description": "Unsolicited confirmation that an initial session title was saved.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "RpcSessionTitleGeneratedName",
+          "type": "string"
+        },
+        "session_id": {
+          "minLength": 1,
+          "title": "RpcSessionTitleGeneratedSessionId",
+          "type": "string"
+        },
+        "session_path": {
+          "format": "path",
+          "title": "RpcSessionTitleGeneratedSessionPath",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "RpcSessionTitleGeneratedTimestamp",
+          "type": "string"
+        },
+        "type": {
+          "default": "rpc.session.title_generated",
+          "enum": [
+            "rpc.session.title_generated"
+          ],
+          "title": "RpcSessionTitleGeneratedType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "session_id",
+        "session_path",
+        "name"
+      ],
+      "title": "RpcSessionTitleGenerated",
+      "type": "object"
+    },
     "RpcSessionTreeNavigated": {
       "additionalProperties": false,
       "description": "Confirmation that a selected session's active path changed.",
@@ -7838,6 +7900,18 @@
           "default": null,
           "title": "RpcUserSettingsValuesAutoCompactionEnabled"
         },
+        "auto_session_title": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcUserSettingsValuesAutoSessionTitle"
+        },
         "codemode": {
           "anyOf": [
             {
@@ -8085,6 +8159,7 @@
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -11044,6 +11119,7 @@
       "rpc.session.forked": "#/$defs/RpcSessionForked",
       "rpc.session.name_changed": "#/$defs/RpcSessionNameChanged",
       "rpc.session.selected": "#/$defs/RpcSessionSelected",
+      "rpc.session.title_generated": "#/$defs/RpcSessionTitleGenerated",
       "rpc.session.tree": "#/$defs/RpcSessionTreeReported",
       "rpc.session.tree.navigated": "#/$defs/RpcSessionTreeNavigated",
       "rpc.session.tree.unreverted": "#/$defs/RpcSessionTreeUnreverted",
@@ -11258,6 +11334,9 @@
     },
     {
       "$ref": "#/$defs/RpcSessionNameChanged"
+    },
+    {
+      "$ref": "#/$defs/RpcSessionTitleGenerated"
     },
     {
       "$ref": "#/$defs/RpcSessionTreeReported"

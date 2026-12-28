@@ -1778,6 +1778,7 @@ pub enum BackendEvent {
         command_id: String,
         session: SessionIdentity,
     },
+    SessionTitleGenerated(SessionIdentity),
     SessionNameChanged {
         command_id: String,
         changed: SessionNameChange,
@@ -5444,7 +5445,10 @@ fn apply_post_prompt_sync(state: &mut UiState, report: SessionMessages) -> Vec<U
             "completed prompt reported another persisted session".into(),
         );
     }
-    refreshed.session_name = existing.and_then(|session| session.session_name.clone());
+    // The first sync includes titles saved before we knew this session's ID.
+    if refreshed.session_name.is_none() {
+        refreshed.session_name = existing.and_then(|session| session.session_name.clone());
+    }
     state.last_session = Some(refreshed.session_id.clone());
     state.selected_session = Some(refreshed.clone());
     state.history.session = Some(refreshed);
@@ -6346,6 +6350,21 @@ fn handle_backend_event(
             state
                 .transcript
                 .append_injected_prompt(content, local_display, image_parts);
+            Ok(vec![UiEffect::RequestRender])
+        }
+        BackendEvent::SessionTitleGenerated(title) => {
+            let Some(selected) = state.selected_session.as_mut() else {
+                return Ok(Vec::new());
+            };
+            if !same_session(selected, &title) || selected.session_name.is_some() {
+                return Ok(Vec::new());
+            }
+            selected.session_name = title.session_name.clone();
+            if let Some(history) = state.history.session.as_mut()
+                && same_session(history, &title)
+            {
+                history.session_name = title.session_name;
+            }
             Ok(vec![UiEffect::RequestRender])
         }
         BackendEvent::StartupHistoryPreview { lines } => {
@@ -7546,6 +7565,77 @@ mod tests {
             assert_eq!(state.history.active_leaf_id.as_deref(), Some("new-leaf"));
             let effects = reduce(&mut state, UiAction::CloneSession, &mut ids).unwrap();
             assert_eq!(command_value(&effects[0]).unwrap()["type"], "clone_session");
+        }
+    }
+
+    #[test]
+    fn generated_title_survives_first_sync() {
+        for early in [true, false] {
+            let mut state = UiState::new("fake".into(), None, None);
+            let mut ids = DeterministicIds::default();
+            state.post_prompt_session_sync_pending = true;
+            let created = SessionIdentity {
+                session_name: early.then(|| "Fix retry timeouts".into()),
+                ..session("created")
+            };
+            let title = BackendEvent::from_projection_value(&serde_json::json!({
+                "type": "rpc.session.title_generated",
+                "session_id": created.session_id,
+                "session_path": created.session_path,
+                "name": "Fix retry timeouts"
+            }))
+            .unwrap();
+            if early {
+                reduce(&mut state, UiAction::BackendEvent(title.clone()), &mut ids).unwrap();
+                let stale = BackendEvent::SessionTitleGenerated(session("previous"));
+                reduce(&mut state, UiAction::BackendEvent(stale), &mut ids).unwrap();
+                assert!(state.selected_session.is_none());
+            }
+            let BackendEvent::MessagesReported { messages, .. } =
+                history("sync", Some(created), "")
+            else {
+                unreachable!()
+            };
+            apply_post_prompt_sync(&mut state, messages);
+            if !early {
+                reduce(&mut state, UiAction::BackendEvent(title), &mut ids).unwrap();
+            }
+            assert_eq!(
+                state
+                    .selected_session
+                    .as_ref()
+                    .unwrap()
+                    .session_name
+                    .as_deref(),
+                Some("Fix retry timeouts")
+            );
+            assert_eq!(state.history.session, state.selected_session);
+        }
+    }
+
+    #[test]
+    fn late_titles_respect_selection_and_names() {
+        let mut state = UiState::new("fake".into(), None, None);
+        let mut ids = DeterministicIds::default();
+        for current in [
+            session("created"),
+            SessionIdentity {
+                session_name: None,
+                ..session("other")
+            },
+        ] {
+            state.selected_session = Some(current.clone());
+            let late = SessionIdentity {
+                session_name: Some("Stale".into()),
+                ..session("created")
+            };
+            reduce(
+                &mut state,
+                UiAction::BackendEvent(BackendEvent::SessionTitleGenerated(late)),
+                &mut ids,
+            )
+            .unwrap();
+            assert_eq!(state.selected_session, Some(current));
         }
     }
 
@@ -13793,6 +13883,30 @@ mod tests {
             );
             assert!(reduce(&mut state, excerpt(), &mut ids).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn startup_restores_saved_title() {
+        let mut state = UiState::unconfigured();
+        let mut ids = DeterministicIds::default();
+        reduce(&mut state, UiAction::StartupHydration, &mut ids).unwrap();
+        let report = BackendEvent::from_projection_value(&serde_json::json!({
+            "type": "rpc.messages",
+            "command_id": "get_messages-1",
+            "session_id": "first",
+            "session_path": "/sessions/first.jsonl",
+            "session_name": "Fix retry timeouts",
+            "messages": [],
+            "truncated": false
+        }))
+        .unwrap();
+        for event in [report, finished("get_messages-1", "get_messages", true)] {
+            reduce(&mut state, UiAction::BackendEvent(event), &mut ids).unwrap();
+        }
+        assert_eq!(
+            state.selected_session.unwrap().session_name.as_deref(),
+            Some("Fix retry timeouts")
+        );
     }
 
     #[test]

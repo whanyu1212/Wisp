@@ -74,6 +74,7 @@ class SessionMessagePage:
     truncated: bool
     next_before_entry_id: str | None
     next_after_entry_id: str | None = None
+    session_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +93,7 @@ class MessagePageIndex:
     # Tool message entry IDs with a preceding automatic grant in the same run.
     auto_approved: frozenset[str]
     approval_notes: dict[str, str]
+    session_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +140,7 @@ def message_page_index_from_entries(
     *,
     conversation_only: bool = False,
     tree: SessionTreeState | None = None,
+    session_name: str | None = None,
 ) -> MessagePageIndex:
     resolved_tree = resolve_session_tree(tuple(entries)) if tree is None else tree
     messages = tuple(
@@ -234,6 +237,7 @@ def message_page_index_from_entries(
             run_last_message = None
     return MessagePageIndex(
         active_leaf_id=resolved_tree.active_leaf_id,
+        session_name=session_name,
         messages=messages,
         positions={entry.id: index for index, entry in enumerate(messages)},
         web_searches=searches,
@@ -330,6 +334,7 @@ def message_page_from_index(
     return SessionMessagePage(
         session_id=session_id,
         path=path,
+        session_name=index.session_name,
         active_leaf_id=index.active_leaf_id,
         messages=messages if text_budget is None else tuple(reversed(messages)),
         truncated=truncated,

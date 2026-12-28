@@ -691,6 +691,7 @@ fn validate_update_settings_command(
         || c.codex_read_timeout_seconds.is_some()
         || c.context_reserve_tokens.is_some()
         || c.auto_compaction_enabled.is_some()
+        || c.auto_session_title.is_some()
         || c.web_search.is_some()
         || c.wake_on_process_exit.is_some()
         || c.codemode.is_some()
@@ -707,7 +708,7 @@ fn validate_update_settings_command(
         "RPC value violates the canonical schema",
     )?;
     check(
-        c.clear.len() <= 18,
+        c.clear.len() <= 19,
         "RPC value violates the canonical schema",
     )?;
     if !c.clear.is_empty() {
@@ -725,6 +726,7 @@ fn validate_update_settings_command(
                 Key::CodexReadTimeoutSeconds => c.codex_read_timeout_seconds.is_some(),
                 Key::ContextReserveTokens => c.context_reserve_tokens.is_some(),
                 Key::AutoCompactionEnabled => c.auto_compaction_enabled.is_some(),
+                Key::AutoSessionTitle => c.auto_session_title.is_some(),
                 Key::WebSearch => c.web_search.is_some(),
                 Key::WakeOnProcessExit => c.wake_on_process_exit.is_some(),
                 Key::Codemode => c.codemode.is_some(),
@@ -810,6 +812,7 @@ fn user_setting_key_str(key: &commands::generated::UserSettingKey) -> &'static s
         Key::CodexReadTimeoutSeconds => "codex_read_timeout_seconds",
         Key::ContextReserveTokens => "context_reserve_tokens",
         Key::AutoCompactionEnabled => "auto_compaction_enabled",
+        Key::AutoSessionTitle => "auto_session_title",
         Key::WebSearch => "web_search",
         Key::WakeOnProcessExit => "wake_on_process_exit",
         Key::Codemode => "codemode",

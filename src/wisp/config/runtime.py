@@ -70,6 +70,7 @@ class WispConfig(BaseModel):
     codex_read_timeout_seconds: float = Field(default=300.0, gt=0, allow_inf_nan=False)
     context_reserve_tokens: int = Field(default=DEFAULT_CONTEXT_RESERVE_TOKENS, ge=0)
     auto_compaction_enabled: bool = DEFAULT_AUTO_COMPACTION_ENABLED
+    auto_session_title: bool = True
     web_search: bool = DEFAULT_WEB_SEARCH_ENABLED
     # Start a run by itself when a background process the agent asked to hear about
     # stops while the session is idle: True or False when set, None to leave it to
@@ -162,6 +163,7 @@ class WispConfig(BaseModel):
         codex_read_timeout_seconds: float | None = None,
         context_reserve_tokens: int | None = None,
         auto_compaction_enabled: bool | None = None,
+        auto_session_title: bool | None = None,
         web_search: bool | None = None,
         wake_on_process_exit: bool | None = None,
         codemode: bool | None = None,
@@ -321,6 +323,16 @@ class WispConfig(BaseModel):
                     settings.auto_compaction_enabled,
                     default=DEFAULT_AUTO_COMPACTION_ENABLED,
                     name="WISP_AUTO_COMPACTION",
+                )
+            ),
+            auto_session_title=(
+                auto_session_title
+                if auto_session_title is not None
+                else _resolve_bool(
+                    os.environ.get("WISP_AUTO_SESSION_TITLE"),
+                    settings.auto_session_title,
+                    default=True,
+                    name="WISP_AUTO_SESSION_TITLE",
                 )
             ),
             web_search=(

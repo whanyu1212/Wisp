@@ -49,6 +49,7 @@ from wisp.rpc.handlers.inspection import rpc_workspace_report
 from wisp.rpc.lifecycle import RpcCommandLifecycle, RpcEventWriter
 from wisp.rpc.session.images import decode_rpc_images
 from wisp.rpc.session.state import updated_rpc_session_state
+from wisp.rpc.session.titles import FirstExchange, start_session_title
 from wisp.sessions.entries import MessageSessionEntry
 from wisp.sessions.jsonl import JsonlSession, JsonlSessionStore
 from wisp.sessions.replay import resolve_session_tree
@@ -231,6 +232,7 @@ def start_rpc_prompt_command(
     command_completed_factory: CommandCompletedFactory = _RpcCommandCompleted,
     after_run: Callable[[], Awaitable[str | None]] | None = None,
     tools_ready: Callable[[], Awaitable[None]] | None = None,
+    auto_session_title: bool = False,
 ) -> tuple[_RpcRunningCommand, JsonlSession]:
     lifecycle = RpcCommandLifecycle.for_command(command, write_event=write_event)
     command_type = command.type
@@ -246,6 +248,15 @@ def start_rpc_prompt_command(
     saved_session_id = command.saved_session_id if isinstance(command, PromptCommand) else None
 
     selected_session = session_state.session or sessions.create()
+    title_callback = None
+    if (
+        auto_session_title
+        and isinstance(command, PromptCommand)
+        and (session_state.session is None or session_state.awaiting_first_prompt)
+    ):
+        title_callback = partial(
+            start_session_title, task_group, send, agent, selected_session, prompt
+        )
     cancel_scope = anyio.CancelScope()
     task_group.start_soon(
         run_rpc_prompt_command,
@@ -272,6 +283,7 @@ def start_rpc_prompt_command(
         encoded_images,
         tools_ready,
         saved_session_id,
+        title_callback,
     )
     return (
         running_command_factory(
@@ -496,8 +508,10 @@ async def run_rpc_prompt_command(
     encoded_images: tuple[str | ImagePart, ...] = (),
     tools_ready: Callable[[], Awaitable[None]] | None = None,
     saved_session_id: str | None = None,
+    title_callback: Callable[[str], None] | None = None,
 ) -> None:
     error: str | None = None
+    exchange = FirstExchange()
     run_entry_start = entry_start
     run_active_leaf_id: str | None = None
     run_start_captured = False
@@ -517,6 +531,7 @@ async def run_rpc_prompt_command(
     async def track_run_start(events: AsyncIterator[WispEvent]) -> AsyncIterator[WispEvent]:
         nonlocal run_active_leaf_id, run_entry_start, run_start_captured
         async for event in events:
+            exchange.observe(event)
             if event_observer is not None:
                 event_observer(event)
             if isinstance(event, AgentStarted):
@@ -650,6 +665,8 @@ async def run_rpc_prompt_command(
             assert error is not None
             write_event(ErrorEvent(message=error))
         write_event(workspace)
+        if title_callback is not None and exchange.reply is not None:
+            title_callback(exchange.reply)
         write_event(
             RpcCommandFinished(
                 command_id=command_id,
@@ -665,6 +682,7 @@ async def run_rpc_prompt_command(
                 ok=error is None,
                 history=updated_history,
                 entry_count=entry_count,
+                exchange_completed=exchange.reply is not None and command_type == "prompt",
             )
         )
 
