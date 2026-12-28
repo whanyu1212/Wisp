@@ -1,6 +1,8 @@
 //! Bounded styled projection and viewport navigation for transcripts.
 
+mod action;
 mod groups;
+pub(crate) use action::{ActionFamily, ActionMark};
 pub(crate) use groups::{CardGroup, CardGroups};
 
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
@@ -32,20 +34,6 @@ const MARKDOWN_SOURCE_MAX_BYTES: usize = 64 * 1024;
 #[cfg(test)]
 const ENTRY_PRESENTATION_CHUNK_BYTES: usize = 4 * 1024;
 const OVERSCAN_ROWS: usize = 8;
-/// The marker that opens a tool or process card's action line, as a bullet before its
-/// verb. Its shape carries the state, so it reads without colour: `•` done, `✗` failed,
-/// `⊘` denied or cancelled. Approval waits keep a bullet beside the explicit tag. In-progress cards keep a steady `●`,
-/// which the renderer animates as a spinner while the run is active (a resumed
-/// session's stale in-progress card stays a steady dot). Every glyph is one column
-/// wide and followed by one space.
-pub(crate) fn status_marker(status: ToolStatus) -> &'static str {
-    match status {
-        ToolStatus::Done | ToolStatus::AwaitingApproval => "• ",
-        ToolStatus::Error => "✗ ",
-        ToolStatus::Denied | ToolStatus::Cancelled => "⊘ ",
-        ToolStatus::Requested | ToolStatus::Running => "● ",
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RowPosition {
@@ -185,7 +173,7 @@ pub enum TranscriptRowTone {
     User,
     Assistant,
     Muted,
-    Pending,
+    Action(ActionFamily, ActionMark),
     Success,
     Warning,
     Error,
@@ -426,7 +414,6 @@ fn default_row_tone(role: TranscriptRole, kind: TranscriptRowKind) -> Transcript
         | TranscriptRowKind::Thought
         | TranscriptRowKind::RunSummary
         | TranscriptRowKind::DirectoryChange => TranscriptRowTone::Muted,
-        TranscriptRowKind::CardGroup => TranscriptRowTone::Pending,
         TranscriptRowKind::Header if role == TranscriptRole::User => TranscriptRowTone::User,
         TranscriptRowKind::Header if role == TranscriptRole::Assistant => {
             TranscriptRowTone::Assistant
@@ -1880,12 +1867,12 @@ impl TranscriptRowCache {
         width: usize,
     ) -> ProjectedRow {
         let search = &entry.searches()[index];
-        let status = if search.failed {
-            ToolStatus::Error
+        let mark = if search.failed {
+            ActionMark::Failed
         } else {
-            ToolStatus::Done
+            ActionMark::Done
         };
-        let marker = status_marker(status);
+        let marker = mark.marker();
         let label = search.label;
         let mut source = format!("{marker}{label}");
         if !search.argument.is_empty() {
@@ -1916,7 +1903,7 @@ impl TranscriptRowCache {
             0,
         );
         row.spans = spans;
-        row.tone = tool_status_tone(status);
+        row.tone = TranscriptRowTone::Action(ActionFamily::External, mark);
         let next = if index + 1 < entry.searches().len() {
             Some(RowAnchor {
                 entry_id: entry.id,
@@ -1954,13 +1941,8 @@ impl TranscriptRowCache {
         let kind = group.kind(entry, verbosity)?;
         if !matches!(kind, CardGroupKey::Mcp(_, _)) {
             let outcomes = group_outcomes(transcript, members);
-            let tone = explore_group_tone(transcript, members);
-            let marker = status_marker(match tone {
-                TranscriptRowTone::Success => ToolStatus::Done,
-                TranscriptRowTone::Error => ToolStatus::Error,
-                TranscriptRowTone::Warning => ToolStatus::Cancelled,
-                _ => ToolStatus::Running,
-            });
+            let (family, mark) = group_action(transcript, &kind, members)?;
+            let marker = mark.marker();
             let label = match &kind {
                 CardGroupKey::Explore if outcomes.is_open() => "Exploring".to_owned(),
                 CardGroupKey::Explore if outcomes.noteworthy() => "Explore".to_owned(),
@@ -2021,7 +2003,7 @@ impl TranscriptRowCache {
                 0,
             );
             row.spans = spans;
-            row.tone = tone;
+            row.tone = TranscriptRowTone::Action(family, mark);
             row.fold_hint = fold_hint;
             row.trailing = trailing;
             return Some(ProjectedRow { row, next });
@@ -2487,7 +2469,7 @@ impl TranscriptRowCache {
             } else {
                 self.after_entry_body(transcript, entry)
             };
-            (line, RowGutter::Connector, TranscriptRowTone::Default, next)
+            (line, RowGutter::Connector, TranscriptRowTone::Error, next)
         } else {
             if peek.hidden_lines == 0 {
                 return None;
@@ -4093,8 +4075,8 @@ impl TranscriptRowCache {
     }
 }
 
-fn process_marker(card: &crate::tool_cards::ProcessCardSnapshot) -> &'static str {
-    status_marker(card.display_state.status())
+fn action_tone(card: &crate::tool_cards::ToolCardSnapshot) -> TranscriptRowTone {
+    TranscriptRowTone::Action(card.action_kind().into(), ActionMark::for_card(card))
 }
 
 fn approval_note(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
@@ -4110,7 +4092,7 @@ fn approval_note(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
 fn tool_action_projection(
     card: &crate::tool_cards::ToolCardSnapshot,
 ) -> (String, usize, usize, usize, crate::markdown::InlineStyle) {
-    let marker = status_marker(card.status);
+    let marker = ActionMark::for_card(card).marker();
     let label = card.action_verb();
     let label_end = marker.len() + label.len();
     let argument_start = if card.action_label.is_some()
@@ -4271,7 +4253,7 @@ fn script_projection(card: &crate::tool_cards::ToolCardSnapshot) -> CardProjecti
         output_toggle: false,
         footer: None,
         framed: false,
-        action_tone: tool_status_tone(card.status),
+        action_tone: action_tone(card),
         error_peek: ErrorPeek::of(card),
     }
 }
@@ -4470,7 +4452,7 @@ pub(crate) fn script_call_action(
         let target = row_card.mcp_target().map(|target| format!(" {target}"));
         format!(
             "{}{}{}{}",
-            status_marker(status),
+            ActionMark::from(status).marker(),
             row_card.action_verb(),
             target.unwrap_or_default(),
             approval_note(&row_card)
@@ -4686,7 +4668,7 @@ fn card_projection(
                     output_toggle: false,
                     footer: None,
                     framed: false,
-                    action_tone: tool_status_tone(card.status),
+                    action_tone: action_tone(card),
                     action_syntax: action_syntax.clone(),
                     error_peek: ErrorPeek::of(card),
                 });
@@ -4816,7 +4798,7 @@ fn card_projection(
                 output_toggle,
                 footer,
                 framed,
-                action_tone: tool_status_tone(card.status),
+                action_tone: action_tone(card),
                 action_syntax: action_syntax.clone(),
                 error_peek: ErrorPeek::of(card),
             })
@@ -4836,9 +4818,10 @@ fn card_projection(
             if output_toggle && expanded_output {
                 preview = card.retained_output.clone();
             }
+            let mark = ActionMark::from(card.display_state.status());
+            let marker = mark.marker();
             let mut action = format!(
-                "{}{PROCESS_LABEL}{ACTION_GAP}{}",
-                process_marker(card),
+                "{marker}{PROCESS_LABEL}{ACTION_GAP}{}",
                 card.task_label.as_deref().unwrap_or("command")
             );
             let (note_start, approval_tag_start) = match card.display_state {
@@ -4873,8 +4856,8 @@ fn card_projection(
             Some(CardProjection {
                 action_link: None,
                 action,
-                action_marker_end: process_marker(card).len(),
-                action_label_end: process_marker(card).len() + PROCESS_LABEL.len(),
+                action_marker_end: marker.len(),
+                action_label_end: marker.len() + PROCESS_LABEL.len(),
                 action_argument_start: usize::MAX,
                 action_argument_style: crate::markdown::InlineStyle::Normal,
                 metadata,
@@ -4892,7 +4875,7 @@ fn card_projection(
                 output_toggle,
                 footer: None,
                 framed: true,
-                action_tone: process_state_tone(card.display_state),
+                action_tone: TranscriptRowTone::Action(ActionFamily::Execution, mark),
                 action_syntax: Vec::new(),
                 error_peek: None,
             })
@@ -5183,11 +5166,11 @@ impl McpGroupHeader {
             cards
                 .iter()
                 .copied()
-                .max_by_key(|card| explore_tone_rank(tool_status_tone(card.status)))
+                .max_by_key(|card| ActionMark::from(card.status).priority())
                 .unwrap_or(first)
         });
 
-        let marker = status_marker(shown.status);
+        let marker = ActionMark::from(shown.status).marker();
         // Never let the first terminal member speak for a mixed group.
         let mixed = live.is_none() && cards.iter().any(|card| card.status != first.status);
         let verb = if mixed {
@@ -5240,7 +5223,7 @@ impl McpGroupHeader {
             marker_end: marker.len(),
             label_end,
             suffix_start,
-            tone: tool_status_tone(shown.status),
+            tone: action_tone(shown),
         })
     }
 
@@ -5265,6 +5248,7 @@ impl McpGroupHeader {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.source.hash(&mut hasher);
+        self.tone.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -5483,6 +5467,7 @@ fn card_group_signature(
     let key = group.kind(entry, verbosity)?;
     match key {
         CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
+            group_action(transcript, &key, members)?.hash(&mut hasher);
             if matches!(&key, CardGroupKey::Tool(name, _) if matches!(name.as_str(), "write" | "bash"))
             {
                 tool_group_verb(transcript, members)?.hash(&mut hasher);
@@ -5566,29 +5551,45 @@ fn member_status(transcript: &Transcript, id: TranscriptEntryId) -> Option<ToolS
         .or_else(|| entry.process_card().map(|card| card.display_state.status()))
 }
 
-fn explore_group_tone(transcript: &Transcript, members: &[TranscriptEntryId]) -> TranscriptRowTone {
-    let mut tone = TranscriptRowTone::Pending;
-    let mut saw_card = false;
-    for id in members {
-        let Some(status) = member_status(transcript, *id) else {
-            continue;
-        };
-        let member = tool_status_tone(status);
-        if !saw_card || explore_tone_rank(member) > explore_tone_rank(tone) {
-            tone = member;
+fn group_action(
+    transcript: &Transcript,
+    kind: &CardGroupKey,
+    members: &[TranscriptEntryId],
+) -> Option<(ActionFamily, ActionMark)> {
+    match kind {
+        CardGroupKey::Work => Some((ActionFamily::Summary, ActionMark::Done)),
+        CardGroupKey::Process => Some((ActionFamily::Execution, ActionMark::Done)),
+        CardGroupKey::Explore => {
+            let mark = members
+                .iter()
+                .filter_map(|id| member_status(transcript, *id))
+                .map(ActionMark::from)
+                .max_by_key(|mark| mark.priority())?;
+            Some((ActionFamily::Summary, mark))
         }
-        saw_card = true;
-    }
-    tone
-}
-
-fn explore_tone_rank(tone: TranscriptRowTone) -> u8 {
-    match tone {
-        TranscriptRowTone::Error => 4,
-        TranscriptRowTone::Pending => 3,
-        TranscriptRowTone::Warning => 2,
-        TranscriptRowTone::Success => 1,
-        _ => 0,
+        CardGroupKey::Tool(_, _) => {
+            let mut cards = members
+                .iter()
+                .filter_map(|id| transcript.entry(*id)?.tool_card());
+            let first = cards.next()?;
+            let family = ActionFamily::from(first.action_kind());
+            // Only successful calls share this header. Bash can mix checks,
+            // builds and ordinary commands, even when every verb is `Ran`.
+            if first.name != "bash" {
+                return Some((family, ActionMark::Done));
+            }
+            let mut mark = ActionMark::for_card(first);
+            for card in cards {
+                if ActionFamily::from(card.action_kind()) != family {
+                    return Some((ActionFamily::Execution, ActionMark::Done));
+                }
+                if card.exit_code != Some(0) {
+                    mark = ActionMark::Done;
+                }
+            }
+            Some((family, mark))
+        }
+        CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
     }
 }
 
@@ -5668,10 +5669,6 @@ fn card_header_cache_valid(
             cached.group_signature.is_some()
                 && cached.group_signature
                     == card_group_signature(transcript, entry, group, verbosity)
-                && (matches!(
-                    card_group_key(entry, verbosity),
-                    Some(CardGroupKey::Mcp(_, _))
-                ) || cached.row.tone == explore_group_tone(transcript, members))
         }
         TranscriptRowKind::CardAction => {
             cached.row.anchor.position != RowPosition::Header
@@ -5679,21 +5676,6 @@ fn card_header_cache_valid(
         }
         _ => false,
     }
-}
-
-fn tool_status_tone(status: ToolStatus) -> TranscriptRowTone {
-    match status {
-        ToolStatus::Requested | ToolStatus::AwaitingApproval | ToolStatus::Running => {
-            TranscriptRowTone::Pending
-        }
-        ToolStatus::Done => TranscriptRowTone::Success,
-        ToolStatus::Denied | ToolStatus::Cancelled => TranscriptRowTone::Warning,
-        ToolStatus::Error => TranscriptRowTone::Error,
-    }
-}
-
-fn process_state_tone(state: ProcessDisplayState) -> TranscriptRowTone {
-    tool_status_tone(state.status())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -7826,7 +7808,10 @@ mod tests {
                 "{text:#?}"
             );
             assert_eq!(rows[header + 1].kind, TranscriptRowKind::Evidence);
-            assert_eq!(rows[header + 1].tone, TranscriptRowTone::Success);
+            assert_eq!(
+                rows[header + 1].tone,
+                TranscriptRowTone::Action(ActionFamily::External, ActionMark::Done)
+            );
             assert!(text[header + 3].starts_with("word") || text[header + 3] == "done");
             // Walking back from the reply's first row passes every search row.
             let mut anchor = rows[header + 3].anchor;
@@ -7911,7 +7896,10 @@ mod tests {
             .find(|row| row.kind == TranscriptRowKind::Evidence)
             .unwrap();
         assert_eq!(row.plain_text(), "✗ Web search failed: “docs”");
-        assert_eq!(row.tone, TranscriptRowTone::Error);
+        assert_eq!(
+            row.tone,
+            TranscriptRowTone::Action(ActionFamily::External, ActionMark::Failed)
+        );
     }
 
     #[test]
@@ -8040,7 +8028,10 @@ mod tests {
             let card = ToolCardSnapshot::requested(&input, status);
             let mut line = tool_action_projection(&card).0;
             push_tool_state(&mut line, &card);
-            assert_eq!(line.trim(), format!("{}{expected}", status_marker(status)));
+            assert_eq!(
+                line.trim(),
+                format!("{}{expected}", ActionMark::from(status).marker())
+            );
         }
         let invalid = ToolCallInput {
             arguments: serde_json::json!({"action":"disable"}),
@@ -8797,7 +8788,10 @@ mod tests {
                 .plain_text()
                 .contains("Read README.md   awaiting approval")
         );
-        assert_eq!(pending_action.tone, TranscriptRowTone::Pending);
+        assert_eq!(
+            pending_action.tone,
+            TranscriptRowTone::Action(ActionFamily::Exploration, ActionMark::Approval)
+        );
 
         transcript.observe_approval_resolved("call-1", true, None);
         transcript.observe_tool_result(tool_result("call-1", "first\nsecond"));
@@ -8810,7 +8804,10 @@ mod tests {
             .find(|row| row.anchor.entry_id == card_id && row.kind == TranscriptRowKind::CardAction)
             .unwrap();
         assert!(action.plain_text().contains("Read README.md"));
-        assert_eq!(action.tone, TranscriptRowTone::Success);
+        assert_eq!(
+            action.tone,
+            TranscriptRowTone::Action(ActionFamily::Exploration, ActionMark::Done)
+        );
         assert!(completed.iter().any(|row| {
             row.kind == TranscriptRowKind::CardDetail && row.plain_text() == "first"
         }));
@@ -8985,7 +8982,10 @@ mod tests {
                     && row.plain_text().contains("Explore 2 files")
             })
             .expect("collapsed explore group");
-        assert_eq!(row.tone, TranscriptRowTone::Error);
+        assert_eq!(
+            row.tone,
+            TranscriptRowTone::Action(ActionFamily::Summary, ActionMark::Failed)
+        );
     }
 
     #[test]
@@ -9162,7 +9162,7 @@ mod tests {
         assert!(rows.iter().any(|row| {
             row.anchor.entry_id == ids[2]
                 && row.kind == TranscriptRowKind::CardAction
-                && row.tone == TranscriptRowTone::Error
+                && row.tone == TranscriptRowTone::Action(ActionFamily::Change, ActionMark::Failed)
         }));
     }
 
@@ -9338,7 +9338,10 @@ mod tests {
         let group = groups[0];
         assert_eq!(group.plain_text(), "• Background 2 commands · exit 0");
         assert_eq!(group.anchor.entry_id, ids[0]);
-        assert_eq!(group.tone, TranscriptRowTone::Success);
+        assert_eq!(
+            group.tone,
+            TranscriptRowTone::Action(ActionFamily::Execution, ActionMark::Done)
+        );
         assert_eq!(group.fold_hint, FoldHint::Expand);
         assert!(
             !rows
@@ -9882,7 +9885,10 @@ mod tests {
             action.plain_text(),
             "⊘ Background command · no longer running"
         );
-        assert_eq!(action.tone, TranscriptRowTone::Warning);
+        assert_eq!(
+            action.tone,
+            TranscriptRowTone::Action(ActionFamily::Execution, ActionMark::Cancelled)
+        );
     }
 
     #[test]
@@ -9934,7 +9940,10 @@ mod tests {
                 .iter()
                 .any(|row| row.plain_text().contains("2 calls · 2 polls"))
         );
-        assert_eq!(card_rows[0].tone, TranscriptRowTone::Success);
+        assert_eq!(
+            card_rows[0].tone,
+            TranscriptRowTone::Action(ActionFamily::Execution, ActionMark::Done)
+        );
         let omission = card_rows
             .iter()
             .find(|row| row.kind == TranscriptRowKind::CardOmission)
@@ -12696,6 +12705,54 @@ mod tests {
         let rows = walked_rows(&transcript, &mut cache);
         assert!(rows.iter().any(|row| row == "• Created a.rs"), "{rows:?}");
         assert!(rows.iter().any(|row| row == "• Wrote b.rs"), "{rows:?}");
+    }
+
+    #[test]
+    fn checks_require_confirmed_exits() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        for (id, command, exit, header) in [
+            ("test", "cargo test", Some(0), "✓ Ran cargo test"),
+            ("lint", "cargo clippy", Some(0), "✓ Ran 2 commands"),
+            ("unknown", "cargo test", None, "• Ran 3 commands"),
+            ("build", "cargo build", Some(0), "• Ran 4 commands"),
+            ("fix", "cargo fmt", Some(0), "• Ran 5 commands"),
+        ] {
+            transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: id.into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({"command":command}),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+            });
+            let mut result = tool_result(id, "ok");
+            result.name = "bash".into();
+            result.exit_code = exit;
+            result.output_has_exit_status = exit.is_some();
+            transcript.observe_tool_result(result);
+            let rows = rows_of(&transcript, &mut cache);
+            assert!(rows[0].plain_text().starts_with(header), "{rows:?}");
+        }
+        cache.fold_mut().set_verbosity(Verbosity::Low);
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Activity 3 checks, 1 build, 1 command"]
+        );
+        cache.fold_mut().expand_group(transcript.entries()[0].id);
+        let actions = rows_of(&transcript, &mut cache)
+            .into_iter()
+            .filter(|row| row.kind == TranscriptRowKind::CardAction)
+            .map(|row| row.plain_text())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                "✓ Ran cargo test",
+                "✓ Ran cargo clippy",
+                "• Ran cargo test",
+                "• Ran cargo build",
+                "• Ran cargo fmt",
+            ]
+        );
     }
 
     #[test]

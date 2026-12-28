@@ -15,8 +15,9 @@ use crate::tool_cards::{ProcessDisplayState, ToolStatus};
 use crate::tool_detail::{DetailAvailability, DetailRowKind, ToolDetailPresentation};
 use crate::transcript::{TranscriptEntry, TranscriptEntryId, TranscriptRole};
 use crate::transcript_view::{
-    BrowseTarget, CardGroups, RESULT_CONNECTOR, RESULT_INDENT, RowAnchor, RowGutter, RowPosition,
-    TranscriptRow, TranscriptRowCache, TranscriptRowKind, TranscriptRowTone, TranscriptViewport,
+    ActionFamily, ActionMark, BrowseTarget, CardGroups, RESULT_CONNECTOR, RESULT_INDENT, RowAnchor,
+    RowGutter, RowPosition, TranscriptRow, TranscriptRowCache, TranscriptRowKind,
+    TranscriptRowTone, TranscriptViewport,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Margin, Rect};
@@ -1338,7 +1339,7 @@ fn render_transcript(
             }
             let user_surface = row.role == TranscriptRole::User;
             let pulse = (state.view_status == ViewStatus::Running
-                && row_tool_in_progress(state, row, verbosity))
+                && row_tool_in_progress(state, row))
             .then_some(if motion.mode == MotionMode::Still {
                 0
             } else {
@@ -1465,40 +1466,15 @@ fn tool_in_progress(entry: &TranscriptEntry) -> bool {
         })
 }
 
-fn row_tool_in_progress(
-    state: &UiState,
-    row: &TranscriptRow,
-    verbosity: crate::transcript_view::Verbosity,
-) -> bool {
+fn row_tool_in_progress(state: &UiState, row: &TranscriptRow) -> bool {
     match row.kind {
         TranscriptRowKind::CardAction => state
             .transcript
             .entry(row.anchor.entry_id)
             .is_some_and(tool_in_progress),
+        // A live sibling must never animate over a failed or approval marker.
         TranscriptRowKind::CardGroup => {
-            // Low and High groups consist exclusively of successful calls.
-            if verbosity != crate::transcript_view::Verbosity::Medium {
-                return false;
-            }
-            // A repeated MCP call's row carries its own marker, which stays still while a call
-            // awaits approval, as a single card would; the spinner must not replace it.
-            let marked = row
-                .spans
-                .iter()
-                .any(|span| span.style.inline == InlineStyle::ToolStatus);
-            crate::transcript_view::card_run_for(&state.transcript, row.anchor.entry_id, verbosity)
-                .is_some_and(|(_, members)| {
-                    let members = members
-                        .iter()
-                        .filter_map(|id| state.transcript.entry(*id))
-                        .collect::<Vec<_>>();
-                    let awaiting = members.iter().any(|entry| {
-                        entry
-                            .tool_card()
-                            .is_some_and(|card| card.status == ToolStatus::AwaitingApproval)
-                    });
-                    members.iter().copied().any(tool_in_progress) && !(marked && awaiting)
-                })
+            matches!(row.tone, TranscriptRowTone::Action(_, ActionMark::Running))
         }
         _ => false,
     }
@@ -1956,7 +1932,7 @@ pub(crate) fn activity_phase(state: &UiState) -> String {
 
 fn tone_style(tone: TranscriptRowTone, palette: Palette) -> Style {
     match tone {
-        TranscriptRowTone::Pending => Style::default().fg(palette.primary),
+        TranscriptRowTone::Action(family, mark) => palette.action_marker(family, mark),
         TranscriptRowTone::Success => Style::default().fg(palette.success),
         TranscriptRowTone::Warning => Style::default().fg(palette.warning),
         TranscriptRowTone::Error => Style::default().fg(palette.error),
@@ -2148,7 +2124,12 @@ fn render_transcript_row(
     };
     // A card whose call just finished glows briefly under its action row; a selected
     // row's band covers the glow and every fill below.
-    let base = glow.map_or(base, |glow| base.bg(glow));
+    let approval = matches!(row.tone, TranscriptRowTone::Action(_, ActionMark::Approval));
+    let base = if approval && palette.shows_bands() {
+        base.bg(palette.surface)
+    } else {
+        glow.map_or(base, |glow| base.bg(glow))
+    };
     // Everything drawn on a selected row goes through its band, which keeps text
     // readable on it.
     let on_row = |style: Style| {
@@ -2211,8 +2192,7 @@ fn render_transcript_row(
         _ if user && row.tone != TranscriptRowTone::Muted => base,
         _ if matches!(
             row.tone,
-            TranscriptRowTone::Pending
-                | TranscriptRowTone::Success
+            TranscriptRowTone::Success
                 | TranscriptRowTone::Warning
                 | TranscriptRowTone::Error
                 | TranscriptRowTone::DiffAddition
@@ -2229,16 +2209,6 @@ fn render_transcript_row(
     // While the run is active, an in-progress marker animates as a spinner. The
     // shape changes rather than the brightness, so it reads the same in monochrome.
     let spinner = pulse.map(|frame| format!("{} ", spinner_frame(frame)));
-    let label = matches!(
-        row.kind,
-        TranscriptRowKind::CardAction | TranscriptRowKind::CardGroup | TranscriptRowKind::Evidence
-    )
-    .then(|| {
-        row.spans
-            .iter()
-            .position(|span| span.style.inline == InlineStyle::ToolName)
-    })
-    .flatten();
     let mode = (row.kind == TranscriptRowKind::RunSummary)
         .then(|| {
             row.spans
@@ -2253,10 +2223,12 @@ fn render_transcript_row(
         .spans
         .into_iter()
         .map(|span| {
-            let mut semantic = markdown_span_style(style, span.style, palette);
-            if span.style.inline == InlineStyle::ToolStatus {
-                semantic = semantic.patch(tone_style(row.tone, palette));
-            }
+            let mut semantic = match row.tone {
+                TranscriptRowTone::Action(family, mark) => {
+                    action_span_style(base, span.style, palette, family, mark)
+                }
+                _ => markdown_span_style(style, span.style, palette),
+            };
             if diff && span.style.inline == InlineStyle::DiffGutter {
                 semantic.bg = Some(base.bg.unwrap_or(Color::Reset));
             }
@@ -2275,13 +2247,6 @@ fn render_transcript_row(
             painted
         })
         .collect::<Vec<_>>();
-    if let Some(label) = label {
-        let verb = palette.action_verb(
-            spans[label].content.trim(),
-            row.tone == TranscriptRowTone::Error,
-        );
-        spans[label].style = on_row(base.patch(verb));
-    }
     if let Some(mode) = mode {
         let style = palette.run_mode(spans[mode].content.trim());
         spans[mode].style = on_row(spans[mode].style.patch(style));
@@ -2685,6 +2650,41 @@ fn detail_line(row: DetailViewRow, palette: Palette) -> Line<'static> {
     Line::styled(row.text, style)
 }
 
+fn action_span_style(
+    base: Style,
+    span: TranscriptSpanStyle,
+    palette: Palette,
+    family: ActionFamily,
+    mark: ActionMark,
+) -> Style {
+    let muted = base.fg(palette.muted);
+    match span.inline {
+        InlineStyle::ToolName => base.patch(palette.action_verb(family, mark)),
+        InlineStyle::ToolStatus => base.patch(palette.action_marker(family, mark)),
+        InlineStyle::ToolArgument | InlineStyle::ToolPath
+            if matches!(family, ActionFamily::Exploration | ActionFamily::Summary)
+                && mark == ActionMark::Done =>
+        {
+            muted
+        }
+        InlineStyle::ToolArgument | InlineStyle::ToolPath | InlineStyle::ToolCommand
+            if matches!(mark, ActionMark::Approval | ActionMark::Failed) =>
+        {
+            markdown_span_style(base, span, palette).add_modifier(Modifier::BOLD)
+        }
+        InlineStyle::Normal
+            if matches!(
+                mark,
+                ActionMark::Failed | ActionMark::Denied | ActionMark::Approval
+            ) =>
+        {
+            base.patch(palette.action_marker(family, mark))
+                .add_modifier(Modifier::BOLD)
+        }
+        _ => markdown_span_style(muted, span, palette),
+    }
+}
+
 fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Palette) -> Style {
     let base = semantic
         .tone
@@ -2702,15 +2702,14 @@ fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Pale
         InlineStyle::QuoteMarker => style.fg(palette.muted),
         InlineStyle::ListMarker => style.patch(palette.semantic_list_marker()),
         InlineStyle::TableBorder => style.fg(palette.muted),
-        InlineStyle::ToolName => style.patch(palette.tool_name()),
+        InlineStyle::ToolName | InlineStyle::ToolStatus => style,
         InlineStyle::ToolCommand => style.patch(palette.tool_command()),
         InlineStyle::ToolPath => style.patch(palette.tool_path()),
         InlineStyle::ToolArgument => style.patch(palette.tool_argument()),
-        InlineStyle::ToolStatus => style,
         InlineStyle::ApprovalTag => style
             .fg(palette.warning)
             .bg(palette.surface)
-            .remove_modifier(Modifier::BOLD),
+            .add_modifier(Modifier::BOLD),
         InlineStyle::DiffChange => style,
         InlineStyle::DiffGutter => style.fg(palette.muted),
         // Coloured by its name where the row is drawn.
@@ -8250,10 +8249,15 @@ mod tests {
             .unwrap();
         let palette = Palette::default();
         let (verb_fg, _, verb) = style_at_text(terminal.backend(), "Read ").unwrap();
-        assert_eq!(Some(verb_fg), palette.action_verb("Read", false).fg);
-        assert!(verb.contains(Modifier::BOLD));
+        assert_eq!(
+            Some(verb_fg),
+            palette
+                .action_verb(ActionFamily::Exploration, ActionMark::Done)
+                .fg
+        );
+        assert!(!verb.contains(Modifier::BOLD));
         let (marker_fg, _, _) = style_at_text(terminal.backend(), "•").unwrap();
-        assert_eq!(marker_fg, palette.success);
+        assert_eq!(marker_fg, palette.muted);
     }
 
     #[test]
@@ -8280,7 +8284,7 @@ mod tests {
             .unwrap();
         let palette = Palette::default();
         let (verb_fg, _, verb) = style_at_text(terminal.backend(), "Called ").unwrap();
-        assert_eq!(Some(verb_fg), palette.action_verb("Called", false).fg);
+        assert_eq!(verb_fg, palette.secondary);
         assert!(verb.contains(Modifier::BOLD));
     }
 
@@ -8340,14 +8344,19 @@ mod tests {
         let (read_fg, read_bg, read_mod) = style_at_text(terminal.backend(), "Read ").unwrap();
         let (edit_fg, edit_bg, edit_mod) = style_at_text(terminal.backend(), "Edited ").unwrap();
         let (bash_fg, bash_bg, bash_mod) = style_at_text(terminal.backend(), "Ran ").unwrap();
-        assert_eq!(Some(read_fg), palette.action_verb("Read", false).fg);
-        assert_eq!(Some(edit_fg), palette.action_verb("Edited", false).fg);
+        assert_eq!(
+            Some(read_fg),
+            palette
+                .action_verb(ActionFamily::Exploration, ActionMark::Done)
+                .fg
+        );
+        assert_eq!(edit_fg, palette.heading_2);
         assert_ne!(read_fg, edit_fg);
         assert_eq!(bash_fg, palette.error);
         assert_eq!(read_bg, palette.background);
         assert_eq!(edit_bg, palette.background);
         assert_eq!(bash_bg, palette.background);
-        assert!(read_mod.contains(Modifier::BOLD));
+        assert!(!read_mod.contains(Modifier::BOLD));
         assert!(edit_mod.contains(Modifier::BOLD));
         assert!(bash_mod.contains(Modifier::BOLD));
 
@@ -8359,7 +8368,7 @@ mod tests {
             },
             role: TranscriptRole::Tool,
             kind: TranscriptRowKind::CardAction,
-            tone: TranscriptRowTone::Success,
+            tone: TranscriptRowTone::Action(ActionFamily::Exploration, ActionMark::Done),
             spans: vec![
                 crate::markdown::TranscriptSpan {
                     link: None,
@@ -8416,6 +8425,8 @@ mod tests {
                 );
                 let mut evidence_row = selected_row.clone();
                 evidence_row.kind = TranscriptRowKind::Evidence;
+                evidence_row.tone =
+                    TranscriptRowTone::Action(ActionFamily::External, ActionMark::Done);
                 evidence_row.spans[1].text = "Searched".into();
                 render_transcript_row(
                     frame,
@@ -8435,11 +8446,11 @@ mod tests {
             .unwrap();
         let (sel_fg, sel_bg, sel_mod) = style_at_text(selected_term.backend(), "Read ").unwrap();
         assert_eq!(sel_bg, palette.selected);
-        assert!(sel_mod.contains(Modifier::BOLD));
+        assert!(!sel_mod.contains(Modifier::BOLD));
         assert!(crate::theme::contrast_ratio(sel_fg, palette.selected) >= 4.5);
 
         let (ev_fg, ev_bg, ev_mod) = style_at_text(selected_term.backend(), "Searched ").unwrap();
-        assert_eq!(Some(ev_fg), palette.action_verb("Searched", false).fg);
+        assert_eq!(ev_fg, palette.secondary);
         assert_eq!(ev_bg, palette.background);
         assert!(ev_mod.contains(Modifier::BOLD));
     }
@@ -8481,7 +8492,7 @@ mod tests {
         let screen = draw_cards(&state, &mut TranscriptRowCache::default());
         assert!(
             screen.contains(
-                "• Call linear/save_issue · HY-2 · 2 calls · 1 succeeded · 1 awaiting approval"
+                "? Call linear/save_issue · HY-2 · 2 calls · 1 succeeded · 1 awaiting approval"
             ),
             "{screen}"
         );
@@ -9193,7 +9204,7 @@ mod tests {
             user_bg,
             "{screen}"
         );
-        let chip = palette.action_verb("Background", false);
+        let chip = palette.action_verb(ActionFamily::Execution, ActionMark::Running);
         let buffer = terminal.backend().buffer();
         let (x, y) = (0..buffer.area.height)
             .find_map(|y| {
@@ -9211,6 +9222,24 @@ mod tests {
         assert_eq!(buffer[(x, y)].bg, buffer[(x + 8, y)].bg, "{screen}");
     }
 
+    fn draw_tool_status(state: &UiState, width: u16) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    state,
+                    &mut TranscriptViewport::default(),
+                    &mut TranscriptRowCache::default(),
+                    &PromptEditor::default(),
+                    &connection(),
+                    None,
+                );
+            })
+            .unwrap();
+        terminal
+    }
+
     #[test]
     fn tool_card_status_tones_reach_terminal_cells() {
         let mut state = UiState::unconfigured();
@@ -9223,27 +9252,7 @@ mod tests {
                 detail_source: crate::tool_detail::ToolDetailSource::None,
                 arguments: json!({"path": "README.md"}),
             });
-        let draw = |state: &UiState| {
-            let backend = TestBackend::new(80, 18);
-            let mut terminal = Terminal::new(backend).unwrap();
-            let mut viewport = TranscriptViewport::default();
-            let mut row_cache = TranscriptRowCache::default();
-            terminal
-                .draw(|frame| {
-                    render(
-                        frame,
-                        state,
-                        &mut viewport,
-                        &mut row_cache,
-                        &PromptEditor::default(),
-                        &connection(),
-                        None,
-                    );
-                })
-                .unwrap();
-            terminal
-        };
-        let pending = draw(&state);
+        let pending = draw_tool_status(&state, 80);
         assert!(
             pending
                 .backend()
@@ -9253,17 +9262,15 @@ mod tests {
         let palette = Palette::default();
         let (pending_fg, _, pending_modifiers) =
             style_at_text(pending.backend(), "Read README.md").unwrap();
-        let verb = palette.action_verb("Read", false);
-        assert_eq!(Some(pending_fg), verb.fg);
-        // The pending row keeps its bullet; the words carry the state.
+        assert_eq!(pending_fg, palette.warning);
         assert_eq!(
-            style_at_text(pending.backend(), "• Read").unwrap().0,
-            Palette::default().primary
+            style_at_text(pending.backend(), "? Read").unwrap().0,
+            palette.warning
         );
         assert!(pending_modifiers.contains(Modifier::BOLD));
         let (fg, bg, modifiers) = style_at_text(pending.backend(), " awaiting approval ").unwrap();
         assert_eq!((fg, bg), (palette.warning, palette.surface));
-        assert!(!modifiers.contains(Modifier::BOLD));
+        assert!(modifiers.contains(Modifier::BOLD));
 
         state
             .transcript
@@ -9271,13 +9278,18 @@ mod tests {
         state
             .transcript
             .observe_tool_result(tool_result("call-1", "contents"));
-        let complete = draw(&state);
+        let complete = draw_tool_status(&state, 80);
         assert!(!complete.backend().to_string().contains("awaiting approval"));
         assert!(complete.backend().to_string().contains("Read README.md"));
         assert!(!complete.backend().to_string().contains("contents"));
         let (success_fg, success_bg, success_modifiers) =
             style_at_text(complete.backend(), "Read README.md").unwrap();
-        assert_eq!(Some(success_fg), verb.fg);
+        assert_eq!(
+            Some(success_fg),
+            palette
+                .action_verb(ActionFamily::Exploration, ActionMark::Done)
+                .fg
+        );
         // The verb has no fill, so it sits on the row's own background.
         assert_eq!(
             success_bg,
@@ -9289,11 +9301,11 @@ mod tests {
         assert!(!complete.backend().to_string().contains('▸'));
         assert_eq!(
             style_at_text(complete.backend(), "• Read").unwrap().0,
-            Palette::default().success
+            palette.muted
         );
         assert_eq!(
             style_at_text(complete.backend(), "README.md").unwrap().0,
-            Palette::default().foreground
+            palette.muted
         );
         assert!(
             !style_at_text(complete.backend(), "README.md")
@@ -9301,7 +9313,7 @@ mod tests {
                 .2
                 .contains(Modifier::UNDERLINED)
         );
-        assert!(success_modifiers.contains(Modifier::BOLD));
+        assert!(!success_modifiers.contains(Modifier::BOLD));
 
         let mut shell = UiState::unconfigured();
         shell.transcript.append_prompt("build".into());
@@ -9316,7 +9328,7 @@ mod tests {
         let mut shell_result = tool_result("shell-1", "ok");
         shell_result.name = "bash".into();
         shell.transcript.observe_tool_result(shell_result);
-        let shell = draw(&shell);
+        let shell = draw_tool_status(&shell, 80);
         // The command is syntax-highlighted in place, without weight.
         let buffer = shell.backend().buffer();
         let (x, y) = (0..buffer.area.height)
@@ -9752,7 +9764,7 @@ mod tests {
             },
             role: TranscriptRole::Tool,
             kind,
-            tone: TranscriptRowTone::Success,
+            tone: TranscriptRowTone::Action(ActionFamily::Exploration, ActionMark::Done),
             spans,
             gutter,
             group_gutter: RowGutter::None,
@@ -9765,7 +9777,7 @@ mod tests {
         let action = row(
             TranscriptRowKind::CardAction,
             vec![
-                span("✓  ", InlineStyle::ToolStatus),
+                span("•  ", InlineStyle::ToolStatus),
                 span("Read", InlineStyle::ToolName),
                 span("  a.rs", InlineStyle::Normal),
             ],
@@ -9819,13 +9831,13 @@ mod tests {
                 .unwrap();
             let screen = terminal.backend().to_string();
             // The hint appears only on the selected copy of the action row.
-            assert_eq!(screen.matches("✓  Read  a.rs").count(), 2, "{screen}");
+            assert_eq!(screen.matches("•  Read  a.rs").count(), 2, "{screen}");
             assert_eq!(screen.matches("(→ to expand)").count(), 1, "{screen}");
             assert!(screen.contains("└ out"), "{screen}");
 
             let (fg, bg, modifiers) = style_at_text(terminal.backend(), "Read ").unwrap();
-            let chip = palette.action_verb("Read", false);
-            assert!(modifiers.contains(Modifier::BOLD));
+            let chip = palette.action_verb(ActionFamily::Exploration, ActionMark::Done);
+            assert!(!modifiers.contains(Modifier::BOLD));
             assert!(!modifiers.contains(Modifier::REVERSED));
             assert_eq!(fg, chip.fg.unwrap_or(palette.foreground));
             // The chip has no fill, so the gap after it shares the label's background.
@@ -9835,6 +9847,52 @@ mod tests {
                 style_at_text(terminal.backend(), "└").unwrap().0,
                 palette.muted
             );
+        }
+    }
+
+    #[test]
+    fn retry_preserves_failed_check() {
+        let mut state = UiState::unconfigured();
+        state.transcript.append_prompt("test".into());
+        for (id, exit) in [("fail", 1), ("retry", 0)] {
+            state
+                .transcript
+                .observe_tool_call(crate::tool_cards::ToolCallInput {
+                    call_id: id.into(),
+                    name: "bash".into(),
+                    arguments: json!({"command": "cargo test"}),
+                    detail_source: crate::tool_detail::ToolDetailSource::None,
+                });
+            let mut result = tool_result(
+                id,
+                if exit == 0 {
+                    "ok"
+                } else {
+                    "error: expected 200"
+                },
+            );
+            result.name = "bash".into();
+            result.exit_code = Some(exit);
+            result.output_has_exit_status = true;
+            result.is_error = exit != 0;
+            state.transcript.observe_tool_result(result);
+        }
+        for width in [30, 40, 80] {
+            let terminal = draw_tool_status(&state, width);
+            let screen = terminal.backend();
+            let palette = Palette::default();
+            for (text, fg) in [
+                ("✗ Ran", palette.error),
+                ("exit 1", palette.error),
+                ("error: expected 200", palette.error),
+                ("✓ Ran cargo test", palette.success),
+            ] {
+                assert_eq!(
+                    style_at_text(screen, text).map(|s| s.0),
+                    Some(fg),
+                    "{text}: {screen}"
+                );
+            }
         }
     }
 
@@ -9877,7 +9935,7 @@ mod tests {
             anchor,
             role: TranscriptRole::Tool,
             kind: TranscriptRowKind::CardAction,
-            tone: TranscriptRowTone::Success,
+            tone: TranscriptRowTone::Action(ActionFamily::Execution, ActionMark::Done),
             spans: vec![crate::markdown::TranscriptSpan {
                 link: None,
                 text: "• Ran cargo test".into(),
@@ -10829,7 +10887,7 @@ mod tests {
     #[test]
     fn status_markers_are_distinct_single_column_shapes() {
         use crate::tool_cards::ToolStatus;
-        let marker = |status| crate::transcript_view::status_marker(status).trim_end();
+        let marker = |status| ActionMark::from(status).marker().trim_end();
         for status in [
             ToolStatus::Requested,
             ToolStatus::AwaitingApproval,
@@ -10846,6 +10904,8 @@ mod tests {
             assert_eq!(frame.width(), 1);
         }
         let outcomes = [
+            ActionMark::Verified.marker().trim_end(),
+            marker(ToolStatus::AwaitingApproval),
             marker(ToolStatus::Done),
             marker(ToolStatus::Error),
             marker(ToolStatus::Denied),

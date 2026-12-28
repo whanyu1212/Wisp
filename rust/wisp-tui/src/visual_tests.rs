@@ -1247,6 +1247,53 @@ fn user_and_code_surfaces_fill_only_their_allocated_rows() {
 }
 
 #[test]
+fn approval_survives_narrow_selection() {
+    for depth in [
+        ColorDepth::TrueColor,
+        ColorDepth::Ansi256,
+        ColorDepth::Ansi16,
+    ] {
+        for no_color in [false, true] {
+            let mut ui = LiveUi {
+                color_depth: depth,
+                no_color,
+                ..LiveUi::default()
+            };
+            let id = ui
+                .state
+                .transcript
+                .observe_approval_requested(ToolCallInput {
+                    call_id: "stage".into(),
+                    name: "bash".into(),
+                    arguments: json!({"command": "git add src/auth.rs tests/refresh.rs"}),
+                    detail_source: tool_detail::ToolDetailSource::None,
+                });
+            ui.browse_selected = Some(BrowseTarget::Entry(id));
+            for width in [30, 40, 80] {
+                let buffer = draw(&mut ui, width, 20);
+                let y = row_containing(&buffer, "awaiting approval");
+                let row = buffer_row(&buffer, y);
+                assert!(row.contains("? "), "{depth:?} {width} {row:?}");
+                let x = u16::try_from(row[..row.find('?').unwrap()].chars().count()).unwrap();
+                let marker = &buffer[(x, y)];
+                if ui.palette().shows_bands() {
+                    assert_eq!(marker.bg, depth.downconvert(ui.palette().selected));
+                } else {
+                    assert!(marker.modifier.contains(Modifier::REVERSED));
+                }
+            }
+            ui.state
+                .transcript
+                .observe_approval_resolved("stage", false, None);
+            let denied = draw(&mut ui, 30, 20);
+            let y = row_containing(&denied, "⊘ Run");
+            assert!(buffer_row(&denied, y).contains("· denied"));
+            assert!(!screen_text(&denied).contains("awaiting approval"));
+        }
+    }
+}
+
+#[test]
 fn approval_tag_survives_clipping_and_low_colour_then_disappears() {
     for depth in [ColorDepth::Ansi16, ColorDepth::Ansi256] {
         let mut ui = LiveUi {
@@ -1259,7 +1306,7 @@ fn approval_tag_survives_clipping_and_low_colour_then_disappears() {
             detail_source: tool_detail::ToolDetailSource::None,
         });
         let buffer = draw(&mut ui, 80, 20);
-        let y = row_containing(&buffer, "Run cargo test");
+        let y = row_containing(&buffer, "? Run cargo test");
         let line = buffer_row(&buffer, y);
         let byte = line
             .find(" awaiting approval ")
@@ -1270,7 +1317,7 @@ fn approval_tag_survives_clipping_and_low_colour_then_disappears() {
             let cell = &buffer[(col, y)];
             assert_eq!(cell.fg, depth.downconvert(palette.warning));
             assert_eq!(cell.bg, depth.downconvert(palette.surface));
-            assert!(!cell.modifier.contains(Modifier::BOLD));
+            assert!(cell.modifier.contains(Modifier::BOLD));
         }
         ui.state
             .transcript

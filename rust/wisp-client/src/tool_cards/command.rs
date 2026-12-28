@@ -116,7 +116,16 @@ fn classify(words: &[&str]) -> Option<(Label, ActionKind)> {
                 | "--show-files"
                 | "--show-settings"
                 | "--collect-only"
+                | "--collectonly"
                 | "--co"
+                | "--markers"
+                | "--fixtures"
+                | "--funcargs"
+                | "--fixtures-per-test"
+                | "--setup-only"
+                | "--setuponly"
+                | "--setup-plan"
+                | "--setupplan"
         )
     }) {
         return None;

@@ -1,6 +1,7 @@
 //! Presentation-only palettes, loaded from `theme_catalog.json`.
 
 use crate::color_depth::ColorDepth;
+use crate::transcript_view::{ActionFamily, ActionMark};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use serde::{Deserialize, Deserializer};
@@ -191,12 +192,6 @@ impl Palette {
             .add_modifier(Modifier::BOLD)
     }
 
-    pub fn tool_name(self) -> Style {
-        Style::default()
-            .fg(self.accent)
-            .add_modifier(Modifier::BOLD)
-    }
-
     /// A tool-specific label: the tool's hue on the plain background, in bold, so a column
     /// of stacked rows reads as labels rather than blocks. Where the hue is too faint on the
     /// background, the text moves toward the foreground until it reads; monochrome palettes
@@ -221,10 +216,7 @@ impl Palette {
             _ => self.muted,
         };
         let accent = mix(accent, self.secondary, 0.15);
-        let text = (0..=20)
-            .map(|step| mix(self.foreground, accent, f64::from(step) / 20.0))
-            .find(|text| contrast_ratio(*text, self.background) >= 4.5)
-            .unwrap_or(self.foreground);
+        let text = self.readable_on(accent, self.background);
         Style::default().fg(text).add_modifier(Modifier::BOLD)
     }
 
@@ -239,22 +231,49 @@ impl Palette {
         Style::default().fg(color).add_modifier(Modifier::BOLD)
     }
 
-    /// The verb that opens a tool call's line: the tool's hue on the plain background in
-    /// bold, or the error colour when the call failed. Unrecognized tool names fall back to
-    /// bold body text; monochrome palettes use bold alone.
-    pub fn action_verb(self, label: &str, failed: bool) -> Style {
+    /// Use the same family across verb tenses. A check and an ordinary command
+    /// can both say `Ran`, but only one describes verification.
+    pub fn action_verb(self, family: ActionFamily, mark: ActionMark) -> Style {
+        let quiet = mark == ActionMark::Cancelled
+            || (mark == ActionMark::Done
+                && matches!(
+                    family,
+                    ActionFamily::Summary | ActionFamily::Exploration | ActionFamily::Other
+                ));
+        let mut style = Style::default();
+        if !quiet {
+            style = style.add_modifier(Modifier::BOLD);
+        }
         if self.monochrome {
-            return Style::default().add_modifier(Modifier::BOLD);
+            return style;
         }
-        if failed {
-            return Style::default().fg(self.error).add_modifier(Modifier::BOLD);
-        }
-        if let Some(category) = tool_hue_category(label) {
-            return self.chip(category);
-        }
-        Style::default()
-            .fg(self.foreground)
-            .add_modifier(Modifier::BOLD)
+        let color = match mark {
+            ActionMark::Failed => self.error,
+            ActionMark::Approval => self.warning,
+            ActionMark::Cancelled => self.muted,
+            _ => match family {
+                ActionFamily::Exploration => mix(self.secondary, self.muted, 0.4),
+                ActionFamily::Change => self.heading_2,
+                ActionFamily::Execution => self.primary,
+                ActionFamily::Verification => self.heading_1,
+                ActionFamily::External | ActionFamily::Summary => self.secondary,
+                ActionFamily::Coordination => mix(self.heading_2, self.secondary, 0.5),
+                ActionFamily::Other => self.foreground,
+            },
+        };
+        style.fg(self.readable_on(color, self.background))
+    }
+
+    pub fn action_marker(self, family: ActionFamily, mark: ActionMark) -> Style {
+        let color = match mark {
+            ActionMark::Done if family == ActionFamily::Change => self.heading_2,
+            ActionMark::Done | ActionMark::Cancelled => self.muted,
+            ActionMark::Verified => self.success,
+            ActionMark::Approval | ActionMark::Denied => self.warning,
+            ActionMark::Running => self.primary,
+            ActionMark::Failed => self.error,
+        };
+        Style::default().fg(self.readable_on(color, self.background))
     }
 
     pub fn tool_argument(self) -> Style {
@@ -848,34 +867,6 @@ pub(crate) fn resolve_mode(family: &str, mode: &str) -> Option<&'static Theme> {
 
 pub(crate) fn default_theme() -> &'static Theme {
     named(&catalog().default).expect("catalog default exists")
-}
-
-fn tool_hue_category(label: &str) -> Option<&'static str> {
-    let trimmed = label.trim().trim_end_matches(':');
-    match trimmed {
-        "Read"
-        | "Reading"
-        | "Read saved session"
-        | "Reading saved session"
-        | "Open"
-        | "Opened"
-        | "Opening"
-        | "Load"
-        | "Loaded"
-        | "Loading" => Some("Read"),
-        "Search" | "Searched" | "Searching" => Some("Search"),
-        "List" | "Listed" | "Listing" => Some("List"),
-        "Explore" | "Explored" | "Exploring" | "Activity" => Some("Explore"),
-        "Bash" | "Shell" | "!" | "Run" | "Ran" | "Running" | "Start" | "Starting" | "Started"
-        | "Script" | "Run codemode" | "Ran codemode" | "Running codemode" => Some("Bash"),
-        "Edit" | "Edited" | "Editing" | "Propose" | "Proposed" | "Proposing" => Some("Edit"),
-        "Write" | "Wrote" | "Writing" | "Created" | "Type" | "Typed" | "Typing" | "Click"
-        | "Clicked" | "Clicking" | "Capture" | "Captured" | "Capturing" => Some("Write"),
-        "MCP" | "Call" | "Called" | "Calling" | "Calls to" | "Request" | "Requested"
-        | "Requesting" | "Subagent" | "Delegate" | "Delegated" | "Delegating" => Some("MCP"),
-        "Process" | "Background" => Some("Process"),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

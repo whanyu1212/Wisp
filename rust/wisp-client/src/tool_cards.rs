@@ -2604,6 +2604,15 @@ mod tests {
     #[test]
     fn listings_stay_generic() {
         let listings = [
+            "pytest --markers",
+            "uv run pytest --fixtures",
+            "pytest --funcargs",
+            "pytest --fixtures-per-test",
+            "pytest --setup-only",
+            "pytest --setup-plan",
+            "pytest --collectonly",
+            "pytest --setupplan",
+            "pytest --setuponly",
             "cargo test -- --list",
             "cargo test -- --help",
             "npx playwright test --list",
