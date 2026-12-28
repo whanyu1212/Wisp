@@ -1033,12 +1033,19 @@ fn diff_previews_match_the_mockup_and_keep_full_review_available() {
             let mut ui = fixture("diff-previews");
             ui.theme.active = selected;
             ui.no_color = no_color;
-            let palette = ui.palette();
-            for width in [40, 80, 200, 80] {
+            let palette = ui.palette().inline_diff();
+            for width in [40, 80, 200, 80, 40] {
                 let buffer = draw(&mut ui, width, 64);
                 let removed = row_containing(&buffer, ".mermaid svg * {");
                 let added = row_containing(&buffer, "await page.goto");
-                let omission = row_containing(&buffer, "5 more changed lines");
+                let omission = row_containing(
+                    &buffer,
+                    if width == 40 {
+                        "5 more changed lines"
+                    } else {
+                        "2 more changed lines"
+                    },
+                );
                 let column = if ui.side_panel.docked() {
                     ui.side_panel.split(buffer.area).0.width
                 } else {
@@ -1047,14 +1054,18 @@ fn diff_previews_match_the_mockup_and_keep_full_review_available() {
                 for x in [column / 2, column - 5] {
                     assert_eq!(buffer[(x, removed)].bg, palette.deletion_background);
                     assert_eq!(buffer[(x, added)].bg, palette.addition_background);
-                    assert_eq!(buffer[(x, omission)].bg, palette.surface);
+                    assert_eq!(
+                        buffer[(x, omission)].bg,
+                        palette.base().bg.unwrap_or(Color::Reset)
+                    );
                 }
                 let screen = buffer
                     .content
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>();
-                assert!(!screen.contains("menu.click"));
+                assert_eq!(screen.contains("menu.click"), width > 40);
+                assert!(!screen.contains("page.keyboard.press"));
                 assert!(!screen.contains("⋯ ▸"));
             }
             let entry = ui.state.transcript.entries().last().unwrap();
@@ -1078,7 +1089,7 @@ async fn browse_enter_opens_diff_review() {
     let mut ui = fixture("diff-previews");
     let (writer, _receiver) = mpsc::channel(4);
     let buffer = draw(&mut ui, 100, 64);
-    row_containing(&buffer, "browse, then Enter to review");
+    row_containing(&buffer, "2 more changed lines · browse → Enter");
 
     press(&mut ui, &writer, KeyCode::F(6)).await;
     draw(&mut ui, 100, 64);
@@ -1121,7 +1132,7 @@ async fn click_opens_diff_review() {
     ui.mouse_enabled = true;
     let (writer, _receiver) = mpsc::channel(4);
     let buffer = draw(&mut ui, 100, 64);
-    let note = row_containing(&buffer, "5 more changed lines · click to review");
+    let note = row_containing(&buffer, "2 more changed lines · click to review");
     let added = row_containing(&buffer, "await page.goto");
 
     // A changed line of the preview stays inert, so a press there can select its text.
@@ -1521,7 +1532,7 @@ fn diff_band_skips_line_numbers() {
                 ui.theme.active = theme;
                 ui.no_color = no_color;
                 ui.color_depth = depth;
-                let palette = ui.palette();
+                let palette = ui.palette().inline_diff();
                 let shown = |color| depth.downconvert(color);
                 let canvas = shown(palette.base().bg.unwrap_or(Color::Reset));
                 let buffer = draw(&mut ui, 100, 64);
@@ -1563,7 +1574,7 @@ fn diff_band_skips_line_numbers() {
 #[test]
 fn wrapped_diff_band_aligns() {
     let mut ui = fixture("diff-previews");
-    let palette = ui.palette();
+    let palette = ui.palette().inline_diff();
     let buffer = draw(&mut ui, 40, 64);
     let band_start = |y: u16| {
         (0..buffer.area.width)
@@ -2200,6 +2211,15 @@ fn capture_conversation_screens() {
     let output =
         PathBuf::from(std::env::var_os("WISP_VISUAL_OUTPUT").expect("set WISP_VISUAL_OUTPUT"));
     fs::create_dir_all(&output).unwrap();
+    // Fit the expanded edit group and all six rows of the new-file preview.
+    let mut diffs = fixture("diff-previews");
+    diffs.theme.active = theme::resolve("ember").unwrap();
+    write_capture(
+        &mut diffs,
+        100,
+        34,
+        output.join("rust-diff-previews-ember-100x34.json"),
+    );
     let mut permissions = fixture("welcome");
     permissions.discovery_view = Some(DiscoveryView::permissions());
     for (tab, mut ui) in [

@@ -20,7 +20,7 @@ const captures = [
     frame: "rust-welcome-permissions-vapor-170x48",
     homepage: true,
   },
-  { output: "tui-diff-previews", frame: "rust-diff-previews-ember-100x30" },
+  { output: "tui-diff-previews", frame: "rust-diff-previews-ember-100x34" },
   { output: "tui-approval", frame: "rust-approval-ember-100x30" },
   { output: "tui-mcp", frame: "rust-mcp-ember-100x30" },
   { output: "tui-new-turn", frame: "rust-new-turn-ember-100x30" },
