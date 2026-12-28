@@ -21,11 +21,17 @@ preview under the action line, which carries the change counts (and `new file` f
 Inline previews use one full-width column at every terminal size, including additions-only and
 deletions-only changes. Rows keep stable `+`/`−` signs, quiet themed backgrounds, and syntax coloring
 where the file extension is recognized. A compact line-number gutter shows the old line for a
-removal and the new line for an addition or context; edit fragments use **fragment-relative**
-numbers because the edit arguments do not carry file positions. Previews show up to three changed
-lines with nearby context. Larger previews end at a hunk boundary when possible; an explicit
-omission says how many changed lines remain and points to Enter for review. Wrapped continuations
-keep an indented gutter. The full retained edit remains available in review, including split view.
+removal and the new line for an addition or context. When file positions are unavailable,
+`fragment lines` means the numbers are relative to the edit fragment.
+
+At **Medium** verbosity, each preview uses up to six screen rows for code, context, and hunk
+separators. Wrapped lines count toward that limit and keep an indented gutter. Wisp drops
+context first, keeps complete hunks when possible, and shows both sides of a large replacement
+together. If even the first pair cannot fit, the change counts and review link remain visible.
+The link counts hidden changed lines. Click it with mouse support enabled, or press `F6` to
+browse and `Enter` to review the edit. **Low** hides previews by default; **High** shows the
+full retained diff inline.
+
 Visible diff lines and shell-output tails keep their normal colors up to the omission marker;
 the marker identifies hidden content without fading the displayed text.
 Separate hunks are divided by `⋯`, and `⏎ trailing newline added/removed` appears only when the

@@ -1335,8 +1335,11 @@ fn random_logo_is_resolved_once_and_redraws_do_not_change_it() {
 #[test]
 fn every_theme_keeps_diff_text_and_changed_words_readable() {
     for theme in theme::themes() {
-        for monochrome in [false, true] {
-            let palette = theme.palette(monochrome);
+        for palette in [
+            theme.palette(false),
+            theme.palette(true),
+            theme.palette(false).inline_diff(),
+        ] {
             for background in [palette.addition_background, palette.deletion_background] {
                 let base = Style::default().fg(palette.foreground).bg(background);
                 let emphasis = palette.diff_change(base);

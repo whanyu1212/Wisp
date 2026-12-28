@@ -7,6 +7,8 @@
 //! gutters (fragment-relative for edits), and the words that differ between a deleted line and its replacement
 //! are marked so a rewrap reads as a rewrap.
 
+mod compact;
+
 use std::ops::Range;
 
 use similar::{ChangeTag, TextDiff};
@@ -27,41 +29,46 @@ type WordRanges = Vec<Range<usize>>;
 /// A diff card's preview text, with byte ranges for row tones and changed words.
 pub(crate) struct DiffCardPreview {
     pub text: String,
-    pub tones: Vec<(Range<usize>, TranscriptRowTone)>,
+    pub tones: Vec<(Range<usize>, TranscriptRowTone, Option<u64>)>,
     pub emphasis: Vec<Range<usize>>,
     pub syntax: Vec<crate::syntax::SyntaxToken>,
     pub gutters: Vec<Range<usize>>,
 }
 
-/// Build the collapsed card preview for a diff presentation.
-///
-/// Rows are filtered before the collapsed row budget is applied, so hunk headers and
-/// notes do not crowd out changed lines.
 /// What opens the row that stands for a diff's hidden changes.
 pub(crate) const MORE_MARKER: &str = "▸ ";
 
-/// The preview of a diff under its card. `click_opens_review` words the note on its
-/// hidden changes for a terminal where a click on that note opens the review.
-/// When `full` is true, all retained diff rows are included without truncating to
-/// [`coherent_preview_rows`].
-pub(crate) fn preview(
-    detail: &ToolDetailPresentation,
-    click_opens_review: bool,
-    full: bool,
-) -> DiffCardPreview {
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Preview {
+    /// Approval and manually opened Low cards keep their fixed source-line budget.
+    Bounded {
+        click_hints: bool,
+    },
+    Inline {
+        width: usize,
+        click_hints: bool,
+    },
+    Full,
+}
+
+pub(crate) fn preview(detail: &ToolDetailPresentation, mode: Preview) -> DiffCardPreview {
     let gutter = detail
         .rows
         .iter()
         .any(|row| row.old_line.is_some() || row.new_line.is_some());
     let card = card_rows(&detail.rows);
-    let rows = if full {
-        card
-    } else {
-        coherent_preview_rows(
-            &card,
-            detail.additions.saturating_add(detail.deletions),
-            click_opens_review,
-        )
+    let changes = detail.additions.saturating_add(detail.deletions);
+    let rows = match mode {
+        Preview::Full => card,
+        Preview::Bounded { click_hints } => coherent_preview_rows(&card, changes, click_hints),
+        Preview::Inline { width, click_hints } => compact::select(
+            card,
+            detail.additions,
+            detail.deletions,
+            gutter,
+            width,
+            click_hints,
+        ),
     };
     let emphasis = row_emphasis(&rows);
     let mut preview = DiffCardPreview {
@@ -96,9 +103,16 @@ pub(crate) fn preview(
         let (line, content_start) = format_row(row, gutter);
         preview.text.push_str(&line);
         let end = preview.text.len();
-        let tone = row_tone(row.kind);
+        let tone = match (mode, row.kind) {
+            (Preview::Inline { .. }, DetailRowKind::Context | DetailRowKind::Hunk) => {
+                TranscriptRowTone::Muted
+            }
+            (Preview::Inline { .. }, DetailRowKind::Omission) => TranscriptRowTone::DiffMore,
+            _ => row_tone(row.kind),
+        };
         if tone != TranscriptRowTone::Default && start < end {
-            preview.tones.push((start..end, tone));
+            let source = (row.kind != DetailRowKind::Omission).then_some(row.key);
+            preview.tones.push((start..end, tone, source));
         }
         let offset = start + content_start;
         if content_start > 0 {
@@ -108,6 +122,7 @@ pub(crate) fn preview(
             DetailRowKind::Deletion => old_syntax
                 .as_ref()
                 .and_then(|lines| old_by_row[row_index].and_then(|i| lines.get(i))),
+            DetailRowKind::Context if tone == TranscriptRowTone::Muted => None,
             DetailRowKind::Addition | DetailRowKind::Context => new_syntax
                 .as_ref()
                 .and_then(|lines| new_by_row[row_index].and_then(|i| lines.get(i))),
@@ -216,7 +231,7 @@ impl DiffCardPreview {
         }
         let start = self.text.len();
         self.text.push_str(line);
-        self.tones.push((start..self.text.len(), tone));
+        self.tones.push((start..self.text.len(), tone, None));
     }
 }
 
@@ -504,6 +519,106 @@ mod tests {
     }
 
     #[test]
+    fn compact_hunks_stay_separate() {
+        use DetailRowKind::{Addition, Context, Deletion, Hunk};
+        let mut rows = vec![
+            row(Context, "start"),
+            row(Deletion, "first"),
+            row(Context, "gap"),
+            row(Context, "gap"),
+            row(Addition, "second"),
+            row(Hunk, "⋯"),
+            row(Deletion, "old"),
+            row(Addition, "new"),
+        ];
+        let preview = compact::select(rows.clone(), 2, 2, false, 60, false);
+        assert_eq!(
+            preview
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "⋯", "second", "⋯", "old", "new"]
+        );
+        rows.push(row(Addition, "extra"));
+        let preview = compact::select(rows, 3, 2, false, 60, false);
+        assert_eq!(
+            &preview[..3],
+            &[
+                row(Deletion, "first"),
+                row(Hunk, "⋯"),
+                row(Addition, "second")
+            ]
+        );
+        assert_eq!(preview[3].text, "▸ 3 more changed lines · browse → Enter");
+        assert_eq!(preview.len(), 4);
+    }
+
+    #[test]
+    fn retention_never_fakes_deletions() {
+        use crate::tool_detail::{
+            DETAIL_EXPANDED_MAX_BYTES, DETAIL_EXPANDED_MAX_ROWS, select_detail_rows,
+        };
+        let mut rows = vec![row(DetailRowKind::Hunk, "@@ edit @@")];
+        rows.extend((0..200).map(|_| row(DetailRowKind::Deletion, "before")));
+        rows.extend((0..200).map(|_| row(DetailRowKind::Addition, "after")));
+        let detail = ToolDetailPresentation {
+            kind: crate::tool_detail::DetailPresentationKind::DiffModify,
+            title: "M file.txt".into(),
+            summary: "+200 -200".into(),
+            additions: 200,
+            deletions: 200,
+            rows: select_detail_rows(&rows, DETAIL_EXPANDED_MAX_ROWS, DETAIL_EXPANDED_MAX_BYTES),
+            truncated: false,
+        };
+        let inline = preview(
+            &detail,
+            Preview::Inline {
+                width: 80,
+                click_hints: false,
+            },
+        );
+        assert_eq!(inline.text, "▸ 400 more changed lines · browse → Enter");
+    }
+
+    #[test]
+    fn retention_stops_at_complete_pairs() {
+        use crate::tool_detail::{
+            DETAIL_EXPANDED_MAX_BYTES, DETAIL_EXPANDED_MAX_ROWS, select_detail_rows,
+        };
+        let mut rows = vec![row(DetailRowKind::Hunk, "@@ edit @@")];
+        rows.extend((0..197).map(|i| row(DetailRowKind::Deletion, &format!("old {i}"))));
+        rows.extend((0..203).map(|i| row(DetailRowKind::Addition, &format!("new {i}"))));
+        let retained =
+            select_detail_rows(&rows, DETAIL_EXPANDED_MAX_ROWS, DETAIL_EXPANDED_MAX_BYTES);
+        let preview = compact::select(card_rows(&retained), 203, 197, false, 80, false);
+        assert_eq!(
+            preview
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "old 0",
+                "new 0",
+                "▸ 398 more changed lines · browse → Enter"
+            ]
+        );
+    }
+
+    #[test]
+    fn compact_pairs_respect_byte_limits() {
+        let rows = [
+            row(DetailRowKind::Deletion, "short"),
+            row(
+                DetailRowKind::Addition,
+                &"x".repeat(DETAIL_COLLAPSED_MAX_BYTES),
+            ),
+        ];
+        let preview = compact::select(rows.into(), 1, 1, false, 10_000, true);
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].text, "▸ 2 more changed lines · click to review");
+    }
+
+    #[test]
     fn preview_omission_includes_changes_evicted_by_the_retained_detail_budget() {
         use crate::tool_detail::{
             DETAIL_EXPANDED_MAX_BYTES, DETAIL_EXPANDED_MAX_ROWS, DetailPresentationKind,
@@ -533,7 +648,20 @@ mod tests {
                 rows,
                 truncated: false,
             };
-            let preview = preview(&detail, false, false);
+            let inline = preview(
+                &detail,
+                Preview::Inline {
+                    width: 80,
+                    click_hints: false,
+                },
+            );
+            assert!(
+                inline.text.contains("494 more changed lines"),
+                "{}",
+                inline.text
+            );
+            assert!(!inline.text.contains("line 499"));
+            let preview = preview(&detail, Preview::Bounded { click_hints: false });
             assert!(
                 preview.text.contains("497 more changed lines"),
                 "{}",
@@ -698,7 +826,7 @@ mod tests {
             ],
             truncated: false,
         };
-        let card = preview(&detail, false, false);
+        let card = preview(&detail, Preview::Bounded { click_hints: false });
         let comment_pos = card.text.find("still comment").unwrap();
         let comment_class = card
             .syntax
@@ -729,10 +857,10 @@ mod tests {
                 .collect(),
             truncated: false,
         };
-        let compact = preview(&detail, false, false);
+        let compact = preview(&detail, Preview::Bounded { click_hints: false });
         assert!(compact.text.contains("3 more changed lines"));
 
-        let full = preview(&detail, false, true);
+        let full = preview(&detail, Preview::Full);
         assert!(!full.text.contains("more changed"));
         for n in 1..=6 {
             assert!(full.text.contains(&format!("line {n}")), "{}", full.text);

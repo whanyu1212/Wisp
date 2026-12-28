@@ -180,6 +180,7 @@ pub enum TranscriptRowTone {
     Error,
     DiffAddition,
     DiffDeletion,
+    DiffMore,
     /// A row of a framed block, such as a diff preview's unchanged line or shell
     /// output, on the block's surface.
     Surface,
@@ -673,6 +674,8 @@ struct CardDetailTone {
     start: usize,
     end: usize,
     tone: TranscriptRowTone,
+    /// Stable across changes in the amount of context and the wrap width.
+    diff_key: Option<u64>,
 }
 
 /// How a card text row styles its source text: the action line's status, name,
@@ -950,6 +953,29 @@ impl CardProjection {
             .saturating_add(std::mem::size_of::<Self>())
     }
 
+    /// Preserve the retained line and byte within it. When a change no longer
+    /// fits, its review link is the closest available location.
+    fn resized_diff_offset(&self, prior: &Self, offset: usize) -> usize {
+        let Some(old) = prior
+            .detail_tones
+            .iter()
+            .find(|line| (line.start..line.end).contains(&offset))
+        else {
+            return 0;
+        };
+        if let Some(line) = self
+            .detail_tones
+            .iter()
+            .find(|line| line.diff_key == old.diff_key && line.tone == old.tone)
+        {
+            return (line.start + (offset - old.start)).min(line.end - 1);
+        }
+        if old.tone == TranscriptRowTone::Muted {
+            return 0;
+        }
+        self.detail_tones.last().map_or(0, |line| line.start)
+    }
+
     fn detail_tone(&self, absolute_offset: usize) -> TranscriptRowTone {
         let offset = absolute_offset.saturating_sub(self.detail_base);
         self.detail_tones
@@ -970,9 +996,7 @@ struct CardKey {
     entry_id: TranscriptEntryId,
     layout_epoch: u64,
     expanded_output: bool,
-    /// Whether a diff's note on its hidden changes names a click; see `FoldState`.
-    click_hints: bool,
-    verbosity: Verbosity,
+    diff: crate::diff_card::Preview,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2176,13 +2200,28 @@ impl TranscriptRowCache {
         }
     }
 
-    fn card_snapshot(&mut self, entry: &TranscriptEntry) -> Option<Arc<CardProjection>> {
+    fn card_snapshot(
+        &mut self,
+        entry: &TranscriptEntry,
+        width: usize,
+    ) -> Option<Arc<CardProjection>> {
+        use crate::diff_card::Preview;
+        let click_hints = self.fold.click_hints;
+        // Only Medium diffs change their source rows on resize. Reuse all other
+        // projections, including the potentially large High and shell previews.
+        let diff = match self.fold.verbosity {
+            Verbosity::High => Preview::Full,
+            Verbosity::Medium if retained_diff(entry).is_some() => Preview::Inline {
+                width: result_width(width),
+                click_hints,
+            },
+            _ => Preview::Bounded { click_hints },
+        };
         let key = CardKey {
             entry_id: entry.id,
             layout_epoch: entry.layout_epoch(),
             expanded_output: self.fold.is_output_expanded(entry.id),
-            click_hints: self.fold.click_hints,
-            verbosity: self.fold.verbosity,
+            diff,
         };
         if let Some(cached) = self.cards.get(&key) {
             let snapshot = Arc::clone(cached);
@@ -2190,12 +2229,7 @@ impl TranscriptRowCache {
             self.card_order.push_back(key);
             return Some(snapshot);
         }
-        let snapshot = Arc::new(card_projection(
-            entry,
-            key.expanded_output,
-            key.click_hints,
-            key.verbosity,
-        )?);
+        let snapshot = Arc::new(card_projection(entry, key.expanded_output, key.diff)?);
         self.card_retained_bytes = self
             .card_retained_bytes
             .saturating_add(snapshot.retained_bytes());
@@ -2225,7 +2259,7 @@ impl TranscriptRowCache {
         absolute_offset: usize,
         width: usize,
     ) -> Option<ProjectedRow> {
-        let projection = self.card_snapshot(entry)?;
+        let projection = self.card_snapshot(entry, width)?;
         match section {
             CardSection::Action => {
                 let expanded = self.fold.is_card_expanded(entry);
@@ -2315,35 +2349,48 @@ impl TranscriptRowCache {
                         live_timer = true;
                     }
                 }
-                if absolute_offset == 0 && !expanded {
-                    if let Some(mut projected) = self.build_truncated_action_row(
+                // The timer and fold hint have now reserved their columns.
+                let compact = if projection.inline_detail && !expanded {
+                    compact_diff_action(&projection, row_width)
+                } else {
+                    None
+                };
+                let action = compact.as_deref().unwrap_or(&projection.action);
+                let truncated = if absolute_offset == 0 && !expanded {
+                    self.build_truncated_action_row(
                         entry,
                         anchor,
-                        &projection.action,
+                        action,
                         row_width,
                         projection.action_tone,
                         style,
                         next,
-                    ) {
-                        projected.row.fold_hint = fold_hint;
-                        projected.row.trailing = trailing;
-                        projected.row.live_timer = live_timer;
-                        return Some(projected);
-                    }
+                    )
+                } else {
+                    None
+                };
+                let mut projected = truncated.unwrap_or_else(|| {
+                    self.build_card_text_row(
+                        entry,
+                        anchor,
+                        section,
+                        action,
+                        0,
+                        absolute_offset,
+                        row_width,
+                        TranscriptRowKind::CardAction,
+                        projection.action_tone,
+                        style,
+                        next,
+                    )
+                });
+                if projection.inline_detail
+                    && absolute_offset == 0
+                    && projected.next == next
+                    && let Some(detail) = retained_diff(entry)
+                {
+                    align_diff_counts(&mut projected.row, row_width, detail);
                 }
-                let mut projected = self.build_card_text_row(
-                    entry,
-                    anchor,
-                    section,
-                    &projection.action,
-                    0,
-                    absolute_offset,
-                    row_width,
-                    TranscriptRowKind::CardAction,
-                    projection.action_tone,
-                    style,
-                    next,
-                );
                 projected.row.fold_hint = fold_hint;
                 projected.row.trailing = trailing;
                 projected.row.live_timer = live_timer;
@@ -2978,7 +3025,7 @@ impl TranscriptRowCache {
         } else {
             0
         };
-        let indent = if width > indent + 4 { indent } else { 0 };
+        let indent = continuation_indent(width, indent);
         let mut column = indent;
         if indent > 0 {
             // The arrow takes the sign's columns, and its style, so a changed line's band
@@ -3585,13 +3632,15 @@ impl TranscriptRowCache {
             });
         }
         if entry.role == TranscriptRole::Tool {
-            let has_prior_detail = self.card_snapshot(entry).is_some_and(|projection| {
-                if self.fold.is_card_expanded(entry) || projection.inline_detail {
-                    card_position_after_action(entry, &projection).is_some()
-                } else {
-                    projection.error_peek.is_some()
-                }
-            });
+            let has_prior_detail =
+                self.card_snapshot(entry, effective_width)
+                    .is_some_and(|projection| {
+                        if self.fold.is_card_expanded(entry) || projection.inline_detail {
+                            card_position_after_action(entry, &projection).is_some()
+                        } else {
+                            projection.error_peek.is_some()
+                        }
+                    });
             row.gutter = if index == 0 && row_in_image == 0 && !has_prior_detail {
                 RowGutter::Connector
             } else {
@@ -4248,6 +4297,7 @@ fn script_projection(card: &crate::tool_cards::ToolCardSnapshot) -> CardProjecti
                     start,
                     end: detail.len(),
                     tone: TranscriptRowTone::Error,
+                    diff_key: None,
                 });
             }
         }
@@ -4420,6 +4470,7 @@ fn push_script_calls(
                 start,
                 end: detail.len(),
                 tone,
+                diff_key: None,
             });
         }
         rows += 1;
@@ -4610,11 +4661,17 @@ fn expanded_action_metadata(card: &crate::tool_cards::ToolCardSnapshot) -> Optio
         .then(|| card.action_arguments.clone())
 }
 
+fn retained_diff(entry: &TranscriptEntry) -> Option<&ToolDetailPresentation> {
+    let DetailAvailability::LiveRetained(detail) = &entry.tool_card()?.structured_detail else {
+        return None;
+    };
+    crate::diff_review::is_diff(detail).then_some(detail)
+}
+
 fn card_projection(
     entry: &TranscriptEntry,
     expanded_output: bool,
-    click_hints: bool,
-    verbosity: Verbosity,
+    diff_preview: crate::diff_card::Preview,
 ) -> Option<CardProjection> {
     match &entry.kind {
         TranscriptEntryKind::Message => None,
@@ -4632,35 +4689,25 @@ fn card_projection(
             let (status_start, approval_tag_start) = push_tool_state(&mut action, card);
             let note_start = status_start.min(push_image_note(&mut action, &card.images));
             if let DetailAvailability::LiveRetained(detail) = &card.structured_detail {
-                let diff = matches!(
-                    detail.kind,
-                    DetailPresentationKind::DiffCreate | DetailPresentationKind::DiffModify
-                );
+                let diff = crate::diff_review::is_diff(detail);
+                let inline_detail =
+                    diff && !matches!(diff_preview, crate::diff_card::Preview::Bounded { .. });
                 let mut action_suffix_start = note_start;
                 let (preview, detail_tones, detail_emphasis, detail_syntax, detail_gutters) =
                     if diff {
                         // The action line already names the file; carry the change counts
                         // there instead of a separate `M path +N -M` heading row.
                         action_suffix_start = action_suffix_start.min(action.len());
-                        if detail.kind == DetailPresentationKind::DiffCreate {
-                            action.push_str("  new file");
-                        }
-                        if !detail.summary.is_empty() {
-                            action.push_str("  ");
-                            action.push_str(&detail.summary);
-                        }
-                        let preview = crate::diff_card::preview(
-                            detail,
-                            click_hints,
-                            verbosity == Verbosity::High,
-                        );
+                        push_diff_summary(&mut action, detail, diff_preview);
+                        let preview = crate::diff_card::preview(detail, diff_preview);
                         let tones = preview
                             .tones
                             .into_iter()
-                            .map(|(range, tone)| CardDetailTone {
+                            .map(|(range, tone, diff_key)| CardDetailTone {
                                 start: range.start,
                                 end: range.end,
                                 tone,
+                                diff_key,
                             })
                             .collect();
                         (
@@ -4690,7 +4737,7 @@ fn card_projection(
                     detail_gutters,
                     action_suffix_start,
                     approval_tag_start,
-                    inline_detail: diff && verbosity != Verbosity::Low,
+                    inline_detail,
                     omission: None,
                     omission_before_detail: false,
                     output_toggle: false,
@@ -4800,6 +4847,7 @@ fn card_projection(
                     start: 0,
                     end: detail.len(),
                     tone: TranscriptRowTone::Surface,
+                    diff_key: None,
                 }]
             } else {
                 Vec::new()
@@ -4880,6 +4928,7 @@ fn card_projection(
                 start: 0,
                 end: preview.text.len(),
                 tone: TranscriptRowTone::Surface,
+                diff_key: None,
             }];
             Some(CardProjection {
                 action_link: None,
@@ -4911,6 +4960,83 @@ fn card_projection(
     }
 }
 
+/// Keep counts last for inline cards so they can align at the right edge.
+fn push_diff_summary(
+    action: &mut String,
+    detail: &ToolDetailPresentation,
+    preview: crate::diff_card::Preview,
+) {
+    use crate::diff_card::Preview;
+    if detail.kind == DetailPresentationKind::DiffCreate {
+        action.push_str("  new file");
+    }
+    if matches!(preview, Preview::Bounded { .. }) {
+        if !detail.summary.is_empty() {
+            action.push_str("  ");
+            action.push_str(&detail.summary);
+        }
+        return;
+    }
+    let counts = format!("+{} -{}", detail.additions, detail.deletions);
+    let note = detail.summary.strip_prefix(&counts).unwrap_or_default();
+    action.push_str(note);
+    action.push_str("  ");
+    action.push_str(&counts);
+}
+
+/// Shorten the generated annotation before it displaces the path or counts.
+fn compact_diff_action(card: &CardProjection, width: usize) -> Option<String> {
+    let suffix = card.action.get(card.action_suffix_start..)?;
+    if ACTION_COLUMNS_BESIDE_HINT + suffix.width() <= width {
+        return None;
+    }
+    let counts = suffix.strip_prefix(" · fragment lines")?;
+    let head = &card.action[..card.action_suffix_start];
+    Some(format!("{head} · frag{counts}"))
+}
+
+/// Align only the generated count suffix. Paths keep their original source
+/// ranges and click targets, even when the path ends in an ellipsis.
+fn align_diff_counts(row: &mut TranscriptRow, width: usize, detail: &ToolDetailPresentation) {
+    let used: usize = row.spans.iter().map(|s| s.text.width()).sum();
+    let Some(last) = row.spans.last_mut() else {
+        return;
+    };
+    let added = format!("+{}", detail.additions);
+    let removed = format!("-{}", detail.deletions);
+    if !last.text.ends_with(&format!("  {added} {removed}")) {
+        return;
+    }
+    let counts_len = added.len() + 1 + removed.len();
+    let start = last.affinity.source_end - counts_len;
+    last.text.truncate(last.text.len() - counts_len);
+    last.text
+        .extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    last.affinity.source_end = start;
+    let mut offset = start;
+    for (text, tone) in [
+        (added, Some(TranscriptRowTone::Success)),
+        (" ".into(), None),
+        (removed, Some(TranscriptRowTone::Error)),
+    ] {
+        let end = offset + text.len();
+        row.spans.push(TranscriptSpan {
+            text,
+            style: TranscriptSpanStyle {
+                tone,
+                ..TranscriptSpanStyle::default()
+            },
+            affinity: SourceAffinity {
+                source_offset: offset,
+                source_end: end,
+                output_offset: 0,
+            },
+            link: None,
+        });
+        offset = end;
+    }
+}
+
 fn structured_card_preview(detail: &ToolDetailPresentation) -> (String, Vec<CardDetailTone>) {
     fn push_line(
         preview: &mut String,
@@ -4925,7 +5051,12 @@ fn structured_card_preview(detail: &ToolDetailPresentation) -> (String, Vec<Card
         preview.push_str(line);
         let end = preview.len();
         if tone != TranscriptRowTone::Default && start < end {
-            tones.push(CardDetailTone { start, end, tone });
+            tones.push(CardDetailTone {
+                start,
+                end,
+                tone,
+                diff_key: None,
+            });
         }
     }
 
@@ -5937,6 +6068,7 @@ impl TranscriptViewport {
         if self.width == width && self.height == height {
             return;
         }
+        let previous_width = self.width;
         self.width = width;
         self.height = height;
         self.group_height = None;
@@ -5948,7 +6080,7 @@ impl TranscriptViewport {
                     cache,
                     anchor,
                     self.width,
-                    AnchorNormalization::Geometry,
+                    AnchorNormalization::Geometry { previous_width },
                 )
             });
             if self.top.is_none() {
@@ -6522,7 +6654,7 @@ fn collect_rows(
 
 #[derive(Clone, Copy)]
 enum AnchorNormalization {
-    Geometry,
+    Geometry { previous_width: usize },
     Content,
 }
 
@@ -6613,7 +6745,7 @@ fn normalize_anchor(
             cache.content_anchor_before(transcript, entry, target, width)
         }
         RowPosition::Card(position) => {
-            normalize_card_anchor(transcript, cache, entry, position, width)
+            normalize_card_anchor(transcript, cache, entry, position, width, normalization)
         }
         RowPosition::Image { index, row } => {
             if let Some(start) = collapsed_group_start(&cache.fold, transcript, entry.id) {
@@ -6706,10 +6838,10 @@ fn normalize_markdown_anchor(
 ) -> Option<RowAnchor> {
     let snapshot = cache.markdown_snapshot(entry, width);
     let output = match normalization {
-        AnchorNormalization::Geometry if !snapshot.document.has_tables() => {
+        AnchorNormalization::Geometry { .. } if !snapshot.document.has_tables() => {
             snapshot.normalize_offset(position.output_offset)
         }
-        AnchorNormalization::Geometry | AnchorNormalization::Content => {
+        AnchorNormalization::Geometry { .. } | AnchorNormalization::Content => {
             snapshot.output_for_position(position)
         }
     };
@@ -6726,6 +6858,7 @@ fn normalize_card_anchor(
     entry: &TranscriptEntry,
     position: CardPosition,
     width: usize,
+    normalization: AnchorNormalization,
 ) -> Option<RowAnchor> {
     let groups = CardGroups::for_entry(transcript, entry.id, cache.fold.verbosity());
     let header = RowAnchor {
@@ -6738,28 +6871,63 @@ fn normalize_card_anchor(
     {
         return Some(collapsed);
     }
-    let action = if groups.is_some_and(|groups| groups.header(header).is_some()) {
+    let action = if groups
+        .as_ref()
+        .is_some_and(|groups| groups.header(header).is_some())
+    {
         card_action_anchor(entry.id)
     } else {
         header
     };
-    let projection = cache.card_snapshot(entry)?;
+    let anchor = RowAnchor {
+        entry_id: entry.id,
+        position: RowPosition::Card(position),
+    };
+    let gutter = groups
+        .as_ref()
+        .map_or(RowGutter::None, |groups| groups.gutter(&cache.fold, anchor));
+    let projection = cache.card_snapshot(entry, gutter.remaining_width(width))?;
     if matches!(
         position.section,
         CardSection::ErrorPeek | CardSection::ErrorPeekHint
     ) {
-        let peek = RowAnchor {
-            entry_id: entry.id,
-            position: RowPosition::Card(position),
-        };
-        return Some(if cache.row_at(transcript, peek, width).is_some() {
-            peek
+        return Some(if cache.row_at(transcript, anchor, width).is_some() {
+            anchor
         } else {
             action
         });
     }
     if !cache.fold.is_card_expanded(entry) && !projection.inline_detail {
         return Some(action);
+    }
+    if position.section == CardSection::Detail
+        && projection.inline_detail
+        && !projection.detail.is_empty()
+        && cache.fold.verbosity() == Verbosity::Medium
+    {
+        // A resize can remove context or entire changes. Old byte offsets may
+        // now land inside a different line, even halfway through its gutter.
+        let mut target = position.absolute_byte_offset;
+        if let AnchorNormalization::Geometry { previous_width } = normalization
+            && previous_width != width
+        {
+            let prior = cache.card_snapshot(entry, gutter.remaining_width(previous_width))?;
+            target = projection.resized_diff_offset(&prior, target);
+        }
+        let mut current = card_anchor(entry.id, CardSection::Detail);
+        while let Some(next) = cache.row_at(transcript, current, width)?.next {
+            let RowPosition::Card(next_position) = next.position else {
+                break;
+            };
+            if next.entry_id != entry.id
+                || next_position.section != CardSection::Detail
+                || next_position.absolute_byte_offset > target
+            {
+                break;
+            }
+            current = next;
+        }
+        return Some(current);
     }
     let normalized = RowAnchor {
         entry_id: entry.id,
@@ -7362,6 +7530,34 @@ fn visible_header(
     collapsed_group_start(fold, transcript, entry_id)
         .filter(|anchor| anchor.entry_id != entry_id)
         .unwrap_or(header)
+}
+
+fn continuation_indent(width: usize, indent: usize) -> usize {
+    // Leave room for at least a full tab stop on the continuation.
+    if width > indent + 4 { indent } else { 0 }
+}
+
+/// Measure a formatted diff line with the same gutter, tab stops and grapheme
+/// boundaries as `build_card_text_row`. The prefix offset is in bytes.
+pub(crate) fn card_line_height(line: &str, prefix: usize, width: usize) -> usize {
+    let indent = continuation_indent(width, line[..prefix].width());
+    let mut height = 1;
+    let mut column = 0;
+    for grapheme in line.graphemes(true) {
+        if is_line_break(grapheme) {
+            height += 1;
+            column = 0;
+            continue;
+        }
+        let cells = sanitize_grapheme(grapheme, column).width();
+        if column >= width || (column > 0 && column + cells > width) {
+            height += 1;
+            column = indent + sanitize_grapheme(grapheme, indent).width();
+        } else {
+            column += cells;
+        }
+    }
+    height
 }
 
 fn is_line_break(grapheme: &str) -> bool {
@@ -9733,8 +9929,7 @@ mod tests {
         let projection = card_projection(
             transcript.entry(card_id).unwrap(),
             false,
-            false,
-            Verbosity::Medium,
+            crate::diff_card::Preview::Full,
         )
         .unwrap();
         let omission = projection.omission.unwrap();
@@ -9766,8 +9961,7 @@ mod tests {
         let projection = card_projection(
             transcript.entry(card_id).unwrap(),
             false,
-            false,
-            Verbosity::Medium,
+            crate::diff_card::Preview::Full,
         )
         .unwrap();
         assert!(
@@ -9814,7 +10008,7 @@ mod tests {
                 .ends_with("BUILD FINISHED SUCCESSFULLY")
         );
         assert!(!card.retained_output.text.contains("EARLY BUILD MARKER"));
-        let projection = card_projection(entry, false, false, Verbosity::Medium).unwrap();
+        let projection = card_projection(entry, false, crate::diff_card::Preview::Full).unwrap();
         assert!(projection.detail.contains("BUILD FINISHED SUCCESSFULLY"));
         assert!(!projection.detail.contains("EARLY BUILD MARKER"));
         assert!(projection.omission_before_detail);
@@ -9852,7 +10046,7 @@ mod tests {
         card.status = ToolStatus::Running;
         card.exit_code = None;
 
-        let projection = card_projection(&entry, false, false, Verbosity::Medium).unwrap();
+        let projection = card_projection(&entry, false, crate::diff_card::Preview::Full).unwrap();
         assert!(projection.framed);
         assert!(projection.omission_before_detail);
         assert!(projection.detail.ends_with("LATEST LINE"));
@@ -9875,8 +10069,8 @@ mod tests {
             result.name = "bash".into();
             transcript.observe_tool_result(result);
             let entry = transcript.entry(id).unwrap();
-            let tail = card_projection(entry, false, false, Verbosity::Medium).unwrap();
-            let full = card_projection(entry, true, false, Verbosity::Medium).unwrap();
+            let tail = card_projection(entry, false, crate::diff_card::Preview::Full).unwrap();
+            let full = card_projection(entry, true, crate::diff_card::Preview::Full).unwrap();
             let retained = &entry.tool_card().unwrap().retained_output;
             assert!(tail.output_toggle);
             assert_eq!(full.detail, retained.text);
@@ -9895,11 +10089,11 @@ mod tests {
             }
             let mut cache = TranscriptRowCache::default();
             cache.fold_mut().expand(id);
-            assert_eq!(cache.card_snapshot(entry).unwrap().detail, tail.detail);
+            assert_eq!(cache.card_snapshot(entry, 80).unwrap().detail, tail.detail);
             cache.fold_mut().expand_output(id);
-            assert_eq!(cache.card_snapshot(entry).unwrap().detail, full.detail);
+            assert_eq!(cache.card_snapshot(entry, 80).unwrap().detail, full.detail);
             cache.fold_mut().collapse_output(id);
-            assert_eq!(cache.card_snapshot(entry).unwrap().detail, tail.detail);
+            assert_eq!(cache.card_snapshot(entry, 80).unwrap().detail, tail.detail);
         }
         let retained = crate::tool_cards::BoundedText::tail("a\nb\nc\n", 100, 2);
         let (note, expandable) =
@@ -10801,7 +10995,7 @@ mod tests {
         let detail = card_position_after_action(
             transcript.entry(first).unwrap(),
             &cache
-                .card_snapshot(transcript.entry(first).unwrap())
+                .card_snapshot(transcript.entry(first).unwrap(), 60)
                 .unwrap(),
         )
         .unwrap();
@@ -12362,7 +12556,7 @@ mod tests {
             &mut cache,
             anchor,
             38,
-            AnchorNormalization::Geometry,
+            AnchorNormalization::Geometry { previous_width: 30 },
         )
         .unwrap();
         let text = cache
@@ -12689,7 +12883,10 @@ mod tests {
             }),
         };
         for (label, mode) in [
-            ("geometry", AnchorNormalization::Geometry),
+            (
+                "geometry",
+                AnchorNormalization::Geometry { previous_width: 12 },
+            ),
             ("content", AnchorNormalization::Content),
         ] {
             assert_eq!(
@@ -13188,6 +13385,137 @@ mod tests {
         assert!(!summary.contains("tok/s"), "{summary:?}");
         assert!(summary.contains("12s"), "{summary:?}");
         assert!(summary.contains("4 tools"), "{summary:?}");
+    }
+
+    #[test]
+    fn timed_edit_keeps_counts() {
+        let mut transcript = Transcript::default();
+        let arguments = serde_json::json!({
+            "path": "src/long/path/to/options/configuration.txt",
+            "edits": [{
+                "oldText": format!("{}\n", "a".repeat(150)).repeat(10),
+                "newText": format!("{}\n", "b".repeat(150)).repeat(10)
+            }]
+        });
+        let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "edit".into(),
+            name: "edit".into(),
+            detail_source: crate::tool_detail::project_tool_detail_source(
+                "edit",
+                arguments.as_object().unwrap(),
+            ),
+            arguments,
+        });
+        let mut result = tool_result("edit", "ok");
+        result.name = "edit".into();
+        result.duration_ms = Some(100);
+        transcript.observe_tool_result(result);
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_click_hints(true);
+        let rows = card_rows(&transcript, &mut cache, id, 50);
+        assert!(
+            rows[0].plain_text().ends_with("+10 -10"),
+            "{:?}",
+            row_text(&rows)
+        );
+    }
+
+    #[test]
+    fn resize_keeps_visible_deletion() {
+        let mut transcript = Transcript::default();
+        let context = "x".repeat(90);
+        let arguments = serde_json::json!({
+            "path": "file.txt",
+            "edits": [{"oldText": format!("{context}\nold\n"), "newText": format!("{context}\nnew\n")}]
+        });
+        let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "edit".into(),
+            name: "edit".into(),
+            detail_source: crate::tool_detail::project_tool_detail_source(
+                "edit",
+                arguments.as_object().unwrap(),
+            ),
+            arguments,
+        });
+        let mut result = tool_result("edit", "ok");
+        result.name = "edit".into();
+        transcript.observe_tool_result(result);
+        let mut cache = TranscriptRowCache::default();
+        let mut viewport = TranscriptViewport::default();
+        viewport.set_geometry(&transcript, &mut cache, 100, 2);
+        viewport.follow_tail = false;
+        viewport.top = Some(entry_rows(&transcript, &mut cache, id, 100)[2]);
+        for width in [100, 30, 100] {
+            viewport.set_geometry(&transcript, &mut cache, width, 2);
+            let rows = viewport.visible_rows(&transcript, &mut cache);
+            assert!(
+                rows[0].plain_text().contains("− old"),
+                "{width}: {:?}",
+                row_text(&rows)
+            );
+        }
+    }
+
+    #[test]
+    fn diff_budget_tracks_terminal_width() {
+        use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
+
+        let mut transcript = Transcript::default();
+        let lines = |side: &str| {
+            (1..=4)
+                .map(|n| format!("{side}{n}\t{}\n", "界".repeat(10)))
+                .collect()
+        };
+        let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "edit".into(),
+            name: "edit".into(),
+            detail_source: ToolDetailSource::Edit(EditDetailSource {
+                path: "test.txt".into(),
+                hunks: vec![EditDetailHunk {
+                    old_text: lines("old"),
+                    new_text: lines("new"),
+                }],
+            }),
+            arguments: serde_json::json!({"path": "test.txt"}),
+        });
+        let mut result = tool_result("edit", "ok");
+        result.name = "edit".into();
+        transcript.observe_tool_result(result);
+        let mut cache = TranscriptRowCache::default();
+        for (width, pairs, rendered) in [(80, 3, 6), (30, 1, 4), (12, 0, 0), (81, 3, 6)] {
+            let rows = card_rows(&transcript, &mut cache, id, width);
+            let code = rows
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.tone,
+                        TranscriptRowTone::DiffAddition | TranscriptRowTone::DiffDeletion
+                    )
+                })
+                .count();
+            let text = row_text(&rows).join("");
+            assert_eq!(code, rendered, "{width}: {text}");
+            for n in 1..=4 {
+                for side in ["old", "new"] {
+                    assert_eq!(
+                        text.contains(&format!("{side}{n}")),
+                        n <= pairs,
+                        "{width}: {text}"
+                    );
+                }
+            }
+            assert!(text.contains(&format!("{} more", 8 - 2 * pairs)), "{text}");
+        }
+        // A scrolled top that used to show the last addition must land on a
+        // real row after narrowing, so scrolling up can reach its predecessor.
+        let wide = entry_rows(&transcript, &mut cache, id, 80);
+        let narrow = entry_rows(&transcript, &mut cache, id, 30);
+        let resumed = normalized(&transcript, &mut cache, id, wide[6].position, 30).unwrap();
+        assert_eq!(resumed, narrow[5]);
+        assert_eq!(
+            cache.previous_anchor(&transcript, resumed, 30),
+            Some(narrow[4])
+        );
     }
 
     #[test]

@@ -1909,6 +1909,7 @@ fn tone_style(tone: TranscriptRowTone, palette: Palette) -> Style {
         TranscriptRowTone::Error => Style::default().fg(palette.error),
         TranscriptRowTone::DiffAddition => palette.diff_line(false),
         TranscriptRowTone::DiffDeletion => palette.diff_line(true),
+        TranscriptRowTone::DiffMore => Style::default().fg(palette.secondary),
         TranscriptRowTone::Surface => Style::default().fg(palette.foreground).bg(palette.surface),
         TranscriptRowTone::SurfaceNote => Style::default().fg(palette.muted).bg(palette.surface),
         _ => Style::default().fg(palette.muted),
@@ -2086,6 +2087,11 @@ fn render_transcript_row(
     links: &mut Vec<crate::hyperlink::PaintedLink>,
     painted_images: &mut Vec<crate::terminal_images::PaintedImage>,
 ) {
+    let diff = matches!(
+        row.tone,
+        TranscriptRowTone::DiffAddition | TranscriptRowTone::DiffDeletion
+    );
+    let palette = if diff { palette.inline_diff() } else { palette };
     let user = user_surface;
     let code = row
         .spans
@@ -2144,10 +2150,6 @@ fn render_transcript_row(
         content.x += columns;
         content.width -= columns;
     }
-    let diff = matches!(
-        row.tone,
-        TranscriptRowTone::DiffAddition | TranscriptRowTone::DiffDeletion
-    );
     // A selected row's band stands in for the code and diff fills; a reversed
     // selection keeps them.
     if !(selected && palette.shows_bands()) {
@@ -2172,6 +2174,7 @@ fn render_transcript_row(
                 | TranscriptRowTone::Error
                 | TranscriptRowTone::DiffAddition
                 | TranscriptRowTone::DiffDeletion
+                | TranscriptRowTone::DiffMore
                 | TranscriptRowTone::Surface
                 | TranscriptRowTone::SurfaceNote
         ) =>
@@ -2413,7 +2416,10 @@ pub(crate) fn spinner_frame_for(frame: u8, motion: MotionMode) -> &'static str {
 /// changes, which a click opens as the diff's review.
 fn is_diff_more_row(state: &UiState, row: &TranscriptRow) -> bool {
     row.kind == TranscriptRowKind::CardDetail
-        && row.tone == TranscriptRowTone::SurfaceNote
+        && matches!(
+            row.tone,
+            TranscriptRowTone::DiffMore | TranscriptRowTone::SurfaceNote
+        )
         && row.spans.first().is_some_and(|span| {
             span.text
                 .trim_start()
@@ -2636,6 +2642,9 @@ fn action_span_style(
     match span.inline {
         InlineStyle::ToolName => base.patch(palette.action_verb(family, mark)),
         InlineStyle::ToolStatus => base.patch(palette.action_marker(family, mark)),
+        InlineStyle::ToolPath if family == ActionFamily::Change && mark == ActionMark::Done => {
+            base.patch(palette.tool_path()).add_modifier(Modifier::BOLD)
+        }
         InlineStyle::ToolArgument | InlineStyle::ToolPath
             if matches!(family, ActionFamily::Exploration | ActionFamily::Summary)
                 && mark == ActionMark::Done =>
@@ -4376,7 +4385,10 @@ fn approval_preview(
                 },
             );
             if let DetailAvailability::LiveRetained(detail) = presentation {
-                let preview = crate::diff_card::preview(&detail, false, false);
+                let preview = crate::diff_card::preview(
+                    &detail,
+                    crate::diff_card::Preview::Bounded { click_hints: false },
+                );
                 let lines = styled_diff_preview_lines(&preview, width, palette);
                 if !lines.is_empty() {
                     let short_path = tail_row(
@@ -4519,8 +4531,8 @@ fn styled_diff_preview_lines(
         let tone = preview
             .tones
             .iter()
-            .find(|(range, _)| range.start <= line_start && line_start < range.end)
-            .map_or(TranscriptRowTone::Default, |(_, tone)| *tone);
+            .find(|(range, _, _)| range.start <= line_start && line_start < range.end)
+            .map_or(TranscriptRowTone::Default, |(_, tone, _)| *tone);
         let base = match tone {
             TranscriptRowTone::DiffAddition => palette.diff_line(false),
             TranscriptRowTone::DiffDeletion => palette.diff_line(true),
@@ -8626,7 +8638,78 @@ mod tests {
     }
 
     #[test]
-    fn diff_preview_rows_share_a_surface() {
+    fn complete_replacement_keeps_nearest_context() {
+        let (screen, backend) = render_edit_card(
+            json!({
+                "path": "config.rs",
+                "edits": [{
+                    "oldText": "outer\nbefore\ntimeout = 30\nretries = 2\nafter\nend\n",
+                    "newText": "outer\nbefore\ntimeout = 60\nretries = 3\nafter\nend\n"
+                }]
+            }),
+            80,
+        );
+        let palette = Palette::default();
+        assert_eq!(style_at_text(&backend, "before").unwrap().0, palette.muted);
+        assert_eq!(style_at_text(&backend, "+2").unwrap().0, palette.success);
+        assert_eq!(style_at_text(&backend, "-2").unwrap().0, palette.error);
+        assert!(
+            screen
+                .lines()
+                .any(|line| line.contains("config.rs · fragment lines")
+                    && line.ends_with("+2 -2   \"")),
+            "{screen}"
+        );
+        for line in [
+            "before",
+            "− timeout = 30",
+            "− retries = 2",
+            "+ timeout = 60",
+            "+ retries = 3",
+            "after",
+        ] {
+            assert!(screen.contains(line), "{screen}");
+        }
+        assert!(
+            !screen.contains("outer") && !screen.contains("more changed"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn crlf_replacement_fits_six_rows() {
+        let (screen, _) = render_edit_card(
+            json!({"path": "options.txt", "edits": [{
+                "oldText": "one\r\ntwo\r\nthree\r\n",
+                "newText": "four\r\nfive\r\nsix\r\n"
+            }]}),
+            80,
+        );
+        assert!(
+            screen.contains("− three") && screen.contains("+ six"),
+            "{screen}"
+        );
+        assert!(!screen.contains("more changed"), "{screen}");
+    }
+
+    #[test]
+    fn narrow_diff_prioritizes_counts() {
+        let (screen, _) = render_edit_card(
+            json!({
+                "path": "config.rs",
+                "edits": [{
+                    "oldText": format!("{}\n", "a".repeat(100)).repeat(10),
+                    "newText": format!("{}\n", "b".repeat(100)).repeat(10)
+                }]
+            }),
+            30,
+        );
+        assert!(screen.contains("+10 -10"), "{screen}");
+        assert!(screen.contains("20 more"), "{screen}");
+    }
+
+    #[test]
+    fn large_replacements_show_both_sides() {
         use std::fmt::Write as _;
         let old_text = format!(
             "keep\n{}",
@@ -8652,17 +8735,15 @@ mod tests {
             false,
             80,
         );
-        let palette = Palette::default();
-        // Unchanged lines and the "more changed lines" row sit on the same surface
-        // as the tinted changes, so the preview reads as one block.
-        assert_eq!(
-            style_at_text(&backend, "keep").map(|style| style.1),
-            Some(palette.surface),
+        let palette = Palette::default().inline_diff();
+        assert!(!screen.contains("keep"), "{screen}");
+        assert!(
+            screen.contains("− old 2") && screen.contains("+ new 2"),
             "{screen}"
         );
         assert_eq!(
-            style_at_text(&backend, "more changed lines").map(|style| style.1),
-            Some(palette.surface),
+            style_at_text(&backend, "12 more changed lines").map(|style| (style.0, style.1)),
+            Some((palette.secondary, palette.background)),
             "{screen}"
         );
         assert_eq!(
@@ -8685,7 +8766,7 @@ mod tests {
                     (
                         "write",
                         json!({"path": "notes.txt", "content": content}),
-                        Palette::default().addition_background,
+                        Palette::default().inline_diff().addition_background,
                     )
                 } else {
                     (
@@ -8694,16 +8775,16 @@ mod tests {
                             "path": "notes.txt",
                             "edits": [{"oldText": content, "newText": ""}]
                         }),
-                        Palette::default().deletion_background,
+                        Palette::default().inline_diff().deletion_background,
                     )
                 };
                 let (screen, backend) = render_file_card(name, arguments, None, additions, width);
-                assert!(screen.contains("27 more changed lines"), "{screen}");
+                assert!(screen.contains("24 more changed lines"), "{screen}");
                 let expected = style_at_text(&backend, "line 0").unwrap();
                 assert_eq!(expected.1, background, "{screen}");
                 // The final visible lines keep the same text and background colors
                 // as the rest of the preview, on both normal and wide terminals.
-                for line in ["line 1", "line 2"] {
+                for line in ["line 1", "line 2", "line 3", "line 4", "line 5"] {
                     assert_eq!(style_at_text(&backend, line), Some(expected), "{screen}");
                 }
             }
@@ -9443,7 +9524,7 @@ mod tests {
             assert!(!added.contains("preview before"), "{screen}");
             assert!(screen.contains("  2 + browser tests"), "{screen}");
             assert!(!screen.contains("@@"), "{screen}");
-            let palette = Palette::default();
+            let palette = Palette::default().inline_diff();
             assert_eq!(
                 style_at_text(&backend, "− preview").unwrap().1,
                 palette.deletion_background
@@ -9471,12 +9552,15 @@ mod tests {
             110,
         );
         assert!(
-            rendered.contains("Edited src/wisp/providers/google.py  +3 -3"),
+            rendered
+                .lines()
+                .any(|line| line.contains("Edited src/wisp/providers/google.py")
+                    && line.contains("+3 -3")),
             "{rendered}"
         );
         assert!(rendered.contains("− retain portable"), "{rendered}");
         assert!(rendered.contains("+ retain portable"), "{rendered}");
-        assert!(rendered.contains("3 more changed lines"), "{rendered}");
+        assert!(rendered.contains("2 more changed lines"), "{rendered}");
         assert!(!rendered.contains("wait 30"), "{rendered}");
         assert!(!rendered.contains("@@") && !rendered.contains("No newline"));
         let (_, _, moved) = style_at_text(&backend, "so they").unwrap();
@@ -9625,7 +9709,12 @@ mod tests {
 
         let collapsed = render_to_string(80, 20, &state, &PromptEditor::default());
         // Counts sit on the action line; the card has no `M path` heading or `@@` rows.
-        assert!(collapsed.contains("Edited file.txt  +1 -1"), "{collapsed}");
+        assert!(
+            collapsed
+                .lines()
+                .any(|line| line.contains("Edited file.txt") && line.contains("+1 -1")),
+            "{collapsed}"
+        );
         assert!(!collapsed.contains("M file.txt"));
         assert!(!collapsed.contains("@@"));
         assert!(!collapsed.contains("No newline"));
@@ -9686,9 +9775,15 @@ mod tests {
         let (deleted_fg, deleted_background, _) =
             style_at_text(browse_terminal.backend(), "− old�[2J").unwrap();
         assert_eq!(added_fg, Palette::default().success);
-        assert_eq!(added_background, Palette::default().addition_background);
+        assert_eq!(
+            added_background,
+            Palette::default().inline_diff().addition_background
+        );
         assert_eq!(deleted_fg, Palette::default().error);
-        assert_eq!(deleted_background, Palette::default().deletion_background);
+        assert_eq!(
+            deleted_background,
+            Palette::default().inline_diff().deletion_background
+        );
 
         let card = state
             .transcript

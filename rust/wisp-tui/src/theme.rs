@@ -299,6 +299,16 @@ impl Palette {
         Style::default().fg(self.foreground)
     }
 
+    /// Soften transcript bands without changing review, approval or the carefully
+    /// separated tiers used on indexed-colour and monochrome terminals.
+    pub(crate) fn inline_diff(mut self) -> Self {
+        if self.depth == ColorDepth::TrueColor && self.shows_bands() {
+            self.addition_background = mix(self.addition_background, self.background, 0.47);
+            self.deletion_background = mix(self.deletion_background, self.background, 0.47);
+        }
+        self
+    }
+
     /// A changed line's text and fill. Keep the 16-colour text pair local to diffs:
     /// `addition` and `deletion` also colour counts drawn on the plain background.
     pub fn diff_line(self, deletion: bool) -> Style {
