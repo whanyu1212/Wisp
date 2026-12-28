@@ -245,7 +245,7 @@ def run_benchmark(config: BenchmarkConfig | None = None) -> BenchmarkReport:
 
 
 def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
-    prompt = " ".join((START_TOKEN, *("payload" for _ in range(config.prompt_words)), FINAL_TOKEN))
+    prompt = " ".join((START_TOKEN, *("payload" for _ in range(config.prompt_words))))
 
     with tempfile.TemporaryDirectory(prefix="wisp-tui-e2e-") as temporary:
         root = Path(temporary)
@@ -262,6 +262,8 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
         ):
             directory.mkdir(parents=True, exist_ok=True)
         child_environment = build_child_environment(config.rust_binary, home=home)
+        # Prompt and reply text share a rail. Only the reply gets the final marker.
+        child_environment["WISP_FAKE_RESPONSE_SUFFIX"] = FINAL_TOKEN
         command = (
             sys.executable,
             "-m",
@@ -299,7 +301,6 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
         os.close(start_reader)
         output = bytearray()
         screen = PaintedScreen()
-        phase_output = bytearray()
         terminal_output_bytes = 0
         context_redrawn = False
         ready_ns: int | None = None
@@ -328,13 +329,17 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
                 if chunk:
                     terminal_output_bytes += len(chunk)
                     output.extend(chunk)
-                    if submitted_ns is not None:
-                        phase_output.extend(chunk)
                     # A later frame in the same read can scroll the reply's first row
                     # away, so observe the reply after every frame.
                     for _frame in screen.replay(chunk):
                         if submitted_ns is not None:
-                            reply.observe(screen.rows(), now_ns)
+                            rows = screen.rows()
+                            # Both the draft and the fake reply also contain START_TOKEN.
+                            if prompt_echo_ns is None and any(
+                                f"│{START_TOKEN}" in row for row in rows
+                            ):
+                                prompt_echo_ns = now_ns
+                            reply.observe(rows, now_ns)
                 startup_plain = plain_text(output) if ready_ns is None else ""
                 context_visible = "~" in startup_plain and any(
                     marker in startup_plain for marker in ("ctx", "context", "offline")
@@ -355,13 +360,9 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
                     and welcome_ready(screen.rows())
                 ):
                     ready_ns = now_ns
-                    phase_output.clear()
                     submitted_ns = time.perf_counter_ns()
                     os.write(terminal_fd, f"{prompt}\r".encode())
                 elif submitted_ns is not None:
-                    plain = plain_text(phase_output)
-                    if prompt_echo_ns is None and START_TOKEN in plain:
-                        prompt_echo_ns = now_ns
                     if (
                         reply.final_ns is not None
                         and reply.settled_ns is None
@@ -387,8 +388,6 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
                         raise
                     terminal_output_bytes += len(trailing)
                     output.extend(trailing)
-                    if submitted_ns is not None:
-                        phase_output.extend(trailing)
                     break
                 if not chunk:
                     select.select([terminal_fd], [], [], 0.01)
@@ -484,14 +483,10 @@ def _response_final_row(rows: Sequence[str]) -> int | None:
         rows: Replayed screen rows.
 
     Returns:
-        The first row with the final marker that is not part of the prompt echo,
-        or ``None``. Every prompt row carries the user bar ``▎``.
+        The first row with the fake provider's final marker, or ``None``.
     """
 
-    return next(
-        (index for index, row in enumerate(rows) if FINAL_TOKEN in row and "▎" not in row),
-        None,
-    )
+    return next((index for index, row in enumerate(rows) if FINAL_TOKEN in row), None)
 
 
 def _settled_after_final(rows: Sequence[str]) -> bool:

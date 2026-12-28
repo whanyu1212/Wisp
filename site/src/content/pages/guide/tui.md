@@ -36,7 +36,8 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
 
 - **Composer and live transcript:** Your prompt sits in a rounded `›` composer above the status line. Assistant Markdown streams into a
   `100`-column reading measure while code blocks and tables use the full transcript width, with
-  clickable OSC 8 file paths and `http`/`https` links.
+  clickable OSC 8 file paths and `http`/`https` links. A short accent marks each `you` and
+  `wisp` label. A thin line runs beside the message text.
 - **Calm stream pacing:** Providers deliver tokens in uneven bursts, so Wisp reveals text at a
   steady word pace and holds back unfinished inline Markdown markers (like `**bold**`, `` `code` ``,
   table rows, or code fences) until complete. That prevents jitter and raw syntax flashes, then
@@ -49,9 +50,8 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   write shows `Created` for a new file, `Edited` for a confirmed modification, and `Wrote` when
   the contents are unchanged or the available history cannot establish a change.
   `Proposed disabling MCP server linear` describes a request; it leaves the outcome open.
-  Consecutive reads, repeated
-  commands, and repeated MCP calls fold cleanly, while failures and retries stay explicit instead of
-  being hidden by a later success. Codemode scripts and subagent delegations keep their task title
+  Consecutive reads, repeated commands and repeated MCP calls can share an expandable row.
+  Codemode scripts and subagent delegations keep their task title
   and nested call counts (`F6` + `→` or a click expands any card; `Enter` opens full detail).
 - **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Low shows change counts
   when available. Medium previews the diff inline, and High shows the full retained diff.
@@ -226,10 +226,12 @@ are never written into session history.
     row. Edits show change counts when available. Press `F6`, select an edit with `Tab`, then
     press `Enter` to [review the diff](tui/sessions.md). Completed thoughts and inline previews
     stay hidden. Turn summaries focus on outcomes, edits, and elapsed time.
-    Consecutive routine successes share an expandable row such as `Activity 1 command, 4 reads`.
+    Routine calls share an expandable row such as `Activity 1 command, 4 reads`.
+    This row also counts missing files on `read` and simple `rg` or `grep` searches that
+    exit 1 without output. Search diagnostics stay visible.
     Counts reflect operations, so reading one file twice counts as two reads. Recognized MCP
     reads, searches and listings count alongside local ones. On narrow screens, `+4` means four
-    more actions. Replies, prompts, failures, and pending approvals stay separate.
+    more actions. Replies, prompts, permission denials and pending approvals stay separate.
   - `medium` groups exploration calls and shows compact diff previews. Turn summaries
     add tool counts. When settings change, the summary shows the mode and, for editing turns,
     the model and reasoning effort.
@@ -238,8 +240,11 @@ are never written into session history.
     and include streaming speed and the final reply's cost when available.
 
 Turn summaries stay on one line. As the transcript narrows, Wisp drops extra details first,
-then shortens file counts (`3f` means three files). A failed command stays visible on its card
-even if Wisp retries successfully and completes the turn.
+then shortens file counts (`3f` means three files). In Low, consecutive attempts at the same
+foreground command in the same directory can share a row such as `✓ Passed after 2 retries · cargo test`.
+Wisp waits for exit 0. A different command, an intervening edit or reply, or a new turn
+keeps the earlier failure visible. Expand the row to inspect each attempt, or switch to
+Medium or High. Folding leaves the agent's tool results and saved session history unchanged.
 
 Local presentation preferences save atomically to `~/.wisp/tui.json` (never `settings.json`, RPC,
 or session files). Set `NO_COLOR` for contrast-safe monochrome rendering. For `WISP_TUI_*`

@@ -1997,6 +1997,25 @@ impl TranscriptRowCache {
                 CardGroupKey::Tool(_, _) => tool_group_verb(transcript, members)?,
                 CardGroupKey::Process => PROCESS_LABEL.to_owned(),
                 CardGroupKey::Work => "Activity".to_owned(),
+                CardGroupKey::Retry => {
+                    let retries = members.len() - 1;
+                    let noun = if retries == 1 { "retry" } else { "retries" };
+                    let outcome = if mark == ActionMark::Verified {
+                        "Passed"
+                    } else {
+                        "Exit 0"
+                    };
+                    let label = format!("{outcome} after {retries} {noun} ·");
+                    let command = entry.tool_card()?.action_line_arguments();
+                    if mark == ActionMark::Verified
+                        && marker.width() + label.width() + ACTION_GAP.width() + command.width()
+                            > width
+                    {
+                        format!("{retries} {noun} ·")
+                    } else {
+                        label
+                    }
+                }
                 CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
             };
             let mut source = format!("{marker}{label}{ACTION_GAP}");
@@ -2004,7 +2023,7 @@ impl TranscriptRowCache {
             source.push_str(&group_counts(transcript, &kind, members, budget));
             let count_end = source.len();
             // In Low the counts are the whole summary. Drop optional hints and timing first.
-            let minimum = if kind == CardGroupKey::Work {
+            let minimum = if matches!(kind, CardGroupKey::Work | CardGroupKey::Retry) {
                 source.width()
             } else {
                 ACTION_COLUMNS_BESIDE_HINT
@@ -2020,6 +2039,7 @@ impl TranscriptRowCache {
             // each member's own row shows.
             let outcome_note = match kind {
                 CardGroupKey::Process => entry.process_card()?.status_note().map(str::to_owned),
+                CardGroupKey::Work | CardGroupKey::Retry => None,
                 _ => outcomes.note(row_width.saturating_sub(16)),
             };
             let outcome_width = outcome_note.as_ref().map_or(0, |note| note.width() + 3);
@@ -5317,6 +5337,10 @@ fn group_counts(
         }
         CardGroupKey::Tool(name, _) if name == "bash" => format!("{} commands", members.len()),
         CardGroupKey::Process => format!("{} commands", members.len()),
+        CardGroupKey::Retry => cards()
+            .next()
+            .expect("retry has a command")
+            .action_line_arguments(),
         CardGroupKey::Tool(name, _) if matches!(name.as_str(), "edit" | "write") => {
             counted(targets(&[name.as_str()]), "file", "files").unwrap_or_default()
         }
@@ -5328,6 +5352,8 @@ fn group_counts(
 /// One completed action per card, including one command per coalesced background process.
 #[derive(Default, Hash)]
 struct ActivityCounts {
+    missing_files: usize,
+    empty_searches: usize,
     builds: usize,
     commands: usize,
     reads: usize,
@@ -5349,6 +5375,15 @@ impl ActivityCounts {
                 counts.commands += 1;
                 continue;
             };
+            if card.status == ToolStatus::Error {
+                // Only missing reads and empty shell searches can join Activity.
+                if card.name == "read" {
+                    counts.missing_files += 1;
+                } else {
+                    counts.empty_searches += 1;
+                }
+                continue;
+            }
             match card.action_kind() {
                 ActionKind::Build => counts.builds += 1,
                 ActionKind::Command | ActionKind::Start | ActionKind::Format => {
@@ -5371,6 +5406,8 @@ impl ActivityCounts {
     /// Keep whole categories in priority order. The suffix counts omitted actions.
     fn summary(&self, budget: usize) -> String {
         let categories = [
+            (self.missing_files, "missing file", "missing files"),
+            (self.empty_searches, "empty search", "empty searches"),
             (self.builds, "build", "builds"),
             (self.commands, "command", "commands"),
             (self.reads, "read", "reads"),
@@ -5442,6 +5479,7 @@ fn card_group_signature(
         CardGroupKey::Work => {
             ActivityCounts::collect(transcript, members).hash(&mut hasher);
         }
+        CardGroupKey::Retry => members.len().hash(&mut hasher),
         CardGroupKey::Mcp(_, _) => {
             McpGroupHeader::new(transcript, members, false)?
                 .signature()
@@ -5520,6 +5558,10 @@ fn group_action(
 ) -> Option<(ActionFamily, ActionMark)> {
     match kind {
         CardGroupKey::Work => Some((ActionFamily::Summary, ActionMark::Done)),
+        CardGroupKey::Retry => {
+            let passed = transcript.entry(*members.last()?)?.tool_card()?;
+            Some((passed.action_kind().into(), ActionMark::for_card(passed)))
+        }
         CardGroupKey::Process => Some((ActionFamily::Execution, ActionMark::Done)),
         CardGroupKey::Explore => {
             let mark = members
@@ -7212,8 +7254,10 @@ enum CardGroupKey {
     /// Background processes that exited with code 0. A process in any other state keeps
     /// its own row, so a failure is never folded away.
     Process,
-    /// Routine successful calls collapsed under `Verbosity::Low`.
+    /// Routine calls and expected misses under `Verbosity::Low`.
     Work,
+    /// Consecutive nonzero exits followed by a zero exit of the same command.
+    Retry,
 }
 
 fn is_exploration(entry: &TranscriptEntry) -> bool {
@@ -7249,6 +7293,12 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
         return None;
     }
     if verbosity == Verbosity::Low {
+        if groups::routine_miss(card) {
+            return Some(CardGroupKey::Work);
+        }
+        if groups::failed_command(card) {
+            return Some(CardGroupKey::Retry);
+        }
         if card.status != ToolStatus::Done {
             return None;
         }
@@ -7272,11 +7322,7 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
     }
 }
 
-/// Find a collapsible sequence. Specialized exploration/MCP runs retain their live
-/// summaries; other groups contain only successful calls to one tool, or only
-/// background processes that passed. A different tool, a process card in a tool run (or a
-/// tool card in a process run), a reply that draws rows, or an unfinished call ends the
-/// sequence; a reply that draws none (see [`ReplyLead::Hidden`]) does not.
+/// Find the Medium group containing a card.
 #[cfg(test)]
 pub(crate) fn card_run(
     transcript: &Transcript,
@@ -7285,48 +7331,57 @@ pub(crate) fn card_run(
     card_run_for(transcript, entry_id, Verbosity::Medium)
 }
 
+/// Walk the same visible neighbours in either direction. A tool-only reply can
+/// disappear between attempts, but a visible reply or turn boundary ends a group.
 pub(crate) fn card_run_for(
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
     verbosity: Verbosity,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
-    let key = card_group_key(transcript.entry(entry_id)?, verbosity)?;
-    matching_card_run(transcript, entry_id, verbosity, |entry| {
-        card_group_key(entry, verbosity).as_ref() == Some(&key)
-    })
-}
-
-/// Collect a maximal run of entries that follow one another on screen, using one
-/// membership rule in both directions.
-fn matching_card_run(
-    transcript: &Transcript,
-    entry_id: TranscriptEntryId,
-    verbosity: Verbosity,
-    joins: impl Fn(&TranscriptEntry) -> bool,
-) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
-    let mut start = transcript.entry(entry_id)?;
-    if !joins(start) {
-        return None;
-    }
-    // A summary belongs to the last card of its turn, even without a final reply.
-    while let Some(previous) = shown_before_for(transcript, start.id, verbosity) {
-        if previous.run_summary().is_some() || !joins(previous) {
-            break;
+    // Reserve a successful retry for the preceding failure, even when looking
+    // backwards from an Activity group that would otherwise absorb the success.
+    let key_at = |entry: &TranscriptEntry| {
+        if verbosity == Verbosity::Low
+            && entry
+                .tool_card()
+                .is_some_and(|card| card.exit_code == Some(0))
+            && shown_before_for(transcript, entry.id, verbosity)
+                .is_some_and(|prev| groups::retry_follows(prev, entry))
+        {
+            return Some(CardGroupKey::Retry);
         }
+        card_group_key(entry, verbosity)
+    };
+    let mut start = transcript.entry(entry_id)?;
+    let key = key_at(start)?;
+    let joins = |left: &TranscriptEntry, right: &TranscriptEntry| {
+        if key == CardGroupKey::Retry {
+            return groups::retry_follows(left, right);
+        }
+        left.run_summary().is_none()
+            && left.moved_to().is_none()
+            && key_at(left).as_ref() == Some(&key)
+            && key_at(right).as_ref() == Some(&key)
+    };
+    while let Some(previous) = shown_before_for(transcript, start.id, verbosity)
+        && joins(previous, start)
+    {
         start = previous;
     }
     let mut members = vec![start.id];
     let mut current = start;
-    while current.run_summary().is_none()
-        && let Some(next) = shown_after_for(transcript, current.id, verbosity)
+    while let Some(next) = shown_after_for(transcript, current.id, verbosity)
+        && joins(current, next)
     {
-        if !joins(next) {
-            break;
-        }
         members.push(next.id);
         current = next;
     }
-    (members.len() >= 2).then_some((start.id, members))
+    let collapsible = match key {
+        CardGroupKey::Retry => current.tool_card()?.status == ToolStatus::Done,
+        CardGroupKey::Work if members.len() == 1 => start.tool_card()?.status == ToolStatus::Error,
+        _ => members.len() >= 2,
+    };
+    collapsible.then_some((start.id, members))
 }
 
 fn collapsed_group_start(
@@ -12975,6 +13030,245 @@ mod tests {
         assert_eq!(
             rows.iter().filter(|s| s.contains("• Read")).count(),
             4,
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn low_folds_missing_reads() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        let missing = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "missing".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": "missing.rs"}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let mut error = tool_result("missing", "File does not exist: missing.rs");
+        error.failure_code = Some("not_found".into());
+        error.is_error = true;
+        transcript.observe_tool_result(error);
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Activity 1 missing file"]
+        );
+        finished_read(&mut transcript, "actual.rs");
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Activity 1 missing file, 1 read"]
+        );
+        cache.fold_mut().expand_group(missing);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert!(
+            rows.iter()
+                .any(|line| line.contains("File does not exist: missing.rs")),
+            "{rows:?}"
+        );
+    }
+
+    fn command_exit(
+        transcript: &mut Transcript,
+        id: &str,
+        command: &str,
+        code: i64,
+    ) -> TranscriptEntryId {
+        let entry = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: id.into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": command}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let mut result = tool_result(id, &format!("Command exited with code {code}"));
+        result.name = "bash".into();
+        result.exit_code = Some(code);
+        result.output_has_exit_status = true;
+        transcript.observe_tool_result(result);
+        entry
+    }
+
+    #[test]
+    fn low_folds_confirmed_retries() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        let first = command_exit(&mut transcript, "a", "cargo test", 101);
+        command_exit(&mut transcript, "b", "cargo test", 101);
+        let failures = walked_rows(&transcript, &mut cache);
+        assert_eq!(failures.iter().filter(|s| s.starts_with('✗')).count(), 2);
+        tool_only_reply(&mut transcript, 1);
+        command_exit(&mut transcript, "c", "cargo test", 0);
+        finished_read(&mut transcript, "log");
+        let rows = walked_rows(&transcript, &mut cache);
+        assert_eq!(
+            rows,
+            ["✓ Passed after 2 retries · cargo test", "• Read log"]
+        );
+        cache.fold_mut().expand_group(first);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert_eq!(rows.iter().filter(|s| s.starts_with('✗')).count(), 2);
+        assert!(rows.iter().any(|s| s.starts_with("✓ Ran cargo test")));
+        for verbosity in [Verbosity::Medium, Verbosity::High] {
+            cache.fold_mut().set_verbosity(verbosity);
+            let rows = walked_rows(&transcript, &mut cache);
+            assert_eq!(rows.iter().filter(|s| s.starts_with('✗')).count(), 2);
+        }
+    }
+
+    #[test]
+    fn unrelated_success_keeps_failure() {
+        let long = "x".repeat(200);
+        for (before, after) in [
+            ("cargo test a", "cargo test b"),
+            ("echo 'a  b'", "echo 'a b'"),
+            (&format!("echo {long}a"), &format!("echo {long}b")),
+            ("rg word | false", "rg word"),
+        ] {
+            let mut transcript = Transcript::default();
+            command_exit(&mut transcript, "a", before, 1);
+            command_exit(&mut transcript, "b", after, 0);
+            let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+            assert!(rows[0].starts_with('✗'), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn low_groups_empty_searches() {
+        let mut transcript = Transcript::default();
+        let search = command_exit(&mut transcript, "a", "rg -n needle src", 1);
+        finished_read(&mut transcript, "lib.rs");
+        let mut cache = TranscriptRowCache::default();
+        assert_eq!(
+            walked_rows(&transcript, &mut cache),
+            ["• Activity 1 empty search, 1 read"]
+        );
+        cache.fold_mut().expand_group(search);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert!(
+            rows.iter()
+                .any(|s| s.contains("rg -n needle src") && s.contains("exit 1")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn history_preserves_retry_details() {
+        use serde_json::json;
+
+        let history = |cwd: &str, clipped: bool| {
+            let mut messages = Vec::new();
+            for (id, command, folder, exit, output) in [
+                ("one", "make", "src", 2, "build failed"),
+                ("two", "make", cwd, 0, "built"),
+                ("three", "rg needle", "src", 1, "permission error"),
+            ] {
+                messages.push(json!({
+                    "entry_id": format!("{id}-call"), "role": "assistant",
+                    "content": "", "content_truncated": false,
+                    "tool_calls": [{"name":"bash", "call_id":id,
+                        "arguments":{"command":command, "cwd":folder},
+                        "arguments_truncated": clipped && id == "two"}]
+                }));
+                messages.push(json!({
+                    "entry_id":id, "role":"tool", "tool_name":"bash", "tool_call_id":id,
+                    "content":format!("Command exited with code {exit}\n{output}"),
+                    "content_truncated":false, "tool_calls":[],
+                    "tool_result":{"status": if exit == 0 {"done"} else {"error"},
+                        "exit_code":exit, "output_has_exit_status":true}
+                }));
+            }
+            crate::history::project_rpc_messages(&messages).unwrap()
+        };
+        let transcript = history("src", false);
+        let mut cache = TranscriptRowCache::default();
+        let rows = rows_of(&transcript, &mut cache);
+        assert_eq!(
+            rows[0].plain_text(),
+            "• Exit 0 after 1 retry · (cwd: src) make"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.plain_text() == "permission error")
+        );
+        cache.fold_mut().expand_group(rows[0].anchor.entry_id);
+        assert!(
+            walked_rows(&transcript, &mut cache)
+                .iter()
+                .any(|text| text == "build failed")
+        );
+        for transcript in [history("tests", false), history("src", true)] {
+            let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+            assert!(rows.iter().any(|line| line == "build failed"), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn restored_misses_keep_denials_visible() {
+        use serde_json::json;
+
+        let mut messages = Vec::new();
+        for (id, status, output) in [
+            (
+                "one",
+                "error",
+                "File does not exist: lib.rs\nRecovery: Check the path with find or ls, then retry.",
+            ),
+            ("two", "denied", "denied"),
+            ("three", "error", "File does not exist: unexpected error"),
+        ] {
+            messages.push(json!({
+                "entry_id": format!("{id}-call"), "role":"assistant", "content":"",
+                "content_truncated":false, "tool_calls":[{"name":"read", "call_id":id, "arguments":{"path":"lib.rs"}}]
+            }));
+            messages.push(json!({
+                "entry_id":id, "role":"tool", "tool_name":"read", "tool_call_id":id,
+                "content":output, "content_truncated":false, "tool_calls":[],
+                "is_error":true, "tool_result":{"status":status}
+            }));
+        }
+        let transcript = crate::history::project_rpc_messages(&messages).unwrap();
+        let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+        assert_eq!(rows[0], "• Activity 1 missing file");
+        assert!(rows.iter().any(|line| line.starts_with('⊘')), "{rows:?}");
+        assert!(rows.iter().any(|line| line.starts_with('✗')), "{rows:?}");
+    }
+
+    #[test]
+    fn coalesced_poll_breaks_retry() {
+        let mut transcript = Transcript::default();
+        let process = process_cards(&mut transcript, &[("running", None)])[0];
+        command_exit(&mut transcript, "fail", "cargo test", 1);
+        let poll = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "poll-again".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"operation":"poll", "process_id":"process-0"}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        assert_eq!(poll, process);
+        command_exit(&mut transcript, "pass", "cargo test", 0);
+        let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+        assert!(
+            rows.iter().any(|line| line.starts_with("✗ Ran cargo test")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn retries_respect_turn_boundaries() {
+        let mut transcript = Transcript::default();
+        command_exit(&mut transcript, "a", "cargo test", 101);
+        assert!(transcript.attach_run_summary(RunTotals::finished(1000, 1)));
+        command_exit(&mut transcript, "b", "cargo test", 0);
+        command_exit(&mut transcript, "c", "cargo test", 101);
+        transcript.complete_message(1, "Checking the setup.".into());
+        command_exit(&mut transcript, "d", "cargo test", 0);
+        let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
+        assert_eq!(
+            rows.iter().filter(|s| s.starts_with('✗')).count(),
+            2,
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|s| s.starts_with('✓')).count(),
+            2,
             "{rows:?}"
         );
     }

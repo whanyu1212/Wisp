@@ -120,7 +120,7 @@ class Terminal:
 
     def prompt_echo(self) -> int:
         # A pending repaint can still show the pre-submit composer draft.
-        return self.wait(f"▎{PROMPT}")
+        return self.wait(f"│{PROMPT}")
 
     def startup(self) -> tuple[int, int, int]:
         first = None

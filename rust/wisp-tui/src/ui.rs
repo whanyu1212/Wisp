@@ -1242,13 +1242,6 @@ fn render_transcript(
                     Block::default().style(palette.user_text()),
                     Rect::new(area.x, area.y - 1, area.width, 1),
                 );
-                // The prompt's bar runs the full height of its surface, padding included.
-                if content_area(area).x > area.x {
-                    frame.render_widget(
-                        Paragraph::new(Span::styled("▎", palette.user_text().fg(palette.primary))),
-                        Rect::new(area.x, area.y - 1, 1, 1),
-                    );
-                }
             }
             let user_surface = row.role == TranscriptRole::User;
             let pulse = (state.view_status == ViewStatus::Running
@@ -1838,10 +1831,8 @@ struct TurnBounds {
     latest: Option<usize>,
 }
 
-/// The rail beside a transcript row. A prompt keeps its accent bar; every row of the
-/// turn after it, replies included, shares one line that takes the running colour
-/// while the turn runs and ends in `╰` at its summary. The gap under a prompt and the
-/// gap after a finished turn stay bare.
+/// Only speaker labels get an accent. The thin rail takes the running colour after
+/// the prompt and ends in `╰` at the summary. Prompt padding and turn gaps stay bare.
 fn turn_rail(
     state: &UiState,
     row: &TranscriptRow,
@@ -1850,7 +1841,11 @@ fn turn_rail(
     verbosity: crate::transcript_view::Verbosity,
 ) -> Option<(&'static str, Color)> {
     if row.role == TranscriptRole::User {
-        return Some(("▎", palette.primary));
+        return match row.kind {
+            TranscriptRowKind::Header => Some(("▎", palette.primary)),
+            TranscriptRowKind::Spacer => None,
+            _ => Some(("│", palette.rail())),
+        };
     }
     let index = state.transcript.entry_index(row.anchor.entry_id)?;
     let entry = &state.transcript.entries()[index];
@@ -9210,6 +9205,14 @@ mod tests {
     }
 
     fn draw_tool_status(state: &UiState, width: u16) -> Terminal<TestBackend> {
+        draw_tool_cards(state, width, &mut TranscriptRowCache::default())
+    }
+
+    fn draw_tool_cards(
+        state: &UiState,
+        width: u16,
+        cache: &mut TranscriptRowCache,
+    ) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
         terminal
             .draw(|frame| {
@@ -9217,7 +9220,7 @@ mod tests {
                     frame,
                     state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    cache,
                     &PromptEditor::default(),
                     &connection(),
                     None,
@@ -9879,9 +9882,21 @@ mod tests {
             state.transcript.observe_tool_result(result);
         }
         for width in [30, 40, 80] {
-            let terminal = draw_tool_status(&state, width);
-            let screen = terminal.backend();
             let palette = Palette::default();
+            let mut cache = TranscriptRowCache::default();
+            let folded = draw_tool_cards(&state, width, &mut cache);
+            let summary = folded.backend().to_string();
+            assert!(summary.contains("1 retry · cargo test"), "{summary}");
+            assert!(!summary.contains("error: expected 200"), "{summary}");
+            assert_eq!(
+                style_at_text(folded.backend(), "✓").map(|s| s.0),
+                Some(palette.success)
+            );
+
+            let failed = state.transcript.entries()[1].id;
+            cache.fold_mut().expand_group(failed);
+            let terminal = draw_tool_cards(&state, width, &mut cache);
+            let screen = terminal.backend();
             for (text, fg) in [
                 ("✗ Ran", palette.error),
                 ("exit 1", palette.error),

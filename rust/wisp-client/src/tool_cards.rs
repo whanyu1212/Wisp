@@ -307,6 +307,10 @@ pub struct ToolCardSnapshot {
     pub name: String,
     pub action_arguments: String,
     pub command_summary: Option<CommandSummary>,
+    /// Where the exact foreground command starts, after any explicit working directory.
+    command_offset: Option<usize>,
+    /// Tool order includes operations that reuse a background process card.
+    pub(crate) call_sequence: u64,
     /// A `start` operation is distinct from running a command whose first word is `start`.
     background_start: bool,
     /// Creation is known even when the write was empty or its diff was too large.
@@ -414,10 +418,13 @@ impl FileReference {
 
 impl ToolCardSnapshot {
     pub fn requested(input: &ToolCallInput, status: ToolStatus) -> Self {
+        let action_arguments = format_tool_arguments(&input.name, &input.arguments);
         Self {
             call_id: call_identity_for_display(&input.call_id),
             name: bounded_tool_name(&input.name),
-            action_arguments: format_tool_arguments(&input.name, &input.arguments),
+            command_offset: command_offset(input, &action_arguments),
+            call_sequence: 0,
+            action_arguments,
             command_summary: command_summary(input),
             background_start: is_background_start(input),
             created: false,
@@ -451,6 +458,25 @@ impl ToolCardSnapshot {
             user_shell: false,
             attached_to_prompt: false,
         }
+    }
+
+    /// The exact command for a foreground agent call.
+    /// Clipped or whitespace-normalized labels cannot establish a retry.
+    pub fn foreground_command(&self) -> Option<&str> {
+        if self.user_shell || self.process_id.is_some() || !self.arguments_available {
+            return None;
+        }
+        self.action_arguments.get(self.command_offset?..)
+    }
+
+    /// Whether consecutive tool calls ran the same command in the same directory.
+    pub fn repeats_command(&self, previous: &Self) -> bool {
+        self.call_sequence.checked_sub(1) == Some(previous.call_sequence)
+            && self.display_base == previous.display_base
+            && self.command_offset == previous.command_offset
+            && self.action_arguments == previous.action_arguments
+            && self.foreground_command().is_some()
+            && previous.foreground_command().is_some()
     }
 
     /// Construct a running local `!` shell card (kept outside model history unless attached).
@@ -526,6 +552,7 @@ impl ToolCardSnapshot {
             self.file_reference = FileReference::of_call(&input.name, &input.arguments);
         }
         self.name = name;
+        self.command_offset = command_offset(input, &action_arguments);
         self.action_arguments = action_arguments;
         self.command_summary = command_summary(input);
         self.background_start = is_background_start(input);
@@ -1974,6 +2001,28 @@ fn format_find(arguments: &Map<String, Value>) -> String {
 fn is_background_start(input: &ToolCallInput) -> bool {
     input.name == "bash"
         && input.arguments.get("operation").and_then(Value::as_str) == Some("start")
+}
+
+fn command_offset(input: &ToolCallInput, displayed: &str) -> Option<usize> {
+    if input.name != "bash" || matches!(input.detail_source, ToolDetailSource::Unavailable(_)) {
+        return None;
+    }
+    let args = &input.arguments;
+    if args.get("operation").is_some_and(|op| op != "run") {
+        return None;
+    }
+    let command = args.get("command")?.as_str()?;
+    if command.is_empty() || command.ends_with('…') {
+        return None;
+    }
+    let prefix = displayed.strip_suffix(command)?;
+    match args.get("cwd") {
+        None if prefix.is_empty() => Some(0),
+        Some(Value::String(cwd)) if !cwd.ends_with('…') && prefix == format!("(cwd: {cwd}) ") => {
+            Some(prefix.len())
+        }
+        _ => None,
+    }
 }
 
 fn format_bash(arguments: &Map<String, Value>) -> String {
