@@ -749,11 +749,10 @@ impl LiveUi {
         self.transcript_selection = None;
         self.transcript_viewport = TranscriptViewport::default();
         self.finished_cards.clear();
-        self.transcript_row_cache = TranscriptRowCache::default();
+        self.transcript_row_cache.reset();
         self.pending_history_navigation = None;
         self.detail_view = DetailView::default();
         self.browse_selected = None;
-        self.transcript_row_cache.fold_mut().clear();
         self.stream_pacer = stream_reveal::StreamPacer::default();
     }
 

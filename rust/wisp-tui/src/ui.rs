@@ -8187,7 +8187,7 @@ mod tests {
             finish_call(&mut state, call_id, "bash");
         }
         let first = state.transcript.entries()[7].id;
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let screen = draw_cards(&state, &mut cache);
         assert!(
             // The preview uses each command's own row text.
@@ -8230,7 +8230,7 @@ mod tests {
                 });
             finish_call(&mut state, call_id, "mcp__linear__list_issues");
         }
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         assert!(
             screen.contains("• Searched Linear issues · 2 times"),
             "{screen}"
@@ -8256,7 +8256,7 @@ mod tests {
                     frame,
                     &state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    &mut TranscriptRowCache::medium(),
                     &PromptEditor::default(),
                     &connection(),
                     None,
@@ -8291,7 +8291,7 @@ mod tests {
                     frame,
                     &state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    &mut TranscriptRowCache::medium(),
                     &PromptEditor::default(),
                     &connection(),
                     None,
@@ -8478,7 +8478,7 @@ mod tests {
         observe_mcp_call(&mut state, "g1", "get_issue", "HY-1");
         finish_call(&mut state, "g1", "mcp__linear__get_issue");
         observe_mcp_call(&mut state, "g2", "get_issue", "HY-2");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let screen = draw_cards(&state, &mut cache);
         assert!(
             screen.contains("Reading Linear issue HY-2 · 2 calls · 1 succeeded · 1 pending"),
@@ -8505,7 +8505,7 @@ mod tests {
                 detail_source: crate::tool_detail::ToolDetailSource::None,
                 arguments: json!({"id": "HY-2"}),
             });
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         assert!(
             screen.contains(
                 "? Call linear/save_issue · HY-2 · 2 calls · 1 succeeded · 1 awaiting approval"
@@ -8533,7 +8533,7 @@ mod tests {
                     frame,
                     &state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    &mut TranscriptRowCache::medium(),
                     &PromptEditor::default(),
                     &connection(),
                     None,
@@ -8573,7 +8573,7 @@ mod tests {
                         frame,
                         &state,
                         &mut TranscriptViewport::default(),
-                        &mut TranscriptRowCache::default(),
+                        &mut TranscriptRowCache::medium(),
                         &PromptEditor::default(),
                         &connection(),
                         None,
@@ -8608,7 +8608,7 @@ mod tests {
                 });
             finish_call(&mut state, call_id, "read");
         }
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         assert!(
             screen.contains("Explored 2 files · src/a.rs, src/b.rs"),
             "{screen}"
@@ -8630,7 +8630,7 @@ mod tests {
         finish_call(&mut state, "r1", "read");
         // A result with no call event leaves its arguments unknown.
         finish_call(&mut state, "r2", "read");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let screen = draw_cards(&state, &mut cache);
         assert!(
             screen.contains("Explored 2 files · src/a.rs +1"),
@@ -8916,7 +8916,7 @@ mod tests {
                 arguments: json!({"path": "README.md"}),
             });
         finish_call(&mut state, "r1", "read");
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         let column = |needle: &str| {
             let line = screen
                 .lines()
@@ -8968,7 +8968,7 @@ mod tests {
                         frame,
                         state,
                         &mut TranscriptViewport::default(),
-                        &mut TranscriptRowCache::default(),
+                        &mut TranscriptRowCache::medium(),
                         &PromptEditor::default(),
                         &connection(),
                         None,
@@ -9117,7 +9117,7 @@ mod tests {
                     ..crate::transcript::RunTotals::finished(4_000, 1)
                 })
         );
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         let lines = screen.lines().collect::<Vec<_>>();
         let card = lines
             .iter()
@@ -9147,7 +9147,7 @@ mod tests {
         state
             .transcript
             .observe_approval_resolved("s2", false, None);
-        let screen = draw_cards(&state, &mut TranscriptRowCache::default());
+        let screen = draw_cards(&state, &mut TranscriptRowCache::medium());
         assert!(
             screen.contains("⊘ Calls to linear/save_issue · 2 calls · 1 succeeded · 1 denied"),
             "{screen}"
@@ -9164,7 +9164,7 @@ mod tests {
             first.get_or_insert(entry);
             finish_call(&mut state, call_id, "mcp__linear__get_issue");
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         assert!(draw_cards(&state, &mut cache).contains("3 times"));
         cache.fold_mut().expand_group(first.unwrap());
         let screen = draw_cards(&state, &mut cache);
@@ -9200,7 +9200,7 @@ mod tests {
             });
         finish_call(&mut state, "s1", "mcp__playwright__browser_snapshot");
 
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand(issue_entry);
         cache.fold_mut().expand(snapshot_entry);
         let screen = draw_cards(&state, &mut cache);
@@ -9247,7 +9247,7 @@ mod tests {
         poll.process_id = Some("process-1".into());
         poll.process_state = Some("running".into());
         state.transcript.observe_tool_result(poll);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache
             .fold_mut()
             .expand_group(state.transcript.entries()[1].id);
@@ -9475,7 +9475,7 @@ mod tests {
                     frame.area(),
                     &state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    &mut TranscriptRowCache::medium(),
                     &mut ComposerLayoutCache::default(),
                     &PromptEditor::default(),
                     &connection(),
@@ -9708,7 +9708,7 @@ mod tests {
         completed.name = "edit".into();
         state.transcript.observe_tool_result(completed);
 
-        let collapsed = render_to_string(80, 20, &state, &PromptEditor::default());
+        let collapsed = draw_cards(&state, &mut TranscriptRowCache::medium());
         // Counts sit on the action line; the card has no `M path` heading or `@@` rows.
         assert!(
             collapsed
@@ -9730,7 +9730,7 @@ mod tests {
         let backend = TestBackend::new(60, 20);
         let mut browse_terminal = Terminal::new(backend).unwrap();
         let mut browse_viewport = TranscriptViewport::default();
-        let mut browse_cache = TranscriptRowCache::default();
+        let mut browse_cache = TranscriptRowCache::medium();
         let mut browse_composer_cache = ComposerLayoutCache::default();
         browse_terminal
             .draw(|frame| {
@@ -9800,7 +9800,7 @@ mod tests {
         let backend = TestBackend::new(80, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut viewport = TranscriptViewport::default();
-        let mut row_cache = TranscriptRowCache::default();
+        let mut row_cache = TranscriptRowCache::medium();
         let mut composer_layout_cache = ComposerLayoutCache::default();
         terminal
             .draw(|frame| {

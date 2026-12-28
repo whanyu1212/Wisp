@@ -6,6 +6,7 @@ mod summary;
 pub(crate) use action::{ActionFamily, ActionMark};
 pub(crate) use groups::{CardGroup, CardGroups};
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::sync::Arc;
 
@@ -452,8 +453,8 @@ pub struct LayoutWork {
 /// Transcript projection verbosity level (`low`, `medium`, `high`).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Verbosity {
-    Low,
     #[default]
+    Low,
     Medium,
     High,
 }
@@ -1310,6 +1311,22 @@ pub struct TranscriptRowCache {
 }
 
 impl TranscriptRowCache {
+    #[cfg(test)]
+    pub(crate) fn medium() -> Self {
+        let mut cache = Self::default();
+        cache.fold.set_verbosity(Verbosity::Medium);
+        cache
+    }
+
+    /// Drop transcript-specific layout and disclosures, keeping the user's display settings.
+    pub(crate) fn reset(&mut self) {
+        self.fold.clear();
+        *self = Self {
+            fold: std::mem::take(&mut self.fold),
+            ..Self::default()
+        };
+    }
+
     pub fn fold(&self) -> &FoldState {
         &self.fold
     }
@@ -2233,6 +2250,8 @@ impl TranscriptRowCache {
         match section {
             CardSection::Action => {
                 let expanded = self.fold.is_card_expanded(entry);
+                let diff = retained_diff(entry);
+                let folded_diff = !expanded && !projection.inline_detail && diff.is_some();
                 let next = if expanded || projection.inline_detail {
                     card_position_after_action(entry, &projection)
                         .or_else(|| self.after_entry_body(transcript, entry))
@@ -2266,6 +2285,7 @@ impl TranscriptRowCache {
                     // action overflows, since the action then has that much less room.
                     let duration = entry
                         .tool_card()
+                        .filter(|_| !folded_diff)
                         .and_then(|card| card.duration_label())
                         .or_else(|| entry.process_card()?.elapsed_label())
                         .map(|duration| {
@@ -2320,7 +2340,7 @@ impl TranscriptRowCache {
                     }
                 }
                 // The timer and fold hint have now reserved their columns.
-                let compact = if projection.inline_detail && !expanded {
+                let compact = if !expanded && diff.is_some() {
                     compact_diff_action(&projection, row_width)
                 } else {
                     None
@@ -2354,10 +2374,10 @@ impl TranscriptRowCache {
                         next,
                     )
                 });
-                if projection.inline_detail
+                if (projection.inline_detail || folded_diff)
                     && absolute_offset == 0
                     && projected.next == next
-                    && let Some(detail) = retained_diff(entry)
+                    && let Some(detail) = diff
                 {
                     align_diff_counts(&mut projected.row, row_width, detail);
                 }
@@ -4755,15 +4775,15 @@ fn push_diff_summary(
     preview: crate::diff_card::Preview,
 ) {
     use crate::diff_card::Preview;
-    if detail.kind == DetailPresentationKind::DiffCreate {
-        action.push_str("  new file");
-    }
     if matches!(preview, Preview::Bounded { .. }) {
         if !detail.summary.is_empty() {
             action.push_str("  ");
             action.push_str(&detail.summary);
         }
         return;
+    }
+    if detail.kind == DetailPresentationKind::DiffCreate {
+        action.push_str("  new file");
     }
     let counts = format!("+{} -{}", detail.additions, detail.deletions);
     let note = detail.summary.strip_prefix(&counts).unwrap_or_default();
@@ -4773,14 +4793,22 @@ fn push_diff_summary(
 }
 
 /// Shorten the generated annotation before it displaces the path or counts.
-fn compact_diff_action(card: &CardProjection, width: usize) -> Option<String> {
+fn compact_diff_action(card: &CardProjection, width: usize) -> Option<Cow<'_, str>> {
+    // Fragment numbering only matters when the code is visible. Low puts
+    // the annotation after the counts, so dropping it preserves path offsets.
+    if !card.inline_detail {
+        return card
+            .action
+            .strip_suffix(" · fragment lines")
+            .map(Cow::Borrowed);
+    }
     let suffix = card.action.get(card.action_suffix_start..)?;
     if ACTION_COLUMNS_BESIDE_HINT + suffix.width() <= width {
         return None;
     }
     let counts = suffix.strip_prefix(" · fragment lines")?;
     let head = &card.action[..card.action_suffix_start];
-    Some(format!("{head} · frag{counts}"))
+    Some(Cow::Owned(format!("{head} · frag{counts}")))
 }
 
 /// Align only the generated count suffix. Paths keep their original source
@@ -5300,10 +5328,6 @@ fn group_counts(
 /// One completed action per card, including one command per coalesced background process.
 #[derive(Default, Hash)]
 struct ActivityCounts {
-    creations: usize,
-    edits: usize,
-    writes: usize,
-    checks: usize,
     builds: usize,
     commands: usize,
     reads: usize,
@@ -5326,10 +5350,6 @@ impl ActivityCounts {
                 continue;
             };
             match card.action_kind() {
-                ActionKind::Create => counts.creations += 1,
-                ActionKind::Edit => counts.edits += 1,
-                ActionKind::Write => counts.writes += 1,
-                ActionKind::Test | ActionKind::Check => counts.checks += 1,
                 ActionKind::Build => counts.builds += 1,
                 ActionKind::Command | ActionKind::Start | ActionKind::Format => {
                     counts.commands += 1
@@ -5341,9 +5361,8 @@ impl ActivityCounts {
                 ActionKind::Skill => counts.skills += 1,
                 ActionKind::Proposal => counts.proposals += 1,
                 ActionKind::Mcp => counts.mcp += 1,
-                ActionKind::Other | ActionKind::Script | ActionKind::Delegation => {
-                    counts.other += 1
-                }
+                // Changes and verification already have standalone rows.
+                _ => counts.other += 1,
             }
         }
         counts
@@ -5352,10 +5371,6 @@ impl ActivityCounts {
     /// Keep whole categories in priority order. The suffix counts omitted actions.
     fn summary(&self, budget: usize) -> String {
         let categories = [
-            (self.creations, "creation", "creations"),
-            (self.edits, "edit", "edits"),
-            (self.writes, "write", "writes"),
-            (self.checks, "check", "checks"),
             (self.builds, "build", "builds"),
             (self.commands, "command", "commands"),
             (self.reads, "read", "reads"),
@@ -7197,7 +7212,7 @@ enum CardGroupKey {
     /// Background processes that exited with code 0. A process in any other state keeps
     /// its own row, so a failure is never folded away.
     Process,
-    /// Consecutive successful calls of any kind collapsed under `Verbosity::Low`.
+    /// Routine successful calls collapsed under `Verbosity::Low`.
     Work,
 }
 
@@ -7207,23 +7222,37 @@ fn is_exploration(entry: &TranscriptEntry) -> bool {
         .is_some_and(|card| matches!(card.name.as_str(), "read" | "grep" | "find" | "ls"))
 }
 
+/// The launch and exit of a background check both stay visible. Only the
+/// observed exit reports the outcome; the launch still reads "Started".
+fn low_activity_group(kind: ActionKind) -> Option<CardGroupKey> {
+    match ActionFamily::from(kind) {
+        ActionFamily::Change | ActionFamily::Verification => None,
+        _ => Some(CardGroupKey::Work),
+    }
+}
+
 /// The specialized group a card can join.
 fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardGroupKey> {
     if let Some(process) = entry.process_card() {
-        let passed =
-            process.display_state == ProcessDisplayState::Completed && process.exit_code == Some(0);
-        return passed.then_some(match verbosity {
-            Verbosity::Low => CardGroupKey::Work,
-            Verbosity::Medium => CardGroupKey::Process,
-            Verbosity::High => return None,
-        });
+        if process.display_state != ProcessDisplayState::Completed || process.exit_code != Some(0) {
+            return None;
+        }
+        return match verbosity {
+            // Without the launch, this could be the only visible result of a check.
+            Verbosity::Low => low_activity_group(process.launch_kind?),
+            Verbosity::Medium => Some(CardGroupKey::Process),
+            Verbosity::High => None,
+        };
     }
     let card = entry.tool_card()?;
     if card.script.is_some() || card.user_shell {
         return None;
     }
     if verbosity == Verbosity::Low {
-        return (card.status == ToolStatus::Done).then_some(CardGroupKey::Work);
+        if card.status != ToolStatus::Done {
+            return None;
+        }
+        return low_activity_group(card.activity_kind());
     }
     if verbosity == Verbosity::High {
         return (card.status == ToolStatus::Done && is_exploration(entry))
@@ -7275,26 +7304,29 @@ fn matching_card_run(
     verbosity: Verbosity,
     joins: impl Fn(&TranscriptEntry) -> bool,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
-    if !joins(transcript.entry(entry_id)?) {
+    let mut start = transcript.entry(entry_id)?;
+    if !joins(start) {
         return None;
     }
-    let mut start = entry_id;
-    while let Some(previous) = shown_before_for(transcript, start, verbosity) {
-        if !joins(previous) {
+    // A summary belongs to the last card of its turn, even without a final reply.
+    while let Some(previous) = shown_before_for(transcript, start.id, verbosity) {
+        if previous.run_summary().is_some() || !joins(previous) {
             break;
         }
-        start = previous.id;
+        start = previous;
     }
-    let mut members = vec![start];
+    let mut members = vec![start.id];
     let mut current = start;
-    while let Some(next) = shown_after_for(transcript, current, verbosity) {
+    while current.run_summary().is_none()
+        && let Some(next) = shown_after_for(transcript, current.id, verbosity)
+    {
         if !joins(next) {
             break;
         }
-        current = next.id;
-        members.push(current);
+        members.push(next.id);
+        current = next;
     }
-    (members.len() >= 2).then_some((start, members))
+    (members.len() >= 2).then_some((start.id, members))
 }
 
 fn collapsed_group_start(
@@ -7653,7 +7685,7 @@ mod tests {
         transcript.append_prompt("first".into());
         let reply = transcript.append_message_delta(1, "done");
         transcript.complete_message(1, "done".into());
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 60, 20);
         // Rows cached before the run completes still lead to its summary after.
@@ -8083,7 +8115,7 @@ mod tests {
         transcript.append_prompt("ask".into());
         transcript.append_thinking_delta(1, "plan");
         let reply = transcript.append_message_delta(1, "first part\n\nsecond part");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 60, 12);
         let body = |rows: &[TranscriptRow]| {
@@ -8290,7 +8322,7 @@ mod tests {
         let answer = transcript.append_thinking_delta(1, "first\nsecond");
         transcript.append_message_delta(1, "answer");
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 20);
 
         let thought = viewport
@@ -8322,7 +8354,7 @@ mod tests {
         let answer = transcript.append_thinking_delta(1, "**Refining `the` Design**\n\nbody");
         transcript.append_message_delta(1, "answer");
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 20);
 
         let thought = viewport
@@ -8407,7 +8439,7 @@ mod tests {
         tool_only_reply(&mut transcript, 3);
         finished_read(&mut transcript, "b.rs");
         tool_only_reply(&mut transcript, 4);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
 
         // The reads fold into one group as if nothing lay between them, and nothing
         // follows it.
@@ -8462,7 +8494,7 @@ mod tests {
             result.name = tool.into();
             transcript.observe_tool_result(result);
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand_group(ids[0]);
         let rows = walked_rows(&transcript, &mut cache);
         for expected in [
@@ -8489,7 +8521,7 @@ mod tests {
             transcript.observe_tool_result(result);
         };
         let line = |transcript: &Transcript| {
-            let mut cache = TranscriptRowCache::default();
+            let mut cache = TranscriptRowCache::medium();
             walked_rows(transcript, &mut cache).last().unwrap().clone()
         };
 
@@ -8673,7 +8705,7 @@ mod tests {
         finished_read(&mut transcript, "b.rs");
         transcript.append_thinking_delta(3, "wrap up");
         transcript.complete_message(3, "Done.".into());
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
 
         // The label shows only above text; the thought stacks with the cards around it.
         let rows = walked_rows(&transcript, &mut cache);
@@ -8701,7 +8733,7 @@ mod tests {
         transcript.append_prompt("go".into());
         finished_read(&mut transcript, "a.rs");
         transcript.append_thinking_delta(1, "plan");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
 
         // No label while nothing is written: the working note sits where the card will.
         let streaming = walked_rows(&transcript, &mut cache);
@@ -8755,7 +8787,7 @@ mod tests {
         transcript.append_prompt("go".into());
         let card = finished_read(&mut transcript, "a.rs");
         transcript.append_message_delta(1, "");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand(card);
         let gap = RowAnchor {
             entry_id: card,
@@ -8769,7 +8801,7 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.append_prompt("go".into());
         let reply = transcript.append_thinking_delta(1, "plan");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let note = *walked(&transcript, &mut cache).0.last().unwrap();
         assert!(matches!(note.position, RowPosition::Content(0)), "{note:?}");
         transcript.complete_message(1, String::new());
@@ -8785,7 +8817,7 @@ mod tests {
         transcript.observe_search(1, crate::web_search::search(&docs_search()));
         transcript.complete_message(1, String::new());
         finished_read(&mut transcript, "a.rs");
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
 
         let rows = walked_rows(&transcript, &mut cache);
         assert!(!rows.contains(&"wisp".to_owned()), "{rows:#?}");
@@ -9105,7 +9137,7 @@ mod tests {
         transcript.observe_tool_result(second);
 
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 12);
         let collapsed = viewport.visible_rows(&transcript, &mut cache);
         assert!(collapsed.iter().any(|row| {
@@ -9185,7 +9217,7 @@ mod tests {
         transcript.observe_tool_result(tool_result("read-1", "alpha"));
 
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 12);
         let first_pass = viewport.visible_rows(&transcript, &mut cache);
         assert!(first_pass.iter().any(|row| {
@@ -9242,7 +9274,7 @@ mod tests {
         transcript.observe_tool_result(ok);
 
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 12);
         let grouped = viewport.visible_rows(&transcript, &mut cache);
         let row = grouped
@@ -9313,7 +9345,7 @@ mod tests {
                 }
             }
             let mut viewport = TranscriptViewport::default();
-            let mut cache = TranscriptRowCache::default();
+            let mut cache = TranscriptRowCache::medium();
             viewport.set_geometry(&transcript, &mut cache, 100, 20);
             let rows = viewport.visible_rows(&transcript, &mut cache);
             let group = rows
@@ -9456,7 +9488,7 @@ mod tests {
                 transcript.observe_tool_result(result);
             }
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 80, 20);
         let rows = viewport.visible_rows(&transcript, &mut cache);
@@ -9540,7 +9572,7 @@ mod tests {
                 Some((ids[6], ids[6..].to_vec()))
             );
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 80, 20);
         let rows = viewport.visible_rows(&transcript, &mut cache);
@@ -9599,7 +9631,7 @@ mod tests {
     fn passed_processes_share_row() {
         let mut transcript = Transcript::default();
         let ids = process_cards(&mut transcript, &[PASSED, PASSED]);
-        let rows = rows_of(&transcript, &mut TranscriptRowCache::default());
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::medium());
         let groups = rows
             .iter()
             .filter(|row| row.kind == TranscriptRowKind::CardGroup)
@@ -9621,7 +9653,7 @@ mod tests {
         // The label and the note are styled as on a lone process's row.
         let mut lone = Transcript::default();
         process_cards(&mut lone, &[PASSED]);
-        let lone_rows = rows_of(&lone, &mut TranscriptRowCache::default());
+        let lone_rows = rows_of(&lone, &mut TranscriptRowCache::medium());
         let single = lone_rows
             .iter()
             .find(|row| row.kind == TranscriptRowKind::CardAction)
@@ -9652,7 +9684,7 @@ mod tests {
             card_run(&transcript, ids[3]),
             Some((ids[2], ids[2..].to_vec()))
         );
-        let rows = rows_of(&transcript, &mut TranscriptRowCache::default());
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::medium());
         let actions = rows
             .iter()
             .filter(|row| row.kind == TranscriptRowKind::CardAction)
@@ -9684,7 +9716,7 @@ mod tests {
     fn open_process_group_hangs_members() {
         let mut transcript = Transcript::default();
         let ids = process_cards(&mut transcript, &[PASSED, PASSED]);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand_group(ids[0]);
         let rows = rows_of(&transcript, &mut cache)
             .into_iter()
@@ -9721,7 +9753,7 @@ mod tests {
     #[test]
     fn completed_bash_activity_grows_without_crossing_assistant_messages() {
         let mut transcript = Transcript::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         for count in 1..=3 {
             let call_id = format!("shell-{count}");
@@ -9758,7 +9790,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_is_collapsed_by_default_and_does_not_replace_text() {
+    fn medium_collapses_thoughts_beside_text() {
         let mut transcript = Transcript::default();
         transcript.append_prompt("why".into());
         transcript.append_thinking_delta(1, "secret plan\nmore");
@@ -9766,7 +9798,7 @@ mod tests {
         transcript.complete_message(1, "visible answer".into());
 
         let mut viewport = TranscriptViewport::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         viewport.set_geometry(&transcript, &mut cache, 80, 12);
         let collapsed = viewport.visible_rows(&transcript, &mut cache);
         // Collapsed, the thought shows only its first line as a summary.
@@ -10032,7 +10064,7 @@ mod tests {
             result.duration_ms = Some(duration_ms);
             transcript.observe_tool_result(result);
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 80, 20);
         let group = viewport
@@ -10071,7 +10103,7 @@ mod tests {
                 .find(|row| row.kind == TranscriptRowKind::CardGroup)
                 .unwrap()
         };
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         finish(&mut transcript, 0);
         // A member still reading leaves the span unknown.
         assert_eq!(header(&transcript, &mut cache, 80).trailing, None);
@@ -10875,7 +10907,7 @@ mod tests {
             entry_id: members[1],
             position: RowPosition::Header,
         };
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand_group(first);
         // An open group's header leads straight to its first member, which hangs under it;
         // later members indent beneath it.
@@ -10931,7 +10963,7 @@ mod tests {
 
     #[test]
     fn summary_keeps_gap_before_card() {
-        // Different tools, so the two cards never fold into one group.
+        // Low can group these tools, but the first closes a turn.
         fn command(transcript: &mut Transcript, call_id: &str, name: &str) -> TranscriptEntryId {
             let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
                 call_id: call_id.into(),
@@ -11095,7 +11127,7 @@ mod tests {
             });
         }
         transcript.observe_tool_result(tool_result("r1", "text"));
-        let rows = tail_rows(&transcript);
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::medium());
         assert!(
             rows.iter()
                 .any(|row| row.plain_text().starts_with("● Exploring 2 files")),
@@ -11103,7 +11135,7 @@ mod tests {
             row_text(&rows)
         );
         transcript.observe_tool_result(tool_result("r2", "text"));
-        let rows = tail_rows(&transcript);
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::medium());
         assert!(
             rows.iter()
                 .any(|row| row.plain_text().starts_with("• Explored 2 files")),
@@ -11233,7 +11265,7 @@ mod tests {
         finish("r2", "read", serde_json::json!({"path": "b.rs"}));
         let last = finish("b3", "bash", serde_json::json!({"command": "cargo clippy"}));
         transcript.complete_message(1, "done".into());
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         // An expanded card shows its result rows, so it keeps a blank row before the next card.
         cache.fold_mut().expand_group(first);
         cache.fold_mut().expand(first);
@@ -12731,7 +12763,7 @@ mod tests {
             panic!("tool result")
         };
         transcript.observe_tool_result(*edited);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().expand(bash);
         cache.fold_mut().expand(failed);
 
@@ -12896,7 +12928,7 @@ mod tests {
             call_id: "check".into(),
             name: "bash".into(),
             detail_source: crate::tool_detail::ToolDetailSource::None,
-            arguments: serde_json::json!({"command": "cargo check"}),
+            arguments: serde_json::json!({"command": "git status"}),
         });
         let mut result = tool_result("check", "ok");
         result.name = "bash".into();
@@ -12997,7 +13029,7 @@ mod tests {
             result.created = created;
             transcript.observe_tool_result(result);
         }
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         assert_eq!(
             walked_rows(&transcript, &mut cache),
             ["• Wrote 2 files · a.rs, b.rs"]
@@ -13005,18 +13037,100 @@ mod tests {
         cache.fold_mut().set_verbosity(Verbosity::Low);
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            ["• Activity 1 creation, 1 write"]
+            ["• Created a.rs", "• Wrote b.rs"]
         );
-        cache.fold_mut().expand_group(transcript.entries()[0].id);
-        let rows = walked_rows(&transcript, &mut cache);
-        assert!(rows.iter().any(|row| row == "• Created a.rs"), "{rows:?}");
-        assert!(rows.iter().any(|row| row == "• Wrote b.rs"), "{rows:?}");
+    }
+
+    fn start_background(transcript: &mut Transcript, command: &str) -> TranscriptEntryId {
+        let start = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "start".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"operation":"start","command":command}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let mut result = tool_result("start", "");
+        result.name = "bash".into();
+        result.process_id = Some(crate::tool_cards::bounded_identity("proc"));
+        result.process_state = Some("running".into());
+        transcript.observe_tool_result(result);
+        start
+    }
+
+    #[test]
+    fn background_checks_stay_visible() {
+        let mut transcript = Transcript::default();
+        finished_read(&mut transcript, "tests.rs");
+        let start = start_background(&mut transcript, "uv run pytest -q");
+        let mut cache = TranscriptRowCache::default();
+        let launched = rows_of(&transcript, &mut cache);
+        assert!(
+            launched.iter().any(|row| row.anchor.entry_id == start
+                && row.plain_text().starts_with("• Started uv run pytest -q")),
+            "{:?}",
+            row_text(&launched)
+        );
+        let poll = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "poll".into(),
+            name: "bash".into(),
+            arguments: crate::tool_cards::bounded_tool_arguments(
+                "bash",
+                &serde_json::json!({"operation": "poll", "process_id": "proc"}),
+            ),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let exit = transcript
+            .observe_process_ended(
+                "proc",
+                "uv run pytest -q",
+                ProcessDisplayState::Completed,
+                Some(0),
+                5000,
+            )
+            .unwrap();
+        assert_eq!(exit, poll);
+        finished_read(&mut transcript, "results.txt");
+        let rows = rows_of(&transcript, &mut cache);
+        assert!(
+            rows.iter().any(|row| row.anchor.entry_id == exit
+                && row.plain_text().contains("Python tests · exit 0")),
+            "{:?}",
+            row_text(&rows)
+        );
+    }
+
+    #[test]
+    fn restored_exits_stay_visible() {
+        use serde_json::json;
+
+        let mut transcript = crate::history::project_rpc_messages(&[
+            json!({
+                "entry_id": "a", "role": "assistant", "content": "", "content_truncated": false,
+                "tool_calls": [{
+                    "name": "bash", "call_id": "poll",
+                    "arguments": {"operation": "poll", "process_id": "proc"}
+                }]
+            }),
+            json!({
+                "entry_id": "b", "role": "tool", "tool_name": "bash", "tool_call_id": "poll",
+                "content": "Process proc completed with exit code 0", "content_truncated": false,
+                "tool_calls": [], "tool_result": {"status": "done"}
+            }),
+        ])
+        .unwrap();
+        finished_read(&mut transcript, "results.txt");
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::default());
+        assert!(
+            rows.iter()
+                .any(|row| row.plain_text().contains("Background command · exit 0")),
+            "{:?}",
+            row_text(&rows)
+        );
     }
 
     #[test]
     fn checks_require_confirmed_exits() {
         let mut transcript = Transcript::default();
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         for (id, command, exit, header) in [
             ("test", "cargo test", Some(0), "✓ Ran cargo test"),
             ("lint", "cargo clippy", Some(0), "✓ Ran 2 commands"),
@@ -13041,9 +13155,14 @@ mod tests {
         cache.fold_mut().set_verbosity(Verbosity::Low);
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            ["• Activity 3 checks, 1 build, 1 command"]
+            [
+                "✓ Ran cargo test",
+                "✓ Ran cargo clippy",
+                "• Ran cargo test",
+                "• Activity 1 build, 1 command"
+            ]
         );
-        cache.fold_mut().expand_group(transcript.entries()[0].id);
+        cache.fold_mut().expand_group(transcript.entries()[3].id);
         let actions = rows_of(&transcript, &mut cache)
             .into_iter()
             .filter(|row| row.kind == TranscriptRowKind::CardAction)
@@ -13077,7 +13196,7 @@ mod tests {
                         json!({"url":"https://example.org"}),
                     ),
                 ],
-                "2 reads, 2 searches, 1 listing",
+                vec!["• Activity 2 reads, 2 searches, 1 listing"],
             ),
             (
                 vec![
@@ -13087,7 +13206,11 @@ mod tests {
                     ("bash", json!({"command":"uv run ruff check --fix"})),
                     ("bash", json!({"command":"cargo test && deploy"})),
                 ],
-                "2 checks, 1 build, 2 commands",
+                vec![
+                    "• Ran cargo test && cargo clippy",
+                    "• Ran git diff --check",
+                    "• Activity 1 build, 2 commands",
+                ],
             ),
             (
                 vec![
@@ -13096,7 +13219,7 @@ mod tests {
                     ("mcp__playwright__browser_click", json!({"ref":"e1"})),
                     ("browser_screenshot", json!({})),
                 ],
-                "1 read, 2 browser actions, 1 skill",
+                vec!["• Activity 1 read, 2 browser actions, 1 skill"],
             ),
             (
                 vec![
@@ -13104,7 +13227,7 @@ mod tests {
                     ("mcp__custom__get_issue", json!({})),
                     ("get_extension_data", json!({})),
                 ],
-                "1 proposal, 1 MCP call, 1 other tool",
+                vec!["• Activity 1 proposal, 1 MCP call, 1 other tool"],
             ),
         ] {
             let mut transcript = Transcript::default();
@@ -13121,18 +13244,24 @@ mod tests {
                 transcript.observe_tool_result(result);
             }
             let mut cache = TranscriptRowCache::default();
-            cache.fold_mut().set_verbosity(Verbosity::Low);
-            assert_eq!(
-                row_text(&rows_of(&transcript, &mut cache)),
-                [format!("• Activity {expected}")]
-            );
+            assert_eq!(row_text(&rows_of(&transcript, &mut cache)), expected);
         }
     }
 
     #[test]
     fn low_activity_keeps_decisions_visible() {
         let mut transcript = Transcript::default();
-        let ids = process_cards(&mut transcript, &[PASSED]);
+        start_background(&mut transcript, "echo ok");
+        transcript.append_prompt("inspect".into());
+        let exit = transcript
+            .observe_process_ended(
+                "proc",
+                "echo ok",
+                ProcessDisplayState::Completed,
+                Some(0),
+                10,
+            )
+            .unwrap();
         finished_read(&mut transcript, "lib.rs");
         let pending = transcript.observe_approval_requested(crate::tool_cards::ToolCallInput {
             call_id: "check".into(),
@@ -13144,7 +13273,7 @@ mod tests {
         cache.fold_mut().set_verbosity(Verbosity::Low);
         for status in ["awaiting approval", "denied"] {
             let rows = rows_of(&transcript, &mut cache);
-            assert!(rows.iter().any(|row| row.anchor.entry_id == ids[0]
+            assert!(rows.iter().any(|row| row.anchor.entry_id == exit
                 && row.plain_text() == "• Activity 1 command, 1 read"));
             assert!(
                 rows.iter().any(|row| row.anchor.entry_id == pending
@@ -13160,7 +13289,7 @@ mod tests {
     }
 
     #[test]
-    fn low_verbosity_hides_completed_thoughts_groups_mixed_tools_and_preserves_errors() {
+    fn low_keeps_edits_checks_and_failures_visible() {
         use crate::tool_cards::{ToolCallInput, ToolResultInput};
         use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
 
@@ -13203,6 +13332,7 @@ mod tests {
         let mut pass_res = tool_result("call-pass", "Finished ok");
         pass_res.name = "bash".into();
         pass_res.exit_code = Some(0);
+        pass_res.output_has_exit_status = true;
         transcript.observe_tool_result(pass_res);
 
         let fail_bash = transcript.observe_tool_call(ToolCallInput {
@@ -13264,18 +13394,20 @@ mod tests {
                 .any(|row| row.kind == TranscriptRowKind::Thought),
             "completed thought should be hidden in low verbosity: {texts:?}"
         );
-        // Heterogeneous successful tools collapse into one activity group.
-        let (_, members) = card_run_for(&transcript, read_id, Verbosity::Low).unwrap();
-        assert_eq!(members, [read_id, edit_id, pass_bash]);
+        let actions: Vec<_> = rows
+            .iter()
+            .filter(|row| row.kind == TranscriptRowKind::CardAction)
+            .map(|row| row.anchor.entry_id)
+            .collect();
+        assert_eq!(actions, [read_id, edit_id, pass_bash, fail_bash]);
         assert!(
-            card_run_for(&transcript, fail_bash, Verbosity::Low).is_none(),
-            "failed bash must never be folded"
+            texts
+                .iter()
+                .any(|s| s.contains("Edited src/lib.rs") && s.ends_with("+4 -4"))
         );
         assert!(
-            rows.iter()
-                .any(|row| row.kind == TranscriptRowKind::CardGroup
-                    && row.plain_text() == "• Activity 1 edit, 1 check, 1 read"),
-            "expected activity counts in {texts:?}"
+            texts.iter().any(|s| s.contains("✓ Ran cargo check")),
+            "{texts:?}"
         );
         assert!(
             texts
@@ -13331,7 +13463,7 @@ mod tests {
         result.name = "edit".into();
         result.duration_ms = Some(100);
         transcript.observe_tool_result(result);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         cache.fold_mut().set_click_hints(true);
         let rows = card_rows(&transcript, &mut cache, id, 50);
         assert!(
@@ -13361,7 +13493,7 @@ mod tests {
         let mut result = tool_result("edit", "ok");
         result.name = "edit".into();
         transcript.observe_tool_result(result);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 100, 2);
         viewport.follow_tail = false;
@@ -13402,7 +13534,7 @@ mod tests {
         let mut result = tool_result("edit", "ok");
         result.name = "edit".into();
         transcript.observe_tool_result(result);
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         for (width, pairs, rendered) in [(80, 3, 6), (30, 1, 4), (12, 0, 0), (81, 3, 6)] {
             let rows = card_rows(&transcript, &mut cache, id, width);
             let code = rows
@@ -13508,7 +13640,7 @@ mod tests {
             ..RunTotals::default()
         }));
 
-        let mut cache = TranscriptRowCache::default();
+        let mut cache = TranscriptRowCache::medium();
         let mut viewport = TranscriptViewport::default();
         viewport.set_geometry(&transcript, &mut cache, 100, 100);
         // Start at Medium so we also verify switching verbosity invalidates cached rows.

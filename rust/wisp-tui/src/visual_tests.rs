@@ -39,6 +39,18 @@ fn fixture(scenario: &str) -> LiveUi {
         state: UiState::new("fake".into(), None, None),
         ..LiveUi::default()
     };
+    // These documentation scenes demonstrate Medium's groups, thoughts and inline previews.
+    if matches!(
+        scenario,
+        "diff-previews"
+            | "typography"
+            | "tool-activity"
+            | "tool-activity-long"
+            | "showcase"
+            | "activity-rail-expanded"
+    ) {
+        ui.transcript_row_cache = TranscriptRowCache::medium();
+    }
     ui.state.transcript.append_prompt(fixture.prompt);
     let tool = ui.state.transcript.observe_tool_call(ToolCallInput {
         call_id: "visual-tool".into(),
@@ -395,7 +407,7 @@ fn fixture(scenario: &str) -> LiveUi {
         ui.state.transcript.attach_run_summary(typography_totals());
         ui.editor = PromptEditor::default();
     }
-    if scenario == "diff-previews" {
+    if matches!(scenario, "diff-previews" | "default-edits") {
         ui.state.transcript = Default::default();
         ui.state
             .transcript
@@ -446,9 +458,11 @@ fn fixture(scenario: &str) -> LiveUi {
             finished.created = name == "write";
             ui.state.transcript.observe_tool_result(finished);
         }
-        ui.transcript_row_cache
-            .fold_mut()
-            .expand_group(first_edit.unwrap());
+        if scenario == "diff-previews" {
+            ui.transcript_row_cache
+                .fold_mut()
+                .expand_group(first_edit.unwrap());
+        }
         ui.editor = PromptEditor::default();
     }
     if scenario == "reading" {
@@ -816,6 +830,43 @@ fn saved_session_share_layout() {
 }
 
 #[test]
+fn default_edit_headers_keep_paths() {
+    let mut ui = fixture("default-edits");
+    for width in [40, 80, 120, 40] {
+        let buffer = draw(&mut ui, width, 36);
+        let edit = row_containing(&buffer, "Edited site/package.json");
+        let create = row_containing(&buffer, "Created site/");
+        assert!(buffer_row(&buffer, edit).contains("+2 -1"));
+        assert!(buffer_row(&buffer, create).contains("+8 -0"));
+        assert!(!screen_text(&buffer).contains("await page.goto"));
+        assert!(!screen_text(&buffer).contains("fragment lines"));
+        let targets = ui.visible_browse_targets();
+        for entry in &ui.state.transcript.entries()[1..] {
+            assert!(
+                targets.contains(&BrowseTarget::Entry(entry.id)),
+                "{targets:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn default_edits_open_directly() {
+    let mut ui = fixture("default-edits");
+    let (writer, _receiver) = mpsc::channel(4);
+    draw(&mut ui, 80, 32);
+    press(&mut ui, &writer, KeyCode::F(6)).await;
+    let edit = ui.state.transcript.entries().last().unwrap().id;
+    assert_eq!(ui.browse_selected, Some(BrowseTarget::Entry(edit)));
+    press(&mut ui, &writer, KeyCode::Enter).await;
+    row_containing(&draw(&mut ui, 80, 32), "await menu.click()");
+    press(&mut ui, &writer, KeyCode::Esc).await;
+    assert!(!ui.detail_view.is_open());
+    assert_eq!(ui.browse_selected, Some(BrowseTarget::Entry(edit)));
+    assert!(!screen_text(&draw(&mut ui, 80, 32)).contains("await menu.click()"));
+}
+
+#[test]
 fn low_activity_survives_resize() {
     let mut ui = fixture("activity-rail");
     ui.transcript_row_cache
@@ -824,20 +875,22 @@ fn low_activity_survives_resize() {
     for width in [30, 40, 80, 150, 40] {
         let buffer = draw(&mut ui, width, 32);
         let summary = match width {
-            30 => "• Activity 1 creation +12",
-            40 => "• Activity 1 creation, 1 edit +11",
-            80 => "• Activity 1 creation, 1 edit, 1 check, 6 commands, 1 read, 1 search +2",
-            _ => {
-                "• Activity 1 creation, 1 edit, 1 check, 6 commands, 1 read, 1 search, 1 listing, 1 MCP call"
-            }
+            30 => "• Activity 5 commands +3",
+            40 => "• Activity 5 commands, 1 read +2",
+            _ => "• Activity 5 commands, 1 read, 1 search, 1 listing",
         };
         row_containing(&buffer, summary);
+        row_containing(&buffer, "Edited README.md");
+        row_containing(&buffer, "Created notes.md");
+        row_containing(&buffer, "git diff --check");
         row_containing(&buffer, "Updated the project");
         assert!(!screen_text(&buffer).contains("AGENTS.md"));
     }
 
     let group = BrowseTarget::Group(ui.state.transcript.entries()[1].id);
     ui.toggle_clicked_fold(group);
+    let subgroup = BrowseTarget::Subgroup(ui.state.transcript.entries()[1].id);
+    ui.toggle_clicked_fold(subgroup);
     let expanded = draw(&mut ui, 80, 48);
     row_containing(&expanded, "AGENTS.md");
     row_containing(&expanded, "git diff --check");
@@ -3692,6 +3745,7 @@ fn editing_turn(outcome: &str) -> LiveUi {
 #[test]
 fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
     let mut ui = editing_turn("completed");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     let palette = ui.palette();
     let wide = draw(&mut ui, 110, 20);
     let y = row_containing(&wide, "+2 −1 in 1 file");

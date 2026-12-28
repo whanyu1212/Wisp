@@ -1355,6 +1355,7 @@ async fn jump_opens_folded_group() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut terminal = Terminal::new(TestBackend::new(160, 32)).unwrap();
     let mut ui = base();
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     finished_edit(&mut ui, "edit-0");
     let card = finished_edit(&mut ui, "edit-1");
     let (_, members) =

@@ -2175,18 +2175,21 @@ impl Transcript {
         })
     }
 
-    fn process_task_label(&self, process_id: &str) -> Option<String> {
+    fn process_launch(&self, process_id: &str) -> Option<&ToolCardSnapshot> {
         self.entries.iter().rev().find_map(|entry| {
             let card = entry.tool_card()?;
-            // The card keeps the result's bounded identity; the poll names the raw id.
-            (card.process_id.as_deref().map(identity_for_display) == Some(process_id))
-                .then(|| card.display_arguments())
+            // Projected polls carry the bounded identity; exit events carry the raw id.
+            let id = card.process_id.as_deref()?;
+            (id == process_id || identity_for_display(id) == process_id).then_some(card)
         })
     }
 
     fn push_process_card(&mut self, process_id: &str) -> TranscriptEntryId {
         let mut card = ProcessCardSnapshot::new(process_id.to_owned());
-        card.task_label = self.process_task_label(process_id);
+        if let Some(launch) = self.process_launch(process_id) {
+            card.task_label = Some(launch.display_arguments());
+            card.launch_kind = Some(launch.activity_kind());
+        }
         self.push_card(TranscriptEntryKind::Process(Box::new(card)))
     }
 
@@ -3808,8 +3811,7 @@ mod tests {
 
     #[test]
     fn process_label_from_projected_start() {
-        // A projected result names its process in bounded form, as the backend's
-        // events and the poll's arguments do not.
+        // Exit events can supply the raw ID even when the launch was projected.
         let mut transcript = Transcript::default();
         transcript.observe_tool_call(call(
             "start",

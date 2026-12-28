@@ -458,7 +458,7 @@ fn telemetry(
             palette.footer_chip(palette.code),
         ));
     }
-    if verbosity != Verbosity::Medium {
+    if verbosity != Verbosity::default() {
         let label = format!("verbosity: {}", verbosity.name());
         let remaining = room.saturating_sub(spans_width(&spans) + 2);
         let text = if label.width() <= remaining {
