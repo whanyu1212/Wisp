@@ -32,7 +32,8 @@ can hide individual slow frames.
 
 ## Method and scope
 
-Use the [release build and measurement commands](../tui_scaling.md). Clients based on
+See the [original comparison commands](https://github.com/whanyu1212/Wisp/blob/01b55952268ae1676d97c1125b66c3ff588797c6/benchmarks/tui_scaling.md)
+or the [current Ratatui benchmark](../tui_scaling.md). Clients based on
 `16d30af3`, Blood 0.0.22 and Rust 1.88.0, Apple M2, 16 GiB, macOS 27.0.1 arm64.
 After 200-message smoke runs, repeat the ascending size sweep ten times, switching
 which client runs first each sweep. Run one executable at a time. Divide the macOS

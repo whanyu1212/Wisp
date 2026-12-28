@@ -1,4 +1,4 @@
-"""Compare release clients in fresh 100x24 PTYs against one offline RPC workload."""
+"""Measure Ratatui responsiveness in fresh 100x24 PTYs with an offline RPC workload."""
 
 from __future__ import annotations
 
@@ -20,13 +20,11 @@ from pathlib import Path
 import psutil
 
 from benchmarks.rust_tui_pty import (
-    FRAME_END,
     PaintedScreen,
     distribution,
     drain_available,
     elapsed_ms,
     footer_idle,
-    plain_text,
     welcome_ready,
 )
 from benchmarks.support import environment
@@ -37,7 +35,6 @@ DRAFT = "Kv9Draft"
 FIRST = "Ax5Begin"
 LAST = "Wj3Final"
 SYNC_QUERY = b"\x1b[?2026$p"
-SHOW_CURSOR = b"\x1b[?25h"
 
 
 @dataclass(frozen=True)
@@ -76,10 +73,9 @@ def _environment(root: Path) -> dict[str, str]:
 class Terminal:
     """Read complete updates and timestamp the read containing their final byte."""
 
-    def __init__(self, fd: int, process: subprocess.Popen[bytes], *, blood: bool):
+    def __init__(self, fd: int, process: subprocess.Popen[bytes]):
         self.fd = fd
         self.process = process
-        self.blood = blood
         self.screen = PaintedScreen()
         self.output = bytearray()
         self.last_frame: tuple[int, str] = (0, "")
@@ -94,9 +90,6 @@ class Terminal:
         return sent
 
     def _frames(self) -> Iterator[tuple[int, str]]:
-        # Blood's initial paint precedes negotiation of synchronized updates.
-        end = SHOW_CURSOR if self.blood else FRAME_END
-        pending = bytearray()
         answered = False
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -109,22 +102,11 @@ class Terminal:
             self.output.extend(chunk)
             if len(self.output) > 4 * 1024 * 1024:
                 raise RuntimeError("unexpectedly large PTY output")
-            pending.extend(chunk)
             if not answered and SYNC_QUERY in self.output:
                 self.send(b"\x1b[?2026;2$y")
                 answered = True
-            while (index := pending.find(end)) >= 0:
-                boundary = index + len(end)
-                frame = bytes(pending[:boundary])
-                del pending[:boundary]
-                end = FRAME_END
-                if self.blood:
-                    # Blood writes these short ASCII markers in one update, using
-                    # relative cursor moves outside PaintedScreen's vocabulary.
-                    yield now, plain_text(frame)
-                else:
-                    self.screen.feed(frame)
-                    yield now, "\n".join(self.screen.rows())
+            for _ in self.screen.replay(chunk):
+                yield now, "\n".join(self.screen.rows())
 
     def wait(self, marker: str) -> int:
         # A single repaint can contain several milestones.
@@ -138,36 +120,27 @@ class Terminal:
 
     def prompt_echo(self) -> int:
         # A pending repaint can still show the pre-submit composer draft.
-        if self.blood:
-            return self.wait(f"You   {PROMPT}")
         return self.wait(f"▎{PROMPT}")
 
     def startup(self) -> tuple[int, int, int]:
         first = None
         editor = None
-        placeholder = "Type a message" if self.blood else "› Ask Wisp anything"
         for now, text in self.frames:
             if first is None and text.strip():
                 first = now
-            if editor is None and placeholder in text:
+            if editor is None and "› Ask Wisp anything" in text:
                 editor = now
-            # Ratatui can edit during its context refresh, but submit() rejects
-            # a prompt until session_sync_pending() clears. Blood can edit while connecting.
-            ready = "Enter send" in text if self.blood else welcome_ready(self.screen.rows())
-            if ready and first is not None and editor is not None:
+            # The editor accepts input while the context refresh still blocks submission.
+            if first is not None and editor is not None and welcome_ready(self.screen.rows()):
                 return first, editor, now
         raise RuntimeError(f"no ready screen; exit={self.process.poll()}")
 
     def finish(self) -> None:
         # The last word and the idle footer can arrive in the same frame.
-        if self.blood:
-            self.wait("Completed")
-            self.send(b"\x04")
-        else:
-            while not footer_idle(self.screen.rows()):
-                if next(self.frames, None) is None:
-                    raise RuntimeError("no idle screen after stream")
-            self.send(b"\x15/quit\r")
+        while not footer_idle(self.screen.rows()):
+            if next(self.frames, None) is None:
+                raise RuntimeError("no idle screen after stream")
+        self.send(b"\x15/quit\r")
 
         # Drain while waiting: the final redraw can exceed the PTY buffer.
         deadline = time.monotonic() + 10
@@ -214,7 +187,7 @@ def _measure(terminal: Terminal, launched: int, root: Path) -> Sample:
 
 
 def _stop_session(process: subprocess.Popen[bytes]) -> None:
-    """Stop a failed run, including Blood's separately grouped RPC child.
+    """Stop a failed run and its RPC backend.
 
     Args:
         process (subprocess.Popen[bytes]): Frontend launched in a fresh POSIX session.
@@ -225,20 +198,18 @@ def _stop_session(process: subprocess.Popen[bytes]) -> None:
             process.wait(timeout=2)
         if process.poll() is None:
             process.kill()
-    # Both clients keep the backend in their private session, even if its
-    # parent has already exited and the backend has been reparented.
+    # The backend stays in the private session even after the frontend exits.
     for member in psutil.process_iter():
         with suppress(ProcessLookupError, PermissionError, psutil.NoSuchProcess):
             if os.getsid(member.pid) == process.pid:
                 member.kill()
 
 
-def run_sample(binary: Path, *, blood: bool) -> Sample:
+def run_sample(binary: Path) -> Sample:
     """Measure one fresh frontend and backend.
 
     Args:
         binary (Path): Release executable from the backend's revision.
-        blood (bool): Select Blood's CLI and frame conventions.
 
     Returns:
         Sample: Durations in milliseconds for a complete offline turn.
@@ -255,11 +226,7 @@ def run_sample(binary: Path, *, blood: bool) -> Sample:
             '#!/bin/sh\nexec "$PYTHON" -B -P "$PROBE" "$@" --provider fake\n', encoding="utf-8"
         )
         backend.chmod(0o700)
-        args = (
-            ["--rpc", str(backend)]
-            if blood
-            else ["--expected-backend-version", __version__, "--", str(backend), "--mode", "rpc"]
-        )
+        args = ["--expected-backend-version", __version__, "--", str(backend), "--mode", "rpc"]
         master, slave = pty.openpty()
         stack.callback(os.close, master)
         stack.callback(os.close, slave)
@@ -278,7 +245,7 @@ def run_sample(binary: Path, *, blood: bool) -> Sample:
             start_new_session=True,
         ) as process:
             try:
-                sample = _measure(Terminal(master, process, blood=blood), launched, root)
+                sample = _measure(Terminal(master, process), launched, root)
             except BaseException:
                 _stop_session(process)
                 raise
@@ -294,25 +261,19 @@ def run_sample(binary: Path, *, blood: bool) -> Sample:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blood", type=Path, required=True)
     parser.add_argument("--ratatui", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=6)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
-    clients = [("blood", args.blood), ("ratatui", args.ratatui)]
-    samples: dict[str, list[dict[str, float]]] = {name: [] for name, _ in clients}
-    for _ in range(args.runs):
-        for name, binary in clients:
-            samples[name].append(asdict(run_sample(binary, blood=name == "blood")))
-        clients.reverse()
-    summary = {
-        name: {key: asdict(distribution([row[key] for row in rows])) for key in rows[0]}
-        for name, rows in samples.items()
+    rows = [asdict(run_sample(args.ratatui)) for _ in range(args.runs)]
+    summary = {key: asdict(distribution([row[key] for row in rows])) for key in rows[0]}
+    report = {
+        "environment": environment(),
+        "samples": {"ratatui": rows},
+        "summary": {"ratatui": summary},
     }
-    print(
-        json.dumps({"environment": environment(), "samples": samples, "summary": summary}, indent=2)
-    )
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

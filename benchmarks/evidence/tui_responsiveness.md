@@ -23,24 +23,17 @@ The upper percentiles describe this small sample only.
 | First word RPC write → paint | 4.98 / 7.49 / 7.55 | 57.04 / 57.61 / 57.64 |
 | Final word RPC write → paint | 2.76 / 6.60 / 7.56 | 11.10 / 17.30 / 18.77 |
 
-## Reproduce
+## Historical setup
 
 Client and backend revision `16d30af3` (Wisp 0.20.0), Apple M2, 16 GiB, macOS 27.0.1
-arm64, Python 3.12.12, Blood 0.0.22, Rust 1.88.0. From the repository root after
-[Blood setup](../../blood/README.md#build-the-preview), use fresh output paths:
+arm64, Python 3.12.12, Blood 0.0.22, Rust 1.88.0. The
+[original comparison instructions](https://github.com/whanyu1212/Wisp/blob/01b55952268ae1676d97c1125b66c3ff588797c6/benchmarks/evidence/tui_responsiveness.md#reproduce)
+use the retired preview. The [current benchmark](../README.md#ratatui-responsiveness)
+measures Ratatui alone.
 
-```sh
-build=$(mktemp -d)
-python3 -B blood/generate_events.py
-(cd blood && blood build wisp.main --release -o "$build/wisp-blood")
-CARGO_TARGET_DIR="$build/target" cargo build --release --locked -p wisp-tui
-uv run python -m benchmarks.tui_responsiveness --runs 10 \
-  --blood "$build/wisp-blood" --ratatui "$build/target/release/wisp-tui"
-```
-
-The JSON contains every sample and per-client summaries. Run on an otherwise idle
-machine. The harness runs one client at a time, Blood first in odd pairs and Ratatui
-first in even pairs. The binaries had already run smoke tests; caches were warm.
+The comparison recorded every sample and per-client summaries in JSON. The harness
+ran one client at a time, Blood first in odd pairs and Ratatui first in even pairs.
+The binaries had already run smoke tests; caches were warm.
 
 ## Measurement boundaries
 

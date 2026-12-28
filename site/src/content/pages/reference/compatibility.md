@@ -187,8 +187,8 @@ migration or containment advice.
 ## Wisp 0.21.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.21.0`.
-Rebuild the experimental Blood client if you use it. Wisp 0.21.0 reads 0.20.0 sessions
-without migration. Session entries remain at version 6 and event envelopes at version 1.
+Wisp 0.21.0 reads 0.20.0 sessions without migration. Session entries remain at
+version 6 and event envelopes at version 1.
 
 - `tool.approval.requested` adds `prompt_reason` and `outside_sandbox`. A true
   `outside_sandbox` means approval would launch a local command outside Seatbelt.
