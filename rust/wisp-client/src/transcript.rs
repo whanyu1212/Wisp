@@ -2175,18 +2175,21 @@ impl Transcript {
         })
     }
 
-    fn process_task_label(&self, process_id: &str) -> Option<String> {
+    fn process_launch(&self, process_id: &str) -> Option<&ToolCardSnapshot> {
         self.entries.iter().rev().find_map(|entry| {
             let card = entry.tool_card()?;
             // The card keeps the result's bounded identity; the poll names the raw id.
             (card.process_id.as_deref().map(identity_for_display) == Some(process_id))
-                .then(|| card.display_arguments())
+                .then_some(card)
         })
     }
 
     fn push_process_card(&mut self, process_id: &str) -> TranscriptEntryId {
         let mut card = ProcessCardSnapshot::new(process_id.to_owned());
-        card.task_label = self.process_task_label(process_id);
+        if let Some(launch) = self.process_launch(process_id) {
+            card.task_label = Some(launch.display_arguments());
+            card.command_summary = launch.command_summary;
+        }
         self.push_card(TranscriptEntryKind::Process(Box::new(card)))
     }
 

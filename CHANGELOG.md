@@ -12,6 +12,10 @@ this policy.
 
 ## 0.21.0 — Unreleased
 
+- **Quieter transcript by default.** Low verbosity groups routine work and keeps edits
+  and checks visible individually. Select an edit with `F6` and `Tab`, then press `Enter`
+  to review it. Use `/verbosity medium` for inline previews. Saved choices still apply.
+
 - **Deny with feedback.** Press `f` at a tool approval prompt to tell the agent why you’re
   denying the call. Your draft and attachments stay intact. `Enter` sends your reason;
   `Esc` returns to the approval prompt without answering it.

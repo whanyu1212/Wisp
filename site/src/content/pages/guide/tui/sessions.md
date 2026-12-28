@@ -78,8 +78,9 @@ arguments remain in expanded detail. Consecutive calls to the same MCP tool show
 such as `linear/get_issue · 5 times`. Expanding the group reveals each call. While a call is open,
 the group follows its subject with `· 4 of 5 done`; approval, denial, and failure stay visible.
 
-Consecutive `read` / `grep` / `find` / `ls` cards form exploration groups. In `/verbosity low`,
-open a mixed `Activity` row to see those groups alongside individual edits and commands.
+Consecutive `read` / `grep` / `find` / `ls` cards form exploration groups. In `/verbosity low`
+(the default), open a mixed `Activity` row to see those groups alongside routine commands.
+File changes and recognized verification commands stay visible outside the group.
 An activity containing only exploration opens directly to its calls. In `medium`, exploration
 and the `thought` row start collapsed. In `high`, successful exploration starts expanded.
 

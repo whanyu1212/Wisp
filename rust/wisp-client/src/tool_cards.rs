@@ -1132,6 +1132,8 @@ impl ToolCardSnapshot {
 pub struct ProcessCardSnapshot {
     pub process_id: String,
     pub task_label: Option<String>,
+    /// From the launch arguments only. An exit notice may contain a clipped first line.
+    pub command_summary: Option<CommandSummary>,
     pub display_state: ProcessDisplayState,
     pub poll_count: u32,
     pub call_count: u32,
@@ -1153,6 +1155,7 @@ impl ProcessCardSnapshot {
         Self {
             process_id,
             task_label: None,
+            command_summary: None,
             display_state: ProcessDisplayState::Observed,
             poll_count: 0,
             call_count: 0,
@@ -1398,6 +1401,7 @@ impl ProcessCardSnapshot {
         retained.dropped_lines = source_lines.saturating_sub(logical_line_count(&retained.text));
 
         self.task_label = newer.task_label.clone().or_else(|| self.task_label.clone());
+        self.command_summary = newer.command_summary.or(self.command_summary);
         self.display_state = newer.display_state;
         self.exit_code = newer.exit_code;
         self.elapsed_ms = newer.elapsed_ms;
@@ -3336,10 +3340,12 @@ mod tests {
         let older = ProcessCardSnapshot::new("process-1".into());
         let mut live = older.clone();
         live.task_label = Some("Python tests".into());
+        live.command_summary = summarize_command("uv run pytest");
         live.prepend_historical_older(&older);
         assert_eq!(live.task_label.as_deref(), Some("Python tests"));
         live.merge_historical_newer(&older);
         assert_eq!(live.task_label.as_deref(), Some("Python tests"));
+        assert_eq!(live.command_summary.unwrap().kind(), ActionKind::Test);
     }
 
     fn result(output: &str) -> ToolResultInput {

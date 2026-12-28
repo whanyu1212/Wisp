@@ -211,16 +211,17 @@ are never written into session history.
   pearl lighting up as a flame forms around it over two seconds. Start typing to skip the
   animation. Wisp remembers your choice of Wisp Braille, Classic WISP, Adal Braille,
   Adal Mark Braille, or Random. Use `/logo wisp-braille` to restore the default.
-- `/verbosity [low|medium|high]` switches transcript detail live without touching saved history:
-  - `low` hides completed thoughts and inline diffs. Consecutive successful calls share an
-    expandable row such as `Activity 1 creation, 2 edits, 3 checks, 4 reads`. Counts reflect
-    operations, so reading one file twice counts as two reads. Recognized tests, lint runs and
-    type checks count as checks. Builds have their own count. Recognized MCP reads, searches and
-    listings count alongside local ones. On narrow screens, `+4` means four more
-    actions. Expand the row to see commands, edits, and [exploration groups](tui/sessions.md).
-    Replies, prompts, failures, and pending approvals stay separate. Turn summaries focus on
-    outcomes, edits, and elapsed time.
-  - `medium` (default) groups exploration calls and shows compact diff previews. Turn summaries
+- `/verbosity [low|medium|high]` switches transcript detail live without touching saved history.
+  Wisp keeps your saved choice across sessions.
+  - `low` (default) gives each file change and recognized test, lint run or type check its own
+    row. Edits show change counts when available. Press `F6`, select an edit with `Tab`, then
+    press `Enter` to [review the diff](tui/sessions.md). Completed thoughts and inline previews
+    stay hidden. Turn summaries focus on outcomes, edits, and elapsed time.
+    Consecutive routine successes share an expandable row such as `Activity 1 command, 4 reads`.
+    Counts reflect operations, so reading one file twice counts as two reads. Recognized MCP
+    reads, searches and listings count alongside local ones. On narrow screens, `+4` means four
+    more actions. Replies, prompts, failures, and pending approvals stay separate.
+  - `medium` groups exploration calls and shows compact diff previews. Turn summaries
     add tool counts. When settings change, the summary shows the mode and, for editing turns,
     the model and reasoning effort.
   - `high` opens successful exploration groups by default. You can still collapse them.

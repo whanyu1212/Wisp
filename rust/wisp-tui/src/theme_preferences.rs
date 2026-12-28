@@ -108,7 +108,7 @@ impl ThemePreferences {
                     .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
             })
             .and_then(|name| Verbosity::resolve(&name))
-            .unwrap_or(Verbosity::Medium)
+            .unwrap_or_default()
     }
 
     pub fn load_side_panel_width(&self) -> Option<u16> {

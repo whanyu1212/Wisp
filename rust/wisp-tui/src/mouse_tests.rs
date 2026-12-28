@@ -2269,6 +2269,7 @@ async fn click_toggles_a_card() {
 async fn click_opens_a_thought() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     ui.state.transcript.append_prompt("why".into());
     let thought = ui
         .state
@@ -2289,6 +2290,7 @@ async fn click_opens_a_thought() {
 async fn click_toggles_explored_group() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     ui.state.transcript.append_prompt("look".into());
     for (call_id, path) in [("r1", "a.rs"), ("r2", "b.rs")] {
         finish_tool(
@@ -2316,6 +2318,7 @@ async fn click_toggles_explored_group() {
 async fn click_toggles_consecutive_bash_group_and_member_details() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     ui.state.transcript.append_prompt("check".into());
     finish_tool(
         &mut ui,
@@ -2382,9 +2385,9 @@ fn mixed_activity_ui() -> LiveUi {
     let mut ui = exploration_ui(Verbosity::Low);
     finish_tool(
         &mut ui,
-        "test",
+        "status",
         "bash",
-        serde_json::json!({"command": "cargo test"}),
+        serde_json::json!({"command": "git status"}),
         "passed",
     );
     ui
@@ -2424,7 +2427,7 @@ async fn nested_browse_preserves_disclosure() {
         ui.browse_target_copy_payload(activity)
             .unwrap()
             .1
-            .contains("cargo test")
+            .contains("git status")
     );
 
     for (code, selected) in [
@@ -2535,7 +2538,7 @@ async fn check_expansion_visibility(pinned: bool, count: usize) {
         &mut ui,
         "check",
         "bash",
-        serde_json::json!({"command":"cargo check"}),
+        serde_json::json!({"command":"git status"}),
         "ok",
     );
     let first = ui.state.transcript.entries()[usize::from(pinned)].id;
@@ -2558,7 +2561,7 @@ async fn check_expansion_visibility(pinned: bool, count: usize) {
         if let BrowseTarget::Entry(id) = target {
             let index = ui.state.transcript.entry_index(id).unwrap() - usize::from(pinned);
             let label = if index == count {
-                "cargo check".to_owned()
+                "git status".to_owned()
             } else {
                 format!("Read file-{index}.rs")
             };
@@ -2577,7 +2580,7 @@ fn late_read_moves_activity_header() {
         &mut ui,
         "check",
         "bash",
-        serde_json::json!({"command":"cargo check"}),
+        serde_json::json!({"command":"git status"}),
         "ok",
     );
     start_tool(
@@ -2614,7 +2617,7 @@ fn late_read_moves_activity_header() {
         ui.transcript_viewport.scrolled_top().unwrap().entry_id,
         start
     );
-    cell_of(&buffer, "Activity 1 check, 3 reads");
+    cell_of(&buffer, "Activity 1 command, 3 reads");
 }
 
 #[tokio::test]
@@ -2666,6 +2669,7 @@ async fn high_exploration_folds_independently() {
 async fn keyboard_browse_distinguishes_group_header_from_first_member() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     for (call_id, command) in [("one", "echo one"), ("two", "echo two")] {
         finish_tool(
             &mut ui,
@@ -2731,6 +2735,7 @@ async fn keyboard_browse_distinguishes_group_header_from_first_member() {
 async fn group_selection_follows_new_start() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     start_tool(
         &mut ui,
         "zero",
@@ -2785,6 +2790,7 @@ async fn group_selection_follows_new_start() {
 async fn scrolled_group_header_stays_on_top() {
     let (writer, _receiver) = mpsc::channel(16);
     let mut ui = ui("");
+    ui.transcript_row_cache = TranscriptRowCache::medium();
     start_tool(
         &mut ui,
         "zero",

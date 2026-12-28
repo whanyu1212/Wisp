@@ -1472,7 +1472,7 @@ fn verbosity_round_trips_without_changing_theme_or_unowned_values() {
 
     let home = TestHome::new();
     let store = home.store();
-    assert_eq!(store.load_verbosity(), Verbosity::Medium);
+    assert_eq!(store.load_verbosity(), Verbosity::Low);
 
     home.write(
         br#"{"theme":"wisp-wave","startup_logo":"classic","unrelated":{"large":18446744073709551617}}"#,
@@ -1495,11 +1495,11 @@ fn verbosity_round_trips_without_changing_theme_or_unowned_values() {
         br#"{bad json"#,
     ] {
         home.write(invalid);
-        assert_eq!(store.load_verbosity(), Verbosity::Medium);
+        assert_eq!(store.load_verbosity(), Verbosity::Low);
     }
     for unreadable in [vec![0xff, 0xfe], vec![b' '; 70 * 1024]] {
         home.write(&unreadable);
-        assert_eq!(store.load_verbosity(), Verbosity::Medium);
+        assert_eq!(store.load_verbosity(), Verbosity::Low);
         assert!(store.save_verbosity(Verbosity::Low).is_err());
         assert_eq!(fs::read(home.path()).unwrap(), unreadable);
     }
@@ -1513,9 +1513,8 @@ async fn verbosity_command_applies_immediately_persists_and_shows_in_footer() {
     let (writer, mut receiver) = mpsc::channel(16);
     let mut ui = ui(&home);
 
-    // Default Medium shows no extra verbosity label in the footer.
-    let medium_screen = text(&draw(&mut ui, 120, 24));
-    assert!(!medium_screen.contains("verbosity:"));
+    assert_eq!(ui.transcript_row_cache.fold().verbosity(), Verbosity::Low);
+    assert!(!text(&draw(&mut ui, 120, 24)).contains("verbosity:"));
 
     // Querying `/verbosity` reports the active level.
     ui.editor.insert_paste("/verbosity");
@@ -1524,22 +1523,28 @@ async fn verbosity_command_applies_immediately_persists_and_shows_in_footer() {
         .unwrap();
     assert_eq!(
         ui.notice.as_deref(),
-        Some("Transcript verbosity: medium. Use /verbosity low, medium, or high.")
+        Some("Transcript verbosity: low. Use /verbosity low, medium, or high.")
     );
 
-    // Setting `/verbosity low` updates fold state, persists, and renders in footer.
-    ui.editor.insert_paste("/verbosity low");
+    ui.editor.insert_paste("/verbosity medium");
     ui.handle_input(key(KeyCode::Enter), &writer, 8192)
         .await
         .unwrap();
-    assert_eq!(ui.transcript_row_cache.fold().verbosity(), Verbosity::Low);
-    assert_eq!(home.store().load_verbosity(), Verbosity::Low);
+    assert_eq!(
+        ui.transcript_row_cache.fold().verbosity(),
+        Verbosity::Medium
+    );
+    assert_eq!(home.store().load_verbosity(), Verbosity::Medium);
     assert_eq!(
         ui.notice.as_deref(),
-        Some("Transcript verbosity set to low.")
+        Some("Transcript verbosity set to medium.")
     );
-    let low_screen = text(&draw(&mut ui, 120, 24));
-    assert!(low_screen.contains("verbosity: low"));
+    assert!(text(&draw(&mut ui, 120, 24)).contains("verbosity: medium"));
+    ui.reset_transcript_presentation();
+    assert_eq!(
+        ui.transcript_row_cache.fold().verbosity(),
+        Verbosity::Medium
+    );
 
     // Setting `/verbosity high` updates fold state, persists, and renders in footer.
     ui.editor.insert_paste("/verbosity high");
@@ -1554,6 +1559,12 @@ async fn verbosity_command_applies_immediately_persists_and_shows_in_footer() {
     );
     let high_screen = text(&draw(&mut ui, 120, 24));
     assert!(high_screen.contains("verbosity: high"));
+    ui.editor.insert_paste("/verbosity low");
+    ui.handle_input(key(KeyCode::Enter), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(home.document()["verbosity"], "low");
+    assert!(!text(&draw(&mut ui, 120, 24)).contains("verbosity:"));
     assert!(receiver.try_recv().is_err());
 }
 
@@ -1730,8 +1741,11 @@ fn verbosity_fold_toggling_and_low_rail_spacer() {
         );
     }
 
-    // Expand the activity group, then toggle the edit card open to verify manual diff expansion in Low.
-    ui.toggle_clicked_fold(BrowseTarget::Group(edit_id));
+    // Edits are directly accessible without opening an activity group.
+    assert!(
+        ui.visible_browse_targets()
+            .contains(&BrowseTarget::Entry(edit_id))
+    );
     assert!(!text(&draw(&mut ui, 100, 30)).contains("new_val"));
     ui.toggle_clicked_fold(BrowseTarget::Entry(edit_id));
     assert!(text(&draw(&mut ui, 100, 30)).contains("new_val"));
