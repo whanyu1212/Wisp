@@ -598,6 +598,8 @@ struct LiveUi {
     phase_clock: Option<(String, u64, ui::ActivityPhase, std::time::Instant)>,
     /// The footer notice as first drawn, and when, which paces its ticker.
     notice_clock: Option<(String, std::time::Instant)>,
+    /// Newest first, local to this transcript and never written to the session.
+    recent_notices: VecDeque<String>,
     /// Whether the last frame's notice was too long for the footer and scrolls.
     notice_scrolling: bool,
     rendered_decision_context: Option<RenderedDecisionContext>,
@@ -690,6 +692,7 @@ impl Default for LiveUi {
             activity_clock: None,
             phase_clock: None,
             notice_clock: None,
+            recent_notices: VecDeque::new(),
             notice_scrolling: false,
             rendered_decision_context: None,
             decision_choice: None,
@@ -744,6 +747,8 @@ const LIVE_HISTORY_WAITS_NOTICE: &str = "Earlier history loads when this reply f
 
 impl LiveUi {
     fn reset_transcript_presentation(&mut self) {
+        self.recent_notices.clear();
+        self.key_help = None;
         self.transcript_find = None;
         self.mouse_frame = None;
         self.transcript_selection = None;
@@ -3011,7 +3016,13 @@ impl LiveUi {
     /// How long the footer notice has been on screen. The clock restarts when the
     /// notice text changes and clears when no notice is shown.
     fn notice_shown_for(&mut self) -> std::time::Duration {
-        let Some(notice) = self.notice.as_deref() else {
+        let Some(notice) = self.notice.as_deref().or_else(|| {
+            self.state
+                .context
+                .compaction_notice
+                .as_deref()
+                .filter(|_| self.state.context.compaction_notice_is_warning)
+        }) else {
             self.notice_clock = None;
             return std::time::Duration::ZERO;
         };
@@ -3020,6 +3031,20 @@ impl LiveUi {
             .as_ref()
             .is_none_or(|(shown, _)| shown != notice)
         {
+            // Record the first paint, not every frame of a scrolling notice.
+            let clean = ui::sanitize_for_terminal(notice);
+            let mut bounded: String = clean.chars().take(1024).collect();
+            if bounded.len() < clean.len() {
+                bounded.push('…');
+            }
+            // Revealing a persistent warning after a temporary notice isn't a new event.
+            if !bounded.is_empty()
+                && (self.notice.is_some() || !self.recent_notices.contains(&bounded))
+            {
+                self.recent_notices.retain(|text| text != &bounded);
+                self.recent_notices.push_front(bounded);
+                self.recent_notices.truncate(12);
+            }
             self.notice_clock = Some((notice.to_owned(), std::time::Instant::now()));
         }
         self.notice_clock
@@ -6176,7 +6201,10 @@ impl LiveUi {
             if self.key_help.is_some() {
                 self.key_help = None;
             } else {
-                self.key_help = Some(key_help::KeyHelp::new(self.key_help_owner()));
+                self.key_help = Some(
+                    key_help::KeyHelp::new(self.key_help_owner())
+                        .with_notices(&self.recent_notices),
+                );
             }
             self.rendered_overlay = None;
             self.rendered_decision_context = None;
@@ -6208,7 +6236,7 @@ impl LiveUi {
                 Input::Key(key) if self.open_shortcuts_from_help(*key) => {}
                 Input::Key(key) => {
                     let help = self.key_help.as_mut().expect("open key help");
-                    help.scroll.scroll(key.code, help.rendered_rows);
+                    help.navigate(*key);
                     self.render_pending = true;
                 }
                 Input::Scroll(scroll) if self.mouse_enabled => {
@@ -6273,7 +6301,7 @@ impl LiveUi {
                                     self.render_pending = true;
                                 } else {
                                     let help = self.key_help.as_mut().expect("open key help");
-                                    help.scroll.scroll(key.code, help.rendered_rows);
+                                    help.navigate(key);
                                     self.render_pending = true;
                                 }
                             }

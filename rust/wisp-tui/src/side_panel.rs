@@ -2648,9 +2648,11 @@ mod tests {
         ] {
             assert!(!panel.contains(omitted), "{omitted}\n{panel}");
         }
+        // With the Session panel already docked, offer tree navigation in the footer.
+        let footer = rows.last().unwrap();
         assert!(
-            rows.iter().any(|row| row.contains("Ctrl+P panel")),
-            "{rows:#?}"
+            footer.contains("Ctrl+T tree") && !footer.contains("Ctrl+P panel"),
+            "{footer}"
         );
     }
 
@@ -3218,14 +3220,15 @@ mod tests {
     }
 
     #[test]
-    fn wide_docked_conversation_keeps_both_telemetry_rows() {
+    fn docked_footer_omits_duplicate_cost() {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let conversation = |row: &str| {
             row.chars()
                 .take(usize::from(200 - auto_width(200)))
                 .collect::<String>()
         };
-        assert!(conversation(&rows[rows.len() - 2]).contains("• idle"));
+        assert!(conversation(&rows[rows.len() - 2]).contains("──╯"));
+        assert!(!conversation(rows.last().unwrap()).contains('$'));
         assert!(conversation(rows.last().unwrap()).contains("ctx"));
     }
 
@@ -3672,7 +3675,7 @@ mod tests {
     }
 
     #[test]
-    fn run_state_stays_in_footer() {
+    fn idle_needs_no_badge() {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
         let start = usize::from(200 - auto_width(200));
@@ -3681,7 +3684,7 @@ mod tests {
             .map(|row| row.chars().take(start).collect())
             .collect();
         assert!(!panel.contains("idle"), "{panel}");
-        assert!(column[column.len() - 2].contains("• idle"), "{column:#?}");
+        assert!(!column.last().unwrap().contains("idle"), "{column:#?}");
     }
 
     /// Whether the panel has a `Now` section heading.

@@ -131,6 +131,8 @@ Ctrl+G opens read-only help for the current workflow, with resolved keys; Ctrl+G
 without closing the underlying workflow. Ctrl+C keeps that workflow's cancellation behavior.
 Approval/trust requests preempt help, and positive decisions require the request to be visible.
 Scroll help with arrows, PageUp/PageDown, Home/End, including at 30×9.
+When there are recent notices, `h` switches between composer help and the notice history.
+Press Escape to return to your draft.
 
 Only user settings supply this preference; project files are ignored even after trust. There is no
 public environment or CLI keybinding override. The launcher resolves user settings once and passes a

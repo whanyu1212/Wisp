@@ -91,9 +91,6 @@ fn format_usd(usd: f64) -> String {
     }
 }
 
-/// Cells in the footer's context meter.
-pub(crate) const METER_CELLS: usize = 10;
-
 /// How full the context window is, as a fraction, when the window is known.
 pub(crate) fn fill(state: &UiState) -> Option<f64> {
     let budget = state.context.budget.as_ref()?;
@@ -101,10 +98,8 @@ pub(crate) fn fill(state: &UiState) -> Option<f64> {
     Some(budget_tokens(budget) as f64 / window as f64)
 }
 
-/// The footer's context reading: `ctx ▰▰▰▰▰▰▰▱▱▱ 68%`, or `ctx ~68%` when the meter
-/// does not fit in `width`. The meter caps at full; the percent does not. Without a
-/// known window it reads the token count, and `ctx ~…`/`ctx ~?` before a budget.
-pub(crate) fn indicator(state: &UiState, width: usize) -> String {
+/// Show the uncapped percentage, falling back to tokens for an unknown window.
+pub(crate) fn indicator(state: &UiState) -> String {
     let Some(budget) = &state.context.budget else {
         return if state.context.loading() {
             "ctx ~…"
@@ -117,18 +112,7 @@ pub(crate) fn indicator(state: &UiState, width: usize) -> String {
     let Some(fill) = fill(state) else {
         return format!("ctx {prefix}{}", abbreviated(budget_tokens(budget)));
     };
-    let percent = format!("{prefix}{:.0}%", fill * 100.0);
-    let filled = ((fill * METER_CELLS as f64).round() as usize).min(METER_CELLS);
-    let meter = format!(
-        "ctx {}{} {percent}",
-        "▰".repeat(filled),
-        "▱".repeat(METER_CELLS - filled)
-    );
-    if meter.width() <= width {
-        meter
-    } else {
-        format!("ctx {percent}")
-    }
+    format!("ctx {prefix}{:.0}%", fill * 100.0)
 }
 
 /// Compact context text for the running status row (`55.5K / 400K`, `~55.5K / 400K`,
@@ -921,25 +905,23 @@ mod tests {
     #[test]
     fn display_distinguishes_estimated_observed_hybrid_unknown_and_over_budget() {
         let mut state = state();
-        assert_eq!(indicator(&state, 80), "ctx ▰▰▰▱▱▱▱▱▱▱ ~30%");
-        assert_eq!(indicator(&state, 10), "ctx ~30%");
+        assert_eq!(indicator(&state), "ctx ~30%");
         assert!(rows(&state).join("\n").contains("≥$0.0123 USD"));
         let budget = state.context.budget.as_mut().unwrap();
         budget.observed_is_current = true;
         budget.observed_tokens = Some(4000);
         budget.accounting_method = ContextAccountingMethod::ProviderObserved;
-        assert_eq!(indicator(&state, 80), "ctx ▰▰▰▰▱▱▱▱▱▱ 40%");
+        assert_eq!(indicator(&state), "ctx 40%");
         let budget = state.context.budget.as_mut().unwrap();
         budget.effective_tokens = Some(11000);
         budget.accounting_method = ContextAccountingMethod::ProviderObservedPlusEstimate;
-        // The meter stops at full; the percent still says how far over.
-        assert!(indicator(&state, 80).ends_with("▰▰▰▰▰▰▰▰▰▰ ~110%"));
+        assert_eq!(indicator(&state), "ctx ~110%");
         let text = rows(&state).join("\n");
         assert!(text.contains("110.0% · remaining: -2000 tokens · over budget"));
         assert!(text.contains("provider observation + trailing estimate"));
         state.context.budget.as_mut().unwrap().context_window = None;
         assert!(rows(&state).join("\n").contains("11000 / unknown"));
-        assert_eq!(indicator(&state, 80), "ctx ~11.0k");
+        assert_eq!(indicator(&state), "ctx ~11.0k");
         let stats = state.context.stats.as_mut().unwrap();
         stats.compaction = None;
         stats.cost.priced_record_count = 0;

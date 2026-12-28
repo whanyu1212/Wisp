@@ -610,6 +610,55 @@ async fn custom_theme_enter_does_not_steal_completion_activation() {
     assert!(received.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn help_recalls_expired_notices() {
+    let mut ui = LiveUi::default();
+    let (writer, mut received) = mpsc::channel(8);
+    ui.editor.insert_paste("preserved draft");
+    ui.notice = Some("Reconnect \x1b]52;\u{202e}server".into());
+    draw(&mut ui, 80, 24);
+    draw(&mut ui, 80, 24);
+    ui.expire_notice(ui.notice_deadline().unwrap());
+    assert!(ui.notice.is_none());
+    ui.notice = Some("Latest warning".into());
+    draw(&mut ui, 80, 24);
+    ui.expire_notice(ui.notice_deadline().unwrap());
+    ui.handle_input(ctrl('g'), &writer, 8192).await.unwrap();
+    assert!(draw(&mut ui, 80, 24).contains("h notices"));
+    let key = |code| Input::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    ui.handle_input(key(KeyCode::Char('h')), &writer, 8192)
+        .await
+        .unwrap();
+    let history = all_help_text(&mut ui, 30, 9);
+    assert_eq!(history.matches("Reconnect").count(), 1, "{history}");
+    assert!(history.find("Latest warning").unwrap() < history.find("Reconnect").unwrap());
+    assert!(!history.contains(['\x1b', '\u{202e}']));
+    ui.handle_input(key(KeyCode::Char('h')), &writer, 8192)
+        .await
+        .unwrap();
+    assert!(draw(&mut ui, 80, 24).contains("Keys"));
+    ui.handle_input(key(KeyCode::Esc), &writer, 8192)
+        .await
+        .unwrap();
+    assert_eq!(ui.editor.text(), "preserved draft");
+    assert!(received.try_recv().is_err());
+    ui.reset_transcript_presentation();
+    assert!(ui.recent_notices.is_empty());
+}
+
+#[test]
+fn persistent_warning_stays_in_order() {
+    let mut ui = LiveUi::default();
+    ui.state.context.compaction_notice = Some("Compaction failed".into());
+    ui.state.context.compaction_notice_is_warning = true;
+    draw(&mut ui, 80, 24);
+    ui.notice = Some("New notice".into());
+    draw(&mut ui, 80, 24);
+    ui.expire_notice(ui.notice_deadline().unwrap());
+    draw(&mut ui, 80, 24);
+    assert_eq!(ui.recent_notices, ["New notice", "Compaction failed"]);
+}
+
 #[test]
 fn minimum_size_help_scrolls_all_rows_of_long_alias_lists() {
     let mut ui = configured(

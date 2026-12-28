@@ -102,8 +102,8 @@ Expanded shell and process cards show a framed output tail without fading. Click
 retained output. `Left` folds those lines back while keeping the tail open. Output lost to
 retention limits or backend truncation is explicitly marked incomplete or unavailable; expanding
 cannot recover it. Routine tool rows use blank spacing rather than full-width rules. The footer
-shows the browse key once (`F6 browse`) whenever the transcript has rows, instead of a hint under
-every card.
+offers the browse key (`F6 browse`) when there are transcript rows and room beside the
+current workflow's keys. The key still works when the hint is hidden.
 
 While following the tail, the latest user prompt stays pinned at the top of the conversation pane
 until you scroll away. The live view contains only that prompt and the replies and tools that
@@ -145,9 +145,8 @@ selection. A card selected with `F6` looks like the rest and ends with `(click t
 the run is active, an in-progress card's marker is an animated braille spinner; finished and
 approval-waiting cards stay steady. Because the spinner changes shape rather than brightness, it
 reads the same in monochrome mode. An in-progress card from a resumed session shows a steady `●`.
-The footer keeps a static status label. A scrollbar on the right shows the approximate position in
-retained history without laying out every offscreen row. Keyboard scrolling and wheel/trackpad
-scrolling update it.
+The activity line above the composer shows the current operation. Keyboard scrolling and
+wheel/trackpad scrolling move through retained history.
 
 
 ## Resuming and starting sessions

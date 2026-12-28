@@ -18,6 +18,7 @@ from tests.tui_e2e.support import (
     complete_logged_commands,
     context_stats_ready,
     reap,
+    run_settled,
     screen_shows,
     welcome_ready,
 )
@@ -177,7 +178,7 @@ for line in sys.stdin:
                 phase == "settling"
                 and b"completed prompt did not report" in output
                 and b"Ask Wisp anything" in output
-                and b"idle" in output
+                and run_settled(output)
             ):
                 os.write(terminal_fd, b"preserve draft")
                 output.clear()

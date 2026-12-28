@@ -221,14 +221,14 @@ for line in sys.stdin:
             elif (
                 phase == "prefix"
                 and screen_shows(output, "/help")
-                and frame_cursor(output) == (21, 9)
+                and frame_cursor(output) == (22, 9)
             ):
                 os.write(terminal_fd, b"\r")
                 phase = "completed"
                 output.clear()
             # A second Enter before the filled "/help" is painted can reach a menu the
             # user never saw; the cursor after the fill proves it was painted.
-            elif phase == "completed" and frame_cursor(output) == (21, 11):
+            elif phase == "completed" and frame_cursor(output) == (22, 11):
                 assert not any(command["type"] == "prompt" for command in commands)
                 os.write(terminal_fd, b"\r")
                 phase = "help"
@@ -262,7 +262,7 @@ for line in sys.stdin:
                 os.write(terminal_fd, b"\x1b")
                 phase = "closing help"
                 output.clear()
-            elif phase == "closing help" and frame_cursor(output) == (21, 6):
+            elif phase == "closing help" and frame_cursor(output) == (22, 6):
                 # Closing a popup leaves the background's unchanged cells out of
                 # differential writes. Resize to inspect the full restored frame.
                 fcntl.ioctl(terminal_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 102, 0, 0))

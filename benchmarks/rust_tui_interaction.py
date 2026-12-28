@@ -41,6 +41,7 @@ from benchmarks.rust_tui_pty import (
     distribution,
     drain_available,
     elapsed_ms,
+    footer_idle,
     history_ready,
     kill_process_group,
     parse_history,
@@ -341,7 +342,6 @@ def _run_sample(
         screen = PaintedScreen()
         response_output = bytearray()
         response_screen = PaintedScreen()
-        settled_output = bytearray()
         terminal_output_bytes = 0
         context_redrawn = False
         history_marker_seen = False
@@ -385,8 +385,6 @@ def _run_sample(
                     if submitted_ns is not None:
                         response_output.extend(chunk)
                         response_screen.feed(chunk)
-                    if final_response_ns is not None:
-                        settled_output.extend(chunk)
                 now_ns = time.perf_counter_ns()
                 if pending_navigation is not None and chunk:
                     direction, sent_ns = pending_navigation
@@ -462,7 +460,6 @@ def _run_sample(
                                 termios.TIOCSWINSZ,
                                 struct.pack("HHHH", config.height, config.width + 1, 0, 0),
                             )
-                            settled_output.clear()
                         if (
                             first_response_ns is not None
                             and pending_probe is None
@@ -501,10 +498,12 @@ def _run_sample(
                                 b"\x1b[1;5F",
                             )
                             tail_sent = True
-                        if final_response_ns is not None and settled_ns is None:
-                            settled_plain = plain_text(settled_output)
-                            if ("idle") in settled_plain:
-                                settled_ns = now_ns
+                        if (
+                            final_response_ns is not None
+                            and settled_ns is None
+                            and footer_idle(screen.rows())
+                        ):
+                            settled_ns = now_ns
                         if (
                             settled_ns is not None
                             and stream_count == config.input_probes

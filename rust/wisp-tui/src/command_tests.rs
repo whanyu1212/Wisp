@@ -1687,13 +1687,15 @@ async fn mode_acknowledgement_controls_header_and_draft_and_ctrl_c_remains_avail
         .unwrap();
         assert_eq!(ui.editor.text(), if ok { "" } else { "/plan" });
         let rendered = draw(&mut ui, 80, 18);
-        assert!(
-            rendered
-                .lines()
-                .rev()
-                .take(2)
-                .any(|row| row.contains(if ok { "plan" } else { "build" })),
-            "{rendered}"
+        let footer = rendered.chars().skip(80 * 17).collect::<String>();
+        assert_eq!(footer.contains("plan"), ok, "{rendered}");
+        assert_eq!(
+            ui.state.mode,
+            if ok {
+                AgentMode::Plan
+            } else {
+                AgentMode::Build
+            }
         );
     }
 }
