@@ -1534,6 +1534,13 @@ impl LiveUi {
         if event_loop::changes_activation_target(&action, &self.state) {
             self.activation_revision = self.activation_revision.wrapping_add(1);
         }
+        if let UiAction::BackendEvent(BackendEvent::SessionTitleGenerated(_)) = &action
+            && let Some(picker) = self.session_picker.as_mut()
+            && picker.is_ready()
+        {
+            // A generated name can change search matches as well as visible rows.
+            picker.retry();
+        }
         let automatic_decision_response = self.automatic_decision_label(&action).is_some();
         if let Some(notice) = self.automatic_decision_frame_limit_notice(&action, limit)? {
             self.unsendable_response_context = self.current_unsendable_response_context();
@@ -12541,6 +12548,26 @@ mod tests {
                 .is_some_and(|notice| notice.contains("cancellation"))
         );
         assert!(matches!(writer_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn title_refreshes_open_session_picker() {
+        let (writer, _receiver) = mpsc::channel(8);
+        let mut ui = LiveUi {
+            session_picker: Some(SessionPicker::new(Vec::new(), None)),
+            ..LiveUi::default()
+        };
+        let title = projected_event(json!({
+            "type": "rpc.session.title_generated",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "session_id": "first",
+            "session_path": "/sessions/first.jsonl",
+            "name": "Fix retry timeouts"
+        }));
+        ui.dispatch(UiAction::BackendEvent(title), &writer, 8192)
+            .await
+            .unwrap();
+        assert!(ui.session_picker.unwrap().request_due().is_some());
     }
 
     #[tokio::test]

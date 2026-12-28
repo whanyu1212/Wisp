@@ -645,6 +645,7 @@ def _build_user_values(settings: WispSettings) -> RpcUserSettingsValues:
         codex_read_timeout_seconds=settings.codex_read_timeout_seconds,
         context_reserve_tokens=settings.context_reserve_tokens,
         auto_compaction_enabled=settings.auto_compaction_enabled,
+        auto_session_title=settings.auto_session_title,
         web_search=settings.web_search,
         wake_on_process_exit=settings.wake_on_process_exit,
         codemode=settings.codemode,
@@ -722,6 +723,7 @@ def _build_effective_values(
         ),
         context_reserve_tokens=configuration.context_reserve_tokens,
         auto_compaction_enabled=configuration.auto_compaction_enabled,
+        auto_session_title=active_config.auto_session_title if active_config is not None else False,
         web_search=configuration.web_search,
         wake_on_process_exit=(
             active_config.wake_on_process_exit if active_config is not None else None
@@ -826,6 +828,7 @@ _ENV_PRESENCE_OVERRIDES: tuple[tuple[str, str], ...] = (
     ("session_dir", "WISP_SESSION_DIR"),
     ("auth_path", "WISP_AUTH_FILE"),
     ("auto_compaction_enabled", "WISP_AUTO_COMPACTION"),
+    ("auto_session_title", "WISP_AUTO_SESSION_TITLE"),
     ("web_search", "WISP_WEB_SEARCH"),
     ("wake_on_process_exit", "WISP_WAKE_ON_PROCESS_EXIT"),
     ("codemode", "WISP_CODEMODE"),

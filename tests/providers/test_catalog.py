@@ -95,6 +95,7 @@ _ACME_ENTRY = {
     ("overrides", "message"),
     [
         pytest.param({"base_url": "https://example.com"}, None, id="unknown-key"),
+        pytest.param({"title_model": "outside"}, "title_model", id="title-outside-provider"),
         pytest.param(
             {"default_model": "acme-missing"},
             "is not present in models",

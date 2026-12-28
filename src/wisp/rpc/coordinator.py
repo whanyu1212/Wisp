@@ -10,10 +10,11 @@ from typing import Literal, Protocol, cast
 import anyio
 from typing_extensions import TypeAliasType
 
-from wisp.events import WispEvent
+from wisp.events import RpcSessionTitleGenerated, WispEvent
 from wisp.messages import Message
 from wisp.rpc.commands import QUEUE_RPC_COMMAND_TYPES, ParsedRpcCommand
 from wisp.rpc.protocol import MAX_LIVE_RPC_FRAME_BYTES
+from wisp.sessions.errors import SessionError
 from wisp.sessions.jsonl import JsonlSession
 
 # A wake run is a prompt run that Wisp starts by itself; it takes queued messages
@@ -101,6 +102,7 @@ class _RpcCommandCompleted:
     post_apply_events: tuple[WispEvent, ...] = ()
     session_name: str | None = None
     session_name_updated: bool = False
+    exchange_completed: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,12 +115,19 @@ class _RpcProcessWake:
     """A background process the agent asked to hear about has stopped."""
 
 
+@dataclass(frozen=True)
+class _RpcTitleReady:
+    session: JsonlSession
+    name: str = field(repr=False)
+
+
 @dataclass
 class _RpcSessionState:
     session: JsonlSession | None
     history: tuple[Message, ...]
     entry_count: int
     name: str | None = None
+    awaiting_first_prompt: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,7 +158,12 @@ class _RpcCancelResult:
 
 _RpcControlEvent = TypeAliasType(
     "_RpcControlEvent",
-    _RpcInputCommand | _RpcInputClosed | _RpcCommandCompleted | _RpcPromptReady | _RpcProcessWake,
+    _RpcInputCommand
+    | _RpcInputClosed
+    | _RpcCommandCompleted
+    | _RpcPromptReady
+    | _RpcProcessWake
+    | _RpcTitleReady,
 )
 RpcDispatch = TypeAliasType(
     "RpcDispatch",
@@ -256,6 +270,7 @@ class RpcCoordinator:
         self._command_completed_type = command_completed_type
         self._prompt_ready_type = prompt_ready_type
         self._prompt_queue_ready = False
+        self._pending_titles: deque[_RpcTitleReady] = deque()
         self._completion_event_writer = completion_event_writer
         self._completion_event_renderer = completion_event_renderer
         self._queued_message_rejection = queued_message_rejection
@@ -460,6 +475,14 @@ class RpcCoordinator:
         if isinstance(event, self._command_completed_type):
             await self._complete_command(cast(_RpcCommandCompleted, event))
             return False
+        if isinstance(event, _RpcTitleReady):
+            # Never append metadata inside a prompt's cancellation/rollback window
+            # or race a session selection's snapshot of the name and entry count.
+            if self.running_command is None:
+                await self._save_title(event)
+            else:
+                self._pending_titles.append(event)
+            return False
         if isinstance(event, self._prompt_ready_type):
             return await self._mark_prompt_ready(cast(_RpcPromptReady, event), dispatch=dispatch)
         if isinstance(event, _RpcProcessWake):
@@ -519,6 +542,32 @@ class RpcCoordinator:
         self.running_command = None
         self._prompt_queue_ready = False
         await self._apply_completion(completed)
+        while self._pending_titles:
+            await self._save_title(self._pending_titles.popleft())
+
+    async def _save_title(self, title: _RpcTitleReady) -> None:
+        try:
+            change = await title.session.set_initial_name(title.name)
+        except (OSError, SessionError, ValueError):
+            # The session may have been removed or become unwritable meanwhile.
+            return
+        if change is None:
+            return
+        selected = self.session_state.session
+        if (
+            selected is not None
+            and selected.session_id == change.session_id
+            and selected.path == change.path
+        ):
+            self.session_state.name = change.name
+            self.session_state.entry_count = change.entry_count
+        await self._publish_completion_events(
+            (
+                RpcSessionTitleGenerated(
+                    session_id=change.session_id, session_path=change.path, name=title.name
+                ),
+            )
+        )
 
     async def _apply_completion(self, completed: _RpcCommandCompleted) -> None:
         self.session_state.entry_count = completed.entry_count
@@ -526,6 +575,11 @@ class RpcCoordinator:
             self.session_state.history = completed.history
         if getattr(completed, "session_name_updated", False):
             self.session_state.name = getattr(completed, "session_name", None)
+        if getattr(completed, "exchange_completed", False) or (
+            completed.command_type == "set_session_name"
+            and getattr(completed, "session_name_updated", False)
+        ):
+            self.session_state.awaiting_first_prompt = False
         selected_session = getattr(completed, "selected_session", None)
         if completed.ok and selected_session is not None:
             previous_session = self.session_state.session
@@ -539,13 +593,16 @@ class RpcCoordinator:
             ):
                 await self._session_changed()
             self.session_state.session = selected_session
+            self.session_state.awaiting_first_prompt = False
         if (
             completed.ok
             and completed.command_type in _ACTIVE_PATH_COMMAND_TYPES
             and self._session_activated is not None
         ):
             await self._session_activated(self.session_state.session, completed.command_id)
-        post_apply_events = getattr(completed, "post_apply_events", ())
+        await self._publish_completion_events(getattr(completed, "post_apply_events", ()))
+
+    async def _publish_completion_events(self, post_apply_events: tuple[WispEvent, ...]) -> None:
         if post_apply_events and self._completion_event_renderer is not None:
             await self._completion_event_renderer(post_apply_events)
         elif self._completion_event_writer is not None:
@@ -762,6 +819,8 @@ class RpcCoordinator:
                 await self._session_changed()
             self.reset_session_state()
         elif result.selected_session is not None:
+            if self.session_state.session is None:
+                self.session_state.awaiting_first_prompt = True
             self.session_state.session = result.selected_session
         return result.should_shutdown
 
@@ -801,6 +860,7 @@ class RpcCoordinator:
         self.session_state.history = ()
         self.session_state.entry_count = 0
         self.session_state.name = None
+        self.session_state.awaiting_first_prompt = False
 
     async def _dispatch_pending_queue_commands(
         self,

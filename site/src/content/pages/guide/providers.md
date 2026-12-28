@@ -117,6 +117,12 @@ model-picker metadata, context limits, effort tiers, or pricing are desired. The
 model that has effort levels but no listed default. List models that accept images in
 `image_input_models`; Wisp sends images only to listed models and refuses new ones for others.
 
+For [automatic session titles](./sessions.md#automatic-session-titles), add `title_model`
+beside `default_model` in the provider's catalog entry. It must be one of that provider's
+`models`. Wisp uses `gpt-6-luna` on OpenAI and OpenAI Codex, `claude-haiku-5-5` on Anthropic,
+`gemini-3.5-flash-lite` on Google and `deepseek-flash` on DeepSeek. An overlay replaces
+the whole provider entry. Omitting `title_model` disables generation for that provider.
+
 ## Web search
 
 Several providers can search the web on their own servers. Wisp offers that search to the model

@@ -831,7 +831,7 @@ fn schema_constraints_stay_in_parity_with_rust_validators() {
         "commands.schema.json:$.$defs.RunShellCommand.properties.timeout.anyOf[0]:integer.maximum=3600",
         "commands.schema.json:$.$defs.SteerCommand.properties.images.anyOf[0]:array.maxItems=6",
         "commands.schema.json:$.$defs.SteerCommand.properties.images.anyOf[0]:array.minItems=1",
-        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.maxItems=18",
+        "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.maxItems=19",
         "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.minItems=1",
         "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.clear.anyOf[0]:array.uniqueItems=true",
         "commands.schema.json:$.$defs.UpdateSettingsCommand.properties.protected_paths.anyOf[0]:array.maxItems=256",

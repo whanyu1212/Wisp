@@ -575,6 +575,10 @@ class RpcCommandExecutor:
     def _dispatch_prompt(self, command: PromptCommand | ProcessWakeCommand) -> _RpcDispatchResult:
         new_running_command, new_session = start_rpc_prompt_command(
             command,
+            auto_session_title=(
+                self.project_configuration is not None
+                and self.project_configuration.active_config.auto_session_title
+            ),
             agent=self.agent,
             sessions=self.sessions,
             session_state=self.session_state,

@@ -14,11 +14,53 @@ from pathlib import Path
 import anyio
 import pytest
 
-from tests.tui_e2e.support import screen_shows
-from tests.tui_e2e.test_readiness import _rust_binary, _TuiProcess
+from tests.tui_e2e.support import complete_frames, screen_rows, screen_shows
+from tests.tui_e2e.test_readiness import _launch, _rust_binary, _TuiProcess
 from wisp import __version__
 from wisp.messages import Message
 from wisp.sessions.jsonl import JsonlSessionStore
+
+
+@pytest.mark.process
+def test_generated_title_reaches_terminal(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".wisp").mkdir(parents=True)
+    (home / ".wisp/catalog.toml").write_text(
+        """schema_version = 2
+[[providers]]
+name = "fake"
+display_name = "Fake"
+docs_url = "https://example.com"
+default_model = "fake"
+title_model = "tiny"
+models = ["fake", "tiny"]
+""",
+        encoding="utf-8",
+    )
+    tui, root = _launch(tmp_path, home=home, cwd=tmp_path, env={"WISP_PROVIDER": "fake"})
+    try:
+        tui.wait_ready()
+        tui.send(b"Ping\r")
+        # The fake model echoes its input. Only the title request has both
+        # the prompt and the reply, and it must paint above the conversation.
+        tui.wait_until(
+            lambda output: "fake response to:" in screen_rows(complete_frames(output))[0],
+            failure="automatic title did not reach the top bar",
+        )
+        title = JsonlSessionStore(root).latest().read_name()
+        assert title and "Ping" in title
+        tui.resize(width=160)
+        tui.wait_until(
+            lambda output: title in screen_rows(complete_frames(output))[0],
+            failure="saved title did not survive redraw",
+        )
+        tui.send(b"/resume\r")
+        tui.wait_until(
+            lambda output: any(title in row for row in screen_rows(complete_frames(output))[1:]),
+            failure="saved title did not appear in the session picker",
+        )
+    finally:
+        tui.close()
 
 
 @pytest.mark.process

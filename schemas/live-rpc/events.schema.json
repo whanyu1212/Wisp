@@ -3203,6 +3203,11 @@
           "title": "Auto Compaction Enabled",
           "type": "boolean"
         },
+        "auto_session_title": {
+          "default": true,
+          "title": "Auto Session Title",
+          "type": "boolean"
+        },
         "codemode": {
           "anyOf": [
             {
@@ -3365,6 +3370,7 @@
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -4744,6 +4750,18 @@
           "default": null,
           "title": "Session Id"
         },
+        "session_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Name"
+        },
         "session_path": {
           "anyOf": [
             {
@@ -4792,6 +4810,7 @@
         "command_id",
         "session_id",
         "session_path",
+        "session_name",
         "active_leaf_id",
         "messages",
         "truncated",
@@ -6465,6 +6484,47 @@
       "title": "RpcSessionSummary",
       "type": "object"
     },
+    "RpcSessionTitleGenerated": {
+      "additionalProperties": false,
+      "description": "Unsolicited confirmation that an initial session title was saved.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "session_path": {
+          "format": "path",
+          "title": "Session Path",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "type": {
+          "const": "rpc.session.title_generated",
+          "default": "rpc.session.title_generated",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "timestamp",
+        "session_id",
+        "session_path",
+        "name"
+      ],
+      "title": "RpcSessionTitleGenerated",
+      "type": "object"
+    },
     "RpcSessionTreeNavigated": {
       "additionalProperties": false,
       "description": "Confirmation that a selected session's active path changed.",
@@ -8125,6 +8185,18 @@
           "default": null,
           "title": "Auto Compaction Enabled"
         },
+        "auto_session_title": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auto Session Title"
+        },
         "codemode": {
           "anyOf": [
             {
@@ -8367,6 +8439,7 @@
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -11392,6 +11465,7 @@
       "rpc.session.forked": "#/$defs/RpcSessionForked",
       "rpc.session.name_changed": "#/$defs/RpcSessionNameChanged",
       "rpc.session.selected": "#/$defs/RpcSessionSelected",
+      "rpc.session.title_generated": "#/$defs/RpcSessionTitleGenerated",
       "rpc.session.tree": "#/$defs/RpcSessionTreeReported",
       "rpc.session.tree.navigated": "#/$defs/RpcSessionTreeNavigated",
       "rpc.session.tree.unreverted": "#/$defs/RpcSessionTreeUnreverted",
@@ -11606,6 +11680,9 @@
     },
     {
       "$ref": "#/$defs/RpcSessionNameChanged"
+    },
+    {
+      "$ref": "#/$defs/RpcSessionTitleGenerated"
     },
     {
       "$ref": "#/$defs/RpcSessionTreeReported"
@@ -12060,6 +12137,7 @@
       "next_after_entry_id": null,
       "next_before_entry_id": null,
       "session_id": null,
+      "session_name": null,
       "session_path": null,
       "stream_before_entry_id": null,
       "timestamp": "2026-01-02T03:04:05Z",
@@ -12350,6 +12428,13 @@
       "timestamp": "2026-01-02T03:04:05Z",
       "type": "rpc.session.selected"
     },
+    "rpc.session.title_generated": {
+      "name": "Review request timeouts",
+      "session_id": "session-1",
+      "session_path": "fixture.jsonl",
+      "timestamp": "2026-01-02T03:04:05Z",
+      "type": "rpc.session.title_generated"
+    },
     "rpc.session.tree": {
       "active_leaf_id": null,
       "command_id": "command-1",
@@ -12405,6 +12490,7 @@
         "effective": {
           "auth_path": "/home/user/.wisp/auth.json",
           "auto_compaction_enabled": true,
+          "auto_session_title": true,
           "codemode": null,
           "codemode_presentation": "direct_and_codemode",
           "codex_read_timeout_seconds": 300.0,
@@ -12446,6 +12532,7 @@
         "user": {
           "auth_path": null,
           "auto_compaction_enabled": null,
+          "auto_session_title": null,
           "codemode": null,
           "codemode_presentation": null,
           "codex_read_timeout_seconds": null,

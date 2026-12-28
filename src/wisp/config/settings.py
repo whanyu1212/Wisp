@@ -69,6 +69,7 @@ _USER_ONLY_SETTINGS_FIELDS = frozenset(
         "effort",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -93,6 +94,7 @@ SAFE_EDITABLE_USER_SETTINGS_FIELDS = frozenset(
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -172,6 +174,7 @@ class WispSettings(BaseModel):
     effort: str | None = None
     context_reserve_tokens: int | None = Field(default=None, ge=0)
     auto_compaction_enabled: bool | None = None
+    auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
     codemode: bool | None = None
@@ -276,6 +279,7 @@ class ResolvedSettings(BaseModel):
     effort: str | None = None
     context_reserve_tokens: int | None = Field(default=None, ge=0)
     auto_compaction_enabled: bool | None = None
+    auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
     codemode: bool | None = None
@@ -394,6 +398,7 @@ def resolve_settings_from_layers(
         effort=user_settings.effort,
         context_reserve_tokens=user_settings.context_reserve_tokens,
         auto_compaction_enabled=user_settings.auto_compaction_enabled,
+        auto_session_title=user_settings.auto_session_title,
         web_search=user_settings.web_search,
         wake_on_process_exit=user_settings.wake_on_process_exit,
         codemode=user_settings.codemode,

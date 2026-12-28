@@ -15,6 +15,7 @@ schema_version = 2
 name = "openai"
 display_name = "OpenAI API"
 default_model = "gpt-5.6-sol"
+title_model = "gpt-6-luna"
 docs_url = "https://platform.openai.com/docs"
 # General-purpose Responses API models. GPT-6.3 Astra verified 2026-12-21,
 # GPT-6.2 verified 2026-11-18. Older entries retain their prior snapshots.
@@ -313,6 +314,7 @@ output_usd_per_million = "4.5"
 name = "openai-codex"
 display_name = "OpenAI Codex (ChatGPT subscription)"
 default_model = "gpt-5.6-sol"
+title_model = "gpt-6-luna"
 docs_url = "https://developers.openai.com/codex/models"
 # GPT-6.3 Astra verified 2026-12-21 against the default subscription window:
 # https://github.com/openai/codex/blob/c97bbfb31ff9580524d3d2f6441fe7e51f94825f/codex-rs/models-manager/models.json
@@ -413,6 +415,7 @@ image_input_models = [
 name = "anthropic"
 display_name = "Anthropic"
 default_model = "claude-sonnet-5"
+title_model = "claude-haiku-5-5"
 docs_url = "https://platform.claude.com/docs"
 # Current and legacy models verified 2026-10-13:
 # https://platform.claude.com/docs/en/models/overview
@@ -594,6 +597,7 @@ output_usd_per_million = "15"
 name = "google"
 display_name = "Google"
 default_model = "gemini-3.6-flash"
+title_model = "gemini-3.5-flash-lite"
 docs_url = "https://ai.google.dev/gemini-api/docs"
 # The Google provider uses the Gemini Developer API. These text-output model IDs
 # and capabilities were verified against Google's model and thinking docs on
@@ -768,6 +772,7 @@ output_usd_per_million = "7.5"
 name = "deepseek"
 display_name = "DeepSeek"
 default_model = "deepseek-v4-pro"
+title_model = "deepseek-flash"
 docs_url = "https://api-docs.deepseek.com/"
 # DeepSeek's current OpenAI-format text models support streamed thinking and
 # client-defined function tools. Pricing is intentionally omitted because its

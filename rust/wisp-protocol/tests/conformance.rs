@@ -566,7 +566,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/live-rpc/events.schema.json"
     )));
-    assert_eq!(fixtures.len(), 81);
+    assert_eq!(fixtures.len(), 82);
 
     for (discriminator, fixture) in fixtures {
         let event = events::deserialize(fixture)
@@ -615,6 +615,7 @@ fn every_python_event_fixture_maps_to_its_exact_wire_variant() {
             Wire::RpcSessionDeleted(_) => "rpc.session.deleted",
             Wire::RpcSessionForked(_) => "rpc.session.forked",
             Wire::RpcSessionNameChanged(_) => "rpc.session.name_changed",
+            Wire::RpcSessionTitleGenerated(_) => "rpc.session.title_generated",
             Wire::RpcSessionSelected(_) => "rpc.session.selected",
             Wire::RpcSessionTreeReported(_) => "rpc.session.tree",
             Wire::RpcSessionTreeNavigated(_) => "rpc.session.tree.navigated",
@@ -1300,6 +1301,7 @@ fn settings_and_update_commands_and_events_round_trip() {
             "set-upd-1",
             &UserSettingsUpdate {
                 protected_paths: Some(vec![]),
+                auto_session_title: Some(false),
                 tui_keybindings: Some(HashMap::new()),
                 retry: Some(RetrySettingsInput {
                     max_retries: Some(3),
@@ -1323,6 +1325,7 @@ fn settings_and_update_commands_and_events_round_trip() {
     assert_eq!(serialized[1]["target_version"], "0.2.0");
     assert_eq!(serialized[2]["type"], "get_settings");
     assert_eq!(serialized[3]["type"], "update_settings");
+    assert_eq!(serialized[3]["auto_session_title"], false);
     assert_eq!(serialized[3]["protected_paths"], serde_json::json!([]));
     assert_eq!(serialized[3]["tui_keybindings"], serde_json::json!({}));
     assert_eq!(serialized[3]["clear"], serde_json::json!(["model"]));

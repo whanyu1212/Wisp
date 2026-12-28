@@ -432,7 +432,9 @@ def test_in_process_host_get_and_update_settings_round_trip(tmp_path: Path) -> N
             events2 = await _send_command(
                 harness,
                 stream,
-                UpdateSettingsCommand(id="host-upd-1", auto_compaction_enabled=False),
+                UpdateSettingsCommand(
+                    id="host-upd-1", auto_compaction_enabled=False, auto_session_title=False
+                ),
             )
             f2 = next(e for e in events2 if isinstance(e, RpcCommandFinished))
             assert f2.ok is True, f2.error
@@ -440,6 +442,9 @@ def test_in_process_host_get_and_update_settings_round_trip(tmp_path: Path) -> N
             assert "auto_compaction_enabled" in r2.settings.applied
             assert r2.settings.user.auto_compaction_enabled is False
             assert r2.settings.effective.auto_compaction_enabled is False
+            assert "auto_session_title" in r2.settings.applied
+            assert r2.settings.user.auto_session_title is False
+            assert r2.settings.effective.auto_session_title is False
         finally:
             await harness.close()
 

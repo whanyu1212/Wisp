@@ -66,7 +66,6 @@ MAX_RPC_COMMAND_TYPE_CHARS = 64
 MAX_RPC_SHELL_COMMAND_CHARS = 32_768
 MAX_RPC_API_KEY_CHARS = 8_192
 MAX_RPC_UPDATE_VERSION_CHARS = 64
-MAX_RPC_SETTINGS_CLEAR_FIELDS = 18
 MAX_RPC_PROTECTED_PATHS = 256
 MAX_RPC_PROTECTED_PATH_CHARS = 512
 # Base64 of the largest image Wisp accepts: 4 characters per 3 bytes, padded.
@@ -1029,6 +1028,7 @@ UserSettingKey = TypeAliasType(
         "codex_read_timeout_seconds",
         "context_reserve_tokens",
         "auto_compaction_enabled",
+        "auto_session_title",
         "web_search",
         "wake_on_process_exit",
         "codemode",
@@ -1051,6 +1051,7 @@ _UPDATE_SETTINGS_FIELDS: tuple[str, ...] = (
     "codex_read_timeout_seconds",
     "context_reserve_tokens",
     "auto_compaction_enabled",
+    "auto_session_title",
     "web_search",
     "wake_on_process_exit",
     "codemode",
@@ -1062,6 +1063,9 @@ _UPDATE_SETTINGS_FIELDS: tuple[str, ...] = (
     "tui_images",
     "tui_keybindings",
 )
+
+
+MAX_RPC_SETTINGS_CLEAR_FIELDS = len(_UPDATE_SETTINGS_FIELDS)
 
 
 class RpcRetrySettingsInput(BaseModel):
@@ -1143,6 +1147,7 @@ class UpdateSettingsCommand(RpcCommandModel):
     codex_read_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     context_reserve_tokens: int | None = Field(default=None, ge=0)
     auto_compaction_enabled: bool | None = None
+    auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
     codemode: bool | None = None

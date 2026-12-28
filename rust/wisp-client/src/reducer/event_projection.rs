@@ -1117,6 +1117,16 @@ impl BackendEvent {
                     )?,
                 })
             }
+            WireEvent::RpcSessionTitleGenerated(payload) => Ok(Self::SessionTitleGenerated(
+                required_session_identity_from_strs(
+                    &payload.session_id,
+                    &payload.session_path,
+                    Some(&payload.name),
+                    "rpc.session.title_generated",
+                    "session_id",
+                    "session_path",
+                )?,
+            )),
             WireEvent::RpcSessionNameChanged(payload) => {
                 let event_type = "rpc.session.name_changed";
                 Ok(Self::SessionNameChanged {
@@ -1228,7 +1238,7 @@ impl BackendEvent {
                 let session = optional_session_identity_from_strs(
                     payload.session_id.as_deref(),
                     payload.session_path.as_deref(),
-                    None,
+                    payload.session_name.as_deref(),
                     event_type,
                     "session_id",
                     "session_path",
@@ -1805,6 +1815,15 @@ impl BackendEvent {
                     Some("session_name"),
                 )?,
             },
+            "rpc.session.title_generated" => {
+                Self::SessionTitleGenerated(required_session_identity(
+                    value,
+                    &event_type,
+                    "session_id",
+                    "session_path",
+                    Some("name"),
+                )?)
+            }
             "rpc.session.name_changed" => Self::SessionNameChanged {
                 command_id: exact_string_field(value, &event_type, "command_id", 256)?,
                 changed: SessionNameChange {
@@ -1872,7 +1891,7 @@ impl BackendEvent {
                     &event_type,
                     "session_id",
                     "session_path",
-                    None,
+                    Some("session_name"),
                 )?;
                 let source = array_field(value, &event_type, "messages")?;
                 let started = std::time::Instant::now();

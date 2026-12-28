@@ -2451,6 +2451,14 @@
    "event": "rpc.messages",
    "operation": "remove",
    "path": [
+    "session_name"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.messages",
+   "operation": "remove",
+   "path": [
     "session_path"
    ],
    "accepted": true
@@ -4600,6 +4608,44 @@
    "accepted": false
   },
   {
+   "event": "rpc.session.title_generated",
+   "operation": "remove",
+   "path": [
+    "name"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.title_generated",
+   "operation": "remove",
+   "path": [
+    "session_id"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.title_generated",
+   "operation": "remove",
+   "path": [
+    "session_path"
+   ],
+   "accepted": false
+  },
+  {
+   "event": "rpc.session.title_generated",
+   "operation": "remove",
+   "path": [
+    "timestamp"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.session.title_generated",
+   "operation": "add_unknown",
+   "path": [],
+   "accepted": false
+  },
+  {
    "event": "rpc.session.tree",
    "operation": "remove",
    "path": [
@@ -5022,6 +5068,16 @@
    "path": [
     "settings",
     "effective",
+    "auto_session_title"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "effective",
     "codemode"
    ],
    "accepted": true
@@ -5328,6 +5384,16 @@
     "settings",
     "user",
     "auto_compaction_enabled"
+   ],
+   "accepted": true
+  },
+  {
+   "event": "rpc.settings",
+   "operation": "remove",
+   "path": [
+    "settings",
+    "user",
+    "auto_session_title"
    ],
    "accepted": true
   },

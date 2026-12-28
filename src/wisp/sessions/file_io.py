@@ -84,7 +84,9 @@ def sync_directory(path: Path) -> None:
 
 
 @contextmanager
-def interprocess_lock(path: Path, *, prepare_parent: bool = True) -> Iterator[None]:
+def interprocess_lock(
+    path: Path, *, prepare_parent: bool = True, blocking: bool = True
+) -> Iterator[None]:
     """Serialize access to one session across cooperating Wisp processes."""
 
     if prepare_parent:
@@ -122,7 +124,7 @@ def interprocess_lock(path: Path, *, prepare_parent: bool = True) -> Iterator[No
                     lock_unavailable = True
                 except OSError:
                     pass
-            if lock_unavailable and _session_file_has_complete_tail(path):
+            if lock_unavailable and session_file_has_complete_tail(path):
                 yield
                 return
         raise
@@ -151,7 +153,7 @@ def interprocess_lock(path: Path, *, prepare_parent: bool = True) -> Iterator[No
             os.fchmod(fd, PRIVATE_FILE_MODE)
             import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             unlock = partial(fcntl.flock, fd, fcntl.LOCK_UN)
         elif os.name == "nt":
             import msvcrt
@@ -159,7 +161,8 @@ def interprocess_lock(path: Path, *, prepare_parent: bool = True) -> Iterator[No
             if info.st_size == 0:
                 os.write(fd, b"\0")
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK  # type: ignore[attr-defined]
+            msvcrt.locking(fd, mode, 1)  # type: ignore[attr-defined]
             unlock = partial(
                 msvcrt.locking,  # type: ignore[attr-defined]
                 fd,
@@ -173,7 +176,7 @@ def interprocess_lock(path: Path, *, prepare_parent: bool = True) -> Iterator[No
         os.close(fd)
 
 
-def _session_file_has_complete_tail(path: Path) -> bool:
+def session_file_has_complete_tail(path: Path) -> bool:
     try:
         path_info = path.lstat()
     except FileNotFoundError:
@@ -206,7 +209,7 @@ def _session_file_has_complete_tail(path: Path) -> bool:
 def recover_incomplete_tail(path: Path) -> bool:
     """Discard bytes after the final newline; return whether the file changed."""
 
-    if _session_file_has_complete_tail(path):
+    if session_file_has_complete_tail(path):
         return False
     try:
         path_info = path.lstat()

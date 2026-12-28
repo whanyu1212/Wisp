@@ -1127,6 +1127,7 @@ class RpcUserSettingsValues(BaseModel):
     codex_read_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     context_reserve_tokens: int | None = Field(default=None, ge=0)
     auto_compaction_enabled: bool | None = None
+    auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
     codemode: bool | None = None
@@ -1155,6 +1156,7 @@ class RpcEffectiveSettingsValues(BaseModel):
     codex_read_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     context_reserve_tokens: int = Field(ge=0)
     auto_compaction_enabled: bool
+    auto_session_title: bool = True
     web_search: bool
     wake_on_process_exit: bool | None = None
     codemode: bool | None = None

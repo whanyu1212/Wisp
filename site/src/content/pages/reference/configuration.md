@@ -32,6 +32,7 @@ project may add `./.wisp/settings.json`, applied only after you trust the projec
   "session_dir": "~/.wisp/sessions",
   "context_reserve_tokens": 16384,
   "auto_compaction_enabled": true,
+  "auto_session_title": true,
   "web_search": false,
   "wake_on_process_exit": true,
   "codex_read_timeout_seconds": 300,
@@ -44,6 +45,9 @@ Manual [`/reload`](../guide/tui/commands.md#reloading-settings) is stricter: it 
 unreadable files and keeps the live configuration. Supported settings apply only while idle;
 explicit session choices and CLI/environment precedence are preserved. The reload report names
 changed startup-only settings that still require a restart, without printing their values.
+
+`auto_session_title` enables one background request for a new interactive session's
+[title](../guide/sessions.md#automatic-session-titles). It defaults to `true`.
 
 `wake_on_process_exit` lets a background process that stops while the session is idle start a run
 by itself. Left unset, it is on in the CLI and TUI.
@@ -59,7 +63,7 @@ details.
 Some fields are **user-only** and a project file can never set them:
 
 `protected_paths` · `retry` · `codex_read_timeout_seconds` · `effort` · `context_reserve_tokens` ·
-`auto_compaction_enabled` · `web_search` · `wake_on_process_exit` · `codemode` · `codemode_presentation` · `subagents` ·
+`auto_compaction_enabled` · `auto_session_title` · `web_search` · `wake_on_process_exit` · `codemode` · `codemode_presentation` · `subagents` ·
 `subagent_model` ·
 `mcp_servers` · `mcp_tool_exposure` · `openai_compatible` · `tui_keybindings` · `tui_images`
 

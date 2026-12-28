@@ -61,6 +61,7 @@ from wisp.sessions.file_io import (
     open_session_snapshot,
     prepare_session_file,
     recover_incomplete_tail,
+    session_file_has_complete_tail,
     session_file_signature,
     session_file_state,
     sync_directory,
@@ -978,11 +979,28 @@ class JsonlSession:
             operation_id=operation_id,
         )
         async with self._append_lock:
-            return await anyio.to_thread.run_sync(
+            change = await anyio.to_thread.run_sync(
                 self._set_name_once,
                 entry,
                 cancel_requested,
             )
+            assert change is not None
+            return change
+
+    async def set_initial_name(self, name: str) -> SessionNameChange | None:
+        """Save a generated title only if the session still exists and was never named.
+
+        Args:
+            name (str): Suggested display name.
+
+        Returns:
+            SessionNameChange | None: The change, or None for a busy, replaced,
+            deleted, previously named or explicitly cleared session.
+        """
+        entry = SessionInfoSessionEntry(session_id=self.session_id, name=name)
+        if self._append_lock.locked():
+            return None
+        return await anyio.to_thread.run_sync(self._set_name_once, entry, None, True)
 
     async def append_entry(self, entry: SessionEntry) -> SessionEntry:
         """Persist a prebuilt entry once, keyed by its stable entry id."""
@@ -1137,7 +1155,7 @@ class JsonlSession:
         *,
         operation_id: str,
     ) -> bool:
-        """Restore a run's starting leaf if its complete suffix is still owned."""
+        """Restore a run's starting leaf if it owns all subsequent tree changes."""
 
         if count < 0:
             raise ValueError("Session entry count cannot be negative")
@@ -1308,6 +1326,7 @@ class JsonlSession:
                     self._message_page_index = message_page_index_from_entries(
                         entries,
                         tree=self._session_tree,
+                        session_name=_session_name_from_entries(entries),
                     )
                 return message_page_from_index(
                     self._message_page_index,
@@ -1475,13 +1494,15 @@ class JsonlSession:
             raise SessionError(f"Projected session was replaced during creation: {self.path}")
         self._entry_index_signature = session_file_signature(final_info)
 
-    def _append_line(self, line: str) -> None:
+    def _append_line(self, line: str, *, preserve_activity: bool = False) -> None:
         """Append and sync one newline-committed record, rolling back on failure."""
 
         ensure_private_directory(self.path.parent)
         data = f"{line}\n".encode()
         existed = self._validate_session_file() is not None
-        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY
+        flags = os.O_APPEND | os.O_WRONLY
+        if not preserve_activity:
+            flags |= os.O_CREAT
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(self.path, flags, PRIVATE_FILE_MODE)
@@ -1492,19 +1513,32 @@ class JsonlSession:
             raise
         signature = (info.st_dev, info.st_ino)
         original_size = info.st_size
+        if preserve_activity and session_file_signature(info) != self._entry_index_signature:
+            os.close(fd)
+            raise StaleSessionWriterError(f"Session changed before naming: {self.path}")
+
+        def sync_append() -> None:
+            if preserve_activity:
+                # --continue and the catalog use mtime, including after a rollback.
+                os.utime(
+                    fd if os.utime in os.supports_fd else self.path,
+                    ns=(info.st_atime_ns, info.st_mtime_ns),
+                )
+            sync_file(fd)
+
         try:
             if not stat.S_ISREG(info.st_mode):
                 raise SessionError(f"Session file is not a regular file: {self.path}")
             if os.name == "posix":
                 os.fchmod(fd, PRIVATE_FILE_MODE)
             write_all(fd, data)
-            sync_file(fd)
+            sync_append()
             if not existed:
                 sync_directory(self.path.parent)
         except Exception as append_error:
             try:
                 os.ftruncate(fd, original_size)
-                sync_file(fd)
+                sync_append()
             except OSError as rollback_error:
                 raise SessionError(
                     "Session append failed and rollback could not be synchronized for "
@@ -1560,14 +1594,38 @@ class JsonlSession:
         self,
         entry: SessionInfoSessionEntry,
         cancel_requested: Callable[[], bool] | None,
-    ) -> SessionNameChange:
-        with self._file_state.lock:
-            with self._interprocess_lock():
+        initial_only: bool = False,
+    ) -> SessionNameChange | None:
+        if not self._file_state.lock.acquire(blocking=not initial_only):
+            return None
+        try:
+            with interprocess_lock(self.path, blocking=not initial_only):
+                if initial_only:
+                    # A delayed suggestion must never repair or recreate a file.
+                    info = self._validate_session_file()
+                    if (
+                        info is None
+                        or self._entry_index_signature is None
+                        or (info.st_dev, info.st_ino) != self._entry_index_signature[:2]
+                        or not session_file_has_complete_tail(self.path)
+                    ):
+                        return None
                 self._refresh_entry_index()
                 assert self._entry_index is not None
+                # A clear is a durable decision too. Check it under the same file
+                # lock as the append, including writes by other Wisp processes.
+                if initial_only and (
+                    not self._entry_index
+                    or next(iter(self._entry_index.values())).session_id != self.session_id
+                    or any(
+                        isinstance(row, SessionInfoSessionEntry)
+                        for row in self._entry_index.values()
+                    )
+                ):
+                    return None
                 previous_name = _session_name_from_entries(tuple(self._entry_index.values()))
                 _raise_if_session_name_cancelled(cancel_requested)
-                persisted = self._append_entry_locked(entry)
+                persisted = self._append_entry_locked(entry, preserve_activity=initial_only)
                 assert isinstance(persisted, SessionInfoSessionEntry)
                 return SessionNameChange(
                     session_id=self.session_id,
@@ -1576,6 +1634,12 @@ class JsonlSession:
                     name=persisted.name,
                     entry_count=len(self._entry_index),
                 )
+        except BlockingIOError:
+            if initial_only:
+                return None
+            raise
+        finally:
+            self._file_state.lock.release()
 
     def _navigate_tree_once(
         self,
@@ -1714,6 +1778,7 @@ class JsonlSession:
         entry: SessionEntry,
         *,
         expected_active_leaf_id: str | None | _UnconditionalAppend = _UNCONDITIONAL_APPEND,
+        preserve_activity: bool = False,
     ) -> SessionEntry:
         ensure_private_directory(self.path.parent)
         self._refresh_entry_index()
@@ -1762,7 +1827,11 @@ class JsonlSession:
         self._require_stored_images((persisted,))
 
         try:
-            self._append_line(session_entry_to_json(persisted))
+            line = session_entry_to_json(persisted)
+            if preserve_activity:
+                self._append_line(line, preserve_activity=True)
+            else:
+                self._append_line(line)
             info = self._validate_session_file()
             if info is None:
                 raise SessionError(f"Session file disappeared after append: {self.path}")
@@ -1902,8 +1971,11 @@ class JsonlSession:
                 self._refresh_entry_index()
                 assert self._entry_index is not None
                 entries = tuple(self._entry_index.values())
-                suffix = entries[count:]
-                if not suffix or any(entry.operation_id != operation_id for entry in suffix):
+                # A concurrent name change remains in the log and cannot move the leaf.
+                changes = [
+                    row for row in entries[count:] if not isinstance(row, SessionInfoSessionEntry)
+                ]
+                if not changes or any(row.operation_id != operation_id for row in changes):
                     return False
                 tree = resolve_session_tree(entries)
                 if active_leaf_id is not None and all(

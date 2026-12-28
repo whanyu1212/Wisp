@@ -347,6 +347,7 @@ def _message_report(
         command_id=command_id,
         session_id=page.session_id,
         session_path=page.path,
+        session_name=page.session_name,
         active_leaf_id=page.active_leaf_id,
         messages=page.messages,
         truncated=page.truncated,

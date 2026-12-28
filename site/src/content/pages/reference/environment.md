@@ -36,6 +36,7 @@ searchable: true
 | `WISP_CODEX_READ_TIMEOUT_SECONDS` | Read-idle timeout for Wisp-owned `openai-codex` connections; defaults to `300`; positive finite seconds, e.g. `600` |
 | `WISP_CONTEXT_RESERVE_TOKENS` | Minimum tokens reserved outside estimated input context; defaults to `16384` |
 | `WISP_AUTO_COMPACTION` | Automatic threshold compaction and overflow recovery; defaults to `true` |
+| `WISP_AUTO_SESSION_TITLE` | Generate a title once per new interactive session using the same provider; defaults to `true` |
 | `WISP_WAKE_ON_PROCESS_EXIT` | Start a run when a background process started with `notify_on_exit` stops while the session is idle, at most three times between prompts; defaults to `true` |
 | `WISP_WEB_SEARCH` | Offer the provider's built-in [web search](../guide/providers.md#web-search) to the model; defaults to `false` |
 | `WISP_MCP_TOOL_EXPOSURE` | MCP discovery mode: `auto` (default), `direct`, or `on_demand`; see [MCP discovery](../guide/mcp.md#finding-mcp-tools-on-demand) |
