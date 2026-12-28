@@ -1,7 +1,7 @@
 namespace wisp
 
 // Pin the release in the binary, independently of the executable on PATH.
-const WISP_VERSION: str = "0.21.0"
+const WISP_VERSION: str = "0.22.0"
 const HANDSHAKE_BYTES: u64 = 65_536
 const FRAME_BYTES: u64 = 67_108_864
 

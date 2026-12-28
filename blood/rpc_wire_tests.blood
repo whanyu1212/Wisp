@@ -1,6 +1,6 @@
 namespace wisp
 
-const ACCEPTED: str = r#"{"type":"rpc.handshake.accepted","backend_package_version":"0.21.0","capabilities":[],"limits":{"max_client_frame_bytes":512,"max_server_frame_bytes":1024}}"#
+const ACCEPTED: str = r#"{"type":"rpc.handshake.accepted","backend_package_version":"0.22.0","capabilities":[],"limits":{"max_client_frame_bytes":512,"max_server_frame_bytes":1024}}"#
 
 fn contract(text: str) -> Limits fails { std.json.Bad, RpcError } {
     negotiate(rpc_object(text, std.crypto.SipKey.from_bytes([0; 16]))?)?
@@ -25,7 +25,7 @@ test "match release and limits" {
 
 test "reject unsafe handshakes" {
     let invalid: Vec<str> = [
-        ACCEPTED.replace(WISP_VERSION, "0.21.1"),
+        ACCEPTED.replace(WISP_VERSION, "0.22.1"),
         ACCEPTED.replace("[]", "[\"tui_settings\"]"),
         ACCEPTED.replace("[]", "null"),
         ACCEPTED.replace("512", "0"),
