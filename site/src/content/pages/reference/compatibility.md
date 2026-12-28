@@ -184,6 +184,19 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.22.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.22.0`.
+Rebuild the experimental Blood client if you use it. The live RPC schema, session entries
+(version 6) and event envelopes (version 1) are unchanged from `0.21.0`. Existing sessions
+need no migration.
+
+The Rust TUI now defaults to Low when the saved verbosity is missing or invalid. Existing
+choices still apply. Use `/verbosity medium` to restore automatic inline diff previews.
+On macOS, sandboxed Cargo commands use a temporary Cargo home. Keep any settings needed by
+the project in its workspace configuration. See the
+[0.22.0 release checklist](../maintainers/releases/0.22.0-release.md).
+
 ## Wisp 0.21.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.21.0`.

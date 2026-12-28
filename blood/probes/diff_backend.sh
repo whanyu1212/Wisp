@@ -11,8 +11,8 @@ done_frame() {
     printf '{"type":"rpc.command.finished","timestamp":"2026-01-02T03:04:05Z","command_id":"%s","command_type":"%s","ok":true}\n' "$1" "$2"
 }
 
-frame '{"type":"rpc.handshake.request","frontend_name":"wisp-blood","frontend_version":"0.21.0","supported_capabilities":[],"required_capabilities":[]}'
-echo '{"type":"rpc.handshake.accepted","backend_package_version":"0.21.0","capabilities":[],"limits":{"max_client_frame_bytes":4096,"max_server_frame_bytes":4096}}'
+frame '{"type":"rpc.handshake.request","frontend_name":"wisp-blood","frontend_version":"0.22.0","supported_capabilities":[],"required_capabilities":[]}'
+echo '{"type":"rpc.handshake.accepted","backend_package_version":"0.22.0","capabilities":[],"limits":{"max_client_frame_bytes":4096,"max_server_frame_bytes":4096}}'
 frame '{"type":"get_state","id":"blood-start"}'
 done_frame blood-start get_state
 frame '{"type":"get_permissions","id":"blood-scope"}'

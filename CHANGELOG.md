@@ -10,11 +10,28 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.21.0 — Unreleased
+## 0.22.0 — Unreleased
 
 - **Quieter transcript by default.** Low verbosity groups routine work and keeps edits
   and checks visible individually. Select an edit with `F6` and `Tab`, then press `Enter`
   to review it. Use `/verbosity medium` for inline previews. Saved choices still apply.
+
+- **Easier review on narrow terminals.** Tool rows distinguish failures from successful
+  checks. Turn summaries put failed or cancelled outcomes first and keep change counts
+  in view. Inline diff previews adapt to the available width.
+
+- **Fewer model reviews on macOS.** In Auto commands, `ruff check .`, `cargo fmt --check`
+  and supported Clippy checks with a lockfile can skip model review in a read-only
+  workspace under Seatbelt. Sandboxed Cargo uses a temporary home so a private user
+  configuration no longer blocks routine tests. Mandatory confirmations still apply.
+
+- **Compatibility.** Upgrade the backend and clients together to `0.22.0`. The live RPC
+  schema and session formats are unchanged from `0.21.0`.
+
+<!-- Keeps links to the pre-release "0.21.0 — Unreleased" heading working. -->
+<a id="0210--unreleased"></a>
+
+## 0.21.0 — 2026-12-27
 
 - **Deny with feedback.** Press `f` at a tool approval prompt to tell the agent why you’re
   denying the call. Your draft and attachments stay intact. `Enter` sends your reason;
