@@ -2698,6 +2698,7 @@ fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Pale
         InlineStyle::DiffGutter => style.fg(palette.muted),
         // Coloured by its name where the row is drawn.
         InlineStyle::RunMode => style,
+        InlineStyle::RunDuration => style.fg(palette.foreground),
         InlineStyle::DiffSign => style.fg(if style.bg == Some(palette.deletion_background) {
             palette.error
         } else if style.bg == Some(palette.addition_background) {
@@ -9024,17 +9025,17 @@ mod tests {
             ("│".to_owned(), palette.rail())
         );
         assert_eq!(
-            rail_at(&finished, "Build · gpt_x · 4m 12s · 31 tok/s"),
+            rail_at(&finished, "Build · 4m 12s"),
             ("╰".to_owned(), palette.rail())
         );
-        // The mode opens the row in its own colour; the rest stays muted.
+        // The mode keeps its colour and the separator stays muted.
         assert_eq!(
             style_at_text(&finished, "Build").map(|style| style.0),
             Some(palette.accent),
             "{screen}"
         );
         assert_eq!(
-            style_at_text(&finished, " · gpt_x").map(|style| style.0),
+            style_at_text(&finished, " · 4m 12s").map(|style| style.0),
             Some(palette.muted),
             "{screen}"
         );
@@ -9124,7 +9125,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{screen}"));
         let summary = lines
             .iter()
-            .position(|line| line.contains("╰4.0s · 1 tool · cancelled"))
+            .position(|line| line.contains("╰⊘ Cancelled · 4.0s · 1 tool"))
             .unwrap_or_else(|| panic!("{screen}"));
         assert!(summary > card, "{screen}");
     }

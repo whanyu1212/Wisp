@@ -56,8 +56,9 @@ pub enum InlineStyle {
     DiffChange,
     DiffGutter,
     DiffSign,
-    /// The mode a turn's summary row opens with, such as `Plan`.
+    /// The mode in a turn's summary row, such as `Plan`.
     RunMode,
+    RunDuration,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]

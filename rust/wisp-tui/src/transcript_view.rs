@@ -2,6 +2,7 @@
 
 mod action;
 mod groups;
+mod summary;
 pub(crate) use action::{ActionFamily, ActionMark};
 pub(crate) use groups::{CardGroup, CardGroups};
 
@@ -1541,39 +1542,8 @@ impl TranscriptRowCache {
                 self.build_image_row(transcript, entry, anchor, index, row, width)?
             }
             RowPosition::RunSummary => {
-                let mut parts = entry.run_summary_parts()?;
-                let mut mode = entry.run_summary_mode().map(str::to_owned);
-                match verbosity {
-                    Verbosity::Low => {
-                        parts.telemetry.retain(|item| !item.ends_with(" tok/s"));
-                        if !parts.changes.is_empty() || !parts.telemetry.is_empty() {
-                            parts.settings.clear();
-                            mode = None;
-                        }
-                    }
-                    Verbosity::Medium => {}
-                    Verbosity::High => {
-                        if let Some(cost) = entry.cost()
-                            && !cost.label.is_empty()
-                        {
-                            parts.telemetry.push(cost.label.clone());
-                        }
-                    }
-                }
-                let hint = if parts.changes.is_empty() {
-                    FoldHint::None
-                } else if self.fold.click_hints {
-                    FoldHint::ClickTurnDiff
-                } else {
-                    FoldHint::TurnDiff
-                };
-                let (spans, used_hint) = self.build_run_summary_spans(
-                    &parts,
-                    mode.as_deref(),
-                    entry.display_content().len(),
-                    width,
-                    hint,
-                );
+                let (spans, fold_hint) =
+                    summary::project(entry, verbosity, width, self.fold.click_hints)?;
                 let row = TranscriptRow {
                     anchor,
                     role: entry.role,
@@ -1582,7 +1552,7 @@ impl TranscriptRowCache {
                     spans,
                     gutter: RowGutter::None,
                     group_gutter: RowGutter::None,
-                    fold_hint: used_hint,
+                    fold_hint,
                     fold_arrow: None,
                     trailing: None,
                     live_timer: false,
@@ -2668,188 +2638,6 @@ impl TranscriptRowCache {
             preview.push_str(&format!(" +{}", total - shown));
         }
         preview
-    }
-
-    /// Build styled spans for a `RunSummary` row, preserving the mode colour and styling
-    /// `+N` / `−M` counts in diff colours. On narrow screens with edit totals, sheds
-    /// `tok/s` and shortens `in N files` to `Nf` before clipping so change counts survive.
-    fn build_run_summary_spans(
-        &mut self,
-        parts: &crate::transcript::RunSummaryParts,
-        mode: Option<&str>,
-        source_offset: usize,
-        full_width: usize,
-        hint: FoldHint,
-    ) -> (Vec<TranscriptSpan>, FoldHint) {
-        let sanitize = |text: &str| -> String {
-            text.graphemes(true)
-                .map(|grapheme| sanitize_grapheme(grapheme, 0))
-                .collect()
-        };
-        let settings: Vec<String> = parts.settings.iter().map(|s| sanitize(s)).collect();
-        let telemetry: Vec<String> = parts.telemetry.iter().map(|s| sanitize(s)).collect();
-        let has_changes = !parts.changes.is_empty();
-
-        let compose = |telemetry_slice: &[String],
-                       compact_files: bool|
-         -> Vec<(String, TranscriptSpanStyle)> {
-            let mut segments: Vec<(String, TranscriptSpanStyle)> = Vec::new();
-            let sep_style = TranscriptSpanStyle::default();
-            for (index, item) in settings.iter().enumerate() {
-                if !segments.is_empty() {
-                    segments.push((" · ".into(), sep_style));
-                }
-                let mut style = TranscriptSpanStyle::default();
-                if index == 0 && mode.is_some_and(|m| m == item) {
-                    style.inline = crate::markdown::InlineStyle::RunMode;
-                }
-                segments.push((item.clone(), style));
-            }
-            if has_changes {
-                if !segments.is_empty() {
-                    segments.push((" · ".into(), sep_style));
-                }
-                let mut wrote_counts = false;
-                if parts.changes.additions > 0 {
-                    segments.push((
-                        format!("+{}", parts.changes.additions),
-                        TranscriptSpanStyle {
-                            tone: Some(TranscriptRowTone::Success),
-                            ..TranscriptSpanStyle::default()
-                        },
-                    ));
-                    wrote_counts = true;
-                }
-                if parts.changes.deletions > 0 {
-                    if wrote_counts {
-                        segments.push((" ".into(), sep_style));
-                    }
-                    segments.push((
-                        format!("−{}", parts.changes.deletions),
-                        TranscriptSpanStyle {
-                            tone: Some(TranscriptRowTone::Error),
-                            ..TranscriptSpanStyle::default()
-                        },
-                    ));
-                    wrote_counts = true;
-                }
-                let files_text = if compact_files {
-                    format!("{}f", parts.changes.files)
-                } else if parts.changes.files == 1 {
-                    "1 file".to_owned()
-                } else {
-                    format!("{} files", parts.changes.files)
-                };
-                if wrote_counts {
-                    let suffix = if compact_files {
-                        format!(" {files_text}")
-                    } else {
-                        format!(" in {files_text}")
-                    };
-                    segments.push((suffix, sep_style));
-                } else {
-                    segments.push((format!("{files_text} edited"), sep_style));
-                }
-            }
-            for item in telemetry_slice {
-                if !segments.is_empty() {
-                    segments.push((" · ".into(), sep_style));
-                }
-                segments.push((item.clone(), sep_style));
-            }
-            segments
-        };
-
-        let total_width = |segs: &[(String, TranscriptSpanStyle)]| -> usize {
-            segs.iter()
-                .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
-                .sum()
-        };
-
-        let mut segments = compose(&telemetry, false);
-        if has_changes && total_width(&segments) > full_width {
-            let without_rate: Vec<String> = telemetry
-                .iter()
-                .filter(|item| !item.ends_with(" tok/s"))
-                .cloned()
-                .collect();
-            segments = compose(&without_rate, false);
-            if total_width(&segments) > full_width {
-                segments = compose(&without_rate, true);
-            }
-        }
-
-        // Clip styled spans to `full_width` display columns, ending with `…` if cut.
-        let clip_limit = full_width;
-        let needs_clip = total_width(&segments) > clip_limit;
-        let mut spans = Vec::new();
-        let mut used = 0_usize;
-        let mut offset = source_offset;
-        for (text, style) in segments {
-            if !needs_clip {
-                let end = offset.saturating_add(text.len());
-                used += UnicodeWidthStr::width(text.as_str());
-                spans.push(TranscriptSpan {
-                    link: None,
-                    text,
-                    style,
-                    affinity: SourceAffinity {
-                        source_offset: offset,
-                        source_end: end,
-                        output_offset: 0,
-                    },
-                });
-                offset = end;
-                continue;
-            }
-            let mut piece = String::new();
-            let mut stopped = false;
-            for grapheme in text.graphemes(true) {
-                let w = UnicodeWidthStr::width(grapheme);
-                if used + w + 1 > clip_limit {
-                    stopped = true;
-                    break;
-                }
-                piece.push_str(grapheme);
-                used += w;
-            }
-            if !piece.is_empty() {
-                let end = offset.saturating_add(piece.len());
-                spans.push(TranscriptSpan {
-                    link: None,
-                    text: piece,
-                    style,
-                    affinity: SourceAffinity {
-                        source_offset: offset,
-                        source_end: end,
-                        output_offset: 0,
-                    },
-                });
-                offset = end;
-            }
-            if stopped {
-                if clip_limit > 0 {
-                    spans.push(TranscriptSpan {
-                        link: None,
-                        text: "…".into(),
-                        style: TranscriptSpanStyle::default(),
-                        affinity: SourceAffinity {
-                            source_offset: offset,
-                            source_end: offset,
-                            output_offset: 0,
-                        },
-                    });
-                    used += 1;
-                }
-                break;
-            }
-        }
-        let used_hint = if hint != FoldHint::None && used + hint.width() <= full_width {
-            hint
-        } else {
-            FoldHint::None
-        };
-        (spans, used_hint)
     }
 
     /// Shorten `text` to at most `columns` display columns, ending in `…` when cut.
@@ -7970,6 +7758,129 @@ mod tests {
         assert!(transcript.attach_directory_change(Some("/a".into()), "/b".into()));
         assert!(transcript.attach_directory_change(Some("/b".into()), "/c".into()));
         assert_eq!(moved(&transcript).as_deref(), Some("/c"));
+    }
+
+    #[test]
+    fn summaries_follow_verbosity_and_width() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        for turn in 1..=2 {
+            transcript.append_prompt("Check the docs".into());
+            let cost = crate::web_search::message_cost(&serde_json::json!({
+                "content": "Done.",
+                "cost": {"estimated_usd": "0.04"},
+            }));
+            let entry_id = transcript
+                .complete_message_with_cost(turn, "Done.".into(), cost)
+                .unwrap();
+            assert!(transcript.attach_run_summary(RunTotals {
+                mode: Some("plan".into()),
+                model: Some("模型".into()),
+                effort: Some("high".into()),
+                output_tokens: Some(168),
+                model_ms: Some(10_000),
+                ..RunTotals::finished(12_000, 4)
+            }));
+            let anchor = RowAnchor {
+                entry_id,
+                position: RowPosition::RunSummary,
+            };
+            let mut summary = |verbosity, width| {
+                cache.fold_mut().set_verbosity(verbosity);
+                cache
+                    .row_at(&transcript, anchor, width)
+                    .unwrap()
+                    .row
+                    .plain_text()
+            };
+            assert_eq!(summary(Verbosity::Low, 80), "12s");
+            let medium = if turn == 1 {
+                "Plan · 12s · 4 tools"
+            } else {
+                "12s · 4 tools"
+            };
+            assert_eq!(summary(Verbosity::Medium, 80), medium);
+            let high = "Plan · 12s · 4 tools · 模型 · high · 17 tok/s · $0.040";
+            assert_eq!(summary(Verbosity::High, high.width()), high);
+            assert_eq!(
+                summary(Verbosity::High, high.width() - 1),
+                "Plan · 12s · 4 tools · $0.040"
+            );
+            assert_eq!(summary(Verbosity::High, 13), "12s · 4 tools");
+            assert_eq!(summary(Verbosity::High, 5), "12s");
+        }
+    }
+
+    #[test]
+    fn large_edits_keep_paired_counts() {
+        use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
+
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("Replace the data".into());
+        let entry_id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "replace".into(),
+            name: "edit".into(),
+            detail_source: ToolDetailSource::Edit(EditDetailSource {
+                path: "data.txt".into(),
+                hunks: vec![EditDetailHunk {
+                    old_text: "a\n".repeat(1234),
+                    new_text: "b\n".repeat(4321),
+                }],
+            }),
+            arguments: serde_json::json!({"path": "data.txt"}),
+        });
+        let mut result = tool_result("replace", "ok");
+        result.name = "edit".into();
+        transcript.observe_tool_result(result);
+        assert!(transcript.attach_run_summary(RunTotals {
+            outcome: "cancelled".into(),
+            model: Some("長".repeat(128)),
+            ..RunTotals::finished(18_000, 2)
+        }));
+        let mut cache = TranscriptRowCache::default();
+        let anchor = RowAnchor {
+            entry_id,
+            position: RowPosition::RunSummary,
+        };
+        for (width, expected) in [
+            (40, "⊘ Cancelled · +4321 −1234 1f · 18s"),
+            (24, "Cancelled +4321 −1234 1f"),
+            (23, "Cancelled 1f 18s"),
+            (9, "Cancelled"),
+        ] {
+            let row = cache.row_at(&transcript, anchor, width).unwrap().row;
+            assert_eq!(row.plain_text(), expected, "width {width}");
+            assert_eq!(row.fold_hint, FoldHint::None);
+        }
+    }
+
+    #[test]
+    fn missing_duration_respects_verbosity() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        for (turn, mode, expected) in [(1, Some("build"), "Build"), (2, None, "Completed")] {
+            transcript.append_prompt("Explain".into());
+            let entry_id = transcript.complete_message(turn, "Done.".into()).unwrap();
+            assert!(transcript.attach_run_summary(RunTotals {
+                outcome: "completed".into(),
+                mode: mode.map(str::to_owned),
+                output_tokens: Some(3100),
+                model_ms: Some(100_000),
+                ..RunTotals::default()
+            }));
+            let anchor = RowAnchor {
+                entry_id,
+                position: RowPosition::RunSummary,
+            };
+            for verbosity in [Verbosity::Low, Verbosity::Medium] {
+                cache.fold_mut().set_verbosity(verbosity);
+                let row = cache.row_at(&transcript, anchor, 80).unwrap().row;
+                assert_eq!(row.plain_text(), expected);
+            }
+            cache.fold_mut().set_verbosity(Verbosity::High);
+            let row = cache.row_at(&transcript, anchor, 80).unwrap().row;
+            assert!(row.plain_text().ends_with("31 tok/s"));
+        }
     }
 
     #[test]
@@ -13384,7 +13295,17 @@ mod tests {
         assert!(!summary.contains("Build"), "{summary:?}");
         assert!(!summary.contains("tok/s"), "{summary:?}");
         assert!(summary.contains("12s"), "{summary:?}");
-        assert!(summary.contains("4 tools"), "{summary:?}");
+        assert_eq!(summary, "+4 −4 in 1 file · 12s");
+        cache.fold_mut().set_verbosity(Verbosity::Medium);
+        let rows = viewport.visible_rows(&transcript, &mut cache);
+        let summary = rows
+            .iter()
+            .find(|row| row.kind == TranscriptRowKind::RunSummary)
+            .unwrap();
+        assert_eq!(
+            summary.plain_text(),
+            "Build · +4 −4 in 1 file · 12s · 4 tools · claude-sonnet-4 · high"
+        );
     }
 
     #[test]

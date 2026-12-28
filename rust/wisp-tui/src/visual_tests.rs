@@ -1100,34 +1100,36 @@ async fn browse_enter_opens_diff_review() {
     row_containing(&buffer, "await menu.click()");
 }
 
+async fn mouse(
+    ui: &mut LiveUi,
+    writer: &mpsc::Sender<WriterMessage>,
+    kind: MouseEventKind,
+    (x, y): (u16, u16),
+) {
+    ui.handle_input(
+        Input::Mouse(MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }),
+        writer,
+        8192,
+    )
+    .await
+    .unwrap();
+}
+
+async fn click(ui: &mut LiveUi, writer: &mpsc::Sender<WriterMessage>, y: u16) {
+    let at = (8, y);
+    mouse(ui, writer, MouseEventKind::Down(MouseButton::Left), at).await;
+    mouse(ui, writer, MouseEventKind::Up(MouseButton::Left), at).await;
+}
+
 /// With the mouse on, the note under a diff's preview says so and opens the review; the
 /// wheel scrolls the review and a pending approval keeps the click inert.
 #[tokio::test]
 async fn click_opens_diff_review() {
-    async fn mouse(
-        ui: &mut LiveUi,
-        writer: &mpsc::Sender<WriterMessage>,
-        kind: MouseEventKind,
-        (x, y): (u16, u16),
-    ) {
-        ui.handle_input(
-            Input::Mouse(MouseEvent {
-                kind,
-                column: x,
-                row: y,
-                modifiers: KeyModifiers::NONE,
-            }),
-            writer,
-            8192,
-        )
-        .await
-        .unwrap();
-    }
-    async fn click(ui: &mut LiveUi, writer: &mpsc::Sender<WriterMessage>, y: u16) {
-        let at = (8, y);
-        mouse(ui, writer, MouseEventKind::Down(MouseButton::Left), at).await;
-        mouse(ui, writer, MouseEventKind::Up(MouseButton::Left), at).await;
-    }
     let mut ui = fixture("diff-previews");
     ui.mouse_enabled = true;
     let (writer, _receiver) = mpsc::channel(4);
@@ -1500,7 +1502,7 @@ fn footer_mode_takes_colour() {
             depth.downconvert(palette.muted),
         );
         let buffer = draw(&mut ui, 80, 40);
-        let y = row_containing(&buffer, "Plan · demo");
+        let y = row_containing(&buffer, "Plan · 2.0s");
         let start = column_of(&buffer, y, "Plan");
         for x in start..start + 4 {
             assert_eq!(buffer[(x, y)].fg, warning, "column {x} {depth:?}");
@@ -3639,8 +3641,7 @@ fn browse_selection_highlights_code_block_and_message_rows_with_selection_band()
     assert_eq!(message_selected[(4, second_code_y)].bg, band);
 }
 
-#[test]
-fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
+fn editing_turn(outcome: &str) -> LiveUi {
     let mut ui = LiveUi::default();
     ui.state.transcript.append_exchange("patch file".into());
     let BackendEvent::ToolCall(call) = BackendEvent::from_projection_value(&json!({
@@ -3675,7 +3676,7 @@ fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
         ui.state
             .transcript
             .attach_run_summary(transcript::RunTotals {
-                outcome: "completed".into(),
+                outcome: outcome.into(),
                 duration_ms: Some(41_000),
                 tool_calls: 3,
                 output_tokens: Some(310),
@@ -3685,13 +3686,22 @@ fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
                 effort: Some("high".into()),
             })
     );
+    ui
+}
 
+#[test]
+fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
+    let mut ui = editing_turn("completed");
     let palette = ui.palette();
     let wide = draw(&mut ui, 110, 20);
     let y = row_containing(&wide, "+2 −1 in 1 file");
     let row = buffer_row(&wide, y);
     assert!(row.contains("╰"), "{row}");
-    assert!(row.contains("+2 −1 in 1 file"), "{row}");
+    assert!(
+        row.contains("Build · +2 −1 in 1 file · 41s · 3 tools · claude-opus-5-5 · high"),
+        "{row}"
+    );
+    assert!(!row.contains("tok/s"), "{row}");
     let plus_x = row.find("+2").unwrap() as u16;
     // Account for multi-byte chars (`╰`, `·`) before `+2` by converting byte offset to display col.
     let plus_col = unicode_width::UnicodeWidthStr::width(&row[..plus_x as usize]) as u16;
@@ -3700,11 +3710,90 @@ fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
     let minus_col = unicode_width::UnicodeWidthStr::width(&row[..minus_x]) as u16;
     assert_eq!(wide[(minus_col, y)].fg, palette.error);
 
-    // Narrow width drops tok/s and compacts `in 1 file` -> `1f` so `+2 −1` stays visible.
-    let narrow = draw(&mut ui, 64, 20);
-    let ny = row_containing(&narrow, "+2 −1 1f");
+    for label in ["+2", "−1", "41s"] {
+        let cell = &wide[(column_of(&wide, y, label), y)];
+        assert!(cell.modifier.contains(Modifier::BOLD), "{label}");
+    }
+    assert_eq!(wide[(column_of(&wide, y, "41s"), y)].fg, palette.foreground);
+    let medium = draw(&mut ui, 64, 20);
+    row_containing(&medium, "Build · +2 −1 in 1 file · 41s · 3 tools");
+    let narrow = draw(&mut ui, 30, 20);
+    let ny = row_containing(&narrow, "+2 −1 in 1 file · 41s");
     let nrow = buffer_row(&narrow, ny);
+    assert!(!nrow.contains("tools"), "{nrow}");
     assert!(!nrow.contains("tok/s"), "{nrow}");
+}
+
+#[test]
+fn cancelled_edits_survive_resize() {
+    for verbosity in crate::transcript_view::Verbosity::ALL {
+        let mut ui = editing_turn("cancelled");
+        ui.transcript_row_cache.fold_mut().set_verbosity(verbosity);
+        let id = ui.state.transcript.entries().last().unwrap().id;
+        ui.browse_selected = Some(BrowseTarget::RunSummary(id));
+        let anchor = transcript_view::RowAnchor {
+            entry_id: id,
+            position: RowPosition::RunSummary,
+        };
+        let projected = ui
+            .transcript_row_cache
+            .row_at(&ui.state.transcript, anchor, 25)
+            .unwrap();
+        assert_eq!(projected.row.plain_text(), "Cancelled +2 −1 1f 41s");
+        for width in [40, 30, 32, 160, 40] {
+            let buffer = draw(&mut ui, width, 30);
+            let expected = match width {
+                30 => "Cancelled +2 −1 1f 41s",
+                32 => "⊘ Cancelled · +2 −1 1f · 41s",
+                _ => "⊘ Cancelled ·",
+            };
+            let y = row_containing(&buffer, expected);
+            let row = buffer_row(&buffer, y);
+            assert!(row.contains("+2 −1") && row.contains("41s"), "{row}");
+            if width == 40 {
+                assert!(row.contains("⊘ Cancelled · +2 −1 in 1 file · 41s"), "{row}");
+            }
+            assert_eq!(
+                buffer[(column_of(&buffer, y, "Cancelled"), y)].fg,
+                ui.palette().warning
+            );
+        }
+    }
+}
+
+#[test]
+fn failed_turns_keep_outcomes() {
+    for selected in theme::themes() {
+        for no_color in [false, true] {
+            let mut ui = editing_turn("failed");
+            ui.theme.active = selected;
+            ui.no_color = no_color;
+            let buffer = draw(&mut ui, 40, 24);
+            let y = row_containing(&buffer, "✗ Failed · +2 −1 in 1 file · 41s");
+            let failure = &buffer[(column_of(&buffer, y, "Failed"), y)];
+            assert_eq!(failure.fg, ui.palette().error);
+            assert!(failure.modifier.contains(Modifier::BOLD));
+        }
+    }
+}
+
+#[tokio::test]
+async fn compact_summary_opens_turn_diff() {
+    let mut ui = editing_turn("cancelled");
+    ui.mouse_enabled = true;
+    let (writer, _receiver) = mpsc::channel(4);
+    let id = ui.state.transcript.entries().last().unwrap().id;
+    ui.browse_selected = Some(BrowseTarget::RunSummary(id));
+    let wide = draw(&mut ui, 120, 24);
+    row_containing(&wide, "click for diff");
+    let narrow = draw(&mut ui, 30, 24);
+    let y = row_containing(&narrow, "Cancelled +2 −1 1f 41s");
+    assert_eq!(ui.browse_selected, Some(BrowseTarget::RunSummary(id)));
+    click(&mut ui, &writer, y).await;
+    assert_eq!(
+        ui.git_diff_view.as_ref().unwrap().scope(),
+        git_diff_view::DiffScope::Turn(1)
+    );
 }
 
 #[test]
