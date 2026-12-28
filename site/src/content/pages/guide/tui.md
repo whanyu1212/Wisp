@@ -53,9 +53,10 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   commands, and repeated MCP calls fold cleanly, while failures and retries stay explicit instead of
   being hidden by a later success. Codemode scripts and subagent delegations keep their task title
   and nested call counts (`F6` + `→` or a click expands any card; `Enter` opens full detail).
-- **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Every `edit` or `write` card
-  shows a syntax-highlighted inline diff preview (select a card with `F6` and press `Enter` to
-  review that single edit's retained before/after diff), and the bottom of the turn rail summarizes
+- **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Low shows change counts
+  when available. Medium previews the diff inline, and High shows the full retained diff.
+  At any verbosity, press `F6`, select an edit or write with `Tab`, and press `Enter` to
+  review its retained before/after diff. The bottom of the turn rail summarizes
   successful edits (`╰ +N −M in K files · 41s`). A failed or cancelled turn starts its summary
   with `✗ Failed` or `⊘ Cancelled`, even when some edits succeeded. Press `Alt+G` to review the
   latest editing turn, or click / press `Enter` on an earlier change summary to open `/diff`
