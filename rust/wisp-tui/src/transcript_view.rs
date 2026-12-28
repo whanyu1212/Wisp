@@ -7238,11 +7238,8 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
             return None;
         }
         return match verbosity {
-            Verbosity::Low => low_activity_group(
-                process
-                    .command_summary
-                    .map_or(ActionKind::Command, |command| command.kind()),
-            ),
+            // Without the launch, this could be the only visible result of a check.
+            Verbosity::Low => low_activity_group(process.launch_kind?),
             Verbosity::Medium => Some(CardGroupKey::Process),
             Verbosity::High => None,
         };
@@ -7255,10 +7252,7 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
         if card.status != ToolStatus::Done {
             return None;
         }
-        return low_activity_group(
-            card.command_summary
-                .map_or_else(|| card.action_kind(), |command| command.kind()),
-        );
+        return low_activity_group(card.activity_kind());
     }
     if verbosity == Verbosity::High {
         return (card.status == ToolStatus::Done && is_exploration(entry))
@@ -13047,21 +13041,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn background_checks_stay_visible() {
-        let mut transcript = Transcript::default();
-        finished_read(&mut transcript, "tests.rs");
+    fn start_background(transcript: &mut Transcript, command: &str) -> TranscriptEntryId {
         let start = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
             call_id: "start".into(),
             name: "bash".into(),
-            arguments: serde_json::json!({"operation":"start","command":"uv run pytest -q"}),
+            arguments: serde_json::json!({"operation":"start","command":command}),
             detail_source: crate::tool_detail::ToolDetailSource::None,
         });
         let mut result = tool_result("start", "");
         result.name = "bash".into();
-        result.process_id = Some("tests".into());
+        result.process_id = Some(crate::tool_cards::bounded_identity("proc"));
         result.process_state = Some("running".into());
         transcript.observe_tool_result(result);
+        start
+    }
+
+    #[test]
+    fn background_checks_stay_visible() {
+        let mut transcript = Transcript::default();
+        finished_read(&mut transcript, "tests.rs");
+        let start = start_background(&mut transcript, "uv run pytest -q");
         let mut cache = TranscriptRowCache::default();
         let launched = rows_of(&transcript, &mut cache);
         assert!(
@@ -13070,20 +13069,59 @@ mod tests {
             "{:?}",
             row_text(&launched)
         );
+        let poll = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "poll".into(),
+            name: "bash".into(),
+            arguments: crate::tool_cards::bounded_tool_arguments(
+                "bash",
+                &serde_json::json!({"operation": "poll", "process_id": "proc"}),
+            ),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
         let exit = transcript
             .observe_process_ended(
-                "tests",
+                "proc",
                 "uv run pytest -q",
                 ProcessDisplayState::Completed,
                 Some(0),
                 5000,
             )
             .unwrap();
+        assert_eq!(exit, poll);
         finished_read(&mut transcript, "results.txt");
         let rows = rows_of(&transcript, &mut cache);
         assert!(
             rows.iter().any(|row| row.anchor.entry_id == exit
                 && row.plain_text().contains("Python tests · exit 0")),
+            "{:?}",
+            row_text(&rows)
+        );
+    }
+
+    #[test]
+    fn restored_exits_stay_visible() {
+        use serde_json::json;
+
+        let mut transcript = crate::history::project_rpc_messages(&[
+            json!({
+                "entry_id": "a", "role": "assistant", "content": "", "content_truncated": false,
+                "tool_calls": [{
+                    "name": "bash", "call_id": "poll",
+                    "arguments": {"operation": "poll", "process_id": "proc"}
+                }]
+            }),
+            json!({
+                "entry_id": "b", "role": "tool", "tool_name": "bash", "tool_call_id": "poll",
+                "content": "Process proc completed with exit code 0", "content_truncated": false,
+                "tool_calls": [], "tool_result": {"status": "done"}
+            }),
+        ])
+        .unwrap();
+        finished_read(&mut transcript, "results.txt");
+        let rows = rows_of(&transcript, &mut TranscriptRowCache::default());
+        assert!(
+            rows.iter()
+                .any(|row| row.plain_text().contains("Background command · exit 0")),
             "{:?}",
             row_text(&rows)
         );
@@ -13213,7 +13251,17 @@ mod tests {
     #[test]
     fn low_activity_keeps_decisions_visible() {
         let mut transcript = Transcript::default();
-        let ids = process_cards(&mut transcript, &[PASSED]);
+        start_background(&mut transcript, "echo ok");
+        transcript.append_prompt("inspect".into());
+        let exit = transcript
+            .observe_process_ended(
+                "proc",
+                "echo ok",
+                ProcessDisplayState::Completed,
+                Some(0),
+                10,
+            )
+            .unwrap();
         finished_read(&mut transcript, "lib.rs");
         let pending = transcript.observe_approval_requested(crate::tool_cards::ToolCallInput {
             call_id: "check".into(),
@@ -13225,7 +13273,7 @@ mod tests {
         cache.fold_mut().set_verbosity(Verbosity::Low);
         for status in ["awaiting approval", "denied"] {
             let rows = rows_of(&transcript, &mut cache);
-            assert!(rows.iter().any(|row| row.anchor.entry_id == ids[0]
+            assert!(rows.iter().any(|row| row.anchor.entry_id == exit
                 && row.plain_text() == "• Activity 1 command, 1 read"));
             assert!(
                 rows.iter().any(|row| row.anchor.entry_id == pending

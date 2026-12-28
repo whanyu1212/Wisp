@@ -29,11 +29,6 @@ pub struct CommandSummary {
 }
 
 impl CommandSummary {
-    /// The command's purpose, independent of whether it ran in the background.
-    pub fn kind(self) -> ActionKind {
-        self.kind
-    }
-
     pub(super) fn label(self) -> String {
         use Label::*;
         [
