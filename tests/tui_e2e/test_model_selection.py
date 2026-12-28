@@ -102,7 +102,7 @@ def test_rust_model_selection_survives_restart(tmp_path: Path) -> None:
                         )
                         send(command, retry_after=1)
                         phase = "picker" if picker_only else "applying"
-                elif phase == "restored" and footer_identity_shows(output, "custom-model (effort)"):
+                elif phase == "restored" and footer_identity_shows(output, "custom-model · effort"):
                     phase = "quitting"
                 elif phase == "picker":
                     if shows("Effort: Default  ←/→ change"):
@@ -121,7 +121,7 @@ def test_rust_model_selection_survives_restart(tmp_path: Path) -> None:
                         assert saved["provider"] != "fake" and saved["model"]
                         assert saved["effort"]
                         phase = "quitting"
-                    elif not picker_only and footer_identity_shows(output, "custom-model (effort)"):
+                    elif not picker_only and footer_identity_shows(output, "custom-model · effort"):
                         phase = "quitting"
                     elif now >= resend_at and (
                         (picker_only and shows("←/→ change") and shows("Enter apply"))

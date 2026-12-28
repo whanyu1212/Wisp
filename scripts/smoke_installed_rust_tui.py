@@ -20,9 +20,8 @@ from pathlib import Path
 
 _HISTORY_READY = b"RC2 saved history ready"
 _ESCAPE_SEQUENCE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
-_IDLE_BADGE = re.compile("(?:◖|\ue0b6) *• *idle *(?:◗|\ue0b4)".encode())
-# The context snapshot replaces the footer's "ctx ~?" with a reading: a meter and
-# percent such as "ctx ▰▰▰▰▱▱▱▱▱▱ ~42%" or "ctx ~811%" when the window is known,
+# The context snapshot replaces the footer's "ctx ~?" with a reading:
+# a percentage such as "ctx ~42%" when the window is known,
 # otherwise a token count such as "ctx ~2.6k". Frames repaint only changed cells, so
 # "ctx ~" may never be resent next to the reading; match the newly painted percent or
 # abbreviated count instead. Counts below 1k are not matched: a bare number is too
@@ -34,9 +33,14 @@ _CONTEXT_READING = re.compile(rb"[0-9]%|[0-9](?:\.[0-9])?[km](?![A-Za-z])")
 _WELCOME_MARKERS = (b"Browsecommands", b"Typeapromptor/forcommands.", b"/connecttoaddaprovider")
 
 
+def _painted_text(output: bytes | bytearray) -> bytes:
+    """Join painted words across cursor movements and changes in style."""
+    return re.sub(rb"\s+", b"", _ESCAPE_SEQUENCE.sub(b"", output))
+
+
 def _welcome_ready(output: bytes | bytearray) -> bool:
     """Return whether the welcome screen of a fresh session has painted."""
-    painted = re.sub(rb"\s+", b"", _ESCAPE_SEQUENCE.sub(b"", output))
+    painted = _painted_text(output)
     return any(marker in painted for marker in _WELCOME_MARKERS)
 
 
@@ -196,9 +200,8 @@ def run(wisp: Path, session_dir: Path, history_messages: int = 0) -> dict[str, f
             if prompt_sent and b"response" in output:
                 response_seen = True
             if response_seen and not quit_sent:
-                # Incremental output may repaint only "dle" when the existing
-                # cell already contains "i". Never wait for a fresh literal
-                # "idle" before requesting the frame that proves readiness.
+                # A differential update can omit unchanged composer cells.
+                # Require the idle prompt and its controls in a complete repaint.
                 frame = (
                     _full_repaint_after(output, settled_redraw_offset)
                     if settled_redraw_offset is not None
@@ -208,7 +211,8 @@ def run(wisp: Path, session_dir: Path, history_messages: int = 0) -> dict[str, f
                 if (
                     frame is not None
                     and b"fake response to: installed wheel smoke" in frame
-                    and _IDLE_BADGE.search(_ESCAPE_SEQUENCE.sub(b"", frame))
+                    and b"AskWispanything" in (painted := _painted_text(frame))
+                    and b"Ctrl+Ghelp" in painted
                     and redraw_due
                 ):
                     os.write(terminal_fd, b"\x03")

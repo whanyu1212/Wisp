@@ -32,7 +32,7 @@ def test_smoke_finishes_when_idle_is_only_incrementally_repainted(
     start_cap: str,
     end_cap: str,
 ) -> None:
-    """Replay the macOS failure: response finishes but idle is painted as 'dle'."""
+    """A reply and partial idle hints cannot substitute for the completed repaint."""
     (tmp_path / "wisp-tui").write_bytes(b"binary")
     packets: deque[bytes] = deque()
     sent: list[bytes] = []
@@ -51,18 +51,21 @@ def test_smoke_finishes_when_idle_is_only_incrementally_repainted(
             packets.append(frame(ready_text))
         else:
             repaints += 1
-            label = "● working" if repaints <= working_repaints else "•\x1b[23;79Hidle"
-            badge = f"{start_cap}{label}{end_cap}"
+            busy = repaints <= working_repaints
+            draft = "Message to steer or follow up…" if busy else "Ask Wisp anything…"
+            hints = "Esc interrupt" if busy else "Ctrl+G\x1b[24;79Hhelp"
             # Include a partial frame first: the script must wait for its end.
             complete = frame(
-                f"fake response to: installed wheel smoke\x1b[23;1H/srv/idle     {badge}".encode()
+                f"fake response to: installed wheel smoke\x1b[22;6H{draft}"
+                f"\x1b[24;1H{start_cap}fake{end_cap} /srv/idle  "
+                f"{start_cap}ctx ~42%{end_cap} {hints}".encode()
             )
             packets.extend([complete[:-8], complete[-8:]])
 
     def write(_fd: int, data: bytes) -> int:
         sent.append(data)
         if data.endswith(b"\r"):
-            packets.append(b"working fake response to: installed wheel smoke\x1b[24;26Hdle")
+            packets.append(b"working fake response to: installed wheel smoke\x1b[24;26Hhelp")
         return len(data)
 
     def monotonic() -> float:

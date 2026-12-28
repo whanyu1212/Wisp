@@ -299,7 +299,7 @@ def test_rust_file_picker_uses_python_discovery_and_submits_only_the_reference(
                 fcntl.ioctl(terminal_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 122, 0, 0))
                 phase = "settling"
                 output.clear()
-            elif phase == "settling" and b"idle" in output:
+            elif phase == "settling" and run_settled(output):
                 os.write(terminal_fd, b"\x03")
                 phase = "quit"
             waited_pid, waited_status = os.waitpid(child_pid, os.WNOHANG)

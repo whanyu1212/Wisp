@@ -64,13 +64,15 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   cumulative working-tree diff against `HEAD` with hunk headers, syntax and word-level highlights,
   folded unchanged regions, and side-by-side split view on wide terminals. Run `/diff` directly for
   the full working tree against `HEAD`.
-- **Status line:** Connected segments below the draft show the active model and reasoning effort,
-  confirmed mode and permissions, and workspace and branch. Choose a Nerd Font Mono in your
-  terminal for full-height chevrons and rounded badges. A separate badge shows when Wisp is
-  working, needs a decision, or has hit an error. The second row shows context usage and session
-  cost when available, alongside keys for the current workflow. Notices, queued work, background
-  jobs, and tool-server health appear as space permits. With a narrow conversation column or a
-  short terminal, a single row prioritizes run state, permission scope, and context usage.
+- **Status line:** One row below the draft shows the model and reasoning effort, permission
+  scope, context usage and relevant keys. `plan` appears in Plan mode. When space is tight,
+  `edits/session` and `cmds/session` identify temporary permissions. The Git branch and folder
+  appear when they fit. Wide layouts show session cost here or in the docked Session panel.
+  Choose a Nerd Font Mono for rounded segments and icons. Use `/context` for token and cost
+  details. Activity and elapsed time appear above the draft during a run.
+- **Notices:** Messages appear in the lower composer border or in the status line on short
+  screens. From the composer, press `Ctrl+G` then `h` to read recent notices, newest first.
+  Wisp keeps up to 12 in memory and clears them when it replaces the transcript.
 
 ## Docked approvals and project trust
 

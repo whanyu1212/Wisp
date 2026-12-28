@@ -19,6 +19,7 @@ from tests.tui_e2e.support import (
     complete_frames,
     full_repaint_after,
     rendered_without_spacing,
+    run_settled,
 )
 from tests.tui_e2e.test_readiness import _rust_binary, _TuiProcess
 from wisp import __version__
@@ -300,7 +301,10 @@ main()
         tui.send(b"\x03")
         # The provider blocks, so the running footer was painted and the cancel
         # redraws idle.
-        tui.wait_for(b"idle", since=offset, failure="run did not cancel")
+        tui.wait_until(
+            lambda data: len(complete_frames(data)) > offset and run_settled(data),
+            failure="run did not cancel",
+        )
         # Statistics and branch metadata refresh independently after a prompt.
         # Idle status (or statistics alone) does not mean both have completed.
         for kind, count in metadata_before_cancel.items():
@@ -326,7 +330,10 @@ main()
         offset = len(tui.output)
         tui.send(b"\x03")
         # The resize above painted this blocked run's footer, so the cancel redraws idle.
-        tui.wait_for(b"idle", since=offset, failure="replacement run did not cancel")
+        tui.wait_until(
+            lambda data: len(complete_frames(data)) > offset and run_settled(data),
+            failure="replacement run did not cancel",
+        )
         tui.quit()
     finally:
         tui.close()

@@ -26,12 +26,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use wisp_protocol::commands::PermissionMode;
 
-mod footer_compact;
-mod footer_deck;
-
-use footer_deck::render_footer_deck;
+mod footer;
 
 const MIN_TERMINAL_WIDTH: u16 = 30;
 const MIN_TERMINAL_HEIGHT: u16 = 8;
@@ -455,9 +451,7 @@ pub fn render_interactive(
             .constraints([
                 Constraint::Min(2),
                 Constraint::Length(panel_height),
-                Constraint::Length(
-                    footer_height(area).min(area.height.saturating_sub(panel_height + 3).max(1)),
-                ),
+                Constraint::Length(1),
             ])
             .split(area);
         let (jump_painted, _, _) = render_transcript(
@@ -488,19 +482,20 @@ pub fn render_interactive(
             inspect_request,
             ..mouse::Conversation::default()
         };
-        conversation.notice_scrolls = render_footer(
+        conversation.notice_scrolls = footer::render(
             frame,
             content_area(chunks[2]),
+            None,
+            notice,
             state,
             viewport,
-            notice,
             palette,
             bindings,
             jump_painted.is_some(),
             FooterFocus::Decision {
                 prefix_visible: conversation.prefix_visible(),
             },
-            column.width,
+            panel_docked,
             row_cache.fold().verbosity(),
         );
         finish_slide(frame, &mut conversation);
@@ -515,7 +510,6 @@ pub fn render_interactive(
     let composer_height = composer_height(area, state, composer_layout, panel_docked);
     let status_height = status_line_height(state);
     let strip_height = background_strip_height(area, state, panel_docked);
-    let footer_rows = footer_height(area);
     let completion_height =
         completion.map_or(0, |view| {
             (view.items.len().min(5) as u16).min(area.height.saturating_sub(
@@ -530,7 +524,7 @@ pub fn render_interactive(
             Constraint::Length(status_height),
             Constraint::Length(composer_height),
             Constraint::Length(strip_height),
-            Constraint::Length(footer_rows),
+            Constraint::Length(1),
         ])
         .split(area);
 
@@ -593,19 +587,20 @@ pub fn render_interactive(
             bindings,
         )
     });
-    let notice_scrolls = render_footer(
+    let notice_scrolls = footer::render(
         frame,
         content_area(chunks[5]),
+        composer_framed(state, padded, chunks[3]).then_some(chunks[3]),
+        notice,
         state,
         viewport,
-        notice,
         palette,
         bindings,
         jump_to_latest.is_some(),
         FooterFocus::Composer {
             menu: !welcome_rows.is_empty(),
         },
-        column.width,
+        panel_docked,
         verbosity,
     );
     let mut conversation = mouse::Conversation {
@@ -690,25 +685,8 @@ fn mask_covered_conversation(conversation: &mut mouse::Conversation, covered: Re
         .filter(|area| !area.intersects(covered));
 }
 
-pub(crate) fn status_label(state: &UiState) -> String {
-    if state.configuration_active() {
-        "configuring".into()
-    } else if state.interaction_status == crate::reducer::InteractionStatus::Compacting {
-        "compacting".into()
-    } else {
-        match state.view_status {
-            ViewStatus::Idle => "idle".into(),
-            ViewStatus::Running => "working".into(),
-            ViewStatus::WaitingForApproval => "approval".into(),
-            ViewStatus::WaitingForTrust => "trust".into(),
-            ViewStatus::Error => "error".into(),
-        }
-    }
-}
-
-/// The colour of the footer's status label, shared by the composer border so the
-/// prompt shows at a glance whether Wisp is idle, working, or waiting on you.
-pub(crate) fn status_color(state: &UiState, palette: Palette) -> Color {
+/// The composer border reflects the current activity or pending decision.
+fn status_color(state: &UiState, palette: Palette) -> Color {
     let active = matches!(
         state.view_status,
         ViewStatus::Running
@@ -843,27 +821,6 @@ pub(crate) fn run_in_status_line(state: &UiState) -> bool {
             || state.interaction_status == crate::reducer::InteractionStatus::Compacting)
 }
 
-/// Elevated permission modes shown in the main column; Ask is the safe default.
-/// Auto is explicitly labelled edit-only and unsaved modes name their scope.
-pub(crate) fn yolo_label(state: &UiState) -> Option<&'static str> {
-    let permissions = state.permissions.snapshot.as_ref()?;
-    let saved = permissions.saved_mode == Some(permissions.mode) && !permissions.session_only_yolo;
-    match (permissions.mode, saved) {
-        (PermissionMode::Ask, _) => None,
-        (PermissionMode::Auto, true) => Some("Auto (edits)"),
-        (PermissionMode::Auto, false) => Some("Auto (edits, session)"),
-        (PermissionMode::AutoCommands, true) => Some("Auto (commands)"),
-        (PermissionMode::AutoCommands, false) => Some("Auto (commands, session)"),
-        (PermissionMode::Yolo, true) => Some("YOLO"),
-        (PermissionMode::Yolo, false) => Some("YOLO (session)"),
-    }
-}
-
-/// Keep permission scope explicit; an unreported mode has no badge.
-fn footer_permission(state: &UiState) -> Option<&'static str> {
-    yolo_label(state).or_else(|| state.permissions.snapshot.as_ref().map(|_| "Ask"))
-}
-
 /// Paint single-cell half-discs against the terminal background. On a plain
 /// palette their ink still outlines the badge when there is no fill to shape.
 fn footer_pill(body: impl IntoIterator<Item = Span<'static>>, style: Style) -> Vec<Span<'static>> {
@@ -881,38 +838,6 @@ fn footer_pill(body: impl IntoIterator<Item = Span<'static>>, style: Style) -> V
     }));
     spans.push(Span::styled(right, edge));
     spans
-}
-
-fn status_chip(state: &UiState, palette: Palette) -> Vec<Span<'static>> {
-    if decision_pending(state) {
-        let style = palette.footer_segment(palette.warning).bold();
-        return footer_pill(
-            [Span::raw(format!("● {} needed", status_label(state)))],
-            style,
-        );
-    }
-    let label = status_label(state);
-    if state.view_status == ViewStatus::Idle
-        && !run_in_status_line(state)
-        && !state.configuration_active()
-    {
-        return footer_pill(
-            [
-                Span::styled("• ", palette.footer_chip(palette.accent)),
-                Span::raw(label),
-            ],
-            palette.footer_chip(palette.muted),
-        );
-    }
-    let marker = if state.view_status == ViewStatus::Error {
-        "✗"
-    } else {
-        "●"
-    };
-    footer_pill(
-        [Span::raw(format!("{marker} {label}"))],
-        palette.footer_chip(status_color(state, palette)).bold(),
-    )
 }
 
 /// Where commands run, for the footer's left side. Folder and branch names come from
@@ -1467,22 +1392,11 @@ fn background_strip_height(area: Rect, state: &UiState, panel_docked: bool) -> u
     )
 }
 
-/// Size the telemetry deck from the space left after splitting off any side panel.
-fn footer_height(area: Rect) -> u16 {
-    if area.height >= 16 && area.width >= 60 {
-        2
-    } else {
-        1
-    }
-}
-
 /// The rows stacked against the composer: the status line above it, and the
 /// background strip and the footer below it. Popups docked above the composer and
 /// the composer's own ceiling both leave room for them.
 fn rows_around_composer(area: Rect, state: &UiState, panel_docked: bool) -> u16 {
-    status_line_height(state)
-        + background_strip_height(area, state, panel_docked)
-        + footer_height(area)
+    status_line_height(state) + background_strip_height(area, state, panel_docked) + 1
 }
 
 /// The strip under the composer: how many background processes run and their
@@ -2757,9 +2671,8 @@ fn footer_model(state: &UiState) -> Vec<Span<'static>> {
             Style::default().bold()
         };
         spans.extend([
-            Span::raw(" ("),
+            Span::raw(" · "),
             Span::styled(sanitize_for_terminal(effort.level), style),
-            Span::raw(")"),
         ]);
     }
     if state.model_selection_stale {
@@ -3911,10 +3824,11 @@ fn welcome_panel(
 /// The browse hint, shown once in the footer instead of under every card. It needs a
 /// transcript to browse; checking for any entry keeps this O(1) per frame.
 fn browse_hint(state: &UiState, bindings: &Bindings) -> String {
-    if state.transcript.entries().is_empty() {
+    let key = primary_label(bindings, KeyAction::Browse);
+    if state.transcript.entries().is_empty() || key == "Unbound" {
         String::new()
     } else {
-        format!("{} browse", primary_label(bindings, KeyAction::Browse))
+        format!("{key} browse")
     }
 }
 
@@ -3925,7 +3839,23 @@ enum FooterFocus {
 }
 
 fn footer_hints(state: &UiState, bindings: &Bindings, focus: FooterFocus, width: usize) -> String {
-    join_hints(footer_hint_parts(state, bindings, focus, Vec::new()), width)
+    let parts = footer_hint_parts(state, bindings, focus, Vec::new());
+    // Keep denial visible before offering any affirmative choice on its own.
+    if decision_pending(state)
+        && let Some(index) = parts.iter().position(|p| p == "n deny")
+        && parts[..=index].join(HINT_SEPARATOR).width() > width
+    {
+        let pair = format!("{} · n deny", parts[0]);
+        if pair.width() <= width {
+            return pair;
+        }
+        return join_hints([parts[index].clone()], width);
+    }
+    let hints = join_hints(parts, width);
+    if hints.is_empty() && run_in_status_line(state) && !state.cancel_requested && width >= 3 {
+        return "Esc".into();
+    }
+    hints
 }
 
 /// The footer's key hints in order. Offered `panel` hints go beside the interrupt
@@ -3977,59 +3907,18 @@ fn footer_hint_parts(
         // Help lists the remaining keys, sending included.
         let menu =
             matches!(focus, FooterFocus::Composer { menu: true }).then(|| "↑↓ menu".to_owned());
+        let action = if crate::context_view::fill(state).is_some_and(|f| f >= CONTEXT_WARNING_FILL)
+        {
+            "/context".to_owned()
+        } else {
+            browse_hint(state, bindings)
+        };
         menu.into_iter()
-            .chain(["Ctrl+G help".into(), browse_hint(state, bindings)])
+            .chain(["Ctrl+G help".into(), action])
             .collect()
     };
     parts.extend(panel);
     parts
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_footer(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &UiState,
-    viewport: &TranscriptViewport,
-    notice: Option<FooterNotice<'_>>,
-    palette: Palette,
-    bindings: &Bindings,
-    jump_painted: bool,
-    focus: FooterFocus,
-    column_width: u16,
-    verbosity: crate::transcript_view::Verbosity,
-) -> bool {
-    if area.height >= 2 {
-        return render_footer_deck(
-            frame,
-            area,
-            state,
-            viewport,
-            notice,
-            palette,
-            bindings,
-            jump_painted,
-            focus,
-            column_width,
-            verbosity,
-        );
-    }
-    footer_compact::render(
-        frame,
-        area,
-        state,
-        viewport,
-        notice,
-        palette,
-        bindings,
-        jump_painted,
-        focus,
-        column_width,
-    )
-}
-
-fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(Span::width).sum()
 }
 
 /// Status text for history navigation when the jump control is not already visible.
@@ -4049,7 +3938,7 @@ fn scroll_marker(
     }
 }
 
-/// Choose complete contextual hints for the remaining cells in either footer layout.
+/// Choose complete contextual hints for the remaining cells.
 fn footer_keys(
     state: &UiState,
     bindings: &Bindings,
@@ -4074,9 +3963,8 @@ fn footer_keys(
     spans
 }
 
-/// The footer hints with the panel key, and beside a docked panel the tree key,
-/// when they fit in `room`. The tree key drops first, then the panel key, so they
-/// are the first things a narrow footer loses.
+/// Offer at most one navigation key. On a docked, populated Session panel
+/// the tree is more useful than the key for hiding the panel.
 fn with_panel_hints(
     state: &UiState,
     bindings: &Bindings,
@@ -4084,25 +3972,24 @@ fn with_panel_hints(
     panel_docked: bool,
     room: usize,
 ) -> Option<String> {
-    let mut panel = vec![format!(
-        "{} panel",
-        primary_label(bindings, KeyAction::TogglePanel)
-    )];
-    let tree = primary_label(bindings, KeyAction::SessionTree);
-    if panel_docked && tree != "Unbound" {
-        panel.push(format!("{tree} tree"));
+    if !panel_docked && room < 72 && !state.transcript.entries().is_empty() {
+        return None;
     }
-    while !panel.is_empty() {
-        let offer = join_hints(
-            footer_hint_parts(state, bindings, focus, panel.clone()),
-            usize::MAX,
-        );
-        if offer.width() + 3 <= room {
-            return Some(offer);
-        }
-        panel.pop();
+    let (action, label) = if panel_docked && state.context.stats.is_some() {
+        (KeyAction::SessionTree, "tree")
+    } else {
+        (KeyAction::TogglePanel, "panel")
+    };
+    let key = primary_label(bindings, action);
+    if key == "Unbound" {
+        return None;
     }
-    None
+    let parts = footer_hint_parts(state, bindings, focus, vec![format!("{key} {label}")]);
+    let hints = join_hints(
+        parts.into_iter().filter(|s| !s.is_empty()).take(3),
+        usize::MAX,
+    );
+    (hints.width() + 3 <= room).then_some(hints)
 }
 
 /// A footer notice and how long it has been on screen, which paces its ticker.
@@ -5498,6 +5385,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
     use serde_json::json;
+    use wisp_protocol::commands::PermissionMode;
     use wisp_protocol::events::{
         CompactionReason, ContextAccountingMethod, ContextBudget, ContextEstimate,
     };
@@ -5759,7 +5647,7 @@ mod tests {
         editor.insert_paste("hello");
         let rendered = render_to_string(80, 18, &state, &editor);
         assert!(
-            rendered.lines().rev().nth(1).unwrap().contains("model-x"),
+            rendered.lines().last().unwrap().contains("model-x"),
             "{rendered}"
         );
         assert!(rendered.contains("hello"));
@@ -5820,14 +5708,14 @@ mod tests {
         assert!(rendered.contains("Mention a project file"));
         assert!(!rendered.contains("Connect a provider"));
         assert!(
-            rendered.lines().rev().nth(1).unwrap().contains("model-x"),
+            rendered.lines().last().unwrap().contains("model-x"),
             "{rendered}"
         );
 
         let compact = render_to_string(30, 8, &state, &PromptEditor::default());
         assert!(compact.contains("Wisp 0.9.0"));
         assert!(compact.contains("Type a prompt or /"));
-        assert!(compact.contains("idle"));
+        assert!(compact.contains("ctx"));
         assert!(!compact.contains("Resume a session"));
 
         let mut unconfigured = state;
@@ -6068,7 +5956,7 @@ mod tests {
                 .lines()
                 .rev()
                 .take(2)
-                .any(|line| line.contains("custom-model (effort)") && line.contains("plan")),
+                .any(|line| line.contains("custom-model · effort") && line.contains("plan")),
             "{rendered}"
         );
         assert!(rendered.contains("ctx"), "{rendered}");
@@ -6122,7 +6010,7 @@ mod tests {
         shown_for: std::time::Duration,
     ) -> (String, bool) {
         let state = UiState::new("fake".into(), Some("model-x".into()), None);
-        let mut terminal = Terminal::new(TestBackend::new(width, 14)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
         let mut conversation = mouse::Conversation::default();
         terminal
             .draw(|frame| {
@@ -6159,7 +6047,7 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let footer = (0..width)
-            .map(|x| buffer[(x, buffer.area.height - 1)].symbol())
+            .map(|x| buffer[(x, conversation.editor.as_ref().unwrap().area.bottom())].symbol())
             .collect();
         (footer, conversation.notice_scrolls)
     }
@@ -6424,6 +6312,24 @@ mod tests {
         assert!(approval.contains("n deny"));
         assert!(!approval.contains("Enter send"));
 
+        with_permissions(&mut state, PermissionMode::AutoCommands, None, false);
+        for width in 43..=80 {
+            let screen = render_to_string(width, 18, &state, &PromptEditor::default());
+            let footer = screen.lines().last().unwrap();
+            assert!(footer.contains("n deny"), "{width}: {footer}");
+        }
+        let screen = render_to_string_with_notice(
+            100,
+            18,
+            &state,
+            &PromptEditor::default(),
+            Some("Choose again."),
+        );
+        let footer = screen.lines().last().unwrap();
+        for item in ["Choose again.", "y once", "n deny"] {
+            assert!(footer.contains(item), "{footer}");
+        }
+
         state.view_status = ViewStatus::Running;
         state.interaction_status = InteractionStatus::Running;
         state.current_command = Some(ActiveCommand {
@@ -6436,7 +6342,8 @@ mod tests {
             "{running}"
         );
         assert!(running.contains("Esc interrupt"), "{running}");
-        assert!(running.contains("● working"), "{running}");
+        assert!(running.contains("⠋ Working…"), "{running}");
+        assert!(!running.contains("● working"), "{running}");
 
         state.current_command = None;
         state.interaction_status = InteractionStatus::Compacting;
@@ -6791,7 +6698,7 @@ mod tests {
         state.interaction_status = InteractionStatus::Idle;
         let idle_first = render_to_string_with_activity(80, 18, &state, 0);
         let idle_second = render_to_string_with_activity(80, 18, &state, 1);
-        assert!(idle_first.contains("idle"), "{idle_first}");
+        assert!(!idle_first.contains("idle"), "{idle_first}");
         assert_eq!(idle_first, idle_second);
     }
 
@@ -6879,14 +6786,14 @@ mod tests {
                 .ends_with("─ Enter follow-up · Alt+Enter steer ─╮"),
             "{empty}"
         );
-        // The deck shows the run state on row 1 and keeps key hints on row 2 even with a notice.
+        // Activity lives above the composer. The footer keeps the interrupt key.
         let lines: Vec<_> = empty.lines().collect();
         let row1 = lines[lines.len() - 2];
         let row2 = lines[lines.len() - 1];
-        assert!(row1.contains("● working"), "{empty}");
+        assert!(row1.contains("──╯"), "{empty}");
         assert!(row2.contains("Esc interrupt"), "{empty}");
         assert!(!row2.contains("working"), "{empty}");
-        // A notice sits on row 1 while row 2 keeps interrupt/panel hints visible.
+        // A notice leaves the interrupt and steering hints visible.
         let noticed = render_to_string_with_notice(
             100,
             20,
@@ -7237,7 +7144,7 @@ mod tests {
     fn minimum_supported_terminal_renders_without_layout_underflow() {
         let state = UiState::unconfigured();
         let rendered = render_to_string(30, 8, &state, &PromptEditor::default());
-        assert!(rendered.contains("idle"));
+        assert!(rendered.contains("ctx"));
         assert!(!rendered.contains("terminal too"));
     }
 
@@ -7579,18 +7486,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let wide = rows(100);
-        assert!(wide[25].trim().starts_with('╭'), "{}", wide[25]);
-        assert!(wide[26].contains("› Ask Wisp anything"), "{}", wide[26]);
-        assert!(wide[27].trim_end().ends_with("──╯"), "{}", wide[27]);
-        assert!(wide[28].contains("model-xyz (high)"), "{}", wide[28]);
+        assert!(wide[26].trim().starts_with('╭'), "{}", wide[26]);
+        assert!(wide[27].contains("› Ask Wisp anything"), "{}", wide[27]);
+        assert!(wide[28].trim_end().ends_with("──╯"), "{}", wide[28]);
+        assert!(wide[29].contains("model-xyz · high"), "{}", wide[29]);
         let narrow = rows(30);
         assert!(narrow[28].trim_end().ends_with("──╯"), "{}", narrow[28]);
         assert!(
-            narrow[29].contains("idle") && narrow[29].contains("ctx"),
+            narrow[29].contains("model-xyz") && narrow[29].contains("ctx"),
             "{}",
             narrow[29]
         );
-        assert!(!narrow[29].contains("model-xyz"), "{}", narrow[29]);
     }
 
     #[test]
@@ -7621,23 +7527,22 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             };
-            (row(height - 3), row(height - 2), row(height - 1))
+            (row(height - 2), row(height - 1))
         };
 
-        let (border, row1, row2) = draw(20);
+        let (border, footer) = draw(20);
         assert!(
             !border.contains("model-x") && border.trim_end().ends_with("──╯"),
             "{border}"
         );
-        for text in ["model-x (high)", "build", "feat/x", "idle"] {
-            assert!(row1.contains(text), "{row1}");
+        for text in ["\u{e0b6}model-x · high\u{e0b4}", "feat/x", "ctx"] {
+            assert!(footer.contains(text), "{footer}");
         }
-        assert!(row2.contains("ctx"), "{row2}");
-        let (_, _, footer) = draw(12);
         assert!(
-            footer.contains("model-x (high)") && footer.contains("build"),
+            !footer.contains("idle") && !footer.contains("build"),
             "{footer}"
         );
+        assert_eq!(footer, draw(12).1);
     }
 
     #[test]
@@ -7666,22 +7571,22 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             };
-            (row(18), row(19))
+            row(19)
         };
 
-        let (wide_top, wide_bot) = footer(100);
+        let wide_top = footer(100);
         assert!(
             wide_top.contains("wisp") && wide_top.contains("feat/footer"),
             "{wide_top}"
         );
         assert!(
-            wide_bot.contains("ctx") && wide_bot.contains("help"),
-            "{wide_bot}"
+            wide_top.contains("ctx") && wide_top.contains("help"),
+            "{wide_top}"
         );
         for width in [60, 40] {
-            let (_, compact) = footer(width);
+            let compact = footer(width);
             assert!(
-                compact.contains("idle") && compact.contains("ctx"),
+                compact.contains("model-x") && compact.contains("ctx"),
                 "{compact}"
             );
             assert!(!compact.contains("feat/footer"), "{compact}");
@@ -7784,8 +7689,8 @@ mod tests {
                 .2
                 .contains(Modifier::BOLD)
         );
-        // An 80% full window turns the meter amber.
-        assert_eq!(color(&idle, "▰"), palette.warning);
+        // Context pressure has a text marker as well as a warning fill.
+        assert_eq!(style_at_text(&idle, "! ctx").unwrap().1, palette.warning);
         // Plan mode tints the whole border, and its word keeps the full warning colour.
         state.mode = AgentMode::Plan;
         state.mode_confirmed = true;
@@ -7802,12 +7707,7 @@ mod tests {
         state.mode = AgentMode::Build;
         let build = border(&state);
         assert_eq!(color(&build, "╮"), palette.composer_border());
-        assert!(
-            style_at_text(&build, "build")
-                .unwrap()
-                .2
-                .contains(Modifier::BOLD)
-        );
+        assert!(style_at_text(&build, "plan").is_none());
         state.view_status = ViewStatus::Running;
         state.interaction_status = InteractionStatus::Running;
         state.current_command = Some(ActiveCommand {
@@ -7824,7 +7724,9 @@ mod tests {
         state.interaction_status = InteractionStatus::Idle;
         state.current_command = None;
         state.context.budget.as_mut().unwrap().estimate.total_tokens = 2000;
-        assert_eq!(color(&border(&state), "▰"), palette.accent);
+        let relaxed = border(&state);
+        assert_eq!(color(&relaxed, "ctx ~20%"), palette.foreground);
+        assert!(style_at_text(&relaxed, "! ctx").is_none());
     }
 
     #[test]
@@ -10686,13 +10588,12 @@ mod tests {
         for width in [80, 150] {
             let screen = render_to_string(width, 20, &state, &PromptEditor::default());
             let lines: Vec<_> = screen.lines().collect();
-            let row1 = lines[lines.len() - 2].trim_matches('"');
             let footer = lines[lines.len() - 1].trim_matches('"');
             assert!(
-                row1.trim_end().ends_with("\u{e0b6}• idle\u{e0b4}"),
-                "{row1}"
+                footer.trim_start().starts_with("\u{e0b6}model-x\u{e0b4}"),
+                "{footer}"
             );
-            assert!(footer.trim_start().starts_with("\u{e0b6}ctx"), "{footer}");
+            assert!(footer.contains("\u{e0b6}ctx"), "{footer}");
             // Each hint on the right is a whole key and action, set apart by `│`.
             let hints_start = footer.find("Ctrl+G").unwrap_or_else(|| panic!("{footer}"));
             let hints = footer[hints_start..]
@@ -10827,7 +10728,8 @@ mod tests {
             ),
         ] {
             let mut state = UiState::new("fake".into(), Some("model-x".into()), None);
-            assert!(footer_permission(&state).is_none());
+            let unknown = render_to_string(100, 20, &state, &PromptEditor::default());
+            assert!(!unknown.lines().last().unwrap().contains("Ask"));
             with_permissions(&mut state, mode, saved, session_only);
             for width in [48, 140] {
                 let screen = render_to_string(width, 20, &state, &PromptEditor::default());
@@ -10884,9 +10786,9 @@ mod tests {
         );
         let footer = screen.lines().last().unwrap();
         assert!(
-            footer.contains("compact")
+            screen.contains("Compacting context")
                 && footer.contains("edits/session")
-                && footer.contains("Rev"),
+                && screen.contains("Review this change"),
             "{screen}"
         );
     }
@@ -10912,11 +10814,11 @@ mod tests {
         let framed = draw(32, 20);
         assert!(framed.lines().last().unwrap().contains("YOLO"), "{framed}");
         assert!(!framed.contains("high"), "{framed}");
-        // Too short to frame the composer: the footer names YOLO beside the mode.
+        // Without a composer frame the scope still sits beside the model.
         let short = draw(100, 12);
         let footer = short.lines().last().unwrap();
         assert!(
-            ["idle", "YOLO", "build"]
+            ["a-long-model-name", "YOLO", "ctx"]
                 .iter()
                 .all(|part| footer.contains(part)),
             "{short}"
@@ -10968,7 +10870,7 @@ mod tests {
             let line = Line::from(footer_model(&state));
             match shown {
                 Some(level) => {
-                    assert_eq!(line.to_string(), format!("{model} ({level})"));
+                    assert_eq!(line.to_string(), format!("{model} · {level}"));
                     let effort = line
                         .spans
                         .iter()
@@ -11655,7 +11557,7 @@ mod tests {
     }
 
     #[test]
-    fn footer_deck_renders_telemetry_states_and_fallbacks() {
+    fn adaptive_footer_prioritizes_attention() {
         use std::sync::Arc;
         use wisp_protocol::events::{
             ContextAccountingMethod, ContextBudget, ContextEstimate, McpServerSnapshot,
@@ -11740,27 +11642,22 @@ mod tests {
         let palette = Palette::default();
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains("model-x \u{e0b0} /srv/wisp · feat/deck\u{e0b0} · 2 MCP"),
+            screen.contains("model-x\u{e0b4} \u{f07b} /srv/wisp \u{f418} feat/deck"),
             "{screen}"
         );
-        let identity = screen.lines().rev().nth(1).unwrap();
+        let identity = screen.lines().last().unwrap();
         assert!(
-            identity
-                .trim_end_matches(['"', ' '])
-                .ends_with("\u{e0b6}• idle\u{e0b4}"),
+            !identity.contains("idle") && !identity.contains("2 MCP"),
             "{screen}"
         );
         assert!(!identity.contains("Ask"), "{screen}");
-        assert!(screen.contains("#a780c86d"), "{screen}");
-        assert!(
-            screen.contains("ctx ▰▰▰▰▱▱▱▱▱▱ 42% (84K / 200K)\u{e0b4} \u{e0b6}$0.140\u{e0b4}"),
-            "{screen}"
-        );
+        assert!(!screen.contains("#a780c86d"), "{screen}");
+        assert!(screen.contains("ctx 42%\u{e0b4} $0.140"), "{screen}");
         assert!(screen.contains("Ctrl+G help"), "{screen}");
         assert!(!screen.contains(" bg"), "{screen}");
         assert!(!screen.contains(" sub"), "{screen}");
 
-        // Keycaps on row 2 have no background fill.
+        // Keycaps have no background fill.
         let key = style_at_text(terminal.backend(), "Ctrl+G").unwrap();
         let action = style_at_text(terminal.backend(), " help").unwrap();
         assert_eq!(key.1, action.1);
@@ -11788,18 +11685,17 @@ mod tests {
             });
         state.view_status = ViewStatus::Running;
         let working = render_to_string(140, 20, &state, &PromptEditor::default());
-        assert!(working.contains("● working"), "{working}");
+        assert!(working.contains("Esc interrupt"), "{working}");
         assert!(working.contains("1 MCP off"), "{working}");
-        assert!(working.contains("1 sub"), "{working}");
+        assert!(
+            !working.lines().last().unwrap().contains("1 sub"),
+            "{working}"
+        );
 
         state.view_status = ViewStatus::WaitingForApproval;
         let approval = render_to_string(140, 20, &state, &PromptEditor::default());
-        let row = approval.lines().rev().nth(1).unwrap();
-        assert!(
-            row.trim_end_matches(['"', ' '])
-                .ends_with("\u{e0b6}● approval needed\u{e0b4}"),
-            "{approval}"
-        );
+        let row = approval.lines().last().unwrap();
+        assert!(row.contains("approval"), "{approval}");
         assert!(
             !approval.contains("y once"),
             "no request to answer: {approval}"
@@ -11829,23 +11725,30 @@ mod tests {
         assert_eq!(mcp_fg, palette.error);
         assert!(mcp_mod.contains(Modifier::BOLD));
 
-        // Short (< 16), narrow (< 60), views fall back to the 1-row footer.
+        // Height alone never changes the footer. Narrow columns drop the workspace.
         state.view_status = ViewStatus::Idle;
         let short = render_to_string(140, 14, &state, &PromptEditor::default());
-        assert!(!short.contains("model-x \u{e0b0} /srv/wisp"), "{short}");
+        assert!(
+            short.lines().last().unwrap().contains("feat/deck"),
+            "{short}"
+        );
         let narrow = render_to_string(50, 20, &state, &PromptEditor::default());
-        assert!(!narrow.contains("model-x \u{e0b0} /srv/wisp"), "{narrow}");
-        assert_eq!(footer_height(Rect::new(0, 0, 60, 16)), 2);
+        assert!(
+            !narrow.lines().last().unwrap().contains("feat/deck"),
+            "{narrow}"
+        );
 
-        // Terminal width 120 shows #session_id, tight deck widths preserve cost over
-        // the optional token ratio, and an empty workspace still shows the branch.
+        // Cost is opportunistic and the branch can stand alone.
         let at_120 = render_to_string(120, 20, &state, &PromptEditor::default());
-        assert!(at_120.contains("#a780c86d"), "{at_120}");
+        assert!(
+            at_120.contains("$0.140") && !at_120.contains("#a780c86d"),
+            "{at_120}"
+        );
 
         let tight_deck = render_to_string(64, 20, &state, &PromptEditor::default());
         let telemetry = tight_deck.lines().last().unwrap();
         assert!(
-            telemetry.contains("42%") && telemetry.contains("$0.140"),
+            telemetry.contains("42%") && !telemetry.contains("$0.140"),
             "{tight_deck}"
         );
         assert!(!tight_deck.contains("(84K / 200K)"), "{tight_deck}");
@@ -11853,7 +11756,7 @@ mod tests {
         state.workspace_cwd = Some(String::new());
         let empty_cwd = render_to_string(140, 20, &state, &PromptEditor::default());
         assert!(
-            empty_cwd.contains("model-x \u{e0b0} feat/deck\u{e0b0} · 1 MCP off · 1 sub"),
+            empty_cwd.contains("model-x\u{e0b4} 1 MCP off \u{f418} feat/deck"),
             "{empty_cwd}"
         );
     }

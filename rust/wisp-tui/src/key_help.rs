@@ -30,6 +30,8 @@ pub(crate) struct KeyHelp {
     pub owner: Owner,
     pub scroll: Help,
     update_guidance: bool,
+    notices: Vec<String>,
+    showing_notices: bool,
     pub rendered_rows: usize,
 }
 
@@ -39,7 +41,26 @@ impl KeyHelp {
             owner,
             scroll: Help::default(),
             update_guidance: false,
+            notices: Vec::new(),
+            showing_notices: false,
             rendered_rows: 0,
+        }
+    }
+
+    /// Freeze the list while reading so a new notice cannot move the scroll position.
+    pub fn with_notices(mut self, notices: &std::collections::VecDeque<String>) -> Self {
+        if self.owner == Owner::Composer {
+            self.notices.extend(notices.iter().cloned());
+        }
+        self
+    }
+
+    pub fn navigate(&mut self, key: KeyEvent) {
+        if !self.notices.is_empty() && key.code == KeyCode::Char('h') && key.modifiers.is_empty() {
+            self.showing_notices = !self.showing_notices;
+            self.scroll.offset = 0;
+        } else {
+            self.scroll.scroll(key.code, self.rendered_rows);
         }
     }
 
@@ -54,6 +75,7 @@ impl KeyHelp {
     /// Other dialogs keep their contextual help and their original focus.
     pub(crate) fn offers_shortcuts(&self) -> bool {
         !self.update_guidance
+            && !self.showing_notices
             && matches!(
                 self.owner,
                 Owner::Composer | Owner::Overlay(OverlayKind::SidePanel) | Owner::Shortcuts
@@ -61,6 +83,13 @@ impl KeyHelp {
     }
 
     pub fn rows(&self, bindings: &Bindings, prefix_visible: bool) -> Vec<Line<'static>> {
+        if self.showing_notices {
+            return self
+                .notices
+                .iter()
+                .map(|text| Line::raw(format!("• {text}")))
+                .collect();
+        }
         if self.update_guidance {
             return [
                 "External update only; this command preserves your draft and runs no update.",
@@ -263,6 +292,20 @@ impl KeyHelp {
                 },
             );
         }
+        if !self.notices.is_empty() {
+            hints.insert(
+                1,
+                Hint {
+                    label: "h",
+                    description: if self.showing_notices {
+                        "keys"
+                    } else {
+                        "notices"
+                    },
+                    key: key(KeyCode::Char('h')),
+                },
+            );
+        }
         if area.width >= 56 {
             hints.extend([
                 Hint {
@@ -280,6 +323,8 @@ impl KeyHelp {
         let layout = Dialog {
             title: if self.update_guidance {
                 "Update instructions"
+            } else if self.showing_notices {
+                "Recent notices"
             } else {
                 "Keys"
             },
@@ -312,7 +357,7 @@ impl KeyHelp {
                     .map(Line::raw),
             );
         }
-        if !self.update_guidance && matches!(self.owner, Owner::Composer) {
+        if !self.update_guidance && !self.showing_notices && matches!(self.owner, Owner::Composer) {
             if let Some(info) = connection {
                 lines.push(Line::raw(format!("Backend {}", info.backend_version)));
             }

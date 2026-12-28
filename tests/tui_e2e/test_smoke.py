@@ -90,6 +90,26 @@ def test_wide_footer_uses_activity_badge(
     assert run_settled(idle, 0, b"fix/idle")
 
 
+@pytest.mark.parametrize("left,right", [("◖", "◗"), ("\ue0b6", "\ue0b4")])
+def test_adaptive_footer_tracks_settlement(left: str, right: str) -> None:
+    model = f"{left}fake{right} Ask "
+    ctx = f"{left}ctx ~30%{right} "
+    idle = _frame(f"{model}fix/idle  {ctx}Ctrl+G help │ F6 browse".encode())
+    running = _frame(f"\x1b[1;1H{model}fix/idle  {ctx}Esc interrupt\x1b[K".encode())
+    assert run_settled(idle)
+    assert run_settled(_frame(f"╰────╯\x1b[2;1H   {ctx}Ctrl+G help │ F6 browse".encode()))
+    assert not run_settled(idle + running)
+    assert not run_settled(_frame(f"{model}approval {ctx}n deny".encode()))
+    assert not run_settled(_frame(f"{model}stopping fix/idle {ctx}Ctrl+G help".encode()))
+    assert not run_settled(running + idle[:-1])
+
+
+@pytest.mark.parametrize("cost", ["", "<$0.0001 ", "≥<$0.0001 "])
+def test_idle_with_branch_and_cost(cost: str) -> None:
+    footer = f"◖fake◗ Ask ⑂ trust   ◖ctx ~30%◗ {cost}Ctrl+G help"
+    assert run_settled(_frame(footer.encode()))
+
+
 def test_run_settled_respects_offset() -> None:
     output = _frame("fake response to: old\x1b[2;1H◖• idle◗".encode())
 

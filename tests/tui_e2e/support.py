@@ -10,6 +10,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+from benchmarks.rust_tui_pty import footer_idle
+
 # Shared by the deliberately small inline backends in the PTY tests; use real event
 # models so the Rust projection is checked against Python's complete live wire contract.
 CONTEXT_STATS_BACKEND = """
@@ -256,29 +258,14 @@ def screen_shows(output: bytes | bytearray, text: str) -> bool:
     return any(text in row for row in screen_rows(complete_frames(output)))
 
 
-_WIDE_ACTIVITY = re.compile(
-    r"(?:^| {2,})[◖\ue0b6]"
-    r"(• idle|[●✗] (?:working|configuring|compacting|error|(?:approval|trust) needed))[◗\ue0b4]"
-)
-_COMPACT_IDLE = re.compile(
-    r"^\s*(?:[◖\ue0b6]• idle[◗\ue0b4]|idle (?:.*\bctx ~?(?:\d|[?…])|"
-    r"(?:Ask|Auto \((?:commands|edits)(?:, session)?\)|YOLO(?: \(session\)|/session)?|"
-    r"(?:auto )?(?:cmds|edits)(?:/session)?)(?: |$)))"
-)
-_WIDE_CONTEXT_PREFIXES = ("◖ctx ", "\ue0b6ctx ")
-
-
 def footer_identity_shows(output: bytes | bytearray, identity: str) -> bool:
-    """Check the model or mode at the start of the wide footer's identity row."""
+    """Check the model capsule or confirmed Plan mode on the last painted row."""
     rows = screen_rows(complete_frames(output))
-    return (
-        len(rows) >= 2
-        and rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES)
-        and re.match(
-            rf"{re.escape(identity)}(?= \(| · | ?[▶❯›\ue0b0]| {{2,}}|$)", rows[-2].lstrip()
-        )
-        is not None
-    )
+    if not rows or "ctx " not in rows[-1]:
+        return False
+    if identity == "plan":
+        return "plan" in rows[-1].split()
+    return re.match(rf"^\s*[◖\ue0b6]{re.escape(identity)}[◗\ue0b4]", rows[-1]) is not None
 
 
 def run_settled(output: bytes | bytearray, offset: int = 0, *fragments: bytes) -> bool:
@@ -295,20 +282,14 @@ def run_settled(output: bytes | bytearray, offset: int = 0, *fragments: bytes) -
 
     Returns:
         bool: True when every fragment is in a complete frame after ``offset`` and
-        the status word on the last complete frame's footer is ``idle``.
+        the last complete frame shows the idle composer's controls.
     """
     frames = complete_frames(output)
     phase = frames[offset:]
     if not all(fragment in phase for fragment in fragments):
         return False
     rows = [row for row in screen_rows(frames) if row.strip()]
-    if not rows:
-        return False
-    if len(rows) >= 2 and rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES):
-        # A docked panel can print text after the badge with just blank cells between them.
-        badge = _WIDE_ACTIVITY.search(rows[-2])
-        return badge is not None and badge.group(1) == "• idle"
-    return _COMPACT_IDLE.match(rows[-1]) is not None
+    return footer_idle(rows)
 
 
 def welcome_ready(output: bytes | bytearray) -> bool:

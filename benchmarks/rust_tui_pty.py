@@ -56,6 +56,11 @@ _COMPACT_IDLE = re.compile(
 )
 _WIDE_CONTEXT_PREFIXES = ("◖ctx ", "\ue0b6ctx ")
 _FAKE_MODEL = re.compile(r"^\s*fake(?= \(| · | ?[▶❯›\ue0b0]| {2,})")
+_MODEL_CAPSULE = re.compile(r"^\s*[◖\ue0b6]fake(?: · [^◗\ue0b4]+)?[◗\ue0b4]")
+_IDLE_HINTS = re.compile(
+    r"[◖\ue0b6](?:! )?ctx ~?(?:[\d.]+[kKmM%]?|[?…])[◗\ue0b4]\s+"
+    r"(?:≥?<?\$[\d.]+\s+)?(?:↑↓ menu │ )?Ctrl\+G help\b"
+)
 
 
 def parse_history(value: str) -> tuple[int, ...]:
@@ -373,7 +378,13 @@ def welcome_ready(rows: Sequence[str]) -> bool:
         return False
     # Wide footers always show the fake model once connected. Compact layouts may
     # omit it, so they rely on the connected welcome screen and resolved context.
-    if rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES) and _FAKE_MODEL.match(rows[-2]) is None:
+    if (
+        len(rows) >= 2
+        and rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES)
+        and _FAKE_MODEL.match(rows[-2]) is None
+    ):
+        return False
+    if _IDLE_HINTS.search(rows[-1]) and not _MODEL_CAPSULE.match(rows[-1]):
         return False
     if any("Connect a provider" in row or "/connect to add a provider" in row for row in rows):
         return False
@@ -381,13 +392,21 @@ def welcome_ready(rows: Sequence[str]) -> bool:
 
 
 def footer_idle(rows: Sequence[str]) -> bool:
-    """Recognize idle activity badges in compact and wide terminal layouts."""
+    """Recognize a settled composer, including pre-adaptive benchmark baselines."""
 
     if not rows:
         return False
     if len(rows) >= 2 and rows[-1].lstrip().startswith(_WIDE_CONTEXT_PREFIXES):
         badge = _WIDE_ACTIVITY.search(rows[-2])
-        return badge is not None and badge.group(1) == "• idle"
+        if badge is not None:
+            return badge.group(1) == "• idle"
+    # Active runs offer interrupt, and decisions offer choices. A cancellation
+    # can show help again before the command actually finishes.
+    idle = _IDLE_HINTS.search(rows[-1])
+    if idle:
+        # Status comes before the workspace. A branch can itself be called "stopping".
+        prefix = re.split(r"[⑂\uf418\uf07b] ", rows[-1][: idle.start()], maxsplit=1)[0]
+        return not re.search(r"(?:^|\s)(stopping|configuring|✗ error)(?:\s|$)", prefix)
     return _COMPACT_IDLE.match(rows[-1]) is not None
 
 
