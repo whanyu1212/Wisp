@@ -28,7 +28,10 @@ from wisp.tools.shell.supervisor import ProcessSupervisor
 if TYPE_CHECKING:
     from wisp.providers.anthropic import AnthropicCacheTtl
 
-_SEARCH_GUIDELINE = "Prefer the dedicated read-only search tools over bash when they fit."
+_SEARCH_GUIDELINE = (
+    "Prefer available read-only tools for lookups. Use grep with max_results, "
+    "find for paths, ls for directories, and read with offset and limit for file ranges."
+)
 _PARALLEL_TOOL_EXECUTION = ToolExecutionMetadata(parallel_safe=True)
 _PARALLEL_SAFE_TOOL_NAMES = frozenset({"ls", "read", "read_output"})
 # grep and find only read, but the Python directory walk holds the GIL: on `src/`, a batch

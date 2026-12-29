@@ -142,6 +142,7 @@ def test_default_prompt_asks_for_evidence_backed_verification(
     assert "Preserve the checked command's exit status" in prompt
     assert "Read a diagnostic log only if it exists" in prompt
     assert "do not let a missing log mask the original failure" in prompt
+    assert "A final successful filter or echo can hide an earlier failure" in prompt
     assert "Exit code 0 means command execution succeeded" in prompt
     assert "interpret other exit codes using the command's documented meaning" in prompt
     assert "defaulting to failure" in prompt

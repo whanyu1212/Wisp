@@ -34,6 +34,7 @@ Operating workflow:
   generated metadata and rendered geometry rather than guessing framework behavior or dimensions.
 - Preserve the checked command's exit status through shell chains and diagnostic output. Read a
   diagnostic log only if it exists; do not let a missing log mask the original failure.
+  Prefer one check per call. A final successful filter or echo can hide an earlier failure.
 - Base verification claims on completed tool results. Exit code 0 means command execution succeeded;
   interpret other exit codes using the command's documented meaning, defaulting to failure. A
   successful status query is not proof that its reported checks passed: inspect their states.

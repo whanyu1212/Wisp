@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 from enum import StrEnum
 from itertools import pairwise
@@ -26,6 +27,14 @@ class ExitHint(StrEnum):
     )
     EMPTY = "[Standalone rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
     PATH = "[A path may be missing. Verify the working directory and file name before retrying.]"
+    MASKED_PATH = (
+        "[A missing path was reported. Exit 0 may hide a problem in an earlier step. "
+        "Verify the working directory and inspect the affected step separately.]"
+    )
+    MASKED_CHECK = (
+        "[Exit 0 may describe the final command only. Verify the check directly "
+        "before reporting success. Wisp captures output without a pipeline.]"
+    )
     SYNTAX = "[Check shell syntax, quoting and the selected shell before retrying.]"
 
 
@@ -34,7 +43,7 @@ def command_exit_hint(
 ) -> ExitHint | None:
     """Select a hint without changing command status, streams, or execution."""
     if exit_code == 0:
-        return None
+        return _composition_hint(command, stderr)
     if (
         "<<" in command
         and "$(" in command
@@ -50,6 +59,53 @@ def command_exit_hint(
     if exit_code not in (1, 141) or stderr or incomplete or len(command) > 2048:
         return None
     return _pipeline_or_search(command, exit_code, stdout)
+
+
+def _composition_hint(command: str, stderr: str) -> ExitHint | None:
+    """Recognize simple chains only. Never use this heuristic to authorize execution."""
+    if len(command) > 2048 or ("|" not in command and ";" not in command):
+        return None
+    # A real path diagnostic can survive a complex chain full of quoted
+    # patterns. No need to interpret that shell syntax to flag the discrepancy.
+    if "No such file or directory" in stderr and any(
+        line.startswith(("ls:", "cat:", "rg:", "grep:", "sed:", "find:"))
+        and "No such file or directory" in line
+        for line in stderr.splitlines()
+    ):
+        return ExitHint.MASKED_PATH
+    if any(c in command for c in "\n`$()#\\"):
+        return None
+    # POSIX tokenization handles quotes within an option value, but strips
+    # quotes from a literal separator. Skip that ambiguous case.
+    if re.search(r"""['"][|;]['"]""", command):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="|;&<>")
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    steps = [(sep, nxt) for sep, nxt in pairwise(words) if sep in {"|", ";"}]
+    if len(steps) != 1 or any(token in words for token in ("&&", "||", "&")):
+        return None
+    _, last = steps[0]
+    if last in {"head", "tail", "sed", "tee", "echo", "printf"} and _starts_check(words):
+        return ExitHint.MASKED_CHECK
+    return None
+
+
+def _starts_check(words: list[str]) -> bool:
+    if words[:2] == ["uv", "run"]:
+        words = words[3:] if words[2:3] == ["--no-sync"] else words[2:]
+    if words[:2] in (["python", "-m"], ["python3", "-m"]):
+        words = words[2:]
+    if not words:
+        return False
+    if words[0] == "cargo":
+        return words[1:2] in (["test"], ["check"], ["clippy"], ["build"])
+    if words[0] in {"npm", "pnpm", "yarn"}:
+        return words[1:2] == ["test"] or words[1:3] in (["run", "test"], ["run", "build"])
+    return words[0] in {"pytest", "ruff", "mypy"}
 
 
 def _pipeline_or_search(command: str, exit_code: int, stdout: str) -> ExitHint | None:
