@@ -40,7 +40,10 @@ pub(super) fn attention_rows(
         ));
     }
 
+    // Leave room for live work while multiple servers are connecting.
+    let mut hidden_servers = 0_usize;
     if let Some(snapshot) = state.mcp.snapshot.as_ref() {
+        let mut shown = 0;
         for server in &snapshot.servers {
             let (mark, mark_color, label, color, hint) = match server.status {
                 McpServerStatus::Disconnected => (
@@ -66,6 +69,11 @@ pub(super) fn attention_rows(
                 ),
                 McpServerStatus::Connected | McpServerStatus::Disabled => continue,
             };
+            if !panel.overlay_open() && shown >= 2 {
+                hidden_servers += 1;
+                continue;
+            }
+            shown += 1;
             entries.push((
                 attention_spread(
                     vec![
@@ -78,6 +86,12 @@ pub(super) fn attention_rows(
                     width,
                     palette,
                 ),
+                PanelAction::Open(Target::Mcp),
+            ));
+        }
+        if hidden_servers > 0 {
+            entries.push((
+                Line::styled(format!("+{hidden_servers} more · /mcp"), muted),
                 PanelAction::Open(Target::Mcp),
             ));
         }
@@ -157,7 +171,7 @@ pub(super) fn attention_rows(
         ));
     }
 
-    let count = entries.len() + usize::from(approval.is_some());
+    let count = entries.len() + hidden_servers.saturating_sub(1) + usize::from(approval.is_some());
     if count == 0 {
         return;
     }
@@ -231,8 +245,7 @@ fn attention_spread(
     spread(left, right, width)
 }
 
-/// Context summary, segmented gauge, optional top-source breakdown legend, and compact
-/// turn sparkline + throughput/duration telemetry. Hidden until context stats are known.
+/// Context and performance have independent data sources and disclosure preferences.
 pub(super) fn context_line(
     rows: &mut PanelRows,
     state: &UiState,
@@ -240,78 +253,96 @@ pub(super) fn context_line(
     width: usize,
     palette: Palette,
 ) {
-    let Some(split) = Split::of(state) else {
-        return;
-    };
-    let percent = split
-        .window
-        .map(|window| split.total as f64 / window as f64 * 100.0);
+    if let Some(split) = Split::of(state) {
+        context_rows(rows, state, panel, &split, width, palette);
+    }
+    perf::performance_section(rows, state, panel, width, palette);
+}
+
+fn context_rows(
+    rows: &mut PanelRows,
+    state: &UiState,
+    panel: &SidePanel,
+    split: &Split<'_>,
+    width: usize,
+    palette: Palette,
+) {
+    let percent = split.percent(split.total);
     let prefix = if split.approximate { "~" } else { "" };
-    let tokens = compact_tokens_upper(split.total);
+    let tokens = format!("{prefix}{}", compact_tokens_upper(split.total));
     let color = ui::context_fill_color(percent.map(|p| p / 100.0), palette);
     let muted = Style::default().fg(palette.muted);
     let mut summary = vec![Span::styled(
-        percent.map_or_else(
-            || format!("{prefix}{tokens}"),
-            |pct| format!("{prefix}{pct:.0}%"),
-        ),
+        percent.map_or_else(|| tokens.clone(), |pct| format!("{prefix}{pct:.0}%")),
         Style::default().fg(color),
     )];
     if let Some(cost) = crate::context_view::session_cost(state) {
         summary.push(Span::styled(format!(" · {cost}"), muted));
     }
     let header = spread(vec![heading("Context", palette)], summary, width);
-    if !rows.disclosure(
-        Section::Context,
-        vec![header],
-        panel.is_open(Section::Context, false),
-    ) {
+    // An unset preference shows a compact preview. Explicitly folding the section
+    // removes the preview and its action as well as the detailed breakdown.
+    let preference = panel.sections.get(Section::Context.key()).copied();
+    let expanded = rows.disclosure(Section::Context, vec![header], preference.unwrap_or(false));
+    if preference == Some(false) || width == 0 {
         return;
     }
-    let metric = match (split.window, percent) {
-        (Some(window), Some(pct)) => {
-            let cap = compact_tokens_upper(window);
-            format!("{prefix}{tokens} / {cap} ({pct:.0}%)")
+    let action = Some(PanelAction::Open(Target::Context));
+    let metric = split
+        .window
+        .map(|window| format!("{tokens} / {}", compact_tokens_upper(window)));
+    if !expanded {
+        if let Some(metric) = metric.filter(|metric| metric.width() < width) {
+            let bar_width = width.saturating_sub(metric.width() + 1);
+            let bar = crate::context_split::bar(split, bar_width, palette);
+            rows.push(
+                spread(bar.spans, vec![Span::styled(metric, muted)], width),
+                action,
+            );
         }
-        _ => format!("{prefix}{tokens}"),
-    };
+        return;
+    }
     rows.push(
         spread(
-            vec![Span::styled(metric, Style::default().fg(color))],
+            vec![Span::styled(
+                metric.unwrap_or(tokens),
+                Style::default().fg(color),
+            )],
             vec![Span::styled("/context", palette.keycap())],
             width,
         ),
-        Some(PanelAction::Open(Target::Context)),
+        action,
     );
-    if split.window.is_some() && width > 0 {
-        rows.push(crate::context_split::bar(&split, width, palette), None);
+    if split.window.is_some() {
+        rows.push(crate::context_split::bar(split, width, palette), None);
+    }
+    for line in legend_lines(split, width, palette) {
+        rows.push(line, None);
     }
 
-    if width > 0 {
-        for line in legend_lines(&split, width, palette) {
-            rows.push(line, None);
-        }
-    }
-
-    let perf = perf::PerfSummary::of(state);
     let latest_duration_ms = latest_run_totals(state).and_then(|totals| totals.duration_ms);
     let right_text = latest_duration_ms.map(format_duration).unwrap_or_default();
-    let turn_tokens: Vec<u64> = split
-        .breakdown
-        .map(|breakdown| breakdown.turns.iter().map(|turn| turn.tokens).collect())
-        .unwrap_or_default();
     let spark_label = "turns ";
     let reserved = spark_label.width() + right_text.width() + usize::from(!right_text.is_empty());
     let max_spark_cols = width.saturating_sub(reserved).min(16);
+    let turns = split
+        .breakdown
+        .map_or(&[][..], |breakdown| breakdown.turns.as_slice());
+    let turn_tokens: Vec<u64> = turns[turns.len().saturating_sub(max_spark_cols)..]
+        .iter()
+        .map(|turn| turn.tokens)
+        .collect();
     let spark_spans =
         crate::context_split::turn_sparkline_spans(&turn_tokens, max_spark_cols, palette);
 
     if !spark_spans.is_empty() || !right_text.is_empty() {
-        let mut left = Vec::new();
-        if !spark_spans.is_empty() {
-            left.push(Span::styled(spark_label, muted));
-            left.extend(spark_spans);
-        }
+        let label = if spark_spans.is_empty() {
+            "Last run"
+        } else {
+            spark_label
+        };
+        let mut left = vec![Span::styled(label, muted)];
+        left.extend(spark_spans);
         let right = if right_text.is_empty() {
             Vec::new()
         } else {
@@ -319,8 +350,6 @@ pub(super) fn context_line(
         };
         rows.push(spread(left, right, width), None);
     }
-
-    perf::perf_rows(rows, &perf, width, palette);
 }
 
 fn legend_short_label(source: ContextSource) -> &'static str {
@@ -393,15 +422,28 @@ fn legend_lines(split: &Split<'_>, width: usize, palette: Palette) -> Vec<Line<'
     lines
 }
 
-/// Changed working-tree files with `+N −M` summary, per-file rows opening `/diff`, and
-/// truncation notice when partial. Hidden when no diff snapshot or changes exist.
+/// Show the current working-tree snapshot or a refresh notice. Only complete
+/// snapshots with known line counts can claim an aggregate `+N −M`.
 pub(super) fn changed_files_rows(
     rows: &mut PanelRows,
     panel: &SidePanel,
+    git_diff: &GitDiff,
     max_rows: usize,
     width: usize,
     palette: Palette,
 ) {
+    let muted = Style::default().fg(palette.muted);
+    if git_diff.loading() && git_diff.snapshot.is_none() {
+        // A refresh can retire a snapshot after a change of project or trust.
+        // Its paths must no longer be visible or selectable.
+        let line = spread(
+            vec![heading("Changed files", palette)],
+            vec![Span::styled("Refreshing…", muted)],
+            width,
+        );
+        rows.push(line, None);
+        return;
+    }
     let Some(summary) = &panel.files else {
         return;
     };
@@ -411,10 +453,10 @@ pub(super) fn changed_files_rows(
         return;
     }
 
-    let muted = Style::default().fg(palette.muted);
     let plus = if partial { "+" } else { "" };
     let mut totals = vec![Span::styled(format!("{count}{plus}"), muted)];
-    if summary.total_added > 0 || summary.total_deleted > 0 {
+    if !partial && (summary.total_added > 0 || summary.total_deleted > 0) && summary.counts_complete
+    {
         totals.push(Span::styled(" · ", muted));
         totals.push(Span::styled(
             format!("+{}", summary.total_added),
@@ -434,46 +476,30 @@ pub(super) fn changed_files_rows(
     ) {
         return;
     }
-    for entry in summary.entries.iter().take(max_rows) {
-        let mut right = Vec::new();
-        if entry.added > 0 {
-            right.push(Span::styled(
-                format!("+{}", entry.added),
-                Style::default().fg(palette.success),
-            ));
-        }
-        if entry.deleted > 0 {
-            if !right.is_empty() {
-                right.push(Span::raw(" "));
-            }
-            right.push(Span::styled(
-                format!("−{}", entry.deleted),
-                Style::default().fg(palette.error),
-            ));
-        }
-        let right_width: usize = right.iter().map(|s| s.content.width()).sum();
-        let path_room = width.saturating_sub(2 + right_width + usize::from(right_width > 0));
-        let clipped_path = clip_path_tail(&entry.path, path_room);
-        let left_spans = vec![
-            Span::styled(
-                format!("{} ", entry.status),
-                Style::default()
-                    .fg(files::status_color(entry.status, palette))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(clipped_path, Style::default().fg(palette.foreground)),
-        ];
-        rows.push(
-            spread(left_spans, right, width),
-            Some(PanelAction::Open(Target::Diff(Some(entry.path.clone())))),
-        );
+    let shown = count.min(max_rows).min(MAX_CHANGED_FILE_ROWS);
+    let files = &summary.entries[..shown];
+    // Keep all the filenames visible before spending rows on their directories.
+    let path_rows = files
+        .iter()
+        .filter(|entry| entry.path.contains('/'))
+        .count();
+    let stack_paths = shown + path_rows <= max_rows;
+    let deleted_width = files
+        .iter()
+        .filter(|entry| entry.deleted > 0)
+        .map(|entry| entry.deleted.to_string().len() + 1)
+        .max()
+        .unwrap_or_default();
+    for entry in files {
+        changed_file(rows, entry, stack_paths, deleted_width, width, palette);
     }
 
-    if count > max_rows {
-        let remaining = count - max_rows;
+    if count > shown {
+        let remaining = count - shown;
+        let qualifier = if partial { " · partial" } else { "" };
         rows.push(
             Line::styled(
-                ui::clip_columns(&format!("+{remaining} more · /diff"), width),
+                ui::clip_columns(&format!("+{remaining} more{qualifier} · /diff"), width),
                 muted,
             ),
             Some(PanelAction::Open(Target::Diff(None))),
@@ -486,17 +512,68 @@ pub(super) fn changed_files_rows(
     }
 }
 
+fn changed_file(
+    rows: &mut PanelRows,
+    entry: &ChangedFileEntry,
+    stack_paths: bool,
+    deleted_width: usize,
+    width: usize,
+    palette: Palette,
+) {
+    let mut counts = Vec::new();
+    if entry.added > 0 {
+        counts.push(Span::styled(format!("+{}", entry.added), palette.success));
+    }
+    if deleted_width > 0 && (entry.added > 0 || entry.deleted > 0) {
+        if !counts.is_empty() {
+            counts.push(Span::raw(" "));
+        }
+        let deleted = if entry.deleted == 0 {
+            String::new()
+        } else {
+            format!("−{}", entry.deleted)
+        };
+        counts.push(Span::styled(
+            format!("{deleted:>deleted_width$}"),
+            palette.error,
+        ));
+    }
+
+    let counts_width: usize = counts.iter().map(Span::width).sum();
+    let path_room = width.saturating_sub(2 + counts_width + usize::from(counts_width > 0));
+    let (parent, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+    let path = clip_path_tail(if stack_paths { name } else { &entry.path }, path_room);
+    let mut left = vec![Span::styled(
+        format!("{} ", entry.status),
+        Style::default()
+            .fg(files::status_color(entry.status, palette))
+            .bold(),
+    )];
+    let (directory, filename) = path.split_at(path.rfind('/').map_or(0, |index| index + 1));
+    if !directory.is_empty() {
+        left.push(Span::styled(directory.to_owned(), palette.muted));
+    }
+    left.push(Span::styled(filename.to_owned(), palette.foreground));
+    rows.push(
+        spread(left, counts, width),
+        Some(PanelAction::Open(Target::Diff(Some(entry.path.clone())))),
+    );
+    if stack_paths && !parent.is_empty() {
+        let directory = clip_path_tail(parent, width.saturating_sub(2));
+        rows.continuation(Line::styled(format!("  {directory}"), palette.muted));
+    }
+}
+
 /// Newest turns from the session with tool/duration stats, clicking to jump directly to a
 /// turn or open the swimlane waterfall via `t timeline`. Hidden when no turns have run yet.
 pub(super) fn recent_turns_rows(
     rows: &mut PanelRows,
-    state: &UiState,
+    recent: (usize, Vec<timeline::TurnDigest>),
     open: bool,
-    max_rows: usize,
     width: usize,
     palette: Palette,
 ) {
-    let (total, turns) = timeline::recent_turns(state, max_rows);
+    let (total, turns) = recent;
     if turns.is_empty() {
         return;
     }
@@ -595,4 +672,160 @@ fn latest_run_totals(state: &UiState) -> Option<&crate::transcript::RunTotals> {
         .iter()
         .rev()
         .find_map(|entry| entry.run_totals())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reducer::git_diff::GitDiffFile;
+    use wisp_protocol::events::{ContextAccountingMethod, ContextBudget, ContextEstimate};
+
+    #[test]
+    fn context_preview_opens_context_and_explicit_fold_hides_it() {
+        let palette = Palette::default();
+        let mut state = UiState::new("test".into(), None, None);
+        state.context.budget = Some(ContextBudget {
+            context_window: Some(200_000),
+            reserve_tokens: 16_000,
+            observed_tokens: None,
+            observed_is_current: false,
+            effective_tokens: None,
+            accounting_method: ContextAccountingMethod::FullyEstimated,
+            estimate: ContextEstimate {
+                total_tokens: 60_000,
+            },
+        });
+        let draw = |panel: &SidePanel| {
+            let mut rows = PanelRows::new(palette);
+            context_line(&mut rows, &state, panel, 34, palette);
+            rows
+        };
+        let mut panel = SidePanel::default();
+        let preview = draw(&panel);
+        assert_eq!(preview.lines.len(), 2);
+        assert!(preview.lines[0].to_string().ends_with("~30%"));
+        assert!(preview.lines[1].to_string().contains('━'));
+        assert!(preview.lines[1].to_string().ends_with("~60K / 200K"));
+        assert_eq!(
+            preview.actions[1].action,
+            PanelAction::Open(Target::Context)
+        );
+
+        panel.set_open(Section::Context, true);
+        let expanded = draw(&panel);
+        assert!(expanded.lines[1].to_string().ends_with("/context"));
+        assert!(
+            expanded.lines[1..]
+                .iter()
+                .all(|line| !line.to_string().contains('%'))
+        );
+        panel.set_open(Section::Context, false);
+        let folded = draw(&panel);
+        assert_eq!(folded.lines.len(), 1);
+        assert_eq!(folded.actions.len(), 1);
+    }
+
+    #[test]
+    fn compact_and_stacked_paths_keep_one_target_and_align_counts() {
+        let palette = Palette::default();
+        let path = "crates/\x1b[1m\u{202e}界/lib.rs";
+        let mut git_diff = GitDiff::default();
+        git_diff.snapshot = Some(Arc::new(GitDiffSnapshot {
+            generation: 1,
+            head: "abc".into(),
+            truncated: false,
+            files: vec![
+                GitDiffFile {
+                    path: path.into(),
+                    status: "modified".into(),
+                    before: "old\n".repeat(12),
+                    after: "new\n".into(),
+                    ..Default::default()
+                },
+                GitDiffFile {
+                    path: "src/lib.rs".into(),
+                    status: "added".into(),
+                    after: "new\n".into(),
+                    ..Default::default()
+                },
+            ],
+        }));
+        let mut panel = SidePanel::default();
+        panel.sync_files(&git_diff);
+        let draw = |max_rows| {
+            let mut rows = PanelRows::new(palette);
+            changed_files_rows(&mut rows, &panel, &git_diff, max_rows, 34, palette);
+            rows
+        };
+        for (max_rows, height) in [(2, 1), (4, 2)] {
+            let rows = draw(max_rows);
+            assert_eq!(rows.actions.len(), 3);
+            assert_eq!(rows.actions[1].height, height);
+            assert_eq!(
+                rows.actions[1].action,
+                PanelAction::Open(Target::Diff(Some(path.into())))
+            );
+            assert!(
+                rows.lines
+                    .iter()
+                    .all(|line| line.width() <= 36
+                        && !line.to_string().contains(['\x1b', '\u{202e}']))
+            );
+            let file = &rows.lines[1];
+            assert!(
+                file.spans
+                    .iter()
+                    .any(|s| s.content == "lib.rs" && s.style.fg == Some(palette.foreground))
+            );
+            assert!(
+                rows.lines[height]
+                    .styled_graphemes(Style::default())
+                    .any(|g| g.symbol == "界" && g.style.fg == Some(palette.muted))
+            );
+            let plus_column = |line: &Line<'_>| line.to_string().split_once('+').unwrap().0.width();
+            assert_eq!(plus_column(file), plus_column(&rows.lines[height + 1]));
+        }
+    }
+
+    #[test]
+    fn unknown_counts_suppress_totals_and_refresh_retires_paths() {
+        let palette = Palette::default();
+        let mut panel = SidePanel::default();
+        let mut diff = GitDiff::default();
+        diff.snapshot = Some(Arc::new(GitDiffSnapshot {
+            generation: 1,
+            head: "abc".into(),
+            truncated: false,
+            files: vec![
+                GitDiffFile {
+                    path: "known.rs".into(),
+                    status: "added".into(),
+                    after: "new\n".into(),
+                    ..Default::default()
+                },
+                GitDiffFile {
+                    path: "binary".into(),
+                    status: "modified".into(),
+                    notice: "Unavailable".into(),
+                    ..Default::default()
+                },
+            ],
+        }));
+        let mut draw = |diff: &GitDiff| {
+            panel.sync_files(diff);
+            let mut rows = PanelRows::new(palette);
+            changed_files_rows(&mut rows, &panel, diff, 5, 34, palette);
+            rows
+        };
+        let known = draw(&diff);
+        assert!(known.lines[0].to_string().ends_with('2'));
+        assert!(known.lines[1].to_string().ends_with("+1"));
+        assert!(!known.lines[2].to_string().contains(['+', '−']));
+
+        diff.refresh();
+        let refreshing = draw(&diff);
+        assert_eq!(refreshing.lines.len(), 1);
+        assert!(refreshing.lines[0].to_string().contains("Refreshing"));
+        assert!(refreshing.actions.is_empty());
+    }
 }

@@ -1309,7 +1309,7 @@ impl GitDiffView {
 
 /// Whether a file's line counts are known: untracked content is never read, and
 /// Git could not read some files.
-fn counted(file: &GitDiffFile) -> bool {
+pub(crate) fn counted(file: &GitDiffFile) -> bool {
     file.status != "untracked" && file.notice.is_empty()
 }
 

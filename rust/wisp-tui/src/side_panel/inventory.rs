@@ -806,7 +806,7 @@ mod tests {
             ]
         );
 
-        let mut rows = PanelRows::new(60, Palette::default());
+        let mut rows = PanelRows::new(Palette::default());
         inventory_section(
             &mut rows,
             &state,
@@ -842,7 +842,7 @@ mod tests {
         assert!(!palette.shows_bands());
         let mut panel = SidePanel::default();
         panel.set_open(Section::Mcp, true);
-        let mut rows = PanelRows::new(48, palette);
+        let mut rows = PanelRows::new(palette);
         inventory_section(&mut rows, &state, &panel, 48, palette);
         mark_focus(&mut rows.lines, &rows.actions[0], 50, palette);
         for span in &rows.lines[0].spans {
@@ -923,7 +923,7 @@ mod tests {
 
         // Each heading occupies one row even at narrow widths.
         let panel = SidePanel::default();
-        let mut narrow = PanelRows::new(40, Palette::default());
+        let mut narrow = PanelRows::new(Palette::default());
         inventory_section(&mut narrow, &state, &panel, 40, Palette::default());
         let narrow_text = narrow
             .lines
@@ -945,7 +945,7 @@ mod tests {
         ] {
             let mut open = SidePanel::default();
             open.set_open(pane, true);
-            let mut rows = PanelRows::new(48, Palette::default());
+            let mut rows = PanelRows::new(Palette::default());
             inventory_section(&mut rows, &state, &open, 48, Palette::default());
             assert!(rows.span(pane).is_some());
             let body = rows

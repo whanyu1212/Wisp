@@ -16,6 +16,7 @@ const MAX_SUBAGENT_NESTED_CALLS: usize = 2;
 /// open background-process peek.
 pub(super) struct RunningRows {
     pub(super) active: bool,
+    pub(super) open: bool,
     pub(super) lines: Vec<Line<'static>>,
     pub(super) actions: Vec<(usize, PanelAction)>,
     pub(super) peek: Option<(usize, usize)>,
@@ -88,7 +89,7 @@ pub(super) fn running_lines(
             .filter(|s| !matches!(s.status, ToolStatus::Done | ToolStatus::Cancelled))
             .count();
     let count = match (total_running, total_finished) {
-        (0, done) if quiet && failures > 0 => format!("{done} ended · {failures} failed"),
+        (0, done) if failures > 0 => format!("{done} ended · {failures} failed"),
         (running, _) if quiet && failures > 0 => format!("{running} active · {failures} failed"),
         (running, 0) => format!("{running} active"),
         (0, done) => format!("{done} ended"),
@@ -114,12 +115,16 @@ pub(super) fn running_lines(
     );
     let mut rows = RunningRows {
         active: total_running > 0,
+        open: panel.is_open(
+            Section::Running,
+            total_running > 0 || panel.overlay_open() || panel.peek.is_some(),
+        ),
         lines: vec![heading],
         actions: Vec::new(),
         peek: None,
         peek_confirming: false,
     };
-    if !panel.is_open(Section::Running, !quiet || rows.active) {
+    if !rows.open {
         return Some(rows);
     }
     let lines = &mut rows.lines;
@@ -149,7 +154,14 @@ pub(super) fn running_lines(
         let elapsed = process
             .started_at_ms
             .and_then(|started| u64::try_from(now_ms.checked_sub(started)?).ok())
-            .map(crate::tool_cards::format_duration)
+            .map(|ms| {
+                const DAY_MS: u64 = 86_400_000;
+                if ms >= DAY_MS {
+                    format!("{}d", ms / DAY_MS)
+                } else {
+                    crate::tool_cards::format_duration(ms)
+                }
+            })
             .unwrap_or_else(|| "running".to_owned());
         let lead = format!("{}  ", index + 1);
         let room = width.saturating_sub(elapsed.width() + lead.width() + 1);
@@ -217,6 +229,12 @@ pub(super) fn running_lines(
             format!("{} {noun}", subagent.total_calls)
         });
         let state_label = match (call_summary, &subagent.elapsed) {
+            (Some(calls), Some(elapsed))
+                if width < 40
+                    && subagent.subject.width() + calls.width() + elapsed.width() + 4 > width =>
+            {
+                calls
+            }
             (Some(calls), Some(elapsed)) if width < 40 => format!("{calls} {elapsed}"),
             (Some(calls), Some(elapsed)) => format!("{calls} · {elapsed}"),
             (Some(calls), None) => calls,

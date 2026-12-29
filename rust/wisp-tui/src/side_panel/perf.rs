@@ -4,7 +4,7 @@
 //! distort throughput. Cache hit ratios follow each provider's normalized usage
 //! accounting rules in `wisp.coding.costs`.
 
-use super::{PanelRows, clip_spans, heading, spread};
+use super::{PanelRows, Section, SidePanel, clip_spans, heading, spread};
 use crate::context_split::compact_tokens_upper;
 use crate::reducer::UiState;
 use crate::theme::Palette;
@@ -35,6 +35,14 @@ pub(super) struct SpeedStats {
     pub(super) samples: Vec<f64>,
 }
 
+fn speed_samples(state: &UiState) -> impl DoubleEndedIterator<Item = (u64, u64)> {
+    state.transcript.entries().iter().filter_map(|entry| {
+        let totals = entry.run_totals()?;
+        let (tokens, ms) = (totals.output_tokens?, totals.model_ms?);
+        (tokens >= MIN_SPEED_OUTPUT_TOKENS && ms >= MIN_SPEED_MODEL_MS).then_some((tokens, ms))
+    })
+}
+
 impl SpeedStats {
     pub(super) fn of(state: &UiState) -> Option<Self> {
         let mut total_tokens: u128 = 0;
@@ -42,16 +50,7 @@ impl SpeedStats {
         let mut peak = 0.0_f64;
         let mut rates = Vec::new();
 
-        for entry in state.transcript.entries() {
-            let Some(totals) = entry.run_totals() else {
-                continue;
-            };
-            let (Some(tokens), Some(model_ms)) = (totals.output_tokens, totals.model_ms) else {
-                continue;
-            };
-            if tokens < MIN_SPEED_OUTPUT_TOKENS || model_ms < MIN_SPEED_MODEL_MS {
-                continue;
-            }
+        for (tokens, model_ms) in speed_samples(state) {
             let rate = tokens as f64 / (model_ms as f64 / 1000.0);
             if !rate.is_finite() || rate <= 0.0 {
                 continue;
@@ -145,7 +144,28 @@ pub(super) fn format_rate(rate: f64) -> String {
     }
 }
 
-/// Render `Speed` and `Cache` telemetry cards when idle and space permits.
+/// A folded heading needs only evidence of one metric. Check the cached input
+/// summary first, then search backward for the most recent qualifying run.
+pub(super) fn performance_section(
+    rows: &mut PanelRows,
+    state: &UiState,
+    panel: &SidePanel,
+    width: usize,
+    palette: Palette,
+) {
+    if width == 0 || (CacheStats::of(state).is_none() && speed_samples(state).next_back().is_none())
+    {
+        return;
+    }
+    if rows.disclosure(
+        Section::Performance,
+        vec![Line::from(heading("Performance", palette))],
+        panel.is_open(Section::Performance, false),
+    ) {
+        perf_rows(rows, &PerfSummary::of(state), width, palette);
+    }
+}
+
 pub(super) fn perf_rows(
     rows: &mut PanelRows,
     summary: &PerfSummary,
@@ -155,8 +175,6 @@ pub(super) fn perf_rows(
     if width == 0 || (summary.speed.is_none() && summary.cache.is_none()) {
         return;
     }
-
-    rows.push(Line::default(), None);
 
     match (&summary.speed, &summary.cache) {
         (Some(speed), Some(cache)) if width >= SIDE_BY_SIDE_MIN_WIDTH => {
@@ -402,6 +420,49 @@ mod tests {
     }
 
     #[test]
+    fn performance_is_available_without_a_context_budget_and_folds_independently() {
+        let mut panel = SidePanel::default();
+        let palette = Palette::default();
+        let draw = |state: &UiState, panel: &SidePanel| {
+            let mut rows = PanelRows::new(palette);
+            super::super::reading::context_line(&mut rows, state, panel, 34, palette);
+            rows.lines
+                .iter()
+                .map(Line::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut state = state_with_cache(None);
+        assert_eq!(draw(&state, &panel), "");
+        state.transcript.append_prompt("A prompt".into());
+        state.transcript.complete_message(1, "A reply".into());
+        let mut totals = RunTotals::finished(1_000, 1);
+        totals.output_tokens = Some(31);
+        totals.model_ms = Some(1_000);
+        assert!(state.transcript.attach_run_summary(totals.clone()));
+        assert_eq!(draw(&state, &panel), "");
+        totals.output_tokens = Some(32);
+        assert!(state.transcript.attach_run_summary(totals));
+        assert_eq!(draw(&state, &panel), " Performance");
+        panel.set_open(Section::Context, false);
+        panel.set_open(Section::Performance, true);
+        let text = draw(&state, &panel);
+        assert!(text.contains("32.0 tok/s"), "{text}");
+        assert!(!text.contains("Cache"), "{text}");
+
+        let cache_only = state_with_cache(Some(SessionCacheSummary {
+            cache_read_tokens: 100,
+            non_cached_input_tokens: 100,
+        }));
+        let text = draw(&cache_only, &panel);
+        assert!(text.contains("50.0% hit"), "{text}");
+        assert!(!text.contains("Speed"), "{text}");
+        panel.set_open(Section::Context, true);
+        panel.set_open(Section::Performance, false);
+        assert_eq!(draw(&cache_only, &panel), " Performance");
+    }
+
+    #[test]
     fn speed_filters_tiny_runs_and_computes_weighted_avg_and_peak() {
         let mut state = UiState::new("openai-codex".into(), None, None);
         for (idx, (tokens, model_ms)) in [
@@ -509,7 +570,7 @@ mod tests {
         let summary = PerfSummary::of(&state);
 
         // At PANEL_WIDTH = 44 (`body_width = 40`), Speed and Cache stack so decimal counts fit unclipped.
-        let mut stacked_rows = PanelRows::new(40, Palette::default());
+        let mut stacked_rows = PanelRows::new(Palette::default());
         perf_rows(&mut stacked_rows, &summary, 40, Palette::default());
         let stacked_text: String = stacked_rows
             .lines
@@ -522,7 +583,7 @@ mod tests {
         assert!(!stacked_text.contains('…'), "{stacked_text}");
 
         // At width = 46, side-by-side layout renders both columns without clipping K/M suffixes.
-        let mut split_rows = PanelRows::new(46, Palette::default());
+        let mut split_rows = PanelRows::new(Palette::default());
         perf_rows(&mut split_rows, &summary, 46, Palette::default());
         let split_text: String = split_rows
             .lines

@@ -108,7 +108,7 @@ with a warning. Presentation preferences never enter
 |---|---|
 | Minimum usable terminal size | `30×9` columns × rows (`30×8` for the model picker); below `11` rows, docked approval/trust panels fill the screen |
 | Assistant prose measure | `100` columns; code blocks and tables use the available transcript width |
-| Side panel auto-dock | Docks when terminal width is at least `148` columns (`44`-column base width, auto-growing to a `76`-column cap while keeping at least `104` columns for the transcript); narrower terminals use a `44`-column overlay |
+| Side panel auto-dock | At `148` columns or more, Session docks at `40` columns. Files and the timeline use `44` to `76` columns. A manual width applies across views. Narrower terminals use a `44`-column overlay |
 | Side panel manual drag | Dragged left border can widen the docked panel up to `60%` of terminal width while leaving at least `60` columns for the transcript; double-click resets auto width (`400 ms`) |
 | Side panel swimlane waterfall | Horizontal Gantt waterfall when the panel is at least `72` columns wide (`f` expands into a centered overlay); narrower widths show compact duration bars |
 | Two-row telemetry deck footer | Renders two rows when the conversation column is at least `60` columns wide and `16` rows tall; collapses to one row below that |

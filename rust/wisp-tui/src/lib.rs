@@ -2059,6 +2059,10 @@ impl LiveUi {
             .flatten();
         let notice_shown_for = self.notice_shown_for();
         let motion_mode = self.motion_mode();
+        self.side_panel.activity = side_panel::Activity {
+            spinner: ui::spinner_frame_for(self.activity_frame, motion_mode),
+            elapsed: timers.run,
+        };
         // A welcome screen that went away without input, as when history loads, ends the
         // entrance; it never resumes.
         if matches!(self.logo_entrance, LogoEntrance::Playing { .. }) && !self.welcome_visible() {
