@@ -22,9 +22,11 @@ class StubOpenAICodexProvider(OpenAICodexProvider):
         *,
         auth_resolver: StoredProviderAuthResolver,
         retry_policy: RetryPolicy | None = None,
+        verbosity: str = "medium",
     ) -> None:
         super().__init__(
             auth_resolver=auth_resolver,
+            verbosity=verbosity,
             default_model="gpt-test",
             retry_policy=retry_policy,
         )

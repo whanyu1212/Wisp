@@ -50,6 +50,7 @@ class _ConfigOverrides:
     model: str | None = None
     session_dir: Path | None = None
     auth_path: Path | None = None
+    effort: str | None = None
 
     def build(
         self,
@@ -61,6 +62,7 @@ class _ConfigOverrides:
         return WispConfig.from_env(
             provider=self.provider,
             model=self.model,
+            effort=self.effort,
             session_dir=self.session_dir,
             auth_path=self.auth_path,
             project_dir=project_dir,

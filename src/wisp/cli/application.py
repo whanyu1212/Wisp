@@ -7,7 +7,7 @@ import stat
 import sys
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 import typer
 from rich.console import Console
@@ -106,6 +106,19 @@ app.command("skills")(_cli_skills.skills_command)
 app.command("update")(_cli_update.update_command)
 
 
+_Profile = Annotated[
+    Literal["quick", "default", "research", "deep", "hardest"] | None,
+    typer.Option("--profile", help="Temporary OpenAI Codex model and effort for this launch."),
+]
+
+
+def _profile_selection(profile: str) -> tuple[str, str]:
+    """Choose model and reasoning effort without modifying saved settings or tool access."""
+    if profile == "quick":
+        return "gpt-6.2-sol", "medium"
+    return "gpt-6.3-astra", {"deep": "xhigh", "hardest": "max"}.get(profile, "high")
+
+
 @app.callback()
 def cli_callback(
     ctx: typer.Context,
@@ -130,6 +143,7 @@ def cli_callback(
         str | None,
         typer.Option(help="Model name for the selected provider."),
     ] = None,
+    profile: _Profile = None,
     session_dir: Annotated[
         Path | None,
         typer.Option(help="Directory for JSONL session files."),
@@ -219,6 +233,10 @@ def cli_callback(
     """Run Wisp through its selected or interactive-default interface."""
 
     if ctx.invoked_subcommand is not None:
+        if profile is not None:
+            raise typer.BadParameter(
+                "use 'wisp tui --profile' or omit the subcommand", param_hint="--profile"
+            )
         if auto_command_read_dirs:
             raise typer.BadParameter(
                 "pass this option after 'wisp tui' or with --mode tui/rpc",
@@ -231,15 +249,27 @@ def cli_callback(
             )
         return
 
+    effort = None
+    if profile is not None:
+        if model is not None or provider not in {None, "openai", "openai-codex"}:
+            raise typer.BadParameter(
+                "choose a profile without --model and use only openai-codex or openai",
+                param_hint="--profile",
+            )
+        provider = provider or "openai-codex"
+        model, effort = _profile_selection(profile)
+
     console = Console(stderr=True)
-    # Explicit CLI/env modes still win; only a bare interactive terminal defaults
-    # to the Rust TUI before trust and project config are resolved.
+    # Bare and profiled interactive launches default to the TUI unless a mode was selected.
     mode_was_provided = _option_was_provided(ctx, "mode")
-    bare_interactive_invocation = (
-        prompt is None and not _has_callback_cli_args(ctx) and _terminal_is_interactive()
+    default_to_tui = (
+        not mode_was_provided
+        and prompt is None
+        and (profile is not None or not _has_callback_cli_args(ctx))
+        and _terminal_is_interactive()
     )
     resolved_mode = _resolve_cli_mode(
-        OutputMode.tui if bare_interactive_invocation else mode,
+        OutputMode.tui if default_to_tui else mode,
         prompt=prompt,
         mode_was_provided=mode_was_provided,
         console=console,
@@ -351,6 +381,7 @@ def cli_callback(
         config = WispConfig.from_env(
             provider=provider,
             model=model,
+            effort=effort,
             session_dir=session_dir,
             auth_path=auth_file,
             project_dir=project_context_root,
@@ -367,6 +398,7 @@ def cli_callback(
             config_overrides = _ConfigOverrides(
                 provider=provider,
                 model=model,
+                effort=effort,
                 session_dir=session_dir,
                 auth_path=auth_file,
             )
@@ -494,6 +526,7 @@ def cli_callback(
 
 @app.command("tui")
 def tui_command(
+    profile: _Profile = None,
     session_dir: Annotated[
         Path | None,
         typer.Option(help="Directory for JSONL session files."),
@@ -574,8 +607,13 @@ def tui_command(
         mode=OutputMode.text,
         console=console,
     )
+    provider = "openai-codex" if profile is not None else None
+    model, effort = _profile_selection(profile) if profile is not None else (None, None)
     try:
         config = WispConfig.from_env(
+            provider=provider,
+            model=model,
+            effort=effort,
             session_dir=session_dir,
             auth_path=auth_file,
             project_dir=project_context_root,
@@ -593,6 +631,8 @@ def tui_command(
             project_trusted=trusted,
             preview_workspace=preview_workspace if trusted else None,
             auto_command_read_dir=auto_command_read_dir,
+            user_provider=provider,
+            user_model=model,
             # These default to None on the `tui` command, so they are non-None only when
             # the user explicitly set them — exactly the values that should override a
             # trusted project's settings in the RPC subprocess.
@@ -948,11 +988,15 @@ async def _run_print_with_runtime(
                     stdout_line_terminated = False
                     stderr_needs_separator = True
                 streamed_text_for_message = False
-                if event.cost is not None:
+                cache = _cli_output._format_cache_usage(config.provider, event.usage)
+                if event.cost is not None or cache:
                     if stderr_needs_separator:
                         event_console.print()
                         stderr_needs_separator = False
-                    event_console.print(_format_usage_cost(event.cost), markup=False)
+                    if event.cost is not None:
+                        event_console.print(_format_usage_cost(event.cost), markup=False)
+                    if cache:
+                        event_console.print(cache, markup=False)
             elif isinstance(event, ErrorEvent):
                 failure_message = event.message
                 failure_was_rendered = event.message in rendered_overflow_failures

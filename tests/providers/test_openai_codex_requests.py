@@ -47,6 +47,27 @@ def test_openai_codex_provider_sends_reasoning_effort_when_provided(tmp_path: Pa
 
     assert provider.seen_body is not None
     assert provider.seen_body["reasoning"] == {"effort": "high"}
+    assert provider.seen_body["text"] == {"verbosity": "medium"}
+
+
+def test_codex_verbosity_is_independent_of_effort(tmp_path: Path) -> None:
+    auth = StoredProviderAuthResolver(store_with_oauth(tmp_path))
+    with pytest.raises(ValueError, match="verbosity"):
+        StubOpenAICodexProvider([], auth_resolver=auth, verbosity="max")
+    provider = StubOpenAICodexProvider(
+        [completed_event("response-id")], auth_resolver=auth, verbosity="low"
+    )
+
+    async def run() -> None:
+        async for _ in provider.stream(
+            [Message(role="user", content="hi")], model="gpt-6.3-astra", effort="xhigh"
+        ):
+            pass
+
+    anyio.run(run)
+    assert provider.seen_body is not None
+    assert provider.seen_body["text"] == {"verbosity": "low"}
+    assert provider.seen_body["reasoning"] == {"effort": "xhigh"}
 
 
 def test_openai_codex_provider_omits_reasoning_when_effort_is_not_provided(
@@ -215,6 +236,12 @@ def test_openai_codex_provider_appends_user_messages_in_fresh_request(tmp_path: 
             [{"role": "developer", "content": "Core policy\n\nProject guidance"}],
             "Plan mode\n\nLater guidance",
         ),
+        (
+            "gpt-6.3-astra",
+            [{"role": "developer", "content": "Core policy\n\nProject guidance"}],
+            "Plan mode\n\nLater guidance",
+        ),
+        ("gpt-6.30-other", [], "Core policy\n\nProject guidance\n\nPlan mode\n\nLater guidance"),
         ("gpt-6.1-sol", [], "Core policy\n\nProject guidance\n\nPlan mode\n\nLater guidance"),
     ],
 )
@@ -244,7 +271,8 @@ def test_codex_instruction_placement(
     assert provider.seen_body["instructions"] == instructions
 
 
-def test_codex_keeps_prefix_on_continuation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.3-astra"])
+def test_codex_keeps_prefix_on_continuation(tmp_path: Path, model: str) -> None:
     provider = StubOpenAICodexProvider(
         [completed_event("first-response")],
         auth_resolver=StoredProviderAuthResolver(store_with_oauth(tmp_path)),
@@ -255,12 +283,12 @@ def test_codex_keeps_prefix_on_continuation(tmp_path: Path) -> None:
     ]
 
     async def run() -> None:
-        async for _event in provider.stream(messages, model="gpt-6.2-astra"):
+        async for _event in provider.stream(messages, model=model):
             pass
         provider.events = [completed_event("second-response")]
         async for _event in provider.stream(
             messages,
-            model="gpt-6.2-astra",
+            model=model,
             previous_response_id="first-response",
             extra_messages=[Message(role="user", content="Focus on tests")],
         ):

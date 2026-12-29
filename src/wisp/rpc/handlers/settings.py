@@ -812,6 +812,7 @@ _PROJECT_STRING_OVERRIDE_FIELDS: tuple[str, ...] = (
 _CLI_OVERRIDE_FIELDS: tuple[str, ...] = (
     "provider",
     "model",
+    "effort",
     "session_dir",
     "auth_path",
 )

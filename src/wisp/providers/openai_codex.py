@@ -107,7 +107,11 @@ class OpenAICodexProvider:
         client: httpx.AsyncClient | None = None,
         retry_policy: RetryPolicy | None = None,
         read_timeout_seconds: float = DEFAULT_CODEX_READ_TIMEOUT_SECONDS,
+        verbosity: str = "medium",
     ) -> None:
+        if verbosity not in {"low", "medium", "high"}:
+            raise ValueError("Codex verbosity must be low, medium, or high")
+        self._verbosity = verbosity
         if not math.isfinite(read_timeout_seconds) or read_timeout_seconds <= 0:
             raise ValueError("Codex read_timeout_seconds must be positive and finite")
         self._timeout = httpx.Timeout(
@@ -160,6 +164,7 @@ class OpenAICodexProvider:
             model=selected_model,
             tools=tools,
             continuation_input=continuation_input,
+            verbosity=self._verbosity,
             effort=effort,
             prompt_cache_key=prompt_cache_key,
             web_search=web_search,
@@ -505,6 +510,7 @@ def _codex_request_body(
     model: str,
     tools: Sequence[ToolSpec],
     continuation_input: Sequence[Mapping[str, object]],
+    verbosity: str = "medium",
     effort: str | None = None,
     prompt_cache_key: str | None = None,
     web_search: bool = False,
@@ -519,7 +525,7 @@ def _codex_request_body(
         "store": False,
         "stream": True,
         "input": [*input_items, *continuation_input],
-        "text": {"verbosity": "medium"},
+        "text": {"verbosity": verbosity},
         "include": ["reasoning.encrypted_content"],
         "tool_choice": "auto",
         "parallel_tool_calls": True,
@@ -727,7 +733,7 @@ def _codex_instructions(
 ) -> tuple[str | None, str | None]:
     """Return the stable input prefix and the per-request instructions.
 
-    GPT-6.2 places top-level instructions after the cacheable input. Move only
+    GPT-6.2 and GPT-6.3 place top-level instructions after the cacheable input. Move only
     the leading, stable instructions into input. Keep the remaining guidance in
     its original order so a mode change can update it without rewriting history.
 
@@ -739,7 +745,8 @@ def _codex_instructions(
         tuple[str | None, str | None]: The developer prefix and top-level text.
     """
 
-    in_prefix = model == "gpt-6.2" or model.startswith("gpt-6.2-")
+    # Match the version component exactly, including for dated snapshots.
+    in_prefix = model.split("-", 2)[:2] in (["gpt", "6.2"], ["gpt", "6.3"])
     prefix: list[str] = []
     suffix: list[str] = []
     for message in messages:
