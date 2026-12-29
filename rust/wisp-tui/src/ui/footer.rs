@@ -1,6 +1,6 @@
 //! The composer's single status row. Reserve space for decisions and permission
 //! scope before fitting model identity, context and whole keyboard hints.
-use super::{FooterFocus, FooterNotice, footer_pill, sanitize_for_terminal};
+use super::{FooterFocus, FooterNotice, sanitize_for_terminal};
 use crate::{
     context_view,
     keybindings::Bindings,
@@ -24,8 +24,11 @@ fn notice_text(
     width: usize,
     palette: Palette,
 ) -> (Span<'static>, bool) {
+    if width == 0 {
+        return (Span::default(), false);
+    }
     let clean = sanitize_for_terminal(text);
-    let ticker = notice.filter(|_| clean.width() > width && width > 0);
+    let ticker = notice.filter(|_| clean.width() > width);
     let shown = match ticker {
         Some(n) => super::notice_ticker_window(&clean, width, n.shown_for),
         None => super::clip_columns(&clean, width),
@@ -51,7 +54,7 @@ fn append(line: &mut Line<'static>, item: impl Into<Line<'static>>, budget: usiz
     }
 }
 
-fn scope(state: &UiState, palette: Palette, room: usize) -> Line<'static> {
+fn scope(state: &UiState, palette: Palette, label_budget: usize, width: usize) -> Line<'static> {
     let mut line = Line::default();
     let plan = state.mode_confirmed && state.mode == AgentMode::Plan;
     if let Some(snapshot) = &state.permissions.snapshot {
@@ -71,30 +74,20 @@ fn scope(state: &UiState, palette: Palette, room: usize) -> Line<'static> {
             (PermissionMode::Yolo, true) => ("YOLO", "YOLO", palette.error),
             (PermissionMode::Ask, _) => ("Ask", "Ask", palette.muted),
         };
-        let available = room.saturating_sub(if plan { " plan".width() } else { 0 });
+        let available = label_budget.saturating_sub(if plan { " plan".width() } else { 0 });
         let label = if full.width() <= available {
             full
         } else {
             short
         };
-        let shield = if palette.supports_extended_color()
-            && label.width() + 2 <= available
-            && available >= 28
-        {
-            "\u{f132} "
-        } else {
-            ""
-        };
-        line.push_span(Span::styled(
-            format!("{shield}{label}"),
-            Style::default().fg(color).bold(),
-        ));
+        line.push_span(Span::styled(label, Style::default().fg(color).bold()));
     }
     if plan {
+        // Fit the compact scope and Plan before optional context.
         append(
             &mut line,
             Span::styled("plan", Style::default().fg(palette.warning).bold()),
-            room,
+            width,
         );
     }
     line
@@ -105,49 +98,41 @@ fn model(state: &UiState, palette: Palette, room: usize) -> Line<'static> {
     if spans.is_empty() || room < 5 {
         return Line::default();
     }
-    let inner = room - 2;
-    if spans.iter().map(Span::width).sum::<usize>() > inner {
+    if spans.iter().map(Span::width).sum::<usize>() > room {
         // Never present an old selection as the model that will run next.
         let suffix = if state.model_selection_stale {
             " (last confirmed)"
         } else {
             ""
         };
-        if inner < suffix.width() + 3 {
+        if room < suffix.width() + 3 {
             return Line::default();
         }
-        let name = super::clip_columns(&spans[0].content, inner - suffix.width());
-        spans = vec![Span::styled(
-            format!("{name}{suffix}"),
-            Style::default().bold(),
-        )];
+        let name = super::clip_columns(&spans[0].content, room - suffix.width());
+        spans = vec![Span::raw(format!("{name}{suffix}"))];
     }
-    Line::from(footer_pill(spans, palette.footer_segment(palette.primary)))
+    Line::from(spans).style(Style::default().fg(palette.footer_text()))
 }
 
 fn context(state: &UiState, reading: String, palette: Palette, room: usize) -> Line<'static> {
+    if reading.width() > room {
+        return Line::default();
+    }
     let fill = context_view::fill(state);
-    let color = super::context_fill_color(fill, palette);
-    let pressure = fill.is_some_and(|f| f >= super::CONTEXT_WARNING_FILL);
-    let style = if pressure {
-        palette.footer_segment(color).bold()
-    } else {
-        palette.footer_chip(palette.foreground)
-    };
-    if reading.width() + 2 <= room {
-        let marker = if pressure && reading.width() + 4 <= room {
+    if fill.is_some_and(|f| f >= super::CONTEXT_WARNING_FILL) {
+        let marker = if reading.width() + 2 <= room {
             "! "
         } else {
             ""
         };
-        Line::from(footer_pill(
-            [Span::raw(format!("{marker}{reading}"))],
-            style,
-        ))
-    } else if reading.width() <= room {
-        Line::from(Span::styled(reading, style))
+        Line::styled(
+            format!("{marker}{reading}"),
+            Style::default()
+                .fg(super::context_fill_color(fill, palette))
+                .bold(),
+        )
     } else {
-        Line::default()
+        Line::styled(reading, Style::default().fg(palette.footer_text()))
     }
 }
 
@@ -169,40 +154,29 @@ fn attention(state: &UiState, palette: Palette) -> Line<'static> {
 
 fn workspace(state: &UiState, palette: Palette, room: usize) -> Line<'static> {
     let mut branch = Line::default();
-    let icons = palette.supports_extended_color();
+    let style = Style::default().fg(palette.footer_text());
     if let Some(name) = state.git_branch.as_deref().filter(|s| !s.is_empty()) {
-        let prefix = if icons { "\u{f418} " } else { "⑂ " };
+        let prefix = "⑂ ";
         let width = room
             .saturating_sub(prefix.width())
             .min(super::BRANCH_MAX_COLUMNS);
         if width >= 4 {
             let label = super::clip_columns(&sanitize_for_terminal(name), width);
-            branch.push_span(Span::styled(
-                format!("{prefix}{label}"),
-                Style::default().fg(palette.secondary),
-            ));
+            branch.push_span(Span::styled(format!("{prefix}{label}"), style));
         }
     }
     let mut line = Line::default();
     if let Some(path) = state.workspace_cwd.as_deref().filter(|s| !s.is_empty()) {
-        let prefix = if icons { "\u{f07b} " } else { "" };
         let path = super::display_workspace(&sanitize_for_terminal(path));
         let budget = beside(room, &branch);
-        let folder = if prefix.width() + path.width() <= budget {
+        let folder = if path.width() <= budget {
             &path
         } else {
             path.rsplit('/')
                 .find(|part| !part.is_empty())
                 .unwrap_or(&path)
         };
-        append(
-            &mut line,
-            Span::styled(
-                format!("{prefix}{folder}"),
-                Style::default().fg(palette.primary),
-            ),
-            budget,
-        );
+        append(&mut line, Span::styled(folder.to_owned(), style), budget);
     }
     append(&mut line, branch, room);
     line
@@ -254,7 +228,7 @@ fn append_details(
             );
         }
     }
-    if budget >= 36 {
+    if beside(budget, left) >= 24 {
         let spare = beside(budget, left);
         append(left, workspace(state, palette, spare), budget);
     }
@@ -283,22 +257,38 @@ pub(super) fn render(
     jump_painted: bool,
     focus: FooterFocus,
     docked: bool,
+    context_visible: bool,
     verbosity: Verbosity,
 ) -> bool {
     let width = usize::from(area.width);
     let status = attention(state, palette);
     let room = beside(width, &status);
-    let reading = context_view::indicator(state);
+    // Pressure stays visible even when the side panel already shows the reading.
+    let reading = if context_visible
+        && context_view::fill(state).is_some_and(|f| f < super::CONTEXT_WARNING_FILL)
+    {
+        String::new()
+    } else {
+        context_view::indicator(state)
+    };
     // Expanding a label or adding context decoration must not displace deny or Esc.
     let minimum_action = minimum_action_space(state);
     let permissions = scope(
         state,
         palette,
         room.saturating_sub(reading.width() + 1 + minimum_action),
+        width,
     );
-    let room = beside(room, &permissions);
+    // The decision panel already names the request. Keep its deny shortcut
+    // available even when the footer cannot repeat the status as well.
+    let status = if super::decision_pending(state) && beside(room, &permissions) < minimum_action {
+        Line::default()
+    } else {
+        status
+    };
+    let room = beside(beside(width, &status), &permissions);
     // Keep transcript anchors and hit targets stable when a notice comes and goes.
-    // A frameless composer or a decision uses the spare cells beside the scope.
+    // An unpadded composer or a decision uses the spare cells beside the scope.
     let mut scrolls = false;
     let warning = state
         .context
@@ -306,15 +296,10 @@ pub(super) fn render(
         .as_deref()
         .filter(|_| state.context.compaction_notice_is_warning);
     if let Some(text) = notice.map(|n| n.text).or(warning).filter(|s| !s.is_empty()) {
-        if let Some(border) = composer {
+        if let Some(draft) = composer {
             let (span, ticker) =
-                notice_text(text, notice, super::composer_border_room(border), palette);
-            super::render_composer_border_text(
-                frame,
-                border,
-                border.bottom() - 1,
-                Line::from(span),
-            );
+                notice_text(text, notice, super::composer_hint_room(draft), palette);
+            super::render_composer_hint(frame, draft, draft.bottom() - 1, Line::from(span));
             scrolls = ticker;
         } else {
             let mut line = permissions;
@@ -342,7 +327,7 @@ pub(super) fn render(
     }
     let ctx = context(state, reading, palette, room.saturating_sub(minimum_action));
     let room = beside(room, &ctx);
-    // Expand Esc only when we can still fit a five-cell model capsule.
+    // Expand Esc only when there is still space for a model name.
     let reserve = if super::run_in_status_line(state)
         && !state.cancel_requested
         && room >= "Esc interrupt".width() + 6
@@ -352,10 +337,10 @@ pub(super) fn render(
         minimum_action
     };
     let mut left = model(state, palette, room.saturating_sub(reserve));
-    append(&mut left, permissions, width);
-    append(&mut left, status, width);
+    let content_width = beside(width, &permissions);
+    append(&mut left, status, content_width);
     let muted = Style::default().fg(palette.muted);
-    let left_room = width.saturating_sub(ctx.width() + 1);
+    let left_room = beside(content_width, &ctx);
     if let Some(marker) = super::scroll_marker(state, viewport, jump_painted) {
         append(
             &mut left,
@@ -374,7 +359,8 @@ pub(super) fn render(
         verbosity,
         beside(left_room, &keys),
     );
-    let mut right = ctx;
+    let mut right = Line::default();
+    append(&mut right, ctx, content_width);
     if !docked
         && width >= 100
         && state.view_status == ViewStatus::Idle
@@ -383,10 +369,11 @@ pub(super) fn render(
         append(
             &mut right,
             Span::styled(cost, muted),
-            width.saturating_sub(left.width() + keys.width() + 2),
+            content_width.saturating_sub(left.width() + keys.width() + 2),
         );
     }
-    append(&mut right, keys, width.saturating_sub(left.width() + 1));
+    append(&mut right, keys, beside(content_width, &left));
+    append(&mut right, permissions, width);
     let gap = width.saturating_sub(left.width() + right.width());
     left.push_span(" ".repeat(gap));
     left.spans.extend(right.spans);
@@ -450,6 +437,7 @@ mod tests {
                     false,
                     FooterFocus::Composer { menu: false },
                     true,
+                    false,
                     Verbosity::Medium,
                 ));
             })
@@ -461,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_fill_reads_across_themes() {
+    fn plain_identity_reads_across_themes() {
         let state = UiState::new("fake".into(), Some("demo-model".into()), None);
         for theme in theme::themes() {
             for (depth, no_color) in [
@@ -486,31 +474,26 @@ mod tests {
                             false,
                             FooterFocus::Composer { menu: false },
                             false,
+                            false,
                             Verbosity::default(),
                         );
                     })
                     .unwrap();
                 let buffer = terminal.backend().buffer();
                 let row = terminal.backend().to_string();
-                let filled = !no_color && depth != ColorDepth::Ansi16;
-                let (left, right) = if filled {
-                    ('\u{e0b6}', '\u{e0b4}')
-                } else {
-                    ('◖', '◗')
-                };
                 assert!(
-                    row.contains(&format!("{left}demo-model{right}")),
-                    "{}: {row}",
-                    theme.label
+                    row.contains("demo-model") && row.contains("ctx ~?"),
+                    "{row}"
                 );
-                assert!(row.contains(&format!("{left}ctx ~?{right}")), "{row}");
-                let model = &buffer[(1, 0)];
+                let model = &buffer[(0, 0)];
                 assert_eq!(model.symbol(), "d");
-                if filled {
-                    assert_eq!(model.bg, palette.primary);
-                    assert!(contrast_ratio(model.fg, model.bg) >= 4.5, "{model:?}");
-                } else {
-                    assert_eq!(model.bg, Color::Reset);
+                assert_eq!(model.bg, Color::Reset);
+                assert_eq!(model.fg, palette.footer_text());
+                if palette.shows_bands() {
+                    assert!(
+                        contrast_ratio(model.fg, palette.background) >= 4.5,
+                        "{model:?}"
+                    );
                 }
             }
         }

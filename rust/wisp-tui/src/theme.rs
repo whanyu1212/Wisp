@@ -565,26 +565,30 @@ impl Palette {
         style.fg(self.foreground)
     }
 
-    /// Idle composer frame. Keep full muted ink on inherited or reduced backgrounds.
-    pub fn composer_border(self) -> Color {
-        if self.depth == ColorDepth::TrueColor && self.shows_bands() {
-            mix(self.muted, self.background, 0.66)
+    /// The editor inherits the terminal background for glass and plain themes.
+    pub fn draft_surface(self) -> Style {
+        if self.shows_bands() {
+            self.composer()
         } else {
-            self.muted
+            self.base()
         }
     }
 
-    /// The composer's border in plan mode: the warning colour blended 70% into the
-    /// background, so the mode reads from the frame while the word `plan` keeps the
-    /// full colour. A lighter blend would sit darker than the normal muted border and
-    /// read as dimmed rather than amber. At 16 colours a blend shows as the same grey as
-    /// the normal border, so the border is the warning colour itself. Like every token
-    /// it stays RGB, and grey in monochrome, until `color_depth.rs` converts the frame.
-    pub fn plan_border(self) -> Color {
-        if self.depth == ColorDepth::Ansi16 {
-            return self.warning;
+    /// Keep the input marker readable against the raised draft surface.
+    pub fn draft_marker(self, color: Color) -> Color {
+        if self.shows_bands() {
+            self.readable_on(color, self.surface)
+        } else {
+            color
         }
-        mix(self.warning, self.background, 0.7)
+    }
+
+    pub fn footer_text(self) -> Color {
+        if self.shows_bands() {
+            self.readable_on(self.muted, self.background)
+        } else {
+            self.muted
+        }
     }
 
     pub fn border(self) -> Style {

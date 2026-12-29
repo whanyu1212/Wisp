@@ -219,7 +219,7 @@ fn fixture(scenario: &str) -> LiveUi {
         ui.discovery_view = Some(DiscoveryView::permissions());
     }
     if matches!(scenario, "composer-plan" | "composer-yolo") {
-        // The composer's border names a chosen model, effort, and mode.
+        // The footer names a chosen model, effort, and mode.
         ui.editor = Default::default();
         ui.state.model = Some("claude-opus-5-5".into());
         ui.state.effort = Some("high".into());
@@ -1577,7 +1577,7 @@ fn footer_mode_takes_colour() {
         assert_eq!(buffer[(start + 4, y)].fg, muted, "{depth:?}");
         assert!(!buffer[(start + 4, y)].modifier.contains(Modifier::BOLD));
         let later = (y + 1..buffer.area.height)
-            .find(|&row| column_of_opt(&buffer, row, "╰").is_some())
+            .find(|&row| column_of_opt(&buffer, row, "2.0s").is_some())
             .expect("the later turn's summary row");
         assert!(
             (0..buffer.area.width).all(|x| buffer[(x, later)].fg != warning),
@@ -1804,22 +1804,24 @@ fn composer_geometry_tracks_padding_and_keeps_the_cursor_in_the_editor() {
         let margin = if width >= 60 { 2 } else { 1 };
         assert_eq!(editor.area.x, margin + 3);
         assert_eq!(editor.area.right(), width - margin - 1);
+        assert_eq!(buffer[(margin, editor.area.y)].symbol(), " ");
         assert_eq!(
-            buffer[(margin, editor.area.y)].symbol(),
-            if height >= 16 { "│" } else { " " }
+            buffer[(editor.area.x, editor.area.y)].bg,
+            ui.palette().surface
         );
         assert_eq!(buffer[(margin + 1, editor.area.y)].symbol(), "›");
         assert_eq!(buffer[(editor.area.x, editor.area.y)].symbol(), "a");
-        // A framed composer ends with a bottom border above the status line.
+        // The composer keeps its padding above the status line.
         let bottom_padding = if height >= 16 { 1 } else { 0 };
         assert_eq!(editor.area.bottom(), height - 1 - bottom_padding);
         if bottom_padding > 0 {
-            assert_eq!(buffer[(margin, editor.area.y - 1)].symbol(), "╭");
-            assert_eq!(buffer[(editor.area.x, editor.area.y - 1)].symbol(), "─");
-            assert_eq!(
-                buffer[(editor.area.x, editor.area.y - 1)].bg,
-                ui.palette().background
-            );
+            for y in [editor.area.y - 1, editor.area.bottom()] {
+                for x in margin..width - margin {
+                    assert_eq!(buffer[(x, y)].symbol(), " ");
+                    assert_eq!(buffer[(x, y)].bg, ui.palette().surface);
+                }
+                assert_eq!(buffer[(margin - 1, y)].bg, ui.palette().background);
+            }
         }
     }
 }
@@ -2250,7 +2252,7 @@ fn showcase_capture_docks_panel() {
         "demo-docs/search_docs",
         "for attempt in range(MAX_RETRIES):",
         "M src/demo_app/client.py",
-        "Ctrl+T tree",
+        "F8 focus · Ctrl+P hide",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

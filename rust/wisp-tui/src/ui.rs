@@ -69,7 +69,7 @@ fn composer_height(
     layout: Option<&ComposerLayout>,
     panel_docked: bool,
 ) -> u16 {
-    let framed = area.height >= 16;
+    let padded = area.height >= 16;
     // A draft grows to half the conversation, and never past the transcript's two
     // rows and the rows around the composer.
     let ceiling = (area.height / 2)
@@ -84,9 +84,8 @@ fn composer_height(
                 .map_or(1, |layout| {
                     layout.rows.len() + usize::from(!layout.chips.is_empty())
                 })
-                // A framed composer adds its two borders; the bottom one carries
-                // the model and mode.
-                .saturating_add(if framed { 2 } else { 0 }),
+                // Reserve top and bottom padding for shortcuts and notices.
+                .saturating_add(if padded { 2 } else { 0 }),
         )
         .unwrap_or(u16::MAX)
         .clamp(2, ceiling)
@@ -396,6 +395,7 @@ pub fn render_interactive(
         }
     };
     let panel_docked = column.width < body_area.width;
+    let context_visible = panel_docked && side_panel.is_some_and(|panel| panel.context_visible());
     let area = conversation_surface(column);
 
     let finish_slide = |frame: &mut Frame<'_>, conversation: &mut mouse::Conversation| {
@@ -497,6 +497,7 @@ pub fn render_interactive(
                 prefix_visible: conversation.prefix_visible(),
             },
             panel_docked,
+            context_visible,
             row_cache.fold().verbosity(),
         );
         finish_slide(frame, &mut conversation);
@@ -592,7 +593,7 @@ pub fn render_interactive(
     let notice_scrolls = footer::render(
         frame,
         content_area(chunks[5]),
-        composer_framed(state, padded, chunks[3]).then_some(chunks[3]),
+        composer_padded(state, padded, chunks[3]).then_some(chunks[3]),
         notice,
         state,
         viewport,
@@ -603,6 +604,7 @@ pub fn render_interactive(
             menu: !welcome_rows.is_empty(),
         },
         panel_docked,
+        context_visible,
         verbosity,
     );
     let mut conversation = mouse::Conversation {
@@ -685,23 +687,6 @@ fn mask_covered_conversation(conversation: &mut mouse::Conversation, covered: Re
     conversation.inspect_request = conversation
         .inspect_request
         .filter(|area| !area.intersects(covered));
-}
-
-/// The composer border reflects the current activity or pending decision.
-fn status_color(state: &UiState, palette: Palette) -> Color {
-    let active = matches!(
-        state.view_status,
-        ViewStatus::Running
-            | ViewStatus::WaitingForApproval
-            | ViewStatus::WaitingForTrust
-            | ViewStatus::Error
-    ) || state.interaction_status == crate::reducer::InteractionStatus::Compacting;
-    match state.view_status {
-        ViewStatus::WaitingForApproval | ViewStatus::WaitingForTrust => palette.warning,
-        ViewStatus::Error => palette.error,
-        _ if active => palette.primary,
-        _ => palette.muted,
-    }
 }
 
 fn header_identity(state: &UiState) -> Option<String> {
@@ -821,25 +806,6 @@ pub(crate) fn run_in_status_line(state: &UiState) -> bool {
     !state.configuration_active()
         && (state.view_status == ViewStatus::Running
             || state.interaction_status == crate::reducer::InteractionStatus::Compacting)
-}
-
-/// Paint single-cell half-discs against the terminal background. On a plain
-/// palette their ink still outlines the badge when there is no fill to shape.
-fn footer_pill(body: impl IntoIterator<Item = Span<'static>>, style: Style) -> Vec<Span<'static>> {
-    // Powerline separators span the terminal cell. Text-only palettes keep standard glyphs.
-    let (left, right) = if style.bg.is_some() {
-        ("\u{e0b6}", "\u{e0b4}")
-    } else {
-        ("◖", "◗")
-    };
-    let edge = Style::default().fg(style.bg.or(style.fg).unwrap_or(Color::Reset));
-    let mut spans = vec![Span::styled(left, edge)];
-    spans.extend(body.into_iter().map(|mut span| {
-        span.style = style.patch(span.style);
-        span
-    }));
-    spans.push(Span::styled(right, edge));
-    spans
 }
 
 /// Where commands run, for the footer's left side. Folder and branch names come from
@@ -2675,8 +2641,8 @@ fn markdown_span_style(base: Style, semantic: TranscriptSpanStyle, palette: Pale
     style
 }
 
-/// Whether the composer has space for top and bottom borders.
-fn composer_framed(state: &UiState, padded: bool, area: Rect) -> bool {
+/// Whether the composer has spare rows for keys and notices.
+fn composer_padded(state: &UiState, padded: bool, area: Rect) -> bool {
     editable(state) && padded && area.height >= 3
 }
 
@@ -2692,10 +2658,7 @@ fn footer_model(state: &UiState) -> Vec<Span<'static>> {
         .and_then(|catalog| catalog.selection.effective_model.as_deref())
         .or(state.model.as_deref())
         .unwrap_or(provider);
-    let mut spans = vec![Span::styled(
-        sanitize_for_terminal(model),
-        Style::default().bold(),
-    )];
+    let mut spans = vec![Span::raw(sanitize_for_terminal(model))];
     if let Some(effort) = shown_effort(state) {
         let style = if effort.is_default {
             Style::default()
@@ -2713,33 +2676,24 @@ fn footer_model(state: &UiState) -> Vec<Span<'static>> {
     spans
 }
 
-/// The columns a composer border row leaves for text: a corner and a dash on each
-/// side, and a space either side of the text.
-fn composer_border_room(area: Rect) -> usize {
-    usize::from(area.width).saturating_sub(6)
+/// Inline hints and notices stay inside the same horizontal inset as the draft.
+fn composer_hint_room(area: Rect) -> usize {
+    usize::from(area.width.saturating_sub(2 * CONTENT_PADDING))
 }
 
-/// Write `text` into the composer border row at `y`, right-aligned before one last
-/// `─` and the corner, so the frame keeps its corners at any width. The caller fits
-/// `text` to [`composer_border_room`].
-fn render_composer_border_text(frame: &mut Frame<'_>, area: Rect, y: u16, text: Line<'static>) {
-    let width = u16::try_from(text.width() + 2).unwrap_or(u16::MAX);
-    let mut spans = vec![Span::raw(" ")];
-    spans.extend(text.spans);
-    spans.push(Span::raw(" "));
+fn render_composer_hint(frame: &mut Frame<'_>, area: Rect, y: u16, text: Line<'static>) {
     frame.render_widget(
-        Paragraph::new(Line::from(spans).style(text.style)),
-        Rect {
-            x: area.right().saturating_sub(2 + width),
+        Paragraph::new(text.right_aligned()),
+        content_area(Rect {
             y,
-            width,
             height: 1,
-        },
+            ..area
+        }),
     );
 }
 
 /// During a run that takes input, the keys that follow up or steer, in the
-/// composer's top border. They stay beside the draft they act on, whatever notice
+/// composer's top padding. They stay beside the draft they act on, whatever notice
 /// the footer is showing; a composer too narrow for both leaves them out.
 fn render_composer_run_keys(
     frame: &mut Frame<'_>,
@@ -2756,19 +2710,8 @@ fn render_composer_run_keys(
         palette,
     )
     .style(Style::default().fg(palette.muted));
-    if keys.width() <= composer_border_room(area) {
-        render_composer_border_text(frame, area, area.y, keys);
-    }
-}
-
-/// Colour the composer's whole left side, corners included, as its accent. It keeps
-/// the border's own glyphs and weight, so the corners join in any terminal font.
-fn paint_composer_accent(frame: &mut Frame<'_>, area: Rect, color: Color) {
-    let buffer = frame.buffer_mut();
-    for y in area.y..area.bottom() {
-        if let Some(cell) = buffer.cell_mut((area.x, y)) {
-            cell.set_fg(color);
-        }
+    if keys.width() <= composer_hint_room(area) {
+        render_composer_hint(frame, area, area.y, keys);
     }
 }
 
@@ -2794,10 +2737,7 @@ fn render_composer_chips(frame: &mut Frame<'_>, area: Rect, chips: &[String], pa
         used += separator + text.width();
         spans.push(Span::styled(text, chip_style));
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(palette.base()),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2811,45 +2751,24 @@ fn render_composer(
     palette: Palette,
     bindings: &Bindings,
 ) -> Option<mouse::Editor> {
-    // The border stays quiet while idle or running and takes the waiting or error
-    // colour; the accent bar carries the run's state. Plan mode tints the border amber
-    // so the mode reads from the frame alone.
-    let status = status_color(state, palette);
-    let alerting = status == palette.warning || status == palette.error;
-    let border_color = if alerting {
-        status
-    } else if state.mode_confirmed && state.mode == AgentMode::Plan {
-        palette.plan_border()
-    } else {
-        palette.composer_border()
-    };
-    let framed_input = composer_framed(state, padded, area);
-    let block = if framed_input {
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(border_color))
-    } else {
-        Block::default().padding(Padding::horizontal(CONTENT_PADDING))
-    }
-    .style(palette.base());
+    let padded = composer_padded(state, padded, area);
+    let block = Block::default()
+        .padding(Padding::new(
+            CONTENT_PADDING,
+            CONTENT_PADDING,
+            u16::from(padded),
+            u16::from(padded),
+        ))
+        .style(if editable(state) {
+            palette.draft_surface()
+        } else {
+            palette.base()
+        });
     let mut inner = block.inner(area);
     if editable(state) {
         frame.render_widget(block, area);
-        if framed_input {
-            // Waiting and error colours win; a run shows the running colour, and an
-            // idle composer keeps the accent.
-            let accent = if alerting {
-                status
-            } else if state.active_prompt_editable() {
-                palette.secondary
-            } else {
-                palette.accent
-            };
-            paint_composer_accent(frame, area, accent);
-            if state.active_prompt_editable() {
-                render_composer_run_keys(frame, area, bindings, palette);
-            }
+        if padded && state.active_prompt_editable() {
+            render_composer_run_keys(frame, area, bindings, palette);
         }
         let layout = layout.expect("editable composer requires a visual layout");
         let prefix_width = u16::try_from(COMPOSER_PREFIX.width()).unwrap_or(2);
@@ -2872,8 +2791,18 @@ fn render_composer(
             height: 1,
         };
         if prefix_area.width > 0 && prefix_area.y < inner.bottom() {
+            let marker = if state.view_status == ViewStatus::Error {
+                palette.error
+            } else if state.mode_confirmed && state.mode == AgentMode::Plan {
+                palette.warning
+            } else if state.active_prompt_editable() {
+                palette.secondary
+            } else {
+                palette.accent
+            };
             frame.render_widget(
-                Paragraph::new(COMPOSER_PREFIX).style(Style::default().fg(palette.accent)),
+                Paragraph::new(COMPOSER_PREFIX)
+                    .style(Style::default().fg(palette.draft_marker(marker)).bold()),
                 prefix_area,
             );
         }
@@ -2894,17 +2823,13 @@ fn render_composer(
             .collect::<Vec<_>>();
         if layout.is_empty {
             let placeholder = if state.active_prompt_editable() {
-                let hint = "Message to steer or follow up…";
-                if hint.width() <= usize::from(editor_area.width) {
-                    hint
-                } else {
-                    "Steer or follow up…"
-                }
+                "Steer Wisp…"
             } else {
                 "Ask Wisp anything…"
             };
             frame.render_widget(
-                Paragraph::new(placeholder).style(Style::default().fg(palette.muted)),
+                Paragraph::new(placeholder)
+                    .style(Style::default().fg(palette.draft_marker(palette.muted))),
                 editor_area,
             );
         } else {
@@ -3926,7 +3851,7 @@ fn footer_hint_parts(
     } else if matches!(state.view_status, ViewStatus::Running)
         || state.interaction_status == crate::reducer::InteractionStatus::Compacting
     {
-        // The composer's top border names the keys that follow up or steer.
+        // The composer's top padding names the keys that follow up or steer.
         let mut parts = vec!["Esc interrupt".into()];
         let background = primary_label(bindings, KeyAction::BackgroundCommand);
         if state.background_processes.foreground_running() && background != "Unbound" {
@@ -3936,6 +3861,14 @@ fn footer_hint_parts(
         parts.push(browse_hint(state, bindings));
         parts
     } else {
+        // Keep the resting conversation clear. Help remains available via Ctrl+G.
+        if state.view_status == ViewStatus::Idle
+            && !state.transcript.entries().is_empty()
+            && !state.configuration_active()
+            && !crate::context_view::fill(state).is_some_and(|f| f >= CONTEXT_WARNING_FILL)
+        {
+            return Vec::new();
+        }
         // Help lists the remaining keys, sending included.
         let menu =
             matches!(focus, FooterFocus::Composer { menu: true }).then(|| "↑↓ menu".to_owned());
@@ -5752,7 +5685,7 @@ mod tests {
 
         let mut unconfigured = state;
         unconfigured.provider = None;
-        // A one-line framed composer leaves 15 transcript rows at 19; the
+        // A one-line padded composer leaves 15 transcript rows at 19; the
         // action list is guaranteed from 14 (see the welcome height contract).
         let rendered = render_to_string(80, 19, &unconfigured, &PromptEditor::default());
         assert!(rendered.contains("Connect a provider"));
@@ -6806,23 +6739,23 @@ mod tests {
         .unwrap();
 
         let empty = render_to_string(100, 20, &state, &PromptEditor::default());
-        assert!(empty.contains("Message to steer or follow up…"), "{empty}");
-        // The composer's top border names the keys that follow up or steer.
+        assert!(empty.contains("Steer Wisp…"), "{empty}");
+        // The composer's top padding names the keys that follow up or steer.
         let top = empty
             .lines()
-            .find(|line| line.contains("╭─"))
+            .find(|line| line.contains("Enter follow-up"))
             .unwrap_or_else(|| panic!("{empty}"));
         assert!(
             top.trim_matches('"')
                 .trim_end()
-                .ends_with("─ Enter follow-up · Alt+Enter steer ─╮"),
+                .ends_with("Enter follow-up · Alt+Enter steer"),
             "{empty}"
         );
         // Activity lives above the composer. The footer keeps the interrupt key.
         let lines: Vec<_> = empty.lines().collect();
         let row1 = lines[lines.len() - 2];
         let row2 = lines[lines.len() - 1];
-        assert!(row1.contains("──╯"), "{empty}");
+        assert!(row1.trim_matches(['"', ' ']).is_empty(), "{empty}");
         assert!(row2.contains("Esc interrupt"), "{empty}");
         assert!(!row2.contains("working"), "{empty}");
         // A notice leaves the interrupt and steering hints visible.
@@ -6836,7 +6769,7 @@ mod tests {
         assert!(noticed.contains("Model selection applied."), "{noticed}");
         assert!(noticed.contains("Esc interrupt"), "{noticed}");
         assert!(
-            noticed.contains("─ Enter follow-up · Alt+Enter steer ─╮"),
+            noticed.contains("Enter follow-up · Alt+Enter steer"),
             "{noticed}"
         );
         // The status line counts the queue; the composer no longer lists it.
@@ -7518,12 +7451,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let wide = rows(100);
-        assert!(wide[26].trim().starts_with('╭'), "{}", wide[26]);
+        assert!(wide[26].trim().is_empty(), "{}", wide[26]);
         assert!(wide[27].contains("› Ask Wisp anything"), "{}", wide[27]);
-        assert!(wide[28].trim_end().ends_with("──╯"), "{}", wide[28]);
+        assert!(wide[28].trim().is_empty(), "{}", wide[28]);
         assert!(wide[29].contains("model-xyz · high"), "{}", wide[29]);
         let narrow = rows(30);
-        assert!(narrow[28].trim_end().ends_with("──╯"), "{}", narrow[28]);
+        assert!(narrow[28].trim().is_empty(), "{}", narrow[28]);
         assert!(
             narrow[29].contains("model-xyz") && narrow[29].contains("ctx"),
             "{}",
@@ -7563,11 +7496,8 @@ mod tests {
         };
 
         let (border, footer) = draw(20);
-        assert!(
-            !border.contains("model-x") && border.trim_end().ends_with("──╯"),
-            "{border}"
-        );
-        for text in ["\u{e0b6}model-x · high\u{e0b4}", "feat/x", "ctx"] {
+        assert!(border.trim().is_empty(), "{border}");
+        for text in ["model-x · high", "feat/x", "ctx"] {
             assert!(footer.contains(text), "{footer}");
         }
         assert!(
@@ -7655,8 +7585,8 @@ mod tests {
     }
 
     #[test]
-    fn composer_border_tracks_status() {
-        let border = |state: &UiState| {
+    fn composer_marker_tracks_status() {
+        let draw = |state: &UiState| {
             let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
             let mut viewport = TranscriptViewport::default();
             let mut row_cache = TranscriptRowCache::default();
@@ -7707,29 +7637,23 @@ mod tests {
             context_window: Some(10_000),
             reserve_tokens: 1000,
         });
-        let idle = border(&state);
-        // The border dims at idle while the accent bar and effort stay lit.
-        assert_eq!(color(&idle, "╮"), palette.composer_border());
-        assert_eq!(color(&idle, "›"), palette.accent);
-        // The accent runs the composer's full height, corners included.
-        assert_eq!(color(&idle, "╭"), palette.accent);
-        assert_eq!(color(&idle, "╰"), palette.accent);
-        assert_eq!(color(&idle, "│›"), palette.accent);
+        let idle = draw(&state);
+        assert_eq!(color(&idle, "›"), palette.draft_marker(palette.accent));
+        assert_eq!(style_at_text(&idle, "›").unwrap().1, palette.surface);
+        assert!(!idle.to_string().contains("╭─"));
         assert!(
             style_at_text(&idle, "high")
                 .unwrap()
                 .2
                 .contains(Modifier::BOLD)
         );
-        // Context pressure has a text marker as well as a warning fill.
-        assert_eq!(style_at_text(&idle, "! ctx").unwrap().1, palette.warning);
-        // Plan mode tints the whole border, and its word keeps the full warning colour.
+        // Context pressure has a text marker as well as warning ink.
+        assert_eq!(color(&idle, "! ctx"), palette.warning);
+        // Plan mode tints the marker, and its word keeps the full warning colour.
         state.mode = AgentMode::Plan;
         state.mode_confirmed = true;
-        let plan = border(&state);
-        assert_ne!(palette.plan_border(), palette.composer_border());
-        assert_eq!(color(&plan, "╮"), palette.plan_border());
-        assert_eq!(color(&plan, "─╯"), palette.plan_border());
+        let plan = draw(&state);
+        assert_eq!(color(&plan, "›"), palette.draft_marker(palette.warning));
         assert!(
             style_at_text(&plan, "plan")
                 .unwrap()
@@ -7737,8 +7661,8 @@ mod tests {
                 .contains(Modifier::BOLD)
         );
         state.mode = AgentMode::Build;
-        let build = border(&state);
-        assert_eq!(color(&build, "╮"), palette.composer_border());
+        let build = draw(&state);
+        assert_eq!(color(&build, "›"), palette.draft_marker(palette.accent));
         assert!(style_at_text(&build, "plan").is_none());
         state.view_status = ViewStatus::Running;
         state.interaction_status = InteractionStatus::Running;
@@ -7747,17 +7671,18 @@ mod tests {
             command_type: ActiveCommandType::Prompt,
         });
         assert!(state.editor_editable());
-        // A run keeps the border quiet and shows its colour on the accent bar.
-        let running = border(&state);
-        assert_eq!(color(&running, "╮"), palette.composer_border());
-        assert_eq!(color(&running, "╭─"), palette.secondary);
+        let running = draw(&state);
+        assert_eq!(
+            color(&running, "›"),
+            palette.draft_marker(palette.secondary)
+        );
 
         state.view_status = ViewStatus::Idle;
         state.interaction_status = InteractionStatus::Idle;
         state.current_command = None;
         state.context.budget.as_mut().unwrap().estimate.total_tokens = 2000;
-        let relaxed = border(&state);
-        assert_eq!(color(&relaxed, "ctx ~20%"), palette.foreground);
+        let relaxed = draw(&state);
+        assert_eq!(color(&relaxed, "ctx ~20%"), palette.footer_text());
         assert!(style_at_text(&relaxed, "! ctx").is_none());
     }
 
@@ -9670,10 +9595,10 @@ mod tests {
         assert!(!collapsed.contains("No newline"));
         assert!(collapsed.contains("− old�[2J"));
         assert!(collapsed.contains("+ new value"));
-        // The browse hint lives once in the footer, not under each card.
+        // Idle cards and the footer both leave the shortcut list to help.
         assert!(!collapsed.contains("Enter details"), "{collapsed}");
-        assert!(collapsed.contains("Ctrl+G help │ F6 browse"), "{collapsed}");
-        assert!(collapsed.contains("Ctrl+G help"));
+        assert!(!collapsed.contains("F6 browse"), "{collapsed}");
+        assert!(!collapsed.contains("Ctrl+G help"));
         assert!(!collapsed.contains('\u{1b}'));
 
         let backend = TestBackend::new(60, 20);
@@ -10615,16 +10540,15 @@ mod tests {
     }
 
     #[test]
-    fn footer_offers_browse_only_when_there_is_something_to_browse() {
+    fn browse_hint_appears_during_work_and_recedes_at_idle() {
         let mut state = UiState::unconfigured();
         let focus = super::FooterFocus::Composer { menu: false };
         assert!(!footer_hints(&state, &Bindings::default(), focus, 120).contains("browse"));
         state.transcript.append_prompt("hello".into());
-        assert!(footer_hints(&state, &Bindings::default(), focus, 120).contains("F6 browse"));
-        // It survives the 56-column cap that narrower terminals apply.
-        assert!(footer_hints(&state, &Bindings::default(), focus, 56).contains("F6 browse"));
+        for width in [56, 120] {
+            assert!(footer_hints(&state, &Bindings::default(), focus, width).is_empty());
+        }
 
-        // A prompt run with input ready (steering) offers it too, since cards arrive then.
         let mut running = UiState::new("fake".into(), None, None);
         running.view_status = ViewStatus::Running;
         running.interaction_status = crate::reducer::InteractionStatus::Running;
@@ -10648,13 +10572,17 @@ mod tests {
             let screen = render_to_string(width, 20, &state, &PromptEditor::default());
             let lines: Vec<_> = screen.lines().collect();
             let footer = lines[lines.len() - 1].trim_matches('"');
-            assert!(
-                footer.trim_start().starts_with("\u{e0b6}model-x\u{e0b4}"),
-                "{footer}"
-            );
-            assert!(footer.contains("\u{e0b6}ctx"), "{footer}");
+            assert!(footer.trim_start().starts_with("model-x "), "{footer}");
+            assert!(footer.trim_end().ends_with("ctx ~?"), "{footer}");
+            assert!(!footer.contains("help"), "{footer}");
+            let mut active = running_state();
+            active.model = state.model.clone();
+            let screen = render_to_string(width, 20, &active, &PromptEditor::default());
+            let footer = screen.lines().last().unwrap().trim_matches('"');
             // Each hint on the right is a whole key and action, set apart by `│`.
-            let hints_start = footer.find("Ctrl+G").unwrap_or_else(|| panic!("{footer}"));
+            let hints_start = footer
+                .find("Esc interrupt")
+                .unwrap_or_else(|| panic!("{footer}"));
             let hints = footer[hints_start..]
                 .split(" │ ")
                 .map(str::trim)
@@ -10662,7 +10590,7 @@ mod tests {
             assert!(!hints.is_empty(), "{footer}");
             for hint in hints {
                 assert!(
-                    ["Ctrl+G help", "F6 browse", "Ctrl+P panel"].contains(&hint),
+                    ["Esc interrupt", "F6 browse", "Ctrl+P panel"].contains(&hint),
                     "{width}: {hint:?} in {footer}"
                 );
             }
@@ -10805,6 +10733,58 @@ mod tests {
     }
 
     #[test]
+    fn compact_plan_precedes_optional_context() {
+        for (mut state, mode, label) in [
+            (
+                UiState::new("fake".into(), None, None),
+                PermissionMode::Auto,
+                "edits/session plan",
+            ),
+            (running_state(), PermissionMode::Yolo, "YOLO/session plan"),
+        ] {
+            state.mode = AgentMode::Plan;
+            state.mode_confirmed = true;
+            with_permissions(&mut state, mode, None, false);
+            state.context.budget = Some(ContextBudget {
+                estimate: ContextEstimate {
+                    total_tokens: 30_000,
+                },
+                observed_tokens: None,
+                observed_is_current: false,
+                effective_tokens: None,
+                accounting_method: ContextAccountingMethod::FullyEstimated,
+                context_window: Some(100_000),
+                reserve_tokens: 0,
+            });
+            let screen = render_to_string(30, 20, &state, &PromptEditor::default());
+            let footer = screen.lines().last().unwrap();
+            assert!(footer.contains(label), "{screen}");
+            if state.view_status == ViewStatus::Running {
+                assert!(footer.contains("Esc"), "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn compact_plan_preserves_deny() {
+        let mut state = UiState::new("fake".into(), None, None);
+        state.mode = AgentMode::Plan;
+        state.mode_confirmed = true;
+        state.view_status = ViewStatus::WaitingForTrust;
+        state.pending_trust_project_path = Some("/repo".into());
+        with_permissions(&mut state, PermissionMode::Auto, None, false);
+        for notice in [None, Some("Review this change")] {
+            let screen =
+                render_to_string_with_notice(30, 20, &state, &PromptEditor::default(), notice);
+            let footer = screen.lines().last().unwrap();
+            assert!(
+                footer.contains("n deny") && footer.contains("edits/session plan"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
     fn compact_approval_keeps_scope() {
         let mut state = UiState::new("fake".into(), Some("model".into()), None);
         state.view_status = ViewStatus::WaitingForApproval;
@@ -10870,10 +10850,10 @@ mod tests {
             render_to_string(width, height, &state, &PromptEditor::default())
         };
         // The compact row drops the model and effort before the permission.
-        let framed = draw(32, 20);
-        assert!(framed.lines().last().unwrap().contains("YOLO"), "{framed}");
-        assert!(!framed.contains("high"), "{framed}");
-        // Without a composer frame the scope still sits beside the model.
+        let padded = draw(32, 20);
+        assert!(padded.lines().last().unwrap().contains("YOLO"), "{padded}");
+        assert!(!padded.contains("high"), "{padded}");
+        // Short terminals keep the scope on the same row as the model.
         let short = draw(100, 12);
         let footer = short.lines().last().unwrap();
         assert!(
@@ -11700,10 +11680,7 @@ mod tests {
             .unwrap();
         let palette = Palette::default();
         let screen = terminal.backend().to_string();
-        assert!(
-            screen.contains("model-x\u{e0b4} \u{f07b} /srv/wisp \u{f418} feat/deck"),
-            "{screen}"
-        );
+        assert!(screen.contains("model-x /srv/wisp ⑂ feat/deck"), "{screen}");
         let identity = screen.lines().last().unwrap();
         assert!(
             !identity.contains("idle") && !identity.contains("2 MCP"),
@@ -11711,7 +11688,7 @@ mod tests {
         );
         assert!(!identity.contains("Ask"), "{screen}");
         assert!(!screen.contains("#a780c86d"), "{screen}");
-        assert!(screen.contains("ctx 42%\u{e0b4} $0.140"), "{screen}");
+        assert!(screen.contains("ctx 42% $0.140"), "{screen}");
         assert!(screen.contains("Ctrl+G help"), "{screen}");
         assert!(!screen.contains(" bg"), "{screen}");
         assert!(!screen.contains(" sub"), "{screen}");
@@ -11815,7 +11792,7 @@ mod tests {
         state.workspace_cwd = Some(String::new());
         let empty_cwd = render_to_string(140, 20, &state, &PromptEditor::default());
         assert!(
-            empty_cwd.contains("model-x\u{e0b4} 1 MCP off \u{f418} feat/deck"),
+            empty_cwd.contains("model-x 1 MCP off ⑂ feat/deck"),
             "{empty_cwd}"
         );
     }

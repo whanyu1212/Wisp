@@ -17,6 +17,7 @@ import pytest
 from tests.tui_e2e.support import (
     complete_logged_commands,
     context_stats_ready,
+    footer_identity_shows,
     frame_cursor,
     reap,
     run_settled,
@@ -108,6 +109,101 @@ def test_adaptive_footer_tracks_settlement(left: str, right: str) -> None:
 def test_idle_with_branch_and_cost(cost: str) -> None:
     footer = f"◖fake◗ Ask ⑂ trust   ◖ctx ~30%◗ {cost}Ctrl+G help"
     assert run_settled(_frame(footer.encode()))
+
+
+def test_quiet_footer_tracks_settlement_across_partial_repaints() -> None:
+    idle = _frame("\x1b[23;1H› Ask Wisp anything…\x1b[24;1Hfake · high   ctx ~30% Ask".encode())
+    running = _frame(
+        "\x1b[8;1Hfake response to: hello\x1b[23;1H› Steer Wisp…\x1b[K"
+        "\x1b[24;1Hfake · high   ctx ~30% Esc interrupt Ask".encode()
+    )
+    settled = _frame(
+        "\x1b[23;1H› Ask Wisp anything…\x1b[24;1Hfake · high   ctx ~30% Ask\x1b[K".encode()
+    )
+    assert run_settled(idle)
+    assert not run_settled(idle + running, len(idle), b"response")
+    assert not run_settled(idle + running + settled[:-1], len(idle), b"response")
+    assert run_settled(idle + running + settled, len(idle), b"response")
+
+
+@pytest.mark.parametrize(
+    ("footer", "settled"),
+    [
+        ("fake ⑂ stopping   ctx ~30% Ask", True),
+        ("fake   ctx ~30% ↑↓ menu │ Ctrl+G help", True),
+        ("fake   ctx ~30%", True),
+        ("fake stopping    ctx ~30% Ctrl+G help Ask", False),
+        ("fake configuring   ctx ~30% Ask", False),
+        ("fake approval   ctx ~30% n deny Ask", False),
+        ("fake trust   ctx ~30% Ctrl+G help Ask", False),
+        ("fake ✗ error   ctx ~30% Ask", False),
+        ("fake   ctx ~30% Esc Ask", False),
+        ("ctx ~30%", False),
+        ("Read the current ctx ~30%", False),
+        ("│ fake response to: ctx ~30% Ask", False),
+    ],
+)
+def test_quiet_footer_understands_attention(footer: str, settled: bool) -> None:
+    assert run_settled(_frame(footer.encode())) is settled
+
+
+def test_providerless_footer_needs_the_idle_composer() -> None:
+    context = "\x1b[24;91Hctx ~30%"
+    assert run_settled(_frame(("\x1b[22;4H› Ask Wisp anything…" + context).encode()))
+    assert not run_settled(_frame(("\x1b[22;4H› Steer Wisp…" + context).encode()))
+    assert not run_settled(_frame(("A transcript message" + context).encode()))
+
+
+def test_quiet_footer_identity_and_scope() -> None:
+    model = "custom-model · effort"
+    footer = _frame(f"\x1b[24;1H{model} ⑂ plan   ctx ~30% Ask".encode())
+    assert footer_identity_shows(footer, model)
+    assert not footer_identity_shows(footer, "custom-models")
+    assert not footer_identity_shows(footer, "plan")
+    assert footer_identity_shows(_frame(f"{model}   ctx ~30% Ask plan".encode()), "plan")
+    assert not footer_identity_shows(_frame(f"{model} (last confirmed)   ctx ~30%".encode()), model)
+    assert not footer_identity_shows(_frame(f"{model} response in the transcript".encode()), model)
+
+
+@pytest.mark.parametrize("reading", [" Context    ~30%", "~3K · 30% context  /context"])
+def test_quiet_footer_with_docked_context(reading: str) -> None:
+    output = _frame(
+        f"\x1b[5;110H{reading}\x1b[24;1Hfake · high ⑂ plan"
+        "\x1b[24;91HAsk plan\x1b[24;110HTab focus · Ctrl+P hide".encode()
+    )
+    assert context_stats_ready(output)
+    assert run_settled(output)
+    assert footer_identity_shows(output, "fake")
+    assert footer_identity_shows(output, "plan")
+
+
+@pytest.mark.parametrize(
+    ("footer", "settled", "plan"),
+    [
+        ("fake /repo ⑂ main Esc interrupt Ask", False, False),
+        ("fake /repo ⑂ main Ask plan", True, True),
+        ("fake /repo ⑂ Esc Ask", True, False),
+        ("fake /repo ⑂ plan", True, False),
+    ],
+)
+def test_packed_quiet_footer_with_docked_context(footer: str, settled: bool, plan: bool) -> None:
+    output = _frame(
+        f"\x1b[5;110H Context    ~30%\x1b[22;4H› draft\x1b[24;1H{footer}"
+        "     F8 focus · Ctrl+P hide".encode()
+    )
+    assert run_settled(output) is settled
+    assert footer_identity_shows(output, "plan") is plan
+
+
+def test_quiet_footer_with_active_composer() -> None:
+    output = _frame("\x1b[23;1H› Steer Wisp…\x1b[24;1Hfake   ctx ~30% Ask".encode())
+    assert not run_settled(output)
+
+
+def test_welcome_requires_a_complete_frame() -> None:
+    welcome = _frame(b"Browse commands")
+    assert not welcome_ready(welcome[:-1])
+    assert welcome_ready(welcome)
 
 
 def test_run_settled_respects_offset() -> None:

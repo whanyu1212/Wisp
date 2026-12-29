@@ -103,8 +103,8 @@ Expanded shell and process cards show a framed output tail without fading. Click
 retained output. `Left` folds those lines back while keeping the tail open. Output lost to
 retention limits or backend truncation is explicitly marked incomplete or unavailable; expanding
 cannot recover it. Routine tool rows use blank spacing rather than full-width rules. The footer
-offers the browse key (`F6 browse`) when there are transcript rows and room beside the
-current workflow's keys. The key still works when the hint is hidden.
+can show `F6 browse` while Wisp works. After the run ends, the shortcut hints clear.
+Press `F6` to browse or `Ctrl+G` for help at any time in the conversation.
 
 While following the tail, the latest user prompt stays pinned at the top of the conversation pane
 until you scroll away. The live view contains only that prompt and the replies and tools that

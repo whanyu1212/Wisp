@@ -491,7 +491,7 @@ def _response_final_row(rows: Sequence[str]) -> int | None:
 
 def _settled_after_final(rows: Sequence[str]) -> bool:
     final_row = _response_final_row(rows)
-    return final_row is not None and footer_idle(rows[final_row + 1 :])
+    return final_row is not None and final_row < len(rows) - 1 and footer_idle(rows)
 
 
 @dataclass

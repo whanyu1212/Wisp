@@ -201,7 +201,7 @@ def run(wisp: Path, session_dir: Path, history_messages: int = 0) -> dict[str, f
                 response_seen = True
             if response_seen and not quit_sent:
                 # A differential update can omit unchanged composer cells.
-                # Require the idle prompt and its controls in a complete repaint.
+                # Require the idle composer and footer in a complete repaint.
                 frame = (
                     _full_repaint_after(output, settled_redraw_offset)
                     if settled_redraw_offset is not None
@@ -211,8 +211,8 @@ def run(wisp: Path, session_dir: Path, history_messages: int = 0) -> dict[str, f
                 if (
                     frame is not None
                     and b"fake response to: installed wheel smoke" in frame
-                    and b"AskWispanything" in (painted := _painted_text(frame))
-                    and b"Ctrl+Ghelp" in painted
+                    and "›AskWispanything".encode() in (painted := _painted_text(frame))
+                    and b"ctx" in painted
                     and redraw_due
                 ):
                     os.write(terminal_fd, b"\x03")

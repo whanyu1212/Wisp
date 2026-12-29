@@ -34,7 +34,7 @@ composer.
 
 When you ask Wisp to make a change, the workspace keeps the turn readable end to end:
 
-- **Composer and live transcript:** Your prompt sits in a rounded `›` composer above the status line. Assistant Markdown streams into a
+- **Composer and live transcript:** A `›` marks the start of the draft. The composer uses a subtle background where supported. Assistant Markdown streams into a
   `100`-column reading measure while code blocks and tables use the full transcript width, with
   clickable OSC 8 file paths and `http`/`https` links. A `▎` marks your prompt and `✦ Wisp` introduces the reply.
   A thin line connects the work in progress to its live status and clears when the run ends.
@@ -68,9 +68,10 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   scope, context usage and relevant keys. `plan` appears in Plan mode. When space is tight,
   `edits/session` and `cmds/session` identify temporary permissions. The Git branch and folder
   appear when they fit. Wide layouts show session cost here or in the docked Session panel.
-  Choose a Nerd Font Mono for rounded segments and icons. Use `/context` for token and cost
-  details. Activity and elapsed time appear above the draft during a run.
-- **Notices:** Messages appear in the lower composer border or in the status line on short
+  The footer skips a duplicate context percentage while the same reading is visible in the panel.
+  It keeps the warning when the window fills up. Use `/context` for token and cost details.
+  Activity and elapsed time appear above the draft during a run.
+- **Notices:** Messages appear below the draft or in the status line on short
   screens. From the composer, press `Ctrl+G` then `h` to read recent notices, newest first.
   Wisp keeps up to 12 in memory and clears them when it replaces the transcript.
 
@@ -171,7 +172,7 @@ In the compact peek, `Enter` jumps to the transcript card and `x` then `y` stops
 
 ## Steering and follow-ups {#steering-and-follow-ups}
 
-The composer stays live while a run is active so you never have to cancel just to redirect work:
+The composer shows `Steer Wisp…` during an active run. The submit keys have different effects.
 
 - `Alt+Enter` sends a **steering** message injected at the next safe request boundary (after the current
   tool batch finishes).

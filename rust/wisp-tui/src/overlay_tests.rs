@@ -957,8 +957,10 @@ async fn api_key_entry_docks_above_the_composer_and_shows_its_cursor() {
         .expect("API key panel");
     let composer = rows
         .iter()
-        .rposition(|row| row.trim_start().starts_with('╭') && row.trim_end().ends_with('╮'))
-        .expect("composer border");
+        .rposition(|row| row.contains("› keep this"))
+        .expect("retained composer draft")
+        - 1;
+    assert!(rows[composer].trim().is_empty());
     // Docked: the panel's bottom border sits directly above the composer.
     assert_eq!(
         top + usize::from(connection_panel::API_KEY_PANEL_HEIGHT),
@@ -1004,7 +1006,7 @@ async fn panel_key_follows_width() {
     let mut wide = Terminal::new(TestBackend::new(200, 32)).unwrap();
     draw(&mut ui, &mut wide);
     assert!(ui.side_panel.docked());
-    assert!(text(wide.backend().buffer()).contains("Ctrl+P panel"));
+    assert!(text(wide.backend().buffer()).contains("Ctrl+P hide"));
     ui.handle_input(panel_key(), &writer, 8192).await.unwrap();
     draw(&mut ui, &mut wide);
     assert!(!ui.side_panel.docked());
@@ -1014,7 +1016,7 @@ async fn panel_key_follows_width() {
     ui.handle_input(panel_key(), &writer, 8192).await.unwrap();
     draw(&mut ui, &mut wide);
     assert_eq!(ui.active_overlay(), None);
-    assert!(text(wide.backend().buffer()).contains("Ctrl+P panel"));
+    assert!(text(wide.backend().buffer()).contains("Ctrl+P hide"));
 }
 
 #[tokio::test]
