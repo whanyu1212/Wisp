@@ -123,7 +123,7 @@ def secure_tool_path(
             recovery_hint=_outside_workspace_hint(boundary, context),
         )
     if is_protected_path(absolute, context):
-        raise ToolError(f"Access to protected path denied: {raw}")
+        raise _protected_path_error(raw)
     constraint = context.write_constraint
     if write and constraint is not None and constraint.allowed_paths is not None:
         allowed = {
@@ -152,6 +152,19 @@ def secure_tool_path(
     return SecureToolPath(absolute, raw, display)
 
 
+def _protected_path_error(raw: str) -> ToolError:
+    # Only the requested name is safe to echo, even for a symlink target.
+    return ToolError(
+        f"Access to protected path denied: {raw}",
+        failure_code="policy_denied",
+        retryable=False,
+        recovery_hint=(
+            "Use a non-sensitive example or ask for non-sensitive configuration details. "
+            "Do not retry this path through another tool."
+        ),
+    )
+
+
 def _check_resolved_target(resolved: Path, raw: str, boundary: Path, context: ToolContext) -> None:
     # Errors name only the path the caller gave, never the target it resolves to.
     if not context.allow_outside_cwd and context.boundary_for(resolved) is None:
@@ -161,7 +174,7 @@ def _check_resolved_target(resolved: Path, raw: str, boundary: Path, context: To
             recovery_hint=_outside_workspace_hint(boundary, context),
         )
     if is_protected_path(resolved, context):
-        raise ToolError(f"Access to protected path denied: {raw}")
+        raise _protected_path_error(raw)
 
 
 def _outside_workspace_hint(boundary: Path, context: ToolContext) -> str:

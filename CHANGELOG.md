@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Protected files.** Direct requests for protected paths now report a non-retryable
+  `policy_denied` result with guidance to use a non-sensitive example. Searches still
+  omit protected entries.
+
 - **Check outcomes.** The Checks panel shows a timed-out background check as
   inconclusive. The tool-use report tracks observed shell exits and confirmed shell
   timeouts separately, counting each managed process once per metric.
