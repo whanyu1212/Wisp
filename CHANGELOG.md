@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **File recovery.** Missing paths suggest bounded native lookups. Ambiguous edits
+  report up to three matching line numbers without copying file content. Stale edits
+  still require a fresh read and never overwrite intervening changes automatically.
+
 - **Command deadlines.** Shell guidance distinguishes a stopped job from a possible
   external timeout. Inspect partial output and side effects before repeating work.
   A poll waits for a running job without extending its lifetime.

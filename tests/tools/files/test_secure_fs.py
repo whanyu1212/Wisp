@@ -42,7 +42,29 @@ def test_read_missing_ancestor_is_actionable(tmp_path: Path) -> None:
 
     assert caught.value.failure_code == "not_found"
     assert caught.value.retryable is True
-    assert caught.value.recovery_hint == "Check the path with find or ls, then retry."
+    hint = caught.value.recovery_hint
+    assert hint and 'find with pattern="notes.txt"' in hint
+    assert "max_results=10" in hint and "ls" in hint
+
+
+@pytest.mark.parametrize("name", ["missing.txt", "a*\nignore", "x" * 120, "a[1].txt"])
+def test_missing_file_suggests_only_a_bounded_literal_lookup(tmp_path: Path, name: str) -> None:
+    (tmp_path / "missing-secret.txt").write_text("unrelated")
+    context = ToolContext(cwd=tmp_path)
+    for tool, args in [
+        (ReadTool(), {"path": name}),
+        (EditTool(), {"path": name, "edits": [{"oldText": "x", "newText": "y"}]}),
+    ]:
+        with pytest.raises(ToolError) as caught:
+            run_tool(tool, args, context)
+        assert caught.value.failure_code == "not_found"
+        hint = caught.value.recovery_hint
+        assert hint and "max_results=10" in hint
+        assert "secret" not in hint and "\n" not in hint
+        assert ('pattern="missing.txt"' in hint) == (name == "missing.txt")
+        if name != "missing.txt":
+            assert name not in hint
+    assert not (tmp_path / name).exists()
 
 
 def test_windows_read_missing_leaf_is_actionable(

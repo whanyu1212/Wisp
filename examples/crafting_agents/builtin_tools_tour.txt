@@ -85,7 +85,7 @@ def farewell(name):
 # ANCHOR: edit-ambiguous
 > edit {"path": "src/greeting.py", "edits": [{"oldText": "return f\"", "newText": "return f\"> "}]}
 error (invalid_arguments): edits[0].oldText matches 2 places; it must match once
-hint: Include enough surrounding lines in oldText to make it unique.
+hint: First matches start on lines 3, 7. Use read with offset and limit nearby. Include enough surrounding lines in oldText to make it unique.
 # ANCHOR_END: edit-ambiguous
 
 # ANCHOR: edit
