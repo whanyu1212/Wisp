@@ -243,6 +243,30 @@ pub struct ToolResultInput {
     pub nested: crate::script_card::ScriptResult,
 }
 
+impl ToolResultInput {
+    fn managed_outcome(&self) -> Option<crate::transcript::CheckOutcome> {
+        use crate::transcript::CheckOutcome;
+        let state = self.process_state.as_deref()?;
+        let identified = self
+            .process_id
+            .as_deref()
+            .is_some_and(|id| !identity_for_display(id).is_empty());
+        Some(match state {
+            "running" if identified && !self.is_error => CheckOutcome::Running,
+            "completed"
+                if identified
+                    && self.exit_code == Some(0)
+                    && !self.is_error
+                    && self.process_error.is_none() =>
+            {
+                CheckOutcome::Passed
+            }
+            "failed" | "timed_out" => CheckOutcome::Failed,
+            _ => CheckOutcome::Inconclusive,
+        })
+    }
+}
+
 /// A running call's output so far, from one `tool.execution.progress` event.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolProgressInput {
@@ -311,6 +335,11 @@ pub struct ToolCardSnapshot {
     command_offset: Option<usize>,
     /// Tool order includes operations that reuse a background process card.
     pub(crate) call_sequence: u64,
+    /// First sequence still available when this result arrived. Overlapping calls
+    /// cannot establish a rerun, even if the transcript lists them in order.
+    pub(crate) finished_before: Option<u64>,
+    /// Managed shells may finish during the initial wait, without an output envelope.
+    managed_outcome: Option<crate::transcript::CheckOutcome>,
     /// A `start` operation is distinct from running a command whose first word is `start`.
     background_start: bool,
     /// Creation is known even when the write was empty or its diff was too large.
@@ -424,6 +453,8 @@ impl ToolCardSnapshot {
             name: bounded_tool_name(&input.name),
             command_offset: command_offset(input, &action_arguments),
             call_sequence: 0,
+            finished_before: None,
+            managed_outcome: None,
             action_arguments,
             command_summary: command_summary(input),
             background_start: is_background_start(input),
@@ -458,6 +489,36 @@ impl ToolCardSnapshot {
             user_shell: false,
             attached_to_prompt: false,
         }
+    }
+
+    /// Only a recognized command with a confirmed zero exit can pass.
+    pub fn check_outcome(&self) -> Option<crate::transcript::CheckOutcome> {
+        use crate::transcript::CheckOutcome;
+        if self.user_shell
+            || self.command_summary.is_none()
+            || !matches!(
+                self.activity_kind(),
+                ActionKind::Test | ActionKind::Check | ActionKind::Build
+            )
+        {
+            return None;
+        }
+        Some(match self.status {
+            ToolStatus::Requested | ToolStatus::Running => CheckOutcome::Running,
+            ToolStatus::Denied | ToolStatus::Cancelled => CheckOutcome::Cancelled,
+            ToolStatus::Error if self.command_exited_nonzero => CheckOutcome::Failed,
+            ToolStatus::Done | ToolStatus::Error if self.managed_outcome.is_some() => {
+                return self.managed_outcome;
+            }
+            ToolStatus::Done
+                if !self.background_start
+                    && self.process_id.is_none()
+                    && self.exit_code == Some(0) =>
+            {
+                CheckOutcome::Passed
+            }
+            _ => CheckOutcome::Inconclusive,
+        })
     }
 
     /// The exact command for a foreground agent call.
@@ -622,6 +683,7 @@ impl ToolCardSnapshot {
             return false;
         }
         self.status = tool_result_status(input);
+        self.managed_outcome = input.managed_outcome();
         self.command_exited_nonzero =
             self.name == "bash" && input.exit_code.is_some_and(|code| code != 0);
         self.failure_reason = crate::tool_presentation::inline_failure_reason(
@@ -1167,6 +1229,8 @@ pub struct ProcessCardSnapshot {
     pub task_label: Option<String>,
     /// None when the launch is missing, e.g. a poll restored from history.
     pub launch_kind: Option<ActionKind>,
+    /// Distinguish launches even when two checks report the same process id.
+    pub(crate) launch_sequence: Option<u64>,
     pub display_state: ProcessDisplayState,
     pub poll_count: u32,
     pub call_count: u32,
@@ -1189,6 +1253,7 @@ impl ProcessCardSnapshot {
             process_id,
             task_label: None,
             launch_kind: None,
+            launch_sequence: None,
             display_state: ProcessDisplayState::Observed,
             poll_count: 0,
             call_count: 0,
@@ -1435,6 +1500,7 @@ impl ProcessCardSnapshot {
 
         self.task_label = newer.task_label.clone().or_else(|| self.task_label.clone());
         self.launch_kind = newer.launch_kind.or(self.launch_kind);
+        self.launch_sequence = newer.launch_sequence.or(self.launch_sequence);
         self.display_state = newer.display_state;
         self.exit_code = newer.exit_code;
         self.elapsed_ms = newer.elapsed_ms;

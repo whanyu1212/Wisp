@@ -125,7 +125,7 @@ set a width for all views, or double-click it to restore automatic sizing. Narro
 open the panel as a `44`-column overlay.
 
 - **`Session`** shows pending approvals first, followed by the current activity, running
-  processes, unfinished plan and changed files. Select a filename or its directory to open
+  processes, unfinished plan, checks and changed files. Select a filename or its directory to open
   the diff. A partial snapshot is marked, and line totals appear only when all counts are known.
   Recent turns open when work finishes. The Context gauge shows token usage. Expand Context
   for a breakdown, or Performance for speed and cache data. Queue, MCP, Skills and Plugins
@@ -136,6 +136,12 @@ open the panel as a `44`-column overlay.
   processes even if you folded Running. `Ctrl+T` opens `/tree`. Press `t` (or
   expand with `f`) to open the **parallel turn and subagent swimlane waterfall timeline**, showing
   wall-clock Gantt spans for parallel tool batches, nested subagent calls, and codemode scripts.
+- **Checks** in Session tracks recognized test, lint, type-check and build commands for the
+  latest turn. Select a row to open its command and retained output. When a failed command
+  runs again in the same working directory, each attempt stays selectable. Only a confirmed
+  successful exit earns **Passed on rerun**. A cancelled or inconclusive retry leaves the
+  failure open. Overlapping calls, background launches and calls without a known working
+  directory stay separate. The closing transcript row shows the same passed count when it fits.
 - **`Files`:** Session-touched files above a lazy-loaded project file tree with Git status and
   Material Design icons (use a [Nerd Fonts](https://www.nerdfonts.com/) v3 Mono font). Click a file
   or press `Enter` for a read-only inline preview, press `e` to open it in `$VISUAL` / `$EDITOR` /

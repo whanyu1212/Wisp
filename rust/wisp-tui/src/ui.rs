@@ -9002,7 +9002,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{screen}"));
         let summary = lines
             .iter()
-            .position(|line| line.contains("⊘ Cancelled · 4.0s · 1 tool"))
+            .position(|line| line.contains("⊘ Cancelled · 0/1 check passed · 4.0s · 1 tool"))
             .unwrap_or_else(|| panic!("{screen}"));
         assert!(summary > card, "{screen}");
     }

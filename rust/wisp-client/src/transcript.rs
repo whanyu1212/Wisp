@@ -5,6 +5,8 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod checks;
+pub use checks::{Check, CheckAttempt, CheckOutcome, TurnChecks};
 mod recovery;
 pub use recovery::LiveHistoryGap;
 
@@ -2107,6 +2109,11 @@ impl Transcript {
             return;
         }
         binding.resolved = true;
+        let entry_id = binding.entry_id;
+        let next_sequence = self.next_tool_sequence;
+        if let TranscriptEntryKind::Tool(card) = &mut self.entry_mut(entry_id).kind {
+            card.finished_before = Some(next_sequence);
+        }
         self.resolved_call_order.push_back(call_id.to_owned());
         self.evict_resolved_tool_bindings();
     }
@@ -2189,6 +2196,7 @@ impl Transcript {
         if let Some(launch) = self.process_launch(process_id) {
             card.task_label = Some(launch.display_arguments());
             card.launch_kind = Some(launch.activity_kind());
+            card.launch_sequence = Some(launch.call_sequence);
         }
         self.push_card(TranscriptEntryKind::Process(Box::new(card)))
     }
@@ -3662,6 +3670,257 @@ mod tests {
             images: Vec::new(),
             image_parts: Vec::new(),
         }
+    }
+
+    fn check_result(id: &str, exit: Option<i64>) -> ToolResultInput {
+        let mut done = result(id, "0 failed");
+        done.name = "bash".into();
+        done.exit_code = exit;
+        done.output_has_exit_status = exit.is_some();
+        done
+    }
+
+    #[test]
+    fn checks_recover_only_after_matching_exit() {
+        let mut transcript = Transcript::default();
+        transcript.set_tool_cwd("/repo");
+        let test = |id| {
+            call(
+                id,
+                "bash",
+                serde_json::json!({"command":"pytest tests/client.py"}),
+            )
+        };
+        let first = transcript.observe_tool_call(test("first"));
+        transcript.observe_tool_result(check_result("first", Some(1)));
+        transcript.observe_tool_call(call(
+            "edit",
+            "edit",
+            serde_json::json!({"path":"client.py"}),
+        ));
+        transcript.observe_tool_call(call(
+            "lint",
+            "bash",
+            serde_json::json!({"command":"ruff check src"}),
+        ));
+        transcript.observe_tool_result(check_result("lint", Some(0)));
+        let retry = transcript.observe_tool_call(test("retry"));
+        let pending = transcript.checks_through(retry);
+        assert_eq!(pending.passed(), 1);
+        assert_eq!(pending.checks[0].outcome, CheckOutcome::Failed);
+        assert_eq!(pending.checks[0].attempts[1].outcome, CheckOutcome::Running);
+        let mut cancelled = check_result("retry", None);
+        cancelled.process_state = Some("cancelled".into());
+        transcript.observe_tool_result(cancelled);
+        let pending = transcript.checks_through(retry);
+        assert_eq!(pending.checks[0].outcome, CheckOutcome::Failed);
+        assert_eq!(
+            pending.checks[0].attempts[1].outcome,
+            CheckOutcome::Cancelled
+        );
+        let denied = transcript.observe_tool_call(test("denied"));
+        transcript.observe_approval_resolved("denied", false, None);
+        assert_eq!(
+            transcript.checks_through(denied).checks[0].outcome,
+            CheckOutcome::Failed
+        );
+        let last = transcript.observe_tool_call(test("last"));
+        transcript.observe_tool_result(check_result("last", Some(0)));
+        let report = transcript.checks_through(last);
+        assert_eq!((report.passed(), report.checks.len()), (2, 2));
+        assert_eq!(
+            report.checks[0]
+                .attempts
+                .iter()
+                .map(|a| a.entry)
+                .collect::<Vec<_>>(),
+            [first, retry, denied, last]
+        );
+        let prompt = transcript.append_prompt("Next".into());
+        assert!(transcript.checks_through(prompt).checks.is_empty());
+    }
+
+    #[test]
+    fn checks_keep_failure_for_retry_after_overlap() {
+        let mut transcript = Transcript::default();
+        transcript.set_tool_cwd("/repo");
+        let test = |id| call(id, "bash", serde_json::json!({"command":"pytest"}));
+        let first = transcript.observe_tool_call(test("first"));
+        let overlap = transcript.observe_tool_call(test("overlap"));
+        transcript.observe_tool_result(check_result("first", Some(1)));
+        transcript.observe_tool_result(check_result("overlap", Some(0)));
+        let retry = transcript.observe_tool_call(test("retry"));
+        transcript.observe_tool_result(check_result("retry", Some(0)));
+
+        let report = transcript.checks_through(retry);
+        assert_eq!((report.passed(), report.checks.len()), (2, 2));
+        assert_eq!(report.checks[0].attempts[0].entry, first);
+        assert_eq!(report.checks[0].attempts[1].entry, retry);
+        assert_eq!(report.checks[1].attempts[0].entry, overlap);
+    }
+
+    #[test]
+    fn checks_keep_ambiguous_attempts_separate() {
+        for (base, args, overlap) in [
+            (None, serde_json::json!({"command":"pytest"}), false),
+            (
+                Some("/other"),
+                serde_json::json!({"command":"pytest"}),
+                false,
+            ),
+            (
+                Some("/repo"),
+                serde_json::json!({"command":"pytest","cwd":"lib"}),
+                false,
+            ),
+            (
+                Some("/repo"),
+                serde_json::json!({"command":"pytest -q"}),
+                false,
+            ),
+            (Some("/repo"), serde_json::json!({"command":"pytest"}), true),
+        ] {
+            let mut transcript = Transcript::default();
+            if base.is_some() {
+                transcript.set_tool_cwd("/repo");
+            }
+            transcript.observe_tool_call(call(
+                "first",
+                "bash",
+                serde_json::json!({"command":"pytest"}),
+            ));
+            if !overlap {
+                transcript.observe_tool_result(check_result("first", Some(1)));
+            }
+            if let Some(base) = base {
+                transcript.set_tool_cwd(base);
+            }
+            let last = transcript.observe_tool_call(call("second", "bash", args));
+            transcript.observe_tool_result(check_result("second", Some(0)));
+            if overlap {
+                transcript.observe_tool_result(check_result("first", Some(1)));
+            }
+            let report = transcript.checks_through(last);
+            assert_eq!((report.checks.len(), report.passed()), (2, 1));
+            assert_eq!(report.checks[0].outcome, CheckOutcome::Failed);
+        }
+    }
+
+    #[test]
+    fn checks_resolve_early_process_exit_by_identity() {
+        let mut transcript = Transcript::default();
+        let launch = transcript.observe_tool_call(call(
+            "launch",
+            "bash",
+            serde_json::json!({"operation":"start","command":"cargo test"}),
+        ));
+        transcript.observe_process_ended(
+            "other",
+            "cargo test",
+            ProcessDisplayState::Completed,
+            Some(0),
+            50,
+        );
+        let failed = transcript.observe_process_ended(
+            "proc",
+            "cargo test",
+            ProcessDisplayState::Failed,
+            Some(1),
+            100,
+        );
+        let mut started = check_result("launch", None);
+        started.process_id = Some(bounded_identity("proc"));
+        started.process_state = Some("running".into());
+        transcript.observe_tool_result(started);
+        let report = transcript.checks_through(launch);
+        assert_eq!(report.checks[0].outcome, CheckOutcome::Failed);
+        assert_eq!(report.checks[0].attempts[0].process, failed);
+    }
+
+    #[test]
+    fn checks_use_terminal_evidence_from_initial_background_wait() {
+        for (state, code, expected) in [
+            ("completed", Some(0), CheckOutcome::Passed),
+            ("completed", None, CheckOutcome::Inconclusive),
+            ("failed", Some(1), CheckOutcome::Failed),
+            ("timed_out", None, CheckOutcome::Failed),
+            ("cancelled", None, CheckOutcome::Cancelled),
+            ("running", Some(0), CheckOutcome::Running),
+        ] {
+            let mut transcript = Transcript::default();
+            let entry = transcript.observe_tool_call(call(
+                "test",
+                "bash",
+                serde_json::json!({"operation":"start","command":"cargo test"}),
+            ));
+            let mut done = check_result("test", code);
+            done.output_has_exit_status = false;
+            done.process_id = Some(bounded_identity("proc"));
+            done.process_state = Some(state.into());
+            transcript.observe_tool_result(done);
+            assert_eq!(transcript.checks_through(entry).checks[0].outcome, expected);
+        }
+    }
+
+    #[test]
+    fn checks_require_exit_evidence_and_known_launches() {
+        let mut transcript = Transcript::default();
+        for cmd in [
+            "echo pytest",
+            "cargo fmt",
+            "pytest --collect-only",
+            "pytest --cache-show",
+            "npm run check --if-present",
+            "uv run ruff check --exit-zero .",
+            "ruff check -e",
+            "cargo test || true",
+            "pytest …",
+        ] {
+            let entry =
+                transcript.observe_tool_call(call(cmd, "bash", serde_json::json!({"command":cmd})));
+            assert!(transcript.checks_through(entry).checks.is_empty());
+        }
+        let build = transcript.observe_tool_call(call(
+            "build",
+            "bash",
+            serde_json::json!({"command":"cargo build"}),
+        ));
+        transcript.observe_tool_result(check_result("build", None));
+        assert_eq!(
+            transcript.checks_through(build).checks[0].outcome,
+            CheckOutcome::Inconclusive
+        );
+        let launch = transcript.observe_tool_call(call(
+            "start",
+            "bash",
+            serde_json::json!({"operation":"start","command":"cargo test"}),
+        ));
+        let mut started = check_result("start", None);
+        started.process_id = Some(bounded_identity("proc"));
+        started.process_state = Some("running".into());
+        transcript.observe_tool_result(started);
+        transcript.observe_process_ended(
+            "other",
+            "cargo test",
+            ProcessDisplayState::Completed,
+            Some(0),
+            1700,
+        );
+        assert_eq!(
+            transcript.checks_through(launch).checks[1].outcome,
+            CheckOutcome::Running
+        );
+        let process = transcript.observe_process_ended(
+            "proc",
+            "cargo test",
+            ProcessDisplayState::Completed,
+            Some(0),
+            2100,
+        );
+        let report = transcript.checks_through(launch);
+        assert_eq!((report.checks.len(), report.passed()), (2, 1));
+        assert_eq!(report.checks[1].attempts[0].process, process);
+        assert_eq!(report.checks[1].attempts[0].duration_ms, Some(2100));
     }
 
     #[test]
