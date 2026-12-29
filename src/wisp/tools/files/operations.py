@@ -6,9 +6,9 @@ import errno
 import os
 import shlex
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from itertools import pairwise
+from itertools import islice, pairwise
 from pathlib import Path
 from typing import TextIO
 from uuid import uuid4
@@ -30,6 +30,7 @@ from wisp.tools.files.secure_fs import (
     OpenParent,
     SecureToolPath,
     file_version,
+    missing_path_error,
     open_file,
     open_parent,
     open_windows_parent,
@@ -849,12 +850,7 @@ def _atomic_edit(
     with open_parent(path) as parent:
         initial = stat_leaf(parent)
         if initial is None:
-            raise ToolError(
-                f"File does not exist: {path.display}",
-                failure_code="not_found",
-                retryable=True,
-                recovery_hint="Check the path with find or ls, then retry.",
-            )
+            raise missing_path_error(path.display)
         descriptor = _open_existing(parent, initial)
         try:
             opened = os.fstat(descriptor)
@@ -1043,12 +1039,7 @@ def _atomic_edit_windows(
     with open_windows_parent(path):
         initial = _windows_leaf_info(path)
         if initial is None:
-            raise ToolError(
-                f"File does not exist: {path.display}",
-                failure_code="not_found",
-                retryable=True,
-                recovery_hint="Check the path with find or ls, then retry.",
-            )
+            raise missing_path_error(path.display)
         initial_version = file_version(initial)
         with open_file(path) as descriptor:
             opened = os.fstat(descriptor)
@@ -1159,19 +1150,23 @@ def _locate_edit(original: str, old_text: str, new_text: str, index: int) -> tup
         ToolError: When ``oldText`` matches nowhere, or more than one place.
     """
 
-    occurrences = _find_occurrences(original, old_text)
-    if len(occurrences) == 1:
-        return occurrences[0], occurrences[0] + len(old_text), new_text
-    if len(occurrences) > 1:
-        raise _ambiguous_edit_error(index, len(occurrences))
+    offset = _unique_edit_match(
+        _find_occurrences(original, old_text),
+        index,
+        line_number=lambda pos: _read_line_number(original, pos),
+    )
+    if offset is not None:
+        return offset, offset + len(old_text), new_text
 
     file_lines = _line_spans(original)
     old_lines, ends_with_newline = _edit_lines(old_text)
-    windows = _matching_line_windows(original, file_lines, old_lines, str.rstrip)
-    if len(windows) > 1:
-        raise _ambiguous_edit_error(index, len(windows))
-    if windows:
-        matched = file_lines[windows[0] : windows[0] + len(old_lines)]
+    first = _unique_edit_match(
+        _matching_line_windows(original, file_lines, old_lines, str.rstrip),
+        index,
+        line_number=lambda row: _read_line_number(original, file_lines[row].start),
+    )
+    if first is not None:
+        matched = file_lines[first : first + len(old_lines)]
         endings = {original[line.end : line.end_with_newline] for line in matched}
         endings.discard("")
         if endings == {"\r\n"}:
@@ -1179,10 +1174,10 @@ def _locate_edit(original: str, old_text: str, new_text: str, index: int) -> tup
         end = matched[-1].end_with_newline if ends_with_newline else matched[-1].end
         return matched[0].start, end, new_text
 
-    indented = _matching_line_windows(original, file_lines, old_lines, str.strip)
-    if indented:
+    indented = next(_matching_line_windows(original, file_lines, old_lines, str.strip), None)
+    if indented is not None:
         raise ToolError(
-            f"edits[{index}].oldText matches line {indented[0] + 1} only if indentation is ignored",
+            f"edits[{index}].oldText matches line {indented + 1} only if indentation is ignored",
             failure_code="stale_input",
             retryable=True,
             recovery_hint="Reread those lines and copy their exact indentation into oldText.",
@@ -1191,16 +1186,47 @@ def _locate_edit(original: str, old_text: str, new_text: str, index: int) -> tup
         f"edits[{index}].oldText was not found in the file",
         failure_code="stale_input",
         retryable=True,
-        recovery_hint="Reread the relevant file range and retry with current exact text.",
+        recovery_hint="Use grep (literal=true) for a stable fragment, then read nearby lines.",
     )
 
 
-def _ambiguous_edit_error(index: int, count: int) -> ToolError:
-    return ToolError(
+def _read_line_number(text: str, offset: int) -> int:
+    # read uses universal newlines. Count bare CR too, but not the CR in
+    # a CRLF pair, even if the match begins on that pair's LF.
+    lf = text.count("\n", 0, offset)
+    cr = text.count("\r", 0, offset)
+    return 1 + lf + cr - text.count("\r\n", 0, offset + 1)
+
+
+def _unique_edit_match(
+    matches: Iterator[int], index: int, *, line_number: Callable[[int], int]
+) -> int | None:
+    """Retain only the first three locations, even for millions of overlapping matches.
+
+    Args:
+        matches (Iterator[int]): Matching offsets or line indices in file order.
+        index (int): Index of the requested replacement.
+        line_number (Callable[[int], int]): Convert a match to a one-based line.
+
+    Returns:
+        int | None: The sole match, or None if no match exists.
+
+    Raises:
+        ToolError: More than one location matches.
+    """
+    sample = list(islice(matches, 3))
+    if len(sample) < 2:
+        return sample[0] if sample else None
+    count = len(sample) + sum(1 for _ in matches)
+    lines = ", ".join(str(line_number(position)) for position in sample)
+    raise ToolError(
         f"edits[{index}].oldText matches {count} places; it must match once",
         failure_code="invalid_arguments",
         retryable=True,
-        recovery_hint="Include enough surrounding lines in oldText to make it unique.",
+        recovery_hint=(
+            f"First matches start on lines {lines}. Use read with offset and limit nearby. "
+            "Include enough surrounding lines in oldText to make it unique."
+        ),
     )
 
 
@@ -1238,18 +1264,16 @@ def _matching_line_windows(
     file_lines: list[_LineSpan],
     old_lines: list[str],
     normalize: Callable[[str], str],
-) -> list[int]:
-    """Return the first line of every run of file lines equal to ``old_lines``."""
+) -> Iterator[int]:
+    """Yield the first line of every run of file lines equal to ``old_lines``."""
 
     wanted = [normalize(line) for line in old_lines]
     if not any(wanted):
-        return []
+        return
     keys = [normalize(original[line.start : line.end]) for line in file_lines]
-    return [
-        first
-        for first in range(len(keys) - len(wanted) + 1)
-        if keys[first : first + len(wanted)] == wanted
-    ]
+    for first in range(len(keys) - len(wanted) + 1):
+        if keys[first : first + len(wanted)] == wanted:
+            yield first
 
 
 def _match_line_endings(original: str, old_text: str, new_text: str) -> tuple[str, str]:
@@ -1545,12 +1569,11 @@ def _parse_edits(arguments: Mapping[str, object]) -> list[tuple[str, str]]:
     return edits
 
 
-def _find_occurrences(text: str, needle: str) -> list[int]:
-    positions: list[int] = []
+def _find_occurrences(text: str, needle: str) -> Iterator[int]:
     start = 0
     while True:
         position = text.find(needle, start)
         if position == -1:
-            return positions
-        positions.append(position)
+            return
+        yield position
         start = position + 1

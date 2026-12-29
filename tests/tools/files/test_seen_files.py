@@ -51,9 +51,10 @@ def test_refuses_file_changed_since_read(
     # The user edits the file outside the model's view; "old" still matches.
     target.write_text("old\nuser line\n", encoding="utf-8")
 
-    with pytest.raises(ToolError, match="a.txt changed since it was last read"):
+    with pytest.raises(ToolError, match="a.txt changed since it was last read") as caught:
         run_tool(tool, arguments, context)
 
+    assert caught.value.recovery_hint and "preserve" in caught.value.recovery_hint
     assert target.read_text(encoding="utf-8") == "old\nuser line\n"
 
 

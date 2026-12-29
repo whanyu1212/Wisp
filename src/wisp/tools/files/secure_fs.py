@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import sys
 from collections.abc import Iterator
@@ -179,12 +180,27 @@ def _display(path: Path, cwd: Path) -> str:
         return str(path)
 
 
-def _not_found_error(path: SecureToolPath) -> ToolError:
+def missing_path_error(display: str) -> ToolError:
+    """Suggest a bounded lookup without reading siblings or turning input into a glob.
+
+    Args:
+        display (str): Requested path as shown to the caller.
+
+    Returns:
+        ToolError: A retryable missing-path error with native tool guidance.
+    """
+    name = os.path.basename(display)
+    lookup = "find with a narrow filename pattern"
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}", name):
+        lookup = f'find with pattern="{name}"'
     return ToolError(
-        f"File does not exist: {path.display}",
+        f"File does not exist: {display}",
         failure_code="not_found",
         retryable=True,
-        recovery_hint="Check the path with find or ls, then retry.",
+        recovery_hint=(
+            f"Use {lookup}, max_results=10 or ls on the nearest known directory. "
+            "Confirm the path with read before editing. Do not guess a write target."
+        ),
     )
 
 
@@ -244,7 +260,7 @@ def open_windows_parent(path: SecureToolPath, *, create: bool = False) -> Iterat
         yield current
     except OSError as exc:
         if exc.errno == errno.ENOENT:
-            raise _not_found_error(path) from exc
+            raise missing_path_error(path.display) from exc
         raise ToolError(f"Could not securely open parent for {path.display}: {exc}") from exc
     finally:
         _close_windows_guards(guards)
@@ -283,12 +299,7 @@ def _open_child_directory(
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
             raise ToolError(f"Path contains a symbolic link or non-directory: {display}") from exc
         if exc.errno == errno.ENOENT:
-            raise ToolError(
-                f"File does not exist: {display}",
-                failure_code="not_found",
-                retryable=True,
-                recovery_hint="Check the path with find or ls, then retry.",
-            ) from exc
+            raise missing_path_error(display) from exc
         raise ToolError(f"Could not open directory {display}: {exc}") from exc
 
 
@@ -311,7 +322,7 @@ def open_parent(path: SecureToolPath, *, create: bool = False) -> Iterator[OpenP
                     pass
                 except OSError as exc:
                     raise ToolError(f"Could not create directory {walked}: {exc}") from exc
-            child = _open_child_directory(current, part, display=str(walked))
+            child = _open_child_directory(current, part, display=path.display)
             os.close(current)
             current = child
         yield OpenParent(path, current, parts[-1])
@@ -372,7 +383,7 @@ def open_file(path: SecureToolPath) -> Iterator[int]:
             guards = _open_windows_directory_guards(path.path.parent)
         except OSError as exc:
             if exc.errno == errno.ENOENT:
-                raise _not_found_error(path) from exc
+                raise missing_path_error(path.display) from exc
             raise ToolError(f"Could not securely open file {path.display}: {exc}") from exc
         descriptor = -1
         try:
@@ -384,7 +395,7 @@ def open_file(path: SecureToolPath) -> Iterator[int]:
             yield descriptor
         except OSError as exc:
             if exc.errno == errno.ENOENT:
-                raise _not_found_error(path) from exc
+                raise missing_path_error(path.display) from exc
             raise ToolError(f"Could not securely open file {path.display}: {exc}") from exc
         finally:
             if descriptor >= 0:
@@ -396,7 +407,7 @@ def open_file(path: SecureToolPath) -> Iterator[int]:
         try:
             descriptor = os.open(parent.leaf, _FILE_FLAGS, dir_fd=parent.fd)
         except FileNotFoundError as exc:
-            raise _not_found_error(path) from exc
+            raise missing_path_error(path.display) from exc
         except OSError as exc:
             if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                 raise ToolError(f"Symbolic links are not allowed: {path.selected}") from exc
@@ -418,7 +429,7 @@ def open_directory(path: SecureToolPath) -> Iterator[int | Path]:
             guards = _open_windows_directory_guards(path.path)
         except OSError as exc:
             if exc.errno == errno.ENOENT:
-                raise _not_found_error(path) from exc
+                raise missing_path_error(path.display) from exc
             raise ToolError(f"Could not securely open directory {path.display}: {exc}") from exc
         try:
             yield path.path
@@ -428,14 +439,12 @@ def open_directory(path: SecureToolPath) -> Iterator[int | Path]:
 
     parts = _parts(path.path)
     current = _open_root(path.path, readable=not parts)
-    walked = Path(path.path.anchor)
     try:
         for index, part in enumerate(parts):
-            walked /= part
             child = _open_child_directory(
                 current,
                 part,
-                display=str(walked),
+                display=path.display,
                 readable=index == len(parts) - 1,
             )
             os.close(current)

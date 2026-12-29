@@ -685,6 +685,28 @@ def test_edit_whitespace_match_ambiguous(tmp_path: Path) -> None:
         _edit(tmp_path, b"pass \npass  \n", ("pass", "return"))
 
 
+@pytest.mark.parametrize(
+    ("content", "needle", "places", "lines"),
+    [
+        (b"header\nsame\nprivate value\nsame\nsame\nsame\n", "same", 4, "2, 4, 5"),
+        (b"header\rsame\rsame\r", "same", 2, "2, 3"),
+        (b"header\rtitle\npass \npass \n", "pass\n", 2, "3, 4"),
+        (b"aaab\r\nprivate value\r\naab\r\n", "aa", 3, "1, 1, 3"),
+        (b"header\npass  \nprivate value\npass \n", "pass\n", 2, "2, 4"),
+    ],
+)
+def test_ambiguous_edit_locates_matches_without_copying_content(
+    tmp_path: Path, content: bytes, needle: str, places: int, lines: str
+) -> None:
+    with pytest.raises(ToolError, match=f"matches {places} places") as raised:
+        _edit(tmp_path, content, (needle, "new"))
+    hint = raised.value.recovery_hint
+    assert hint and f"lines {lines}." in hint
+    assert "private value" not in hint
+    assert "offset" in hint and "limit" in hint
+    assert (tmp_path / "file.txt").read_bytes() == content
+
+
 def test_edit_reports_indentation_mismatch(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="matches line 2 only if indentation is ignored") as raised:
         _edit(tmp_path, b"def f():\n\treturn 1\n", ("    return 1", "    return 2"))

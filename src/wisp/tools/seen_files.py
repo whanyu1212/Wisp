@@ -63,7 +63,10 @@ class SeenFiles:
                 f"{display} changed since it was last read",
                 failure_code="stale_input",
                 retryable=True,
-                recovery_hint="Read the file again, then retry with its current contents.",
+                recovery_hint=(
+                    "Read the file again and preserve intervening changes. "
+                    "Rebuild the edit from current text."
+                ),
             )
 
 
