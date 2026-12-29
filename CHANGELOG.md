@@ -10,7 +10,7 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.23.1 — Unreleased
+## 0.24.0 — Unreleased
 
 - **Repeated tool calls.** Direct `skill` calls can return a short reminder when the same
   instructions are still in context. Pass `refresh: true` to request the text again.
@@ -26,6 +26,9 @@ this policy.
   checks for declared command prerequisites and separate hints from `allowed-tools`.
   Skill catalog entries now carry nullable `prerequisites` in live RPC. `/mcp` suggests
   recovery steps for failed launchers, timeouts, connection and tool discovery errors.
+
+- **Shell exit hints.** Wisp explains when a search may have found no matches or a
+  pipeline reader may have closed early. The original exit status stays visible.
 
 - **Temporary GPT profiles.** `wisp tui --profile quick` runs GPT-6.2 Sol at `medium`.
   `default` and `research` run GPT-6.3 Astra at `high`, `deep` at `xhigh`, and `hardest`
@@ -46,7 +49,17 @@ this policy.
   expandable row like `Edited 2 files · Ran 7 commands · Read 1 file, 1 search`. Each edited
   or read path counts once in its category. The dock lists active work without streaming
   output and folds finished work by default. Open `/ps` for process details.
-  The summary also counts missing files on
+
+- **Compatibility.** Upgrade the backend and clients together to `0.24.0`. Live RPC
+  clients must accept `prerequisites` on skill catalog entries, including `null`.
+  Existing sessions need no migration.
+
+<!-- Keeps links to the pre-release "0.23.1 — Unreleased" heading working. -->
+<a id="0231--unreleased"></a>
+
+## 0.23.1 — 2026-12-29
+
+- **Quieter transcript in Low verbosity.** The Activity row counts missing files on
   `read` and simple `rg` or `grep` searches that exit 1 without output. When the same
   command succeeds after consecutive failures in the same directory, you can see
   `✓ Passed after 2 retries · cargo test`. Expand the row to inspect each attempt.
