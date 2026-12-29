@@ -83,9 +83,15 @@ impl Transcript {
                 .zip(card.display_base.as_deref())
                 .filter(|(_, base)| !base.is_empty())
                 .map(|(command, base)| (base, command, card.action_arguments.as_str()));
+            // An overlapping success must leave the failure available for a
+            // later attempt that really did start after the failure.
             let prior = key
-                .and_then(|key| failures.remove(&key))
-                .filter(|&(_, next)| next <= card.call_sequence);
+                .filter(|key| {
+                    failures
+                        .get(key)
+                        .is_some_and(|&(_, next)| next <= card.call_sequence)
+                })
+                .and_then(|key| failures.remove(&key));
             let index = prior.map_or(report.checks.len(), |(index, _)| index);
             if index == report.checks.len() {
                 report.checks.push(Check {

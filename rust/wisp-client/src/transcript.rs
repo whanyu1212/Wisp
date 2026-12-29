@@ -3741,6 +3741,25 @@ mod tests {
     }
 
     #[test]
+    fn checks_keep_failure_for_retry_after_overlap() {
+        let mut transcript = Transcript::default();
+        transcript.set_tool_cwd("/repo");
+        let test = |id| call(id, "bash", serde_json::json!({"command":"pytest"}));
+        let first = transcript.observe_tool_call(test("first"));
+        let overlap = transcript.observe_tool_call(test("overlap"));
+        transcript.observe_tool_result(check_result("first", Some(1)));
+        transcript.observe_tool_result(check_result("overlap", Some(0)));
+        let retry = transcript.observe_tool_call(test("retry"));
+        transcript.observe_tool_result(check_result("retry", Some(0)));
+
+        let report = transcript.checks_through(retry);
+        assert_eq!((report.passed(), report.checks.len()), (2, 2));
+        assert_eq!(report.checks[0].attempts[0].entry, first);
+        assert_eq!(report.checks[0].attempts[1].entry, retry);
+        assert_eq!(report.checks[1].attempts[0].entry, overlap);
+    }
+
+    #[test]
     fn checks_keep_ambiguous_attempts_separate() {
         for (base, args, overlap) in [
             (None, serde_json::json!({"command":"pytest"}), false),
