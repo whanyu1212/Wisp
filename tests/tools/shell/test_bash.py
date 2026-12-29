@@ -661,6 +661,8 @@ def test_bash_tool_reports_resumable_timeout_as_terminal_state(tmp_path: Path) -
                 )
 
             assert result.text.startswith(f"Process {process_id} timed out")
+            assert "inconclusive" in result.text
+            assert "lifetime_seconds" in result.text
             assert result.data["process_state"] == "timed_out"
             assert result.data["output_has_exit_status"] is False
             assert "exit_code" not in result.data

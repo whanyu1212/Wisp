@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from wisp.tools.context import ToolContext
+from wisp.tools.shell.diagnostics import command_exit_hint
 from wisp.tools.shell.tool import BashTool
 
 pytestmark = pytest.mark.process
@@ -117,3 +118,39 @@ def test_tiny_budget_keeps_exit_status_without_optional_hint(tmp_path: Path) -> 
             await bash.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 30 pytest",
+        "timeout 1 true; timeout 2 sleep 10;",
+        "gtimeout 2.5m cargo test",
+        "set -o pipefail; timeout 360 uv run pytest | tail -20",
+        "set -o pipefail; DIR=$HOME; timeout 120 npm ci | tail && timeout 320 npm test | tail",
+    ],
+)
+def test_wrapper_exit_is_only_a_possible_timeout(command: str) -> None:
+    hint = command_exit_hint(command, 124, "partial", "")
+    assert hint and "may have timed out" in hint
+    assert command_exit_hint(command, 1, "", "") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "exit 124",
+        "printf 'timeout 30 pytest'",
+        "timeout 30 true; exit 124",
+        "timeout 0 false",
+        "timeout 2",
+        "echo timeout 2 test",
+        "echo ';' timeout 1 cmd",
+        "echo 'x; timeout 1 cmd'",
+        "timeout 1 cmd && exit 124",
+        "timeout 1 true & exit 124",
+        "timeout 1 cmd | exit 124",
+    ],
+)
+def test_unrelated_status_is_not_a_timeout(command: str) -> None:
+    assert command_exit_hint(command, 124, "", "") is None

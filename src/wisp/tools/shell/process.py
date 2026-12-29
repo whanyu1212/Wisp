@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 import anyio
 
 from wisp.tools.result import ToolError
+from wisp.tools.shell.diagnostics import TIMEOUT_RECOVERY
 from wisp.tools.shell.seatbelt import active_seatbelt, cleanup_ephemeral_dir
 from wisp.tools.shell.watchdog import WatchedCommand, release_command, watch_command
 from wisp.tools.truncation import TruncatedText, truncate_text_middle, truncate_text_tail
@@ -304,9 +305,7 @@ async def _run_shell(
             _format_timeout_error_message(timeout, stdout_tail, stderr_tail),
             failure_code="timeout",
             retryable=True,
-            recovery_hint=(
-                "The result is inconclusive; retry with a suitable timeout if appropriate."
-            ),
+            recovery_hint=TIMEOUT_RECOVERY,
         ) from exc
     except asyncio.CancelledError:
         cleanup_task = asyncio.create_task(_kill_process_tree_and_wait(process))
