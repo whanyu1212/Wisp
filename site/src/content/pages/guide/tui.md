@@ -118,14 +118,17 @@ Press `F8` to move keyboard focus into it. The active tab changes colour and the
 lights up. Use `[` / `]` to switch tabs, `f` to expand the active view and `Esc` to return to
 your draft.
 
-On wide terminals, the side panel docks beside the transcript—growing automatically up to a
-`76`-column cap while preserving the `100`-column prose measure—and its left border can be dragged
-wider (double-click to reset). Narrow terminals open it as a `44`-column overlay.
+At `148` columns or more, the panel docks beside the transcript. Session uses `40` columns.
+Files and the timeline grow from `44` to `76` columns as space allows. Drag the left edge to
+set a width for all views, or double-click it to restore automatic sizing. Narrower terminals
+open the panel as a `44`-column overlay.
 
-- **`Session`:** Running commands and subagents, items needing attention and changed files
-  come first. Select a file to open its diff. An unfinished plan opens automatically, and recent
-  turns open when idle. Expand Context for token usage, speed and cache details. Queue, MCP,
-  Skills and Plugins also expand independently. Empty sections disappear.
+- **`Session`** shows pending approvals first, followed by the current activity, running
+  processes, unfinished plan and changed files. Select a filename or its directory to open
+  the diff. A partial snapshot is marked, and line totals appear only when all counts are known.
+  Recent turns open when work finishes. The Context gauge shows token usage. Expand Context
+  for a breakdown, or Performance for speed and cache data. Queue, MCP, Skills and Plugins
+  expand independently. Empty sections disappear.
   Click a heading or press `Enter` to fold or unfold it. `↑` / `↓` move between rows,
   `Tab` / `Shift+Tab` jump between sections and `←` / `→` fold or unfold the current section.
   Wisp remembers your choices in `~/.wisp/tui.json`. `/ps` temporarily reveals background

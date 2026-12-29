@@ -30,9 +30,11 @@ use unicode_width::UnicodeWidthStr;
 use wisp_protocol::commands::{CodemodePresentation, CodemodeSetting, PermissionMode};
 use wisp_protocol::events::{McpServerStatus, SessionBranchSummary};
 
-/// The panel's width, its border included: the overlay's width, and the docked
-/// panel's on the narrowest terminal that docks it.
-pub(crate) const PANEL_WIDTH: u16 = 44;
+/// Default width of the Session dock and the minimum manual width.
+pub(crate) const PANEL_WIDTH: u16 = 40;
+
+/// Preserve room for file previews and the timeline at the docking threshold.
+const DETAIL_WIDTH: u16 = 44;
 
 /// The widest a docked panel grows on its own, so long paths and names fit without
 /// the panel becoming a second transcript. Dragging its border can go wider.
@@ -65,7 +67,7 @@ pub(crate) fn max_dragged_width(total: u16) -> u16 {
 
 /// Whether a terminal this wide docks the panel beside the transcript.
 pub(crate) fn docks(width: u16) -> bool {
-    width >= PANEL_WIDTH + MIN_TRANSCRIPT_WIDTH
+    width >= DETAIL_WIDTH + MIN_TRANSCRIPT_WIDTH
 }
 
 /// Which view the side panel shows.
@@ -147,7 +149,7 @@ pub(crate) struct SidePanel {
     /// State for the parallel turn & subagent swimlane waterfall.
     timeline_view: RefCell<timeline::TimelineState>,
     /// The width the user dragged the docked panel to, persisted in `~/.wisp/tui.json`.
-    /// `None` follows [`auto_width`]. Clamped to the terminal at layout, so it returns
+    /// `None` follows the active tab. Clamped to the terminal at layout, so it returns
     /// when a terminal that shrank grows back.
     dragged_width: Option<u16>,
     width_to_persist: Option<Option<u16>>,
@@ -157,12 +159,16 @@ pub(crate) struct SidePanel {
     /// Active docked slide-out or slide-in transition.
     slide: Option<SlideTransition>,
     files: Option<FileSummary>,
+    /// Spinner and run time shared with the transcript's status row.
+    pub(crate) activity: Activity,
     /// The overlay's keyboard focus, when it has moved off the first row it can act
     /// on. Clamped to what the panel shows, since queues drain and files refresh.
     cursor: Option<Cursor>,
     /// Logical action rows from the last paint, including rows below the viewport.
     painted: RefCell<Painted>,
     scroll: Cell<usize>,
+    /// Reveal a new approval once, without fighting subsequent user scrolling.
+    shown_approval: RefCell<Option<String>>,
     /// The process shown under Running. The dock follows the first active process;
     /// the focused panel follows the selection.
     peek: Option<String>,
@@ -184,9 +190,17 @@ pub(crate) struct SidePanel {
     processes_wanted: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Activity {
+    pub spinner: &'static str,
+    pub elapsed: Option<Duration>,
+}
+
 #[derive(Clone, Debug)]
 struct ActionHit {
     line: usize,
+    /// Parent paths continue the filename's click and keyboard target.
+    height: usize,
     columns: Option<(u16, u16)>,
     section: Section,
     action: PanelAction,
@@ -237,10 +251,12 @@ pub(crate) enum Section {
     /// The `[Expand]` / `[Restore]` row in Files and the timeline.
     Controls,
     Header,
+    Current,
     Queue,
     Running,
     Attention,
     Context,
+    Performance,
     ChangedFiles,
     Timeline,
     Plan,
@@ -252,6 +268,8 @@ pub(crate) enum Section {
 impl Section {
     fn key(self) -> &'static str {
         match self {
+            Self::Current => "current_turn",
+            Self::Performance => "performance",
             Self::Running => "running",
             Self::Attention => "attention",
             Self::ChangedFiles => "changed_files",
@@ -512,6 +530,7 @@ impl SidePanel {
         self.expanded = false;
         self.timeline_open = false;
         self.show_processes = true;
+        self.reveal_section.set(Some(Section::Running));
         self.rehide = hidden;
         self.cursor = Some(Cursor {
             section: Section::Running,
@@ -769,7 +788,10 @@ impl SidePanel {
             KeyCode::Left | KeyCode::Right => {
                 if let PanelAction::Toggle(Disclosure::Section { section, open }) = targets[0] {
                     let expand = key == KeyCode::Right;
-                    if expand != open {
+                    // Context has a compact preview until the first explicit fold.
+                    let preview =
+                        section == Section::Context && !self.sections.contains_key(section.key());
+                    if expand != open || preview {
                         self.set_open(section, expand);
                     }
                     return OverlayKey::Moved;
@@ -824,11 +846,11 @@ impl SidePanel {
             .nth(moved.row)
         {
             let height = usize::from(self.painted.borrow().area.height);
+            let end = hit.line + hit.height.min(height);
             if hit.line < self.scroll.get() {
                 self.scroll.set(hit.line);
-            } else if hit.line >= self.scroll.get() + height {
-                self.scroll
-                    .set(hit.line.saturating_sub(height.saturating_sub(1)));
+            } else if end > self.scroll.get() + height {
+                self.scroll.set(end - height);
             }
         }
         OverlayKey::Moved
@@ -981,7 +1003,7 @@ impl SidePanel {
                     .iter()
                     .enumerate()
                     .find(|(_, hit)| {
-                        hit.line == line
+                        (hit.line..hit.line + hit.height).contains(&line)
                             && hit
                                 .columns
                                 .is_none_or(|(start, end)| rel_col >= start && rel_col < end)
@@ -1186,10 +1208,16 @@ impl SidePanel {
 
     /// The docked panel's width on a terminal `total` columns wide, its border included:
     /// the dragged width, kept to between [`PANEL_WIDTH`] and [`max_dragged_width`],
-    /// or [`auto_width`] when nothing was dragged.
+    /// or the automatic width of the current view when nothing was dragged.
     pub(crate) fn docked_width(&self, total: u16) -> u16 {
         self.dragged_width.map_or_else(
-            || auto_width(total),
+            || {
+                if self.mode == PanelMode::LiveWork && !self.timeline_active() {
+                    PANEL_WIDTH
+                } else {
+                    detail_width(total)
+                }
+            },
             |width| width.min(max_dragged_width(total)).max(PANEL_WIDTH),
         )
     }
@@ -1217,7 +1245,7 @@ impl SidePanel {
 
     /// A left press on the docked panel's border at `now`, `grab` columns relative to
     /// the panel's left edge (`panel.x`): start a resize, or, as the second click of a
-    /// double-click, return the panel to [`auto_width`] instead.
+    /// double-click, restore automatic sizing instead.
     pub(crate) fn press_border(&mut self, now: Instant, grab: i16) {
         self.slide = None;
         let double_click = self
@@ -1348,14 +1376,10 @@ impl SidePanel {
         self.timeline_open = false;
     }
 
-    /// Count the changed files' lines once per snapshot. While a new snapshot loads,
-    /// the last counts stay on screen rather than blinking out after every run.
+    /// Count lines once per snapshot. A retired snapshot must not expose stale paths.
     pub(crate) fn sync_files(&mut self, files: &GitDiff) {
         let Some(snapshot) = &files.snapshot else {
-            // A failed read replaces the counts with its error.
-            if files.error.is_some() {
-                self.files = None;
-            }
+            self.files = None;
             return;
         };
         if self
@@ -1371,7 +1395,7 @@ impl SidePanel {
 /// The panel's area on a terminal too narrow to dock it: the right-hand side of the
 /// conversation, above the composer, so the prompt stays in view.
 pub(crate) fn overlay_area(above_composer: Rect) -> Rect {
-    let width = PANEL_WIDTH.min(above_composer.width);
+    let width = DETAIL_WIDTH.min(above_composer.width);
     Rect {
         x: above_composer.right() - width,
         width,
@@ -1388,7 +1412,7 @@ pub(crate) fn expanded_area(frame: Rect) -> Rect {
     let max_h = frame.height.saturating_sub(margin_y * 2);
     let width = ((u32::from(frame.width) * 90) / 100) as u16;
     let height = ((u32::from(frame.height) * 88) / 100) as u16;
-    let width = width.clamp(PANEL_WIDTH.min(max_w), max_w);
+    let width = width.clamp(DETAIL_WIDTH.min(max_w), max_w);
     let height = height.clamp(10.min(max_h), max_h);
     Rect {
         x: frame.x + (frame.width.saturating_sub(width)) / 2,
@@ -1401,9 +1425,9 @@ pub(crate) fn expanded_area(frame: Rect) -> Rect {
 /// The docked panel's width on a terminal `total` columns wide when its border was
 /// not dragged, its border included. The panel and the transcript share the columns
 /// beyond the docking threshold evenly, up to [`MAX_PANEL_WIDTH`].
-pub(crate) fn auto_width(total: u16) -> u16 {
-    let spare = total.saturating_sub(PANEL_WIDTH + MIN_TRANSCRIPT_WIDTH);
-    (PANEL_WIDTH + spare / 2).min(MAX_PANEL_WIDTH)
+fn detail_width(total: u16) -> u16 {
+    let spare = total.saturating_sub(DETAIL_WIDTH + MIN_TRANSCRIPT_WIDTH);
+    (DETAIL_WIDTH + spare / 2).min(MAX_PANEL_WIDTH)
 }
 
 /// The cells straddling a docked panel's left edge (`panel.x - 1..=panel.x + 1`)
@@ -1433,6 +1457,7 @@ pub(super) struct ChangedFileEntry {
 struct FileSummary {
     snapshot: Arc<GitDiffSnapshot>,
     entries: Vec<ChangedFileEntry>,
+    counts_complete: bool,
     total_added: u64,
     total_deleted: u64,
 }
@@ -1440,22 +1465,30 @@ struct FileSummary {
 impl FileSummary {
     fn new(snapshot: Arc<GitDiffSnapshot>) -> Self {
         let mut entries = Vec::with_capacity(snapshot.files.len());
+        let mut counts_complete = true;
         let mut total_added = 0u64;
         let mut total_deleted = 0u64;
         for file in &snapshot.files {
             let badge = files::compute_git_badge(file);
-            total_added = total_added.saturating_add(badge.added);
-            total_deleted = total_deleted.saturating_add(badge.deleted);
+            let (added, deleted) = if crate::git_diff_view::counted(file) {
+                (badge.added, badge.deleted)
+            } else {
+                counts_complete = false;
+                (0, 0)
+            };
+            total_added = total_added.saturating_add(added);
+            total_deleted = total_deleted.saturating_add(deleted);
             entries.push(ChangedFileEntry {
                 path: file.path.clone(),
                 status: badge.status,
-                added: badge.added,
-                deleted: badge.deleted,
+                added,
+                deleted,
             });
         }
         Self {
             snapshot,
             entries,
+            counts_complete,
             total_added,
             total_deleted,
         }
@@ -1479,9 +1512,8 @@ pub(crate) fn render(
 /// divider line (showing a subtle left edge on hover and a primary edge while dragged);
 /// an overlay is boxed so it reads as lying over the transcript.
 ///
-/// The layout leads with live work (pending decision, running items, compact plan,
-/// queue) while work is active, then separates workspace telemetry with one subtle
-/// hairline and condenses lower sections when running work needs room.
+/// A pending decision precedes the current turn and processes. Unfinished plans
+/// and changes come before history and diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_panel(
     frame: &mut Frame<'_>,
@@ -1703,7 +1735,21 @@ fn render_panel_with_surface(
 
     // Use the same two columns for each disclosure marker and its body indent.
     let width = body_width.saturating_sub(2);
-    let mut rows = PanelRows::new(width, palette);
+    let mut rows = PanelRows::new(palette);
+    let recent = timeline::recent_turns(state, reading::MAX_RECENT_TURNS);
+    // A new prompt joins the timeline only after its first response or tool call.
+    let current = state.run_progress.map(|run| {
+        recent
+            .1
+            .first()
+            .filter(|turn| turn.entry_id == run.prompt)
+            .map_or(recent.0 + 1, |turn| turn.turn_number)
+    });
+    let approval = approval_lines(state, current, width, palette);
+    reading::attention_rows(&mut rows, state, panel, approval, width, palette);
+    if ui::run_in_status_line(state) && state.pending_approval.is_none() {
+        current_turn_rows(&mut rows, state, panel, current, width, palette);
+    }
     let (header, branch_row) = header_lines(state, bindings, docked, width, palette);
     if !header.is_empty() {
         rows.section(Section::Header, header);
@@ -1731,14 +1777,12 @@ fn render_panel_with_surface(
         )
     };
     let mut running = running_rows(peek::MIN_PEEK_LINES);
-    let running_open = panel.is_open(
-        Section::Running,
-        !panel.quiet_dock() || running.as_ref().is_some_and(|r| r.active),
-    );
+    let running_open = running.as_ref().is_some_and(|r| r.open);
     let idle = state.pending_approval.is_none()
         && !ui::run_in_status_line(state)
         && !running.as_ref().is_some_and(|items| items.active);
     let reserved = rows.lines.len()
+        + usize::from(rows.last_open)
         + running
             .as_ref()
             .map_or(0, |items| items.lines.len() + usize::from(running_open));
@@ -1749,6 +1793,7 @@ fn render_panel_with_surface(
         width,
         palette,
         idle,
+        recent,
         body_height.saturating_sub(reserved),
     );
 
@@ -1802,6 +1847,16 @@ fn render_panel_with_surface(
             offset = (last + 1 - view_h).min(first);
         } else if first < offset {
             offset = first;
+        }
+    }
+    let approval_id = state
+        .pending_approval
+        .as_ref()
+        .map(|request| &request.call_id);
+    if panel.shown_approval.borrow().as_ref() != approval_id {
+        *panel.shown_approval.borrow_mut() = approval_id.cloned();
+        if approval_id.is_some() {
+            offset = 0;
         }
     }
     panel.scroll.set(offset);
@@ -1898,7 +1953,65 @@ fn render_panel_with_surface(
     }
 }
 
+/// Keep the same turn numbering as the timeline, including steers within a run.
+/// At idle, Recent turns already supplies the compact summary and jump target.
+fn current_turn_rows(
+    rows: &mut PanelRows,
+    state: &UiState,
+    panel: &SidePanel,
+    current: Option<usize>,
+    width: usize,
+    palette: Palette,
+) {
+    let muted = Style::default().fg(palette.muted);
+    let number = current
+        .map(|n| vec![Span::styled(format!("#{n}"), muted)])
+        .unwrap_or_default();
+    let header = spread(vec![heading("Current turn", palette)], number, width);
+    if !rows.disclosure(
+        Section::Current,
+        vec![header],
+        panel.is_open(Section::Current, true),
+    ) {
+        return;
+    }
+    let activity = panel.activity;
+    let (label, target) = if let Some((_, card)) = ui::active_tool(state) {
+        let action = sanitize_for_terminal(&card.action_label());
+        let detail = first_line(&card.display_arguments());
+        (
+            if card.name == "spawn_agent" {
+                action
+            } else {
+                format!("{action} {detail}")
+            },
+            Some(PanelAction::Open(Target::ToolCall(card.call_id.clone()))),
+        )
+    } else {
+        (ui::activity_phase(state), None)
+    };
+    let elapsed = activity
+        .elapsed
+        .map(|elapsed| vec![Span::styled(duration(elapsed), muted)])
+        .unwrap_or_default();
+    rows.push(
+        spread(
+            vec![
+                Span::styled(
+                    format!("{} ", activity.spinner),
+                    Style::default().fg(palette.accent),
+                ),
+                Span::styled(label, Style::default().fg(palette.foreground)),
+            ],
+            elapsed,
+            width,
+        ),
+        target,
+    );
+}
+
 /// Session sections below Running, in reading and keyboard order.
+#[allow(clippy::too_many_arguments)]
 fn workspace_rows(
     state: &UiState,
     panel: &SidePanel,
@@ -1906,18 +2019,10 @@ fn workspace_rows(
     width: usize,
     palette: Palette,
     idle: bool,
+    recent: (usize, Vec<timeline::TurnDigest>),
     height: usize,
 ) -> PanelRows {
-    let mut workspace = PanelRows::new(width, palette);
-    let approval = approval_lines(state, width, palette);
-    reading::attention_rows(&mut workspace, state, panel, approval, width, palette);
-    reading::changed_files_rows(
-        &mut workspace,
-        panel,
-        reading::MAX_CHANGED_FILE_ROWS,
-        width,
-        palette,
-    );
+    let mut workspace = PanelRows::new(palette);
     if let Some(plan) = plan::extract(state) {
         let open = panel.is_open(Section::Plan, plan.done_count() < plan.total());
         let first_step = workspace.lines.len() + usize::from(workspace.last_open) + 1;
@@ -1928,6 +2033,21 @@ fn workspace_rows(
             open,
         );
     }
+    let room = height.saturating_sub(workspace.lines.len());
+    // Prefer extra path rows when there is still room for history and diagnostics.
+    let file_rows = if room >= 2 * reading::MAX_CHANGED_FILE_ROWS + 10 {
+        2 * reading::MAX_CHANGED_FILE_ROWS
+    } else {
+        reading::MAX_CHANGED_FILE_ROWS
+    };
+    reading::changed_files_rows(
+        &mut workspace,
+        panel,
+        &state.git_diff,
+        file_rows,
+        width,
+        palette,
+    );
     if let Some(lines) = queue_lines(
         state,
         state.pending_approval.is_some(),
@@ -1943,9 +2063,8 @@ fn workspace_rows(
     }
     reading::recent_turns_rows(
         &mut workspace,
-        state,
+        recent,
         panel.is_open(Section::Timeline, idle),
-        reading::MAX_RECENT_TURNS,
         width,
         palette,
     );
@@ -1994,14 +2113,15 @@ pub(crate) fn clip_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'s
 /// Highlight the focused row across the panel's `width`, or a single column range
 /// when a line holds several inline links (such as the inventory summary).
 fn mark_focus(lines: &mut [Line<'static>], hit: &ActionHit, width: usize, palette: Palette) {
-    let Some(line) = lines.get_mut(hit.line) else {
+    let Some((start, end)) = hit.columns else {
+        for line in lines.iter_mut().skip(hit.line).take(hit.height) {
+            let padding = width.saturating_sub(line.width());
+            line.spans.push(Span::raw(" ".repeat(padding)));
+            *line = palette.selected_line(std::mem::take(line));
+        }
         return;
     };
-    let Some((start, end)) = hit.columns else {
-        // Pad the row so the highlight spans the panel, as a list selection does.
-        let padding = width.saturating_sub(line.width());
-        line.spans.push(Span::raw(" ".repeat(padding)));
-        *line = palette.selected_line(std::mem::take(line));
+    let Some(line) = lines.get_mut(hit.line) else {
         return;
     };
     let start = usize::from(start);
@@ -2021,7 +2141,7 @@ fn heading(title: &str, palette: Palette) -> Span<'static> {
     Span::styled(
         title.to_owned(),
         Style::default()
-            .fg(palette.heading_1)
+            .fg(palette.foreground)
             .add_modifier(Modifier::BOLD),
     )
 }
@@ -2124,7 +2244,7 @@ fn codemode_line(state: &UiState, width: usize, palette: Palette) -> Option<Line
     ))
 }
 
-/// Where the active path sits in the session tree: `branched from turn 4 · 2
+/// Where the active path sits in the session tree: `from turn 4 · 2
 /// siblings`, or `root · 2 branches` on the original line. A session that never
 /// branched has no line.
 fn branch_text(branch: &SessionBranchSummary) -> Option<String> {
@@ -2133,11 +2253,11 @@ fn branch_text(branch: &SessionBranchSummary) -> Option<String> {
     };
     match branch.branched_from_turn {
         Some(0) => Some(format!(
-            "branched from the start · {}",
+            "from start · {}",
             plural(branch.siblings, "sibling", "siblings")
         )),
         Some(turn) => Some(format!(
-            "branched from turn {turn} · {}",
+            "from turn {turn} · {}",
             plural(branch.siblings, "sibling", "siblings")
         )),
         None if branch.branches > 0 => Some(format!(
@@ -2234,14 +2354,14 @@ fn queue_lines(
         return Some(lines);
     }
     lines.push(Line::styled(
-        ui::clip_columns("steers join at the next step; follow-ups wait", width),
+        ui::clip_columns("steers join at the next step", width),
         muted,
     ));
     let restore = ui::primary_label(bindings, KeyAction::RestoreQueue);
     let hints = if restore == "Unbound" {
         "/queue manage".to_owned()
     } else {
-        format!("{restore} restore newest · /queue manage")
+        format!("{restore} restore newest · /queue")
     };
     lines.push(ui::keycap_hints(&hints, palette).style(muted));
     Some(lines)
@@ -2250,7 +2370,12 @@ fn queue_lines(
 /// `Needs approval`: the call waiting on the user, how long it has waited, and what
 /// the permission mode means for it. A call missing from the transcript is named by
 /// its tool alone.
-fn approval_lines(state: &UiState, width: usize, palette: Palette) -> Option<Vec<Line<'static>>> {
+fn approval_lines(
+    state: &UiState,
+    current: Option<usize>,
+    width: usize,
+    palette: Palette,
+) -> Option<Vec<Line<'static>>> {
     let pending = state.pending_approval.as_ref()?;
     let muted = Style::default().fg(palette.muted);
     let entry = state
@@ -2284,30 +2409,29 @@ fn approval_lines(state: &UiState, width: usize, palette: Palette) -> Option<Vec
             )]
         })
         .unwrap_or_default();
-    let mut lines = vec![
-        spread(
-            vec![Span::styled(
-                "Needs approval",
-                Style::default()
-                    .fg(palette.warning)
-                    .add_modifier(Modifier::BOLD),
-            )],
-            waited,
-            width,
-        ),
-        Line::from(vec![
-            Span::styled(label.clone(), palette.chip(&label)),
-            Span::raw(" "),
-            Span::raw(ui::clip_columns(
-                &detail,
-                width.saturating_sub(label.width() + 1),
-            )),
-        ]),
-    ];
+    let mut lines = vec![spread(
+        vec![Span::styled(
+            "Needs approval",
+            Style::default()
+                .fg(palette.warning)
+                .add_modifier(Modifier::BOLD),
+        )],
+        waited,
+        width,
+    )];
+    let inline_room = width.saturating_sub(label.width() + 1);
+    let mut tool = Line::from(Span::styled(label.clone(), palette.chip(&label)));
+    if detail.width() > inline_room {
+        lines.push(tool);
+        lines.push(Line::raw(ui::clip_columns(&detail, width)));
+    } else {
+        tool.push_span(" ");
+        tool.push_span(detail);
+        lines.push(tool);
+    }
     let mut paused = vec![sanitize_for_terminal(&pending.safety)];
-    let turn = state.run_progress.map_or(0, |run| run.turn);
-    paused.push(if turn > 0 {
-        format!("turn {turn} paused")
+    paused.push(if let Some(turn) = current {
+        format!("turn #{turn} paused")
     } else {
         "run paused".to_owned()
     });
@@ -2376,15 +2500,13 @@ struct PanelRows {
     lines: Vec<Line<'static>>,
     actions: Vec<ActionHit>,
     current: Option<(usize, Section)>,
-    width: usize,
     last_open: bool,
     palette: Palette,
 }
 
 impl PanelRows {
-    fn new(width: usize, palette: Palette) -> Self {
+    fn new(palette: Palette) -> Self {
         Self {
-            width,
             palette,
             ..Self::default()
         }
@@ -2403,11 +2525,6 @@ impl PanelRows {
         self.last_open = open;
         if !open {
             lines.truncate(1);
-            if let Some(title) = lines.first_mut().and_then(|line| line.spans.first_mut())
-                && title.style.fg == Some(self.palette.heading_1)
-            {
-                title.style = title.style.fg(self.palette.foreground);
-            }
         }
         for (i, line) in lines.iter_mut().enumerate() {
             let prefix = match (i, open) {
@@ -2458,10 +2575,7 @@ impl PanelRows {
     }
 
     fn divider(&mut self) {
-        self.lines.push(Line::styled(
-            "─".repeat(self.width + 2),
-            Style::default().fg(self.palette.rail()),
-        ));
+        self.lines.push(Line::default());
     }
 
     fn action(&mut self, row: usize, action: PanelAction) {
@@ -2469,6 +2583,7 @@ impl PanelRows {
         if start + row < self.lines.len() {
             self.actions.push(ActionHit {
                 line: start + row,
+                height: 1,
                 columns: None,
                 section: kind,
                 action,
@@ -2481,11 +2596,21 @@ impl PanelRows {
         if start + row < self.lines.len() {
             self.actions.push(ActionHit {
                 line: start + row,
+                height: 1,
                 columns: Some((start_col, end_col)),
                 section: kind,
                 action,
             });
         }
+    }
+
+    fn continuation(&mut self, line: Line<'static>) {
+        if let Some(hit) = self.actions.last_mut()
+            && hit.line + hit.height == self.lines.len()
+        {
+            hit.height += 1;
+        }
+        self.push(line, None);
     }
 
     fn push(&mut self, mut line: Line<'static>, action: Option<PanelAction>) {
@@ -2494,6 +2619,7 @@ impl PanelRows {
             let (_, kind) = self.current.expect("section before row");
             self.actions.push(ActionHit {
                 line: self.lines.len(),
+                height: 1,
                 columns: None,
                 section: kind,
                 action,
@@ -2692,7 +2818,14 @@ mod tests {
 
     /// The panel's columns of each row.
     fn panel_text(rows: &[String], width: u16) -> String {
-        let start = usize::from(width - auto_width(width));
+        let start = usize::from(
+            width
+                - if docks(width) {
+                    PANEL_WIDTH
+                } else {
+                    DETAIL_WIDTH
+                },
+        );
         rows.iter()
             .map(|row| {
                 row.chars()
@@ -2706,6 +2839,31 @@ mod tests {
     }
 
     #[test]
+    fn compact_session_gives_the_transcript_room() {
+        let mut panel = SidePanel::default();
+        let mut state = running();
+        state
+            .transcript
+            .complete_message(3, "- [x] Inspect\n- [ ] Verify".into());
+        let text = panel_text(&screen(&state, &mut panel, 180), 180);
+        let order = [
+            "Current turn",
+            "Plan",
+            "Changed files",
+            "Recent turns",
+            "Context",
+        ];
+        for pair in order.windows(2) {
+            assert!(row_of(&text, pair[0]) < row_of(&text, pair[1]), "{text}");
+        }
+        assert!(text.contains("#3") && !text.contains("────"), "{text}");
+        assert_eq!(panel.current_docked_width(), 40);
+        assert!(text.contains(" Recent turns"));
+        let idle = panel_text(&screen(&session(), &mut panel, 180), 180);
+        assert!(!idle.contains("Current turn") && idle.contains(" Recent turns"));
+    }
+
+    #[test]
     fn wide_terminal_docks_panel() {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
@@ -2714,7 +2872,8 @@ mod tests {
             "F8 focus",
             " Context",
             " Changed files",
-            "M src/lib.rs",
+            "M lib.rs",
+            "      src",
             "? notes.md",
             " Recent turns",
             " MCP",
@@ -2893,7 +3052,7 @@ mod tests {
                 "{panel}"
             );
             assert!(
-                row_of(panel, "Changed files") < row_of(panel, "Plan"),
+                row_of(panel, "Plan") < row_of(panel, "Changed files"),
                 "{panel}"
             );
             assert!(row_of(panel, "Plan") < row_of(panel, "Context"), "{panel}");
@@ -3009,6 +3168,7 @@ mod tests {
     fn expanded_context() -> SidePanel {
         let mut panel = SidePanel::default();
         panel.set_open(Section::Context, true);
+        panel.set_open(Section::Performance, true);
         panel
     }
 
@@ -3018,7 +3178,8 @@ mod tests {
         state.context.budget.as_mut().unwrap().reserve_tokens = 20_000;
         // Without turns or run totals, only summary + segmented bar render.
         let basic = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
-        assert!(basic.contains("198.8K / 272K (73%)"), "{basic}");
+        assert!(basic.contains("198.8K / 272K"), "{basic}");
+        assert_eq!(basic.matches("73%").count(), 1, "{basic}");
         assert!(basic.contains('━'), "{basic}");
         assert!(basic.contains('┃'), "{basic}");
         assert!(basic.contains('╍'), "{basic}");
@@ -3078,6 +3239,15 @@ mod tests {
         assert!(!duration_only.contains("tok/s"), "{duration_only}");
         assert!(!duration_only.contains("Speed"), "{duration_only}");
         assert!(duration_only.contains("1.4s"), "{duration_only}");
+
+        state.context.stats.as_mut().unwrap().context_breakdown = None;
+        let plain = panel_text(&screen(&state, &mut expanded_context(), 200), 200);
+        assert!(
+            plain
+                .lines()
+                .any(|row| row.contains("Last run") && row.contains("1.4s")),
+            "{plain}"
+        );
 
         // The first detail row opens the full context view.
         let mut panel = overlay(&state);
@@ -3369,7 +3539,7 @@ mod tests {
         let rows = screen(&quiet, &mut SidePanel::default(), 200);
         let conversation = |row: &str| {
             row.chars()
-                .take(usize::from(200 - auto_width(200)))
+                .take(usize::from(200 - PANEL_WIDTH))
                 .collect::<String>()
         };
         assert!(conversation(&rows[rows.len() - 2]).trim().is_empty());
@@ -3400,12 +3570,17 @@ mod tests {
             (212, 76),
             (240, 76),
         ] {
-            assert_eq!(auto_width(total), panel, "{total}");
-            let (conversation, docked) = SidePanel::default().split(Rect::new(0, 0, total, 10));
+            let mut view = SidePanel::default();
+            assert_eq!(view.docked_width(total), PANEL_WIDTH);
+            view.mode = PanelMode::Files;
+            let (conversation, docked) = view.split(Rect::new(0, 0, total, 10));
+            view.mode = PanelMode::LiveWork;
+            view.timeline_open = true;
+            assert_eq!(view.docked_width(total), panel);
             assert_eq!((conversation.width, docked.width), (total - panel, panel));
         }
         // The overlay on a terminal too narrow to dock keeps the narrowest width.
-        assert_eq!(overlay_area(Rect::new(0, 0, 150, 10)).width, PANEL_WIDTH);
+        assert_eq!(overlay_area(Rect::new(0, 0, 150, 10)).width, DETAIL_WIDTH);
     }
 
     const DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
@@ -3473,7 +3648,7 @@ mod tests {
         assert_eq!(panel.docked_width(200), 90);
         panel.press_border(at(1_200), 0);
         assert!(!panel.resizing());
-        assert_eq!(panel.docked_width(200), auto_width(200));
+        assert_eq!(panel.docked_width(200), PANEL_WIDTH);
 
         // A press elsewhere between two border clicks breaks the double-click.
         panel.press_border(at(2_000), 0);
@@ -3514,7 +3689,7 @@ mod tests {
         panel.continue_resize(RELEASE, 99, now);
         panel.press_border(now + Duration::from_millis(100), -1);
         assert!(!panel.resizing());
-        assert_eq!(panel.docked_width(200), auto_width(200));
+        assert_eq!(panel.docked_width(200), PANEL_WIDTH);
     }
 
     #[test]
@@ -3649,7 +3824,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            branched.starts_with("⑂ branched from turn 4 · 1 sibling "),
+            branched.starts_with("⑂ from turn 4 · 1 sibling "),
             "{branched}"
         );
         let sibling = line(SessionBranchSummary {
@@ -3659,7 +3834,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            sibling.starts_with("⑂ branched from turn 4 · 2 siblings"),
+            sibling.starts_with("⑂ from turn 4 · 2 siblings"),
             "{sibling}"
         );
         let rows = screen(&session(), &mut SidePanel::default(), 200);
@@ -3683,8 +3858,8 @@ mod tests {
         assert_eq!(cost("1.8412"), "$1.84");
     }
 
-    /// The session with a third prompt running a shell call at turn 6.
-    fn running() -> UiState {
+    /// The third user prompt, with a separate per-run model step counter.
+    fn awaiting_first_response() -> UiState {
         let mut state = session();
         let prompt = state.transcript.append_prompt("now push it".into());
         state.run_progress = Some(crate::reducer::RunProgress {
@@ -3694,6 +3869,11 @@ mod tests {
             streaming_bytes: 0,
         });
         state.view_status = ViewStatus::Running;
+        state
+    }
+
+    fn running() -> UiState {
+        let mut state = awaiting_first_response();
         state.transcript.observe_tool_call(push_call());
         state
     }
@@ -3843,7 +4023,7 @@ mod tests {
     fn idle_needs_no_badge() {
         let rows = screen(&session(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
-        let start = usize::from(200 - auto_width(200));
+        let start = usize::from(200 - PANEL_WIDTH);
         let column: Vec<String> = rows
             .iter()
             .map(|row| row.chars().take(start).collect())
@@ -3858,12 +4038,39 @@ mod tests {
     }
 
     #[test]
-    fn running_leaves_activity_to_status_line() {
+    fn current_turn_does_not_reuse_the_previous_number_while_waiting() {
+        let panel = panel_text(
+            &screen(&awaiting_first_response(), &mut SidePanel::default(), 200),
+            200,
+        );
+        let current = panel
+            .lines()
+            .find(|row| row.contains("Current turn"))
+            .unwrap();
+        assert!(current.contains("#3"), "{panel}");
+    }
+
+    #[test]
+    fn left_folds_the_default_context_preview() {
+        let state = reading_session();
+        let mut panel = overlay(&state);
+        focus_section(&mut panel, &state, Section::Context);
+        assert_eq!(panel.targets(Section::Context, &state).len(), 2);
+        panel.key(KeyCode::Left, &state);
+        paint_overlay(&state, &panel);
+        assert_eq!(panel.targets(Section::Context, &state).len(), 1);
+        assert_eq!(panel.take_section_change(), Some(("context", false)));
+    }
+
+    #[test]
+    fn current_turn_matches_the_status_line() {
         let rows = screen(&running(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
-        // The status line above the composer carries live run activity; the panel does not.
-        assert!(!has_now(&panel), "{panel}");
-        assert!(!panel.contains("Bash git push"), "{panel}");
+        assert!(
+            panel.contains("Current turn") && panel.contains("#3"),
+            "{panel}"
+        );
+        assert!(panel.contains("Bash git push"), "{panel}");
         assert!(!panel.contains("turn 6"), "{panel}");
         assert!(
             rows.iter()
@@ -3988,7 +4195,7 @@ mod tests {
             "Queue 2",
             "delivered in order",
             "steers join at the next step",
-            "Alt+Up restore newest · /queue manage",
+            "Alt+Up restore newest · /queue",
         ] {
             assert!(panel.contains(expected), "{expected}\n{panel}");
         }
@@ -4008,6 +4215,19 @@ mod tests {
     }
 
     #[test]
+    fn new_approval_reveals_the_decision_once_without_pinning_scroll() {
+        let state = approving();
+        let mut panel = SidePanel::default();
+        panel.scroll.set(12);
+        let short = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
+        assert!(short.contains("Needs approval"), "{short}");
+        assert_eq!(panel.scroll.get(), 0);
+        panel.scroll.set(3);
+        screen_of_height(&state, &mut panel, 200, 12);
+        assert_eq!(panel.scroll.get(), 3);
+    }
+
+    #[test]
     fn approval_leads_with_decision() {
         let state = approving();
         let mut view = SidePanel::default();
@@ -4016,8 +4236,9 @@ mod tests {
         let panel = panel_text(&screen(&state, &mut view, 200), 200);
         for expected in [
             "Needs approval",
-            "Bash git push -u origin fix/timeouts",
-            "command · turn 6 paused",
+            "Bash",
+            "git push -u origin fix/timeouts",
+            "command · turn #3 paused",
             "permissions ask",
             "Queue 1",
             "held until you answer",
@@ -4134,6 +4355,8 @@ mod tests {
         };
         queue(&mut state, &["steer"], &["later"]);
         let mut panel = overlay(&state);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
+        panel.key(KeyCode::Tab, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Tree)
@@ -4144,11 +4367,14 @@ mod tests {
             Section::Timeline,
             Section::Context,
             Section::Mcp,
+            Section::Current,
             Section::Header,
         ] {
             panel.key(KeyCode::Tab, &state);
             assert_eq!(panel.focused(&state).unwrap().section, section);
         }
+        panel.key(KeyCode::BackTab, &state);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
         panel.key(KeyCode::BackTab, &state);
         assert_eq!(panel.focused(&state).unwrap().section, Section::Mcp);
         panel.key(KeyCode::BackTab, &state);
@@ -4220,8 +4446,18 @@ mod tests {
         assert_eq!(panel.take_section_change(), Some(("running", false)));
         assert_eq!(panel.peek_change(&state), None);
         assert!(!panel_text(&screen(&state, &mut panel, 200), 200).contains(""));
+        let snapshot = Arc::make_mut(state.mcp.snapshot.as_mut().unwrap());
+        let mut warning = snapshot.servers[1].clone();
+        warning.status = McpServerStatus::Disconnected;
+        snapshot.servers = vec![warning; 8];
+        let dock = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
+        assert!(
+            dock.contains("+6 more · /mcp") && dock.contains("Current turn"),
+            "{dock}"
+        );
         panel.focus_background();
-        paint_overlay(&state, &panel);
+        let visible = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
+        assert!(visible.contains("npm run dev"), "{visible}");
 
         // Focus starts on the running process.
         assert_eq!(panel.focused(&state).unwrap().section, Section::Running);
@@ -4241,6 +4477,8 @@ mod tests {
         focus_section(&mut panel, &state, Section::Queue);
         queue(&mut state, &[], &[]);
         paint_overlay(&state, &panel);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
+        panel.key(KeyCode::Tab, &state);
         assert_eq!(
             panel.focused(&state).unwrap().section,
             Section::ChangedFiles
@@ -4664,7 +4902,7 @@ mod tests {
         let mut open_panel = SidePanel::default();
         open_panel.set_open(Section::Skills, true);
         for narrow_width in [5, 6] {
-            let mut narrow_rows = PanelRows::new(narrow_width, Palette::default());
+            let mut narrow_rows = PanelRows::new(Palette::default());
             inventory::inventory_section(
                 &mut narrow_rows,
                 &state,
@@ -4983,8 +5221,14 @@ mod tests {
         state.transcript.attach_run_summary(totals);
 
         // Wide docked panel renders `Speed` and `Cache` on the same row band.
-        let wide_rows = screen(&state, &mut expanded_context(), 200);
-        let wide = panel_text(&wide_rows, 200);
+        let mut wide_panel = expanded_context();
+        wide_panel.dragged_width = Some(70);
+        let wide_rows = screen(&state, &mut wide_panel, 200);
+        let wide = wide_rows
+            .iter()
+            .map(|row| row.chars().skip(130).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
             wide.lines()
                 .any(|line| line.contains("Speed") && line.contains("Cache")),
@@ -5014,7 +5258,7 @@ mod tests {
             })
             .unwrap();
         let narrow_buf = narrow_term.backend().buffer();
-        let start = usize::from(90 - PANEL_WIDTH);
+        let start = usize::from(90 - DETAIL_WIDTH);
         let narrow = (0..40)
             .map(|y| {
                 (start..90)
@@ -5077,7 +5321,7 @@ mod tests {
         panel.continue_resize(RELEASE, 130, now + Duration::from_secs(1));
         assert_eq!(panel.take_width_to_persist(), None);
         panel.press_border(now + Duration::from_secs(1) + Duration::from_millis(100), 0);
-        assert_eq!(panel.docked_width(200), auto_width(200));
+        assert_eq!(panel.docked_width(200), PANEL_WIDTH);
         assert_eq!(panel.take_width_to_persist(), Some(None));
     }
 }

@@ -2251,7 +2251,8 @@ fn showcase_capture_docks_panel() {
         "Cap the retries at three and run the client tests.",
         "demo-docs/search_docs",
         "for attempt in range(MAX_RETRIES):",
-        "M src/demo_app/client.py",
+        "M client.py",
+        "      src/demo_app",
         "F8 focus · Ctrl+P hide",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");

@@ -241,7 +241,7 @@ async fn panel_starts_below_bar() {
     let border = ui.mouse_frame.as_ref().unwrap().panel_border.unwrap();
     assert_eq!((border.y, border.bottom()), (1, HEIGHT));
     // The panel's surface begins on the row under the bar.
-    let panel_x = DOCKED - side_panel::auto_width(DOCKED) + 3;
+    let panel_x = DOCKED - side_panel::PANEL_WIDTH + 3;
     assert_ne!(buffer[(panel_x, 0)].bg, buffer[(panel_x, 1)].bg);
     // A press on the bar above the border neither resizes the panel nor selects text.
     ui.handle_input(click(border.x, 0), &writer, 8192)
@@ -434,8 +434,28 @@ fn docked_active_tab_connects_to_surface() {
 }
 
 #[tokio::test]
-async fn switching_docked_tabs_keeps_panel_and_conversation_geometry() {
+async fn automatic_dock_width_tracks_the_tab_on_its_first_frame() {
     let mut app = ui();
+    draw(&mut app, DOCKED);
+    assert_eq!(app.side_panel.current_docked_width(), 40);
+    for mode in [PanelMode::Files, PanelMode::LiveWork] {
+        click_tab(&mut app, DOCKED, mode.label()).await;
+        let buffer = draw(&mut app, DOCKED);
+        let width = app.side_panel.current_docked_width();
+        if mode == PanelMode::Files {
+            assert!(width > 40);
+        } else {
+            assert_eq!(width, 40);
+        }
+        assert_eq!(app.side_panel.split(buffer.area).1.width, width);
+        assert!(!app.panel_slide_active());
+    }
+}
+
+#[tokio::test]
+async fn switching_docked_tabs_preserves_a_manual_width() {
+    let mut app = ui();
+    app.side_panel = side_panel::SidePanel::with_preferences(Some(54), Default::default());
     assert!(app.panel_slide_motion_enabled());
     draw(&mut app, DOCKED);
     let geometry = |app: &LiveUi| {
@@ -490,7 +510,7 @@ async fn docked_slide_animates_without_reflow_and_respects_motion() {
     assert!(app.side_panel.visible());
     assert!(app.panel_slide_active());
     draw(&mut app, DOCKED);
-    let panel_left = DOCKED - side_panel::auto_width(DOCKED);
+    let panel_left = DOCKED - side_panel::PANEL_WIDTH;
     assert!(!app.side_panel.contains(panel_left + 1, 5));
 
     // Losing terminal focus mid-slide snaps it immediately.

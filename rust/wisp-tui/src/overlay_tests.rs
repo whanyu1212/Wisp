@@ -1149,7 +1149,11 @@ fn edited_snapshot() -> std::sync::Arc<reducer::git_diff::GitDiffSnapshot> {
 async fn changed_file_click_shows_diff() {
     use crossterm::event::{MouseButton, MouseEventKind};
 
-    for (width, retained_card) in [(80, false), (160, true)] {
+    for (width, retained_card, target) in [
+        (80, false, "lib.rs"),
+        (160, true, "lib.rs"),
+        (160, true, "src"),
+    ] {
         let (writer, mut receiver) = mpsc::channel(16);
         let mut ui = base();
         ui.mouse_enabled = true;
@@ -1185,7 +1189,7 @@ async fn changed_file_click_shows_diff() {
                 (panel.x..panel.right())
                     .map(|column| buffer[(column, *row)].symbol())
                     .collect::<String>()
-                    .contains(&snapshot.files[0].path)
+                    .contains(target)
             })
             .expect("changed file row");
         ui.handle_mouse(

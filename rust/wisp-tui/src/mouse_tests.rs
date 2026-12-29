@@ -1541,7 +1541,7 @@ async fn border_drag_resizes_panel() {
     let (writer, mut receiver) = mpsc::channel(16);
     let (mut ui, copied) = transcript_ui();
     draw(&mut ui, 200, 30);
-    let border = 200 - side_panel::auto_width(200);
+    let border = 200 - side_panel::PANEL_WIDTH;
     for input in [
         click(border, 5),
         drag(MouseEventKind::Drag(MouseButton::Left), 110, 5),
@@ -1565,7 +1565,7 @@ async fn border_drag_resizes_panel() {
     ] {
         ui.handle_input(input, &writer, 8192).await.unwrap();
     }
-    assert_eq!(ui.side_panel.docked_width(200), side_panel::auto_width(200));
+    assert_eq!(ui.side_panel.docked_width(200), side_panel::PANEL_WIDTH);
     assert!(receiver.try_recv().is_err());
 }
 
@@ -1607,7 +1607,7 @@ async fn sidebar_clicks_scroll_and_keyboard_focus_keep_the_draft() {
     assert!((0..screen.area.height).any(|y| row_text(&screen, y).contains("alpha line")));
     assert_eq!(
         ui.mouse_frame.as_ref().unwrap().popup.unwrap().x,
-        200 - side_panel::auto_width(200)
+        200 - side_panel::PANEL_WIDTH
     );
     for input in [key(KeyCode::Tab), key(KeyCode::Enter), key(KeyCode::Esc)] {
         ui.handle_input(input, &writer, 8192).await.unwrap();
@@ -1631,8 +1631,9 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     ui.state
         .transcript
         .complete_message(2, "a long response\n".repeat(100));
-    // Many disconnected servers in Attention overflow a 30-row sidebar so it scrolls.
-    let servers = (0..40)
+    // Exercise overflow in a short dock even with grouped MCP warnings.
+    const HEIGHT: u16 = 9;
+    let servers = (0..5)
         .map(|index| wisp_protocol::events::McpServerSnapshot {
             name: format!("server-{index}"),
             status: wisp_protocol::events::McpServerStatus::Disconnected,
@@ -1647,12 +1648,12 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     ui.state.mcp.snapshot = Some(std::sync::Arc::new(
         wisp_protocol::events::McpStatusSnapshot { servers },
     ));
-    let screen = draw(&mut ui, 200, 30);
+    let screen = draw(&mut ui, 200, HEIGHT);
     // Overflowing docked panels draw a thin right-edge scrollbar and scroll on wheel
     // anywhere inside the sidebar, including its bottom row.
-    let panel_x = 200 - side_panel::auto_width(200);
+    let panel_x = 200 - side_panel::PANEL_WIDTH;
     assert!(row_text(&screen, 2).trim_end().ends_with('┃'));
-    let (x, y) = (panel_x + 4, 29);
+    let (x, y) = (panel_x + 4, HEIGHT - 1);
     let viewport = ui.transcript_viewport.clone();
     ui.handle_input(
         Input::Scroll(mouse::Scroll {
@@ -1664,14 +1665,14 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     )
     .await
     .unwrap();
-    let after = draw(&mut ui, 200, 30);
+    let after = draw(&mut ui, 200, HEIGHT);
     assert_eq!(ui.transcript_viewport, viewport);
     assert_ne!(row_text(&after, 2), row_text(&screen, 2));
     ui.handle_input(key(KeyCode::F(8)), &writer, 8192)
         .await
         .unwrap();
     draw(&mut ui, 200, 30);
-    let border = 200 - side_panel::auto_width(200);
+    let border = 200 - side_panel::PANEL_WIDTH;
     for input in [
         click(border, 5),
         drag(MouseEventKind::Drag(MouseButton::Left), 110, 5),
@@ -1729,7 +1730,7 @@ async fn transcript_drag_skips_resize() {
         ui.handle_input(input, &writer, 8192).await.unwrap();
     }
     assert_eq!(copied.lock().unwrap().copied, ["alpha"]);
-    assert_eq!(ui.side_panel.docked_width(200), side_panel::auto_width(200));
+    assert_eq!(ui.side_panel.docked_width(200), side_panel::PANEL_WIDTH);
 }
 
 #[tokio::test]
@@ -1739,7 +1740,7 @@ async fn lost_release_ends_resize() {
     let buffer = draw(&mut ui, 200, 30);
     let (x, y) = cell_of(&buffer, "alpha line");
     // The border's release never arrives, so the next press must end the resize.
-    let border = 200 - side_panel::auto_width(200);
+    let border = 200 - side_panel::PANEL_WIDTH;
     ui.handle_input(click(border, 5), &writer, 8192)
         .await
         .unwrap();
@@ -1753,7 +1754,7 @@ async fn lost_release_ends_resize() {
         ui.handle_input(input, &writer, 8192).await.unwrap();
     }
     assert_eq!(copied.lock().unwrap().copied, ["alpha"]);
-    assert_eq!(ui.side_panel.docked_width(200), side_panel::auto_width(200));
+    assert_eq!(ui.side_panel.docked_width(200), side_panel::PANEL_WIDTH);
 }
 
 #[tokio::test]
@@ -1762,7 +1763,7 @@ async fn border_drag_during_approval() {
     let (mut ui, _copied) = transcript_ui();
     draw(&mut ui, 200, 30);
     ui.state.view_status = ViewStatus::WaitingForApproval;
-    let border = 200 - side_panel::auto_width(200);
+    let border = 200 - side_panel::PANEL_WIDTH;
     for input in [
         click(border, 5),
         drag(MouseEventKind::Drag(MouseButton::Left), 110, 5),

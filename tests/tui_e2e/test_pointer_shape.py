@@ -32,13 +32,8 @@ _NEUTRAL_TERMINAL = {
 
 
 def _border_column(width: int) -> int:
-    """Return the 1-based column of the docked panel's left border.
-
-    Mirrors the panel's automatic width (``side_panel::auto_width``): 44 columns plus
-    half of what is left beyond the conversation's 104, at most 52.
-    """
-    panel = min(44 + max(width - 44 - 104, 0) // 2, 52)
-    return width - panel + 1
+    """Return the 1-based left border of the default 40-column Session dock."""
+    return width - 40 + 1
 
 
 def _hover(column: int) -> bytes:
