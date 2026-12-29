@@ -23,6 +23,12 @@ from wisp.agent.tool_contracts import (
     ToolPreparationEvent,
 )
 from wisp.coding.tool_progress import LiveEventSink, run_with_progress
+from wisp.coding.tool_repetition import (
+    REPEAT_NOTICE,
+    SKILL_REUSE_NOTICE,
+    SKILL_REUSE_SUMMARY,
+    previous_result,
+)
 from wisp.events import (
     MAX_EDIT_LOCATIONS,
     MAX_NESTED_CALLS,
@@ -53,9 +59,11 @@ from wisp.mcp.discovery import (
     check_proxied_arguments,
     resolve_target,
 )
+from wisp.messages import Message
 from wisp.providers.events import ToolCall
 from wisp.runtime.registry import ToolRegistry, UnknownToolError
 from wisp.sessions.errors import SessionError
+from wisp.skills.tool import SkillTool
 from wisp.tool_types import ToolFailureCode
 from wisp.tools.approval import ToolApprovalPolicy, confirms_every_call
 from wisp.tools.base import ArgumentCheckedTool, Tool
@@ -66,9 +74,11 @@ from wisp.tools.command_review import (
     command_review_objection,
 )
 from wisp.tools.context import ToolContext
+from wisp.tools.files.operations import EditTool, ReadTool
 from wisp.tools.policy import ToolPolicy
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError, ToolResult
+from wisp.tools.search.tools import FindTool, GrepTool, LsTool
 from wisp.tools.shell.external_reads import ExternalCommandRead, external_command_read
 from wisp.tools.shell.seatbelt import (
     ProcessAuthority,
@@ -494,8 +504,10 @@ class ConfiguredToolExecutor:
         image_store: ImageStore | None = None,
         background_requests: BackgroundRequests | None = None,
         command_reviewer: CommandReviewer | None = None,
+        recent_messages: Callable[[], tuple[Message, ...]] | None = None,
     ) -> None:
         self._registry = registry
+        self._recent_messages = recent_messages
         # Where a running foreground `bash` call can be asked to move to the background.
         self._background_requests = background_requests
         self._context = context
@@ -1524,6 +1536,8 @@ class ConfiguredToolExecutor:
                             process_authority=process_authority,
                         ),
                     )
+                    if target is None and self._recent_messages is not None:
+                        outcome = self._repeat_feedback(tool_call, tool, outcome)
                     return _execution_ended(tool_call, outcome, target=target)
                 log = _ScriptCallLog(
                     tool_call.call_id,
@@ -1596,6 +1610,43 @@ class ConfiguredToolExecutor:
                 tool.safety == "read" and self._registry.execution_metadata_for(name).parallel_safe
             )
         return self._registry.execution_metadata_for(name).parallel_safe
+
+    def _repeat_feedback(
+        self, call: ToolCall, tool: Tool, outcome: _ToolRunOutcome
+    ) -> _ToolRunOutcome:
+        """Annotate only completed direct built-ins, never approvals or nested results."""
+        assert self._recent_messages is not None
+        if outcome.truncated or outcome.process_id is not None:
+            return outcome
+        if type(tool) is SkillTool:
+            if outcome.is_error or call.arguments.get("refresh") is True:
+                return outcome
+            prior = previous_result(call, self._recent_messages())
+            if prior and prior.is_error is False and prior.content == outcome.output:
+                return replace(outcome, output=SKILL_REUSE_NOTICE, summary=SKILL_REUSE_SUMMARY)
+            return outcome
+
+        if type(tool) is BashTool:
+            if outcome.exit_code not in (126, 127):
+                return outcome
+        elif type(tool) not in (ReadTool, GrepTool, FindTool, LsTool, EditTool) or (
+            outcome.failure_code
+            not in {"invalid_pattern", "invalid_arguments", "not_found", "stale_input"}
+        ):
+            return outcome
+        prior = previous_result(call, self._recent_messages())
+        if not prior or prior.is_error != outcome.is_error:
+            return outcome
+        annotated = f"{outcome.output}\n{REPEAT_NOTICE}"
+        if prior.content not in (outcome.output, annotated):
+            return outcome
+        if (
+            len(annotated.encode()) > self._context.max_output_bytes
+            or len(annotated.splitlines()) > self._context.max_output_lines
+            or (outcome.is_error and len(annotated) > _MODEL_VISIBLE_TOOL_ERROR_MAX_CHARS)
+        ):
+            return outcome
+        return replace(outcome, output=annotated)
 
     @staticmethod
     def _prepare_outcome(

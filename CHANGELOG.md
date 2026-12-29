@@ -12,6 +12,11 @@ this policy.
 
 ## 0.23.1 — Unreleased
 
+- **Repeated tool calls.** Direct `skill` calls can return a short reminder when the same
+  instructions are still in context. Pass `refresh: true` to request the text again.
+  Repeated file and search errors and shell exits 126 or 127 can include retry guidance.
+  Wisp still runs approved retries and reports the actual result.
+
 - **Wisp-only guidance for shared skills.** Add `~/.wisp/skill-overrides/<name>.md` to
   supplement a user-installed skill without editing the original. Main skill loads now
   report missing commands and possible local alternatives in trusted workspaces. Wisp

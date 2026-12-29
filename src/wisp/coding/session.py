@@ -2506,8 +2506,14 @@ class CodingSession:
             image_store=image_store,
             background_requests=self._background_requests,
             command_reviewer=command_reviewer,
+            recent_messages=self._recent_tool_context,
         )
         return offered_tools, executor
+
+    def _recent_tool_context(self) -> tuple[Message, ...]:
+        """Consult the live transcript, never a previous run's audit log or compacted prefix."""
+        harness = self._active_harness
+        return harness.recent_messages(64) if harness is not None else ()
 
     def _present_codemode_tools(
         self, direct: tuple[ToolSpec, ...], codemode: CodemodeTool

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from wisp.coding.tool_repetition import SKILL_REUSE_SUMMARY
 from wisp.events import (
     AgentCompleted,
     AgentStarted,
@@ -17,6 +19,7 @@ from wisp.events import (
     KnownWispEvent,
     MessageCompleted,
     ProviderRetrying,
+    QueueMessageInjected,
     RunOutcome,
     RunSetup,
     ToolExecutionEnded,
@@ -52,6 +55,8 @@ class RunMetrics:
         commands (list[str]): Every `bash` command started, in order.
         nonzero_exits (int): Nonzero shell exits observed in tool results, counting
             a managed process once even when its final result is polled again.
+        repeated_failures (int): Matching failed calls since the last user or context reset.
+        skill_reuses (int): Direct skill results shortened because full text was in context.
         input_tokens (int): Input tokens over all model responses.
         output_tokens (int): Output tokens over all model responses.
         cache_read_tokens (int): Input tokens served from the provider's cache.
@@ -89,6 +94,8 @@ class RunMetrics:
     tool_errors: Counter[str] = field(default_factory=Counter)
     commands: list[str] = field(default_factory=list)
     nonzero_exits: int = 0
+    repeated_failures: int = 0
+    skill_reuses: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
@@ -147,7 +154,26 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
     # Calls made so far, by the script or subagent call that made them.
     nested_by_parent: Counter[str] = Counter()
     counted_processes: set[str] = set()
+    calls: dict[str, ToolExecutionStarted] = {}
+    failures: dict[tuple[str, str], str | int] = {}
     for event in events:
+        if isinstance(event, AgentStarted | QueueMessageInjected) or (
+            isinstance(event, CompactionCompleted) and event.outcome == "completed"
+        ):
+            calls.clear()
+            failures.clear()
+        if isinstance(event, ToolExecutionStarted):
+            calls[event.call_id] = event
+        elif isinstance(event, ToolResultReady):
+            started = calls.pop(event.call_id, None)
+            if started is not None and started.name == event.name:
+                metrics.repeated_failures += _repeated_failure(started, event, failures)
+            if (
+                event.name == "skill"
+                and not event.is_error
+                and event.summary == SKILL_REUSE_SUMMARY
+            ):
+                metrics.skill_reuses += 1
         # A command can exit nonzero even when the tool executed correctly. Don't
         # conflate that with a tool failure or infer status from untrusted stdout.
         if isinstance(event, ToolResultReady) and event.name == "bash" and event.exit_code:
@@ -202,6 +228,34 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
         elif isinstance(event, ErrorEvent):
             metrics.errors.append(event.message)
     return metrics
+
+
+def _repeated_failure(
+    started: ToolExecutionStarted,
+    result: ToolResultReady,
+    failures: dict[tuple[str, str], str | int],
+) -> bool:
+    """Count matching outcomes independently of whether Wisp offered a hint."""
+    reason: int | str | None
+    if result.name == "bash":
+        if result.process_id is not None or started.arguments.get("operation", "run") != "run":
+            return False
+        reason = result.exit_code if result.exit_code in (126, 127) else None
+    elif result.name in {"read", "grep", "ls", "find", "edit"}:
+        reason = (
+            result.failure_code
+            if result.failure_code
+            in {"not_found", "stale_input", "invalid_pattern", "invalid_arguments"}
+            else None
+        )
+    else:
+        return False
+    key = (result.name, json.dumps(started.arguments, sort_keys=True))
+    prior = failures.pop(key, None)
+    if reason is None:
+        return False
+    failures[key] = reason
+    return prior == reason
 
 
 def script_failure_reason(result: ToolResultReady) -> str:

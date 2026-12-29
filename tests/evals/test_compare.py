@@ -41,6 +41,8 @@ def _run(
         "tool_calls": {"read": calls},
         "tool_errors": {},
         "reruns": 0,
+        "repeated_failures": 0,
+        "skill_reuses": 0,
         "used_read_output": False,
         "input_tokens": tokens,
         "output_tokens": 0,

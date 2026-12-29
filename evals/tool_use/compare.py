@@ -46,6 +46,8 @@ BASELINE_FIELDS = (
     "tool_calls",
     "tool_errors",
     "reruns",
+    "repeated_failures",
+    "skill_reuses",
     "used_read_output",
     "input_tokens",
     "output_tokens",

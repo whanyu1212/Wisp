@@ -113,6 +113,23 @@ def test_nonzero_exits_do_not_treat_missing_legacy_counts_as_zero() -> None:
     assert "Nonzero exits" not in render_markdown(build_report([legacy]))
 
 
+def test_repetition_means_exclude_errored_runs_and_leave_legacy_counts_unknown() -> None:
+    legacy = _row("b", "passed", rep=1)
+    rows = [
+        _row("a", "passed", rep=1) | {"skill_reuses": 2, "repeated_failures": 0},
+        _row("a", "failed", rep=2) | {"skill_reuses": 1, "repeated_failures": 2},
+        _row("a", "errored", rep=3) | {"skill_reuses": 10, "repeated_failures": 5},
+        legacy,
+        _row("b", "passed", rep=2) | {"skill_reuses": 1, "repeated_failures": 0},
+    ]
+    report = build_report(rows)
+    first, second = report.task_scores
+    assert (first.mean_repeated_failures, first.mean_skill_reuses) == (1, 1.5)
+    assert (second.mean_repeated_failures, second.mean_skill_reuses) == (None, None)
+    assert "Repeated failures | Skill reuses" in render_markdown(report)
+    assert "Skill reuses" not in render_markdown(build_report([legacy]))
+
+
 def test_round_rates_include_failures() -> None:
     rows = [
         _row("a", "passed", rep=1) | {"model_requests": 3, "tool_rounds": 2},

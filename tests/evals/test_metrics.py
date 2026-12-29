@@ -140,6 +140,53 @@ def test_shell_exits_are_not_tool_failures_or_repeated_polls() -> None:
     assert dict(metrics.tool_errors) == {"timeout": 1}
 
 
+def test_repetition_counts_only_matching_outcomes_and_structured_reuse() -> None:
+    events: list[WispEvent] = []
+    for code in (127, 127, 126, 0, 126, 1, 1):
+        events.extend(
+            [
+                _bash("same", "check"),
+                ToolResultReady(
+                    call_id="same", name="bash", output="", is_error=False, exit_code=code
+                ),
+            ]
+        )
+    for path in ("a", "b", "a"):
+        events.extend(
+            [
+                ToolExecutionStarted(call_id="read", name="read", arguments={"path": path}),
+                ToolResultReady(
+                    call_id="read", name="read", output="", is_error=True, failure_code="not_found"
+                ),
+            ]
+        )
+    events.extend(
+        [
+            CompactionCompleted(
+                session_id="s", outcome="completed", replaced_entry_count=3, retained_entry_count=1
+            ),
+            *events[-2:],
+            ToolResultReady(
+                call_id="s",
+                name="skill",
+                output="Unchanged skill already in context",
+                is_error=False,
+            ),
+            ToolResultReady(
+                call_id="s2",
+                name="skill",
+                output="",
+                summary="Unchanged skill already in context",
+                is_error=False,
+            ),
+        ]
+    )
+    metrics = measure(parse_events(_lines(events)))
+    assert (metrics.repeated_failures, metrics.skill_reuses) == (2, 1)
+    assert metrics.nonzero_exits == 6
+    assert metrics.tool_errors["not_found"] == 4
+
+
 def test_counts_completed_model_rounds() -> None:
     calls = tuple(ToolCallSnapshot(call_id=name, name="bash", arguments={}) for name in ("1", "2"))
     events: list[WispEvent] = [

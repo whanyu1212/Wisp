@@ -102,6 +102,16 @@ only when all scored rows for a task/model recorded it. Missing legacy counts ar
 Use this alongside pass rate and repeated commands: empty searches, negative tests and finding a
 real failing build can all be useful. Do not optimize it by masking failures or skipping checks.
 
+`repeated_failures` counts the same arguments producing the same failure code again on `read`,
+`ls`, `find`, `grep` or `edit` (missing path, stale input, invalid arguments or pattern), or the
+same foreground shell call exiting 126 or 127 again. A different outcome for that call resets
+its count of consecutive failures. Tracking starts fresh after compaction, queued user input or
+a new run. It measures repeat outcomes, not whether retrying was justified or a hint was shown.
+
+`skill_reuses` counts direct `skill` results shortened because the complete result was already in
+context. These calls still count as tool calls. Both metrics are means over scored runs in the
+report, with no estimate for groups missing counts from older rows.
+
 ## Report
 
 Current models pass most tasks, so `report` leads with how much work a run took: per task and
