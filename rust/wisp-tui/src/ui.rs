@@ -457,6 +457,7 @@ pub fn render_interactive(
         let (jump_painted, _, _) = render_transcript(
             frame,
             chunks[0],
+            None,
             state,
             viewport,
             row_cache,
@@ -532,6 +533,7 @@ pub fn render_interactive(
     let (jump_to_latest, fold_rows, welcome_rows) = render_transcript(
         frame,
         chunks[0],
+        (completion_height == 0 && status_height > 0).then_some(chunks[2]),
         state,
         viewport,
         row_cache,
@@ -940,30 +942,22 @@ fn mark_pinned_prompt_clipped(rows: &mut Vec<TranscriptRow>) {
     rows.push(note);
 }
 
-fn clipped_tail_assistant_header(
-    state: &UiState,
-    rows: &[TranscriptRow],
-    row_cache: &mut TranscriptRowCache,
-    width: usize,
-) -> Option<TranscriptRow> {
-    let verbosity = row_cache.fold().verbosity();
-    let assistant = crate::transcript_view::last_shown_for(&state.transcript, verbosity)?;
-    let label = crate::transcript_view::reply_label_anchor(assistant, verbosity)?;
-    // A code fence's trailing newline can leave an empty content row.
-    // Pin the label only if some reply text will still be visible.
-    if rows.iter().any(|row| row.anchor == label)
-        || !rows.iter().any(|row| {
-            row.anchor.entry_id == assistant.id
-                && row.kind == TranscriptRowKind::Content
-                && row.spans.iter().any(|span| !span.text.trim().is_empty())
-        })
-    {
-        return None;
-    }
-    row_cache
-        .row_at(&state.transcript, label, width)
-        .filter(|cached| cached.row.kind == TranscriptRowKind::Header)
-        .map(|cached| cached.row)
+/// Never trade the last content line for a heading above an empty code
+/// fence line or a run summary.
+fn has_response_body(state: &UiState, rows: &[TranscriptRow]) -> bool {
+    rows.iter().any(|row| {
+        !matches!(
+            row.kind,
+            TranscriptRowKind::Header
+                | TranscriptRowKind::RunSummary
+                | TranscriptRowKind::DirectoryChange
+        ) && row.spans.iter().any(|span| !span.text.trim().is_empty())
+            && !state
+                .transcript
+                .entry(row.anchor.entry_id)
+                .and_then(TranscriptEntry::tool_card)
+                .is_some_and(|card| card.user_shell)
+    })
 }
 
 /// A tail-pinned reading surface, separate from transcript anchors and hit targets.
@@ -1010,8 +1004,10 @@ pub(crate) fn visible_transcript_rows(
     let first_reply =
         crate::transcript_view::shown_after_for(&state.transcript, user_id, verbosity);
     let has_reply = first_reply.is_some();
-    let prompt_gap =
-        first_reply.is_some_and(|next| crate::transcript_view::needs_prompt_gap(next, verbosity));
+    let prompt_gap = first_reply.map_or_else(
+        || active_prompt_index(state).is_some(),
+        |next| crate::transcript_view::needs_prompt_gap(next, verbosity),
+    );
     let base_reply_reserve = if has_reply {
         visible_lines.saturating_sub(1).min(2)
     } else {
@@ -1030,7 +1026,12 @@ pub(crate) fn visible_transcript_rows(
     } else {
         base_reply_reserve
     };
-    user_rows.truncate(visible_lines.saturating_sub(reply_reserve));
+    let prompt_budget = visible_lines.saturating_sub(reply_reserve);
+    // Prefer the submitted text to top padding when a live prompt has one row.
+    if prompt_budget == 1 && user_rows.len() > 1 && active_prompt_index(state).is_some() {
+        user_rows.remove(0);
+    }
+    user_rows.truncate(prompt_budget);
     if visible_lines > user_rows.len() + base_reply_reserve {
         let mut spacer = user_rows.last().expect("nonempty user projection").clone();
         spacer.kind = TranscriptRowKind::Spacer;
@@ -1038,8 +1039,8 @@ pub(crate) fn visible_transcript_rows(
         spacer.spans.clear();
         spacer.image = None;
         user_rows.push(spacer.clone());
-        // The plain gap that separates the pinned prompt from its reply, as in place.
-        if prompt_gap && visible_lines > user_rows.len() + base_reply_reserve {
+        // While waiting for the first event there is no response row to pin yet.
+        if !has_reply && prompt_gap && visible_lines > user_rows.len() {
             spacer.role = TranscriptRole::Assistant;
             spacer.anchor.position = RowPosition::UserLeadOut;
             user_rows.push(spacer);
@@ -1063,20 +1064,22 @@ pub(crate) fn visible_transcript_rows(
             rows.len().saturating_sub(budget)..rows.len()
         }
     };
-    // Check the rows that would remain after pinning. In a short viewport the
-    // label must never displace the only line of text above a run summary.
+    // Pin the opening slot even when prose has turned into progress and the
+    // visible tail consists entirely of cards. Keep the final line of an answer.
     let mut visible = visible_range(tail_budget);
     if tail_budget >= 2
-        && let Some(header) = clipped_tail_assistant_header(
-            state,
-            &rows[visible_range(tail_budget - 1)],
-            row_cache,
-            content_width,
-        )
-        && rows[visible.start].anchor != header.anchor
+        && let Some(first) = first_reply
+        && !first.tool_card().is_some_and(|card| card.user_shell)
+        && !rows[visible.clone()].first().is_some_and(speaker_slot)
+        && has_response_body(state, &rows[visible_range(tail_budget - 1)])
     {
+        let anchor =
+            crate::transcript_view::reply_label_anchor(first, verbosity).unwrap_or(RowAnchor {
+                entry_id: user_id,
+                position: RowPosition::UserLeadOut,
+            });
         visible = visible_range(tail_budget - 1);
-        user_rows.push(header);
+        user_rows.push(TranscriptRow::speaker(anchor, TranscriptRole::Assistant));
     }
     viewport.set_group_height(grouped.then_some(visible_lines.saturating_sub(user_rows.len())));
     user_rows.extend(rows.drain(visible));
@@ -1087,6 +1090,7 @@ pub(crate) fn visible_transcript_rows(
 fn render_transcript(
     frame: &mut Frame<'_>,
     area: Rect,
+    status: Option<Rect>,
     state: &UiState,
     viewport: &mut TranscriptViewport,
     row_cache: &mut TranscriptRowCache,
@@ -1113,22 +1117,10 @@ fn render_transcript(
             && area.height >= if decision_pending(state) { 10 } else { 8 },
     );
     let outer = area;
-    let mut area = area.inner(Margin {
+    let conversation = area.inner(Margin {
         horizontal: 0,
         vertical: padding,
     });
-    // Keep the outer transcript gutter while adding a highlighted row above "you".
-    let user_top_padding = padding > 0
-        && state
-            .transcript
-            .entries()
-            .iter()
-            .any(|entry| entry.role == TranscriptRole::User);
-    if user_top_padding {
-        area.y += 1;
-        area.height = area.height.saturating_sub(1);
-    }
-    let conversation = area;
     let status_width = usize::from(content_area(conversation).width);
     // Why the last prompt failed; a run in progress shows in the status line.
     let status_lines = failure_lines(state, status_width, palette);
@@ -1151,7 +1143,9 @@ fn render_transcript(
     let mut links = Vec::new();
     let mut painted_images = Vec::new();
     let verbosity = row_cache.fold().verbosity();
-    let rows = visible_transcript_rows(state, viewport, row_cache);
+    let active = active_prompt_index(state);
+    let mut rows = visible_transcript_rows(state, viewport, row_cache);
+    place_speaker_headings(&mut rows, state, verbosity);
     let painted_rows = rows.len();
     let selected_rows = selected_browse_rows(state, &rows, browse_selected);
     let mut fold_rows = Vec::new();
@@ -1182,14 +1176,6 @@ fn render_transcript(
             .collect();
         frame.render_widget(Paragraph::new(Text::from(panel.lines)), content);
     } else {
-        let prompts = TurnBounds {
-            first: state
-                .transcript
-                .entries()
-                .iter()
-                .position(|entry| entry.role == TranscriptRole::User),
-            latest: run_prompt_index(state),
-        };
         for (offset, row) in rows.iter().enumerate() {
             let area = Rect::new(
                 conversation.x,
@@ -1233,17 +1219,8 @@ fn render_transcript(
                     opens_turn_diff: Some(turn),
                 });
             }
-            if offset == 0
-                && user_top_padding
-                && row.role == TranscriptRole::User
-                && row.anchor.position != RowPosition::UserLeadIn
-            {
-                frame.render_widget(
-                    Block::default().style(palette.user_text()),
-                    Rect::new(area.x, area.y - 1, area.width, 1),
-                );
-            }
-            let user_surface = row.role == TranscriptRole::User;
+            let user_surface =
+                row.role == TranscriptRole::User && row.anchor.position != RowPosition::UserLeadIn;
             let pulse = (state.view_status == ViewStatus::Running
                 && row_tool_in_progress(state, row))
             .then_some(if motion.mode == MotionMode::Still {
@@ -1266,12 +1243,28 @@ fn render_transcript(
                 palette,
                 pulse,
                 live_elapsed,
-                turn_rail(state, row, prompts, palette, verbosity),
+                turn_rail(state, row, active, palette),
                 glow,
                 &mut links,
                 &mut painted_images,
             );
         }
+    }
+    // The status stays above the composer. Only connect it to the live tail,
+    // never across a completion menu, a decision panel or scrolled history.
+    if let Some(status) = status
+        && active.is_some()
+        && viewport.follows_tail()
+        && !status.is_empty()
+        && !rows.is_empty()
+    {
+        let style = Style::default().fg(palette.running_rail());
+        let buffer = frame.buffer_mut();
+        let x = rail_column(status);
+        for y in conversation.y + painted_rows as u16..status.y {
+            buffer[(x, y)].set_symbol("│").set_style(style);
+        }
+        buffer[(x, status.y)].set_symbol("╰").set_style(style);
     }
     if activity_height > 0 {
         let first = (conversation.y + painted_rows as u16 + u16::from(painted_rows > 0))
@@ -1823,69 +1816,110 @@ fn tone_style(tone: TranscriptRowTone, palette: Palette) -> Style {
     }
 }
 
-/// Where the transcript's first prompt and the running turn's prompt sit, found once
-/// per frame.
-#[derive(Clone, Copy)]
-struct TurnBounds {
-    first: Option<usize>,
-    latest: Option<usize>,
-}
-
-/// Only speaker labels get an accent. The thin rail takes the running colour after
-/// the prompt and ends in `╰` at the summary. Prompt padding and turn gaps stay bare.
-fn turn_rail(
-    state: &UiState,
-    row: &TranscriptRow,
-    prompts: TurnBounds,
-    palette: Palette,
-    verbosity: crate::transcript_view::Verbosity,
-) -> Option<(&'static str, Color)> {
-    if row.role == TranscriptRole::User {
-        return match row.kind {
-            TranscriptRowKind::Header => Some(("▎", palette.primary)),
-            TranscriptRowKind::Spacer => None,
-            _ => Some(("│", palette.rail())),
-        };
-    }
-    let index = state.transcript.entry_index(row.anchor.entry_id)?;
-    let entry = &state.transcript.entries()[index];
-    if entry.role == TranscriptRole::User {
-        return None;
-    }
-    if row.kind == TranscriptRowKind::RunSummary {
-        return Some(("╰", palette.rail()));
-    }
-    // A move's divider sits between turns, after the summary that ends one.
-    if row.kind == TranscriptRowKind::DirectoryChange {
-        return None;
-    }
-    // The gap that ends a turn, after its summary or a move, or before the next prompt,
-    // is bare.
-    if row.kind == TranscriptRowKind::Spacer
-        && (entry.run_summary().is_some()
-            || entry.moved_to().is_some()
-            || crate::transcript_view::shown_after_for(&state.transcript, entry.id, verbosity)
-                .is_some_and(|next| next.role == TranscriptRole::User))
+/// Match the run that owns the prompt, including any steers it accepted. A
+/// terminal result can arrive before the command finishes syncing history.
+fn active_prompt_index(state: &UiState) -> Option<usize> {
+    use crate::reducer::ActiveCommandType;
+    if !matches!(
+        state.view_status,
+        ViewStatus::Running | ViewStatus::WaitingForApproval | ViewStatus::WaitingForTrust
+    ) || state.history.tail_evicted
+        || !state.current_command.as_ref().is_some_and(|command| {
+            matches!(
+                command.command_type,
+                ActiveCommandType::Prompt | ActiveCommandType::Wake | ActiveCommandType::Init
+            )
+        })
     {
         return None;
     }
-    // Rows before the first prompt, such as a resumed session's notes, belong to no turn.
-    if prompts.first.is_none_or(|first| index < first) {
+    let index = match state.run_progress {
+        Some(run) => state.transcript.entry_index(run.prompt)?,
+        None => run_prompt_index(state)?,
+    };
+    state.transcript.entries()[index]
+        .run_result()
+        .is_none()
+        .then_some(index)
+}
+
+/// A progress update still owns the row where its label was first painted.
+fn speaker_slot(row: &TranscriptRow) -> bool {
+    row.role == TranscriptRole::Assistant
+        && (row.kind == TranscriptRowKind::Header
+            || (row.anchor.position == RowPosition::Header
+                && row.kind == TranscriptRowKind::Spacer))
+}
+
+/// Claim just one heading slot per visible response. The gap before a tool or
+/// thought and the reserved header of a progress update can both host it.
+/// Keep the original row anchors so browsing and copying still target the source.
+fn place_speaker_headings(
+    rows: &mut [TranscriptRow],
+    state: &UiState,
+    verbosity: crate::transcript_view::Verbosity,
+) {
+    let mut labelled = false;
+    for row in rows {
+        if row.role == TranscriptRole::User {
+            labelled = false;
+            continue;
+        }
+        let heading = row.kind == TranscriptRowKind::Header;
+        let before_activity = row.anchor.position == RowPosition::UserLeadOut
+            && !crate::transcript_view::shown_after_for(
+                &state.transcript,
+                row.anchor.entry_id,
+                verbosity,
+            )
+            .and_then(TranscriptEntry::tool_card)
+            .is_some_and(|card| card.user_shell);
+        if !labelled && (before_activity || speaker_slot(row)) {
+            if !heading {
+                *row = TranscriptRow::speaker(row.anchor, TranscriptRole::Assistant);
+            }
+            labelled = true;
+        } else if heading {
+            row.kind = TranscriptRowKind::Spacer;
+            row.spans.clear();
+        }
+    }
+}
+
+/// Use the outer margin for the marker and keep the content inset as a space.
+fn rail_column(surface: Rect) -> u16 {
+    surface.x.saturating_sub(1)
+}
+
+fn turn_rail(
+    state: &UiState,
+    row: &TranscriptRow,
+    active: Option<usize>,
+    palette: Palette,
+) -> Option<(&'static str, Color)> {
+    if row.anchor.position == RowPosition::UserLeadIn {
         return None;
     }
-    if row.kind == TranscriptRowKind::Header && row.role == TranscriptRole::Assistant {
-        return Some(("▎", palette.assistant_color()));
+    if row.role == TranscriptRole::User {
+        return Some(("▎", palette.primary));
     }
-    let running = state.view_status == ViewStatus::Running
-        && prompts.latest.is_some_and(|prompt| index > prompt);
-    Some((
-        "│",
-        if running {
-            palette.running_rail()
-        } else {
-            palette.rail()
-        },
-    ))
+    let prompt = active?;
+    let index = state.transcript.entry_index(row.anchor.entry_id)?;
+    if index < prompt
+        || (index == prompt && row.anchor.position != RowPosition::UserLeadOut)
+        || matches!(
+            row.kind,
+            TranscriptRowKind::DirectoryChange | TranscriptRowKind::RunSummary
+        )
+    {
+        return None;
+    }
+    let marker = if row.kind == TranscriptRowKind::Header {
+        "╭"
+    } else {
+        "│"
+    };
+    Some((marker, palette.running_rail()))
 }
 
 enum SelectedRows {
@@ -1905,6 +1939,7 @@ impl SelectedRows {
             Self::Anchor(anchor) => row.anchor == *anchor,
             Self::Message(entry_id) => {
                 row.anchor.entry_id == *entry_id
+                    && row.anchor.position != RowPosition::UserLeadOut
                     && matches!(
                         row.kind,
                         TranscriptRowKind::Header | TranscriptRowKind::Content
@@ -2036,7 +2071,7 @@ fn render_transcript_row(
     if let Some((glyph, color)) = rail.filter(|_| content.x > area.x) {
         frame.render_widget(
             Paragraph::new(Span::styled(glyph, on_row(base.fg(color)))),
-            Rect::new(area.x, area.y, 1, 1),
+            Rect::new(rail_column(area), area.y, 1, 1),
         );
     }
     // A group member hangs under its group's line, then its own rows' gutter follows.
@@ -2068,9 +2103,6 @@ fn render_transcript_row(
         TranscriptRowKind::Header if row.role == TranscriptRole::Assistant => base
             .patch(palette.speaker_label())
             .fg(palette.assistant_color()),
-        TranscriptRowKind::Header if row.role == TranscriptRole::User => {
-            base.patch(palette.speaker_label())
-        }
         TranscriptRowKind::CardAction
         | TranscriptRowKind::CardGroup
         | TranscriptRowKind::Evidence
@@ -6214,7 +6246,7 @@ mod tests {
 
             let rendered = render_to_string(width, height, &state, &PromptEditor::default());
             assert!(rendered.contains("LATEST-USER"), "{rendered}");
-            assert_eq!(rendered.matches("wisp").count(), 1, "{rendered}");
+            assert_eq!(rendered.matches("✦ Wisp").count(), 1, "{rendered}");
             assert!(!rendered.contains("checking context"), "{rendered}");
             assert!(rendered.contains("FINAL-ASSISTANT-LINE"), "{rendered}");
         }
@@ -6778,7 +6810,7 @@ mod tests {
         // The composer's top border names the keys that follow up or steer.
         let top = empty
             .lines()
-            .find(|line| line.contains('╭'))
+            .find(|line| line.contains("╭─"))
             .unwrap_or_else(|| panic!("{empty}"));
         assert!(
             top.trim_matches('"')
@@ -7718,7 +7750,7 @@ mod tests {
         // A run keeps the border quiet and shows its colour on the accent bar.
         let running = border(&state);
         assert_eq!(color(&running, "╮"), palette.composer_border());
-        assert_eq!(color(&running, "╭"), palette.secondary);
+        assert_eq!(color(&running, "╭─"), palette.secondary);
 
         state.view_status = ViewStatus::Idle;
         state.interaction_status = InteractionStatus::Idle;
@@ -8754,7 +8786,7 @@ mod tests {
         assert!(!text.contains("Command exited with code 3"), "{text}");
         assert!(text.contains(" · exit 3"), "{text}");
         // The action line already names the command, so the output opens the details.
-        assert!(text.contains("│└ line 0"), "{text}");
+        assert!(text.contains("   └ line 0"), "{text}");
         assert_eq!(style_at_text(&short, "line 0").unwrap().1, palette.surface);
         // Both the action and footer now name the exit. Check the footer's text cell,
         // not its unfilled gutter or the first (action-line) occurrence.
@@ -8764,7 +8796,7 @@ mod tests {
                 let line = (0..buf.area.width)
                     .map(|x| buf[(x, y)].symbol())
                     .collect::<String>();
-                let byte = line.find("│  exit 3")? + "│  ".len();
+                let byte = line.find("     exit 3")? + "     ".len();
                 Some((u16::try_from(line[..byte].chars().count()).unwrap(), y))
             })
             .unwrap();
@@ -8861,7 +8893,43 @@ mod tests {
     }
 
     #[test]
-    fn turn_summary_closes_the_rail() {
+    fn rail_tracks_the_prompt_through_approval_steering_and_cancellation() {
+        use crate::transcript::{RunOutcome, RunResult};
+        for outcome in [
+            RunOutcome::Completed,
+            RunOutcome::Failed,
+            RunOutcome::Cancelled,
+        ] {
+            let mut state = running_state();
+            let prompt = state.run_progress.unwrap().prompt;
+            let index = state.transcript.entry_index(prompt);
+            state.view_status = ViewStatus::WaitingForApproval;
+            assert_eq!(active_prompt_index(&state), index);
+            state.view_status = ViewStatus::Running;
+            state
+                .transcript
+                .append_injected_prompt("steer".into(), None, vec![]);
+            state.cancel_requested = outcome == RunOutcome::Cancelled;
+            assert_eq!(active_prompt_index(&state), index);
+            assert!(state.transcript.attach_run_result(
+                prompt,
+                RunResult {
+                    duration_ms: Some(100),
+                    outcome,
+                }
+            ));
+            // The command can still be syncing history after the terminal event.
+            assert_eq!(active_prompt_index(&state), None);
+        }
+        let mut state = running_state();
+        state.current_command.as_mut().unwrap().command_type = ActiveCommandType::Init;
+        assert!(active_prompt_index(&state).is_some());
+        state.current_command.as_mut().unwrap().command_type = ActiveCommandType::RunShell;
+        assert_eq!(active_prompt_index(&state), None);
+    }
+
+    #[test]
+    fn completion_retires_the_rail_and_keeps_the_summary() {
         let draw = |state: &UiState| {
             let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
             terminal
@@ -8921,15 +8989,9 @@ mod tests {
         );
         let finished = draw(&state);
         let screen = finished.to_string();
-        // The rail settles to grey and ends in `╰` at the totals, which follow the tail.
-        assert_eq!(
-            rail_at(&finished, "Done."),
-            ("│".to_owned(), palette.rail())
-        );
-        assert_eq!(
-            rail_at(&finished, "Build · 4m 12s"),
-            ("╰".to_owned(), palette.rail())
-        );
+        // With the gutter clear the first non-blank cell belongs to the text.
+        assert_eq!(rail_at(&finished, "Done.").0, "D");
+        assert_eq!(rail_at(&finished, "Build · 4m 12s").0, "B");
         // The mode keeps its colour and the separator stays muted.
         assert_eq!(
             style_at_text(&finished, "Build").map(|style| style.0),
@@ -8960,21 +9022,7 @@ mod tests {
             live_timer: false,
             image: None,
         };
-        let prompts = TurnBounds {
-            first: Some(0),
-            latest: Some(2),
-        };
-        assert_eq!(
-            turn_rail(
-                &state,
-                &gap,
-                prompts,
-                palette,
-                crate::transcript_view::Verbosity::Medium,
-            ),
-            None,
-            "{screen}"
-        );
+        assert_eq!(turn_rail(&state, &gap, Some(2), palette), None, "{screen}");
         let reply = TranscriptRow {
             kind: TranscriptRowKind::Content,
             anchor: RowAnchor {
@@ -8983,16 +9031,7 @@ mod tests {
             },
             ..gap
         };
-        assert_eq!(
-            turn_rail(
-                &state,
-                &reply,
-                prompts,
-                palette,
-                crate::transcript_view::Verbosity::Medium,
-            ),
-            Some(("│", palette.rail()))
-        );
+        assert_eq!(turn_rail(&state, &reply, Some(2), palette), None);
     }
 
     #[test]
@@ -9027,7 +9066,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{screen}"));
         let summary = lines
             .iter()
-            .position(|line| line.contains("╰⊘ Cancelled · 4.0s · 1 tool"))
+            .position(|line| line.contains("⊘ Cancelled · 4.0s · 1 tool"))
             .unwrap_or_else(|| panic!("{screen}"));
         assert!(summary > card, "{screen}");
     }
@@ -9173,12 +9212,12 @@ mod tests {
             .iter()
             .position(|line| line.contains("cargo fmt"))
             .unwrap();
-        // A plain row separates the prompt from the persistent group header, and the
+        // The signature separates the prompt from the persistent group header, and the
         // first member hangs directly under the header.
         assert!(lines[first - 1].contains("Ran 2 commands"), "{screen}");
         assert!(lines[first].contains("└ • Ran cargo fmt"), "{screen}");
         assert!(
-            lines[first - 2].trim_matches(['"', ' ']).is_empty(),
+            lines[first - 2].trim_matches(['"', ' ']) == "✦ Wisp",
             "{screen}"
         );
         // Collapsed members stack with no row between them.
@@ -9941,8 +9980,8 @@ mod tests {
             .iter()
             .position(|line| line.contains("✗ Ran cargo clippy"))
             .unwrap_or_else(|| panic!("{screen}"));
-        assert!(lines[action + 1].contains("│└ error: foo"), "{screen}");
-        assert!(lines[action + 2].contains("│  + 1 more line"), "{screen}");
+        assert!(lines[action + 1].contains("   └ error: foo"), "{screen}");
+        assert!(lines[action + 2].contains("     + 1 more line"), "{screen}");
     }
 
     #[test]

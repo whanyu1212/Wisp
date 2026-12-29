@@ -1286,20 +1286,17 @@ fn user_and_code_surfaces_fill_only_their_allocated_rows() {
             let band = palette.user_text().bg.unwrap_or(Color::Reset);
             let buffer = draw(&mut ui, 100, 48);
             let user = row_containing(&buffer, "Review the startup");
-            let label = row_containing(&buffer, "you");
-            assert_eq!(buffer[(3, label - 1)].symbol(), " ");
-            assert_eq!(buffer[(2, label - 1)].symbol(), " ");
-            assert_eq!(buffer[(2, label)].symbol(), "▎");
-            assert_eq!(buffer[(2, label)].fg, palette.primary);
-            assert_eq!(buffer[(2, user)].symbol(), "│");
-            assert_eq!(buffer[(2, user)].fg, palette.rail());
-            assert_eq!(buffer[(2, user + 1)].symbol(), " ");
-            assert_eq!(buffer[(2, label - 1)].bg, band);
-            assert_eq!(buffer[(97, label - 1)].bg, band);
-            assert_eq!(buffer[(3, label - 2)].bg, canvas);
+            assert_eq!(buffer[(3, user - 1)].symbol(), " ");
+            for y in user - 1..=user + 1 {
+                assert_eq!(buffer[(1, y)].symbol(), "▎");
+                assert_eq!(buffer[(1, y)].fg, palette.primary);
+            }
+            assert_eq!(buffer[(2, user - 1)].bg, band);
+            assert_eq!(buffer[(97, user - 1)].bg, band);
+            assert_eq!(buffer[(3, user - 2)].bg, canvas);
             assert_eq!(buffer[(2, user)].bg, band);
             assert_eq!(buffer[(97, user)].bg, band);
-            assert_eq!(buffer[(1, user)].bg, canvas);
+            assert_eq!(buffer[(0, user)].bg, canvas);
             assert_eq!(buffer[(98, user)].bg, canvas);
             assert_eq!(buffer[(3, user)].fg, palette.foreground);
             assert_eq!(
@@ -1425,9 +1422,8 @@ fn prompt_padding_survives_color_downconversion() {
                 let canvas = depth.downconvert(palette.base().bg.unwrap_or(Color::Reset));
                 let band = depth.downconvert(palette.user_text().bg.unwrap_or(Color::Reset));
                 let buffer = draw(&mut ui, 100, 48);
-                let label = row_containing(&buffer, "you");
                 let user = row_containing(&buffer, "Review the startup");
-                for y in [label - 1, label, user, user + 1] {
+                for y in [user - 1, user, user + 1] {
                     for x in 2..98 {
                         assert_eq!(
                             buffer[(x, y)].bg,
@@ -1437,7 +1433,7 @@ fn prompt_padding_survives_color_downconversion() {
                         );
                     }
                 }
-                for y in [label - 2, user + 2] {
+                for y in [user - 2, user + 2] {
                     assert_eq!(buffer[(3, y)].bg, canvas);
                 }
                 if depth == ColorDepth::Ansi256 && palette.user_text().bg.is_some() {
@@ -1457,14 +1453,13 @@ fn active_user_surface_keeps_one_highlighted_row_above_and_below() {
     let mut ui = fixture("new-turn");
     let palette = ui.palette();
     let buffer = draw(&mut ui, 80, 24);
-    let label = row_containing(&buffer, "you");
     let prompt = row_containing(&buffer, "Now check the remaining edge cases.");
 
-    assert_eq!(buffer[(2, label - 1)].bg, palette.panel);
-    assert_eq!(buffer[(77, label - 1)].bg, palette.panel);
+    assert_eq!(buffer[(2, prompt - 1)].bg, palette.panel);
+    assert_eq!(buffer[(77, prompt - 1)].bg, palette.panel);
     assert_eq!(buffer[(2, prompt + 1)].bg, palette.panel);
     assert_eq!(buffer[(77, prompt + 1)].bg, palette.panel);
-    assert_eq!(buffer[(1, prompt + 1)].bg, palette.background);
+    assert_eq!(buffer[(0, prompt + 1)].bg, palette.background);
     assert_eq!(buffer[(78, prompt + 1)].bg, palette.background);
 }
 
@@ -1717,10 +1712,12 @@ fn scrolled_back_user_surface_keeps_a_plain_gap_after_the_previous_reply() {
     let buffer = draw(&mut ui, 80, 52);
     let prompt = row_containing(&buffer, "Now check the remaining edge cases.");
     let label = prompt - 1;
-    assert_eq!(buffer[(3, label)].symbol(), "y");
+    assert_eq!(buffer[(1, label)].symbol(), "▎");
+    assert_eq!(buffer[(3, label)].symbol(), " ");
+    assert_eq!(buffer[(2, label - 1)].bg, canvas);
 
-    assert_eq!(buffer[(2, label - 1)].bg, palette.panel);
-    assert_eq!(buffer[(77, label - 1)].bg, palette.panel);
+    assert_eq!(buffer[(2, prompt - 1)].bg, palette.panel);
+    assert_eq!(buffer[(77, prompt - 1)].bg, palette.panel);
     assert_eq!(screen_row(&buffer, label - 2).trim(), "");
     assert_eq!(buffer[(2, label - 2)].bg, canvas);
     assert_eq!(buffer[(77, label - 2)].bg, canvas);
@@ -1892,6 +1889,123 @@ fn composer_wraps_prose_at_word_boundaries_without_changing_the_prompt() {
 }
 
 #[test]
+fn lifecycle_rail_only_marks_active_work() {
+    let mut ui = fixture("new-turn");
+    let waiting = draw(&mut ui, 80, 24);
+    let header = row_containing(&waiting, "✦ Wisp");
+    assert_eq!(waiting[(1, header)].symbol(), "╭");
+    assert_eq!(
+        waiting[(1, row_containing(&waiting, "Working…"))].symbol(),
+        "╰"
+    );
+
+    ui.state.transcript.append_message_delta(2, "Checking.");
+    let streaming = draw(&mut ui, 80, 24);
+    assert_eq!(row_containing(&streaming, "✦ Wisp"), header);
+    let y = row_containing(&streaming, "Checking.");
+    assert_eq!(streaming[(1, y)].symbol(), "│");
+    assert_eq!(streaming[(1, y)].fg, ui.palette().running_rail());
+
+    ui.state.transcript.complete_message(2, "Checking.".into());
+    ui.state.view_status = ViewStatus::Idle;
+    ui.state.interaction_status = InteractionStatus::Idle;
+    ui.state.current_command = None;
+    let done = draw(&mut ui, 80, 24);
+    assert_eq!(row_containing(&done, "✦ Wisp"), header);
+    assert_eq!(row_containing(&done, "Checking."), y);
+    assert_eq!(
+        column_of_opt(&done, y, "Checking."),
+        column_of_opt(&streaming, y, "Checking.")
+    );
+    for row in header..=y {
+        assert_eq!(done[(1, row)].symbol(), " ");
+    }
+}
+
+#[test]
+fn a_tool_can_open_a_response_without_repeating_the_signature() {
+    let mut ui = fixture("new-turn");
+    ui.state.transcript.observe_tool_call(ToolCallInput {
+        call_id: "read".into(),
+        name: "read".into(),
+        arguments: json!({"path":"first.rs"}),
+        detail_source: tool_detail::ToolDetailSource::None,
+    });
+    let prompt = ui
+        .state
+        .transcript
+        .entries()
+        .iter()
+        .rev()
+        .find(|entry| entry.role == crate::transcript::TranscriptRole::User)
+        .unwrap()
+        .id;
+    ui.browse_selected = Some(BrowseTarget::Message(prompt));
+    let tools = draw(&mut ui, 80, 24);
+    let header = row_containing(&tools, "✦ Wisp");
+    assert_eq!(tools[(3, header)].bg, ui.palette().background);
+    assert!(screen_row(&tools, header).contains("╭ ✦ Wisp"));
+    let tool = row_containing(&tools, "first.rs");
+    assert!(header < tool);
+    assert_eq!(tools[(1, tool)].symbol(), "│");
+
+    ui.state.transcript.complete_message(2, "Finished.".into());
+    let reply = draw(&mut ui, 80, 24);
+    assert_eq!(screen_text(&reply).matches("✦ Wisp").count(), 1);
+    assert_eq!(row_containing(&reply, "✦ Wisp"), header);
+    assert_eq!(row_containing(&reply, "first.rs"), tool);
+}
+
+#[test]
+fn local_shell_after_an_unanswered_prompt_has_no_signature() {
+    let mut ui = fixture("new-turn");
+    ui.state.current_command.as_mut().unwrap().command_type = reducer::ActiveCommandType::RunShell;
+    ui.state
+        .transcript
+        .append_user_shell_command("local", "git status");
+    let shell = draw(&mut ui, 80, 24);
+    assert!(screen_text(&shell).contains("git status"));
+    assert!(!screen_text(&shell).contains("✦ Wisp"));
+}
+
+#[test]
+fn clipped_local_shell_keeps_its_output_after_a_completed_reply() {
+    let mut ui = LiveUi {
+        state: UiState::new("fake".into(), None, None),
+        ..LiveUi::default()
+    };
+    ui.state.transcript.append_prompt("hello".into());
+    ui.state.transcript.complete_message(1, "Hi.".into());
+    let shell = ui
+        .state
+        .transcript
+        .append_user_shell_command("local", "git status");
+    ui.state.transcript.observe_user_shell_completed(
+        shell,
+        Some(0),
+        "On branch main\nclean working tree",
+        false,
+        false,
+        false,
+        15,
+        None,
+    );
+    let text = screen_text(&draw(&mut ui, 80, 9));
+    assert!(text.contains("clean working tree"), "{text}");
+    assert!(!text.contains("✦ Wisp"), "{text}");
+}
+
+#[test]
+fn pinned_signature_survives_prose_scrolling_out_above_tool_results() {
+    let mut ui = fixture("tool-running");
+    let buffer = draw(&mut ui, 80, 12);
+    let text = screen_text(&buffer);
+    assert!(!text.contains("I’m checking"), "{text}");
+    assert!(text.contains("cargo test"), "{text}");
+    assert!(text.contains("╭ ✦ Wisp"), "{text}");
+}
+
+#[test]
 fn tools_quiet_earlier_prose() {
     for (theme, no_color) in [
         (theme::default_theme(), false),
@@ -1904,10 +2018,10 @@ fn tools_quiet_earlier_prose() {
         let palette = ui.palette();
         ui.state.transcript.append_message_delta(2, "Checking.");
         let streaming = draw(&mut ui, 80, 24);
-        let label = row_containing(&streaming, "wisp");
+        let label = row_containing(&streaming, "✦ Wisp");
         let text = row_containing(&streaming, "Checking.");
         assert_eq!(text, label + 1);
-        assert_eq!(streaming[(2, label)].symbol(), "▎");
+        assert_eq!(streaming[(1, label)].symbol(), "╭");
         assert_eq!(streaming[(3, label)].fg, palette.assistant_color());
         assert!(streaming[(3, label)].modifier.contains(Modifier::BOLD));
         if !no_color {
@@ -1924,7 +2038,11 @@ fn tools_quiet_earlier_prose() {
         assert_eq!(row_containing(&working, "Checking."), text);
         assert_eq!(working[(3, text)].fg, palette.muted);
         assert_eq!(row_containing(&working, "src.rs"), text + 1);
-        assert!(!screen_text(&working).contains("wisp"));
+        assert_eq!(row_containing(&working, "✦ Wisp"), label);
+        ui.state.transcript.complete_message(3, "Done.".into());
+        let response = draw(&mut ui, 80, 24);
+        assert_eq!(screen_text(&response).matches("✦ Wisp").count(), 1);
+        assert_eq!(row_containing(&response, "✦ Wisp"), label);
     }
 }
 
@@ -1934,7 +2052,7 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
         let mut ui = fixture("working");
         ui.mouse_enabled = true;
         let buffer = draw(&mut ui, width, height);
-        let reply = row_containing(&buffer, "wisp");
+        let reply = row_containing(&buffer, "✦ Wisp");
         let editor = ui
             .mouse_frame
             .as_ref()
@@ -1956,15 +2074,22 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
         if height >= 16 {
             for x in 0..width {
                 assert_eq!(buffer[(x, 1)].symbol(), " ");
-                assert_eq!(buffer[(x, status - 1)].symbol(), " ");
+                assert_eq!(
+                    buffer[(x, status - 1)].symbol(),
+                    if x == u16::from(width >= 60) {
+                        "│"
+                    } else {
+                        " "
+                    }
+                );
                 assert_eq!(buffer[(x, status - 1)].bg, ui.palette().background);
             }
         }
         ui.activity_frame = 1;
         let next = draw(&mut ui, width, height);
-        assert!(screen_text(&next).contains("wisp"));
+        assert!(screen_text(&next).contains("✦ Wisp"));
         assert!(screen_text(&next).contains("⠙ Responding…"));
-        assert_eq!(row_containing(&next, "wisp"), reply);
+        assert_eq!(row_containing(&next, "✦ Wisp"), reply);
         ui.state.view_status = ViewStatus::Idle;
         ui.state.interaction_status = InteractionStatus::Idle;
         ui.state.current_command = None;
@@ -2081,7 +2206,7 @@ fn new_turn_hides_previous_reply_until_scrolled_back() {
         .append_message_delta(2, "The next review has started.");
     let streaming = screen_text(&draw(&mut ui, 80, 24));
     assert!(streaming.contains("The next review has started."));
-    assert!(streaming.contains("wisp"));
+    assert!(streaming.contains("✦ Wisp"));
     // The status line stays and transitions to `Responding…` while the reply streams.
     assert!(streaming.contains("⠋ Responding…"));
     assert!(!streaming.contains("Startup review"));
@@ -3768,14 +3893,14 @@ fn turn_change_summary_styles_diff_counts_and_compacts_on_narrow_width() {
     let wide = draw(&mut ui, 110, 20);
     let y = row_containing(&wide, "+2 −1 in 1 file");
     let row = buffer_row(&wide, y);
-    assert!(row.contains("╰"), "{row}");
+    assert!(!row.contains("╰"), "{row}");
     assert!(
         row.contains("Build · +2 −1 in 1 file · 41s · 3 tools · claude-opus-5-5 · high"),
         "{row}"
     );
     assert!(!row.contains("tok/s"), "{row}");
     let plus_x = row.find("+2").unwrap() as u16;
-    // Account for multi-byte chars (`╰`, `·`) before `+2` by converting byte offset to display col.
+    // Account for multi-byte chars (`·`) before `+2` by converting byte offset to display col.
     let plus_col = unicode_width::UnicodeWidthStr::width(&row[..plus_x as usize]) as u16;
     assert_eq!(wide[(plus_col, y)].fg, palette.success);
     let minus_x = row.find("−1").unwrap();

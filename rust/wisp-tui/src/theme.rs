@@ -192,7 +192,7 @@ impl Palette {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// A cool accent shared by the assistant label and its short rail marker.
+    /// A cool accent for the Wisp signature.
     pub fn assistant_color(self) -> Color {
         if self.monochrome {
             return self.foreground;
@@ -468,8 +468,7 @@ impl Palette {
         }
     }
 
-    /// The rail of a finished turn: a border tone, quieter than muted text, so it
-    /// frames the turn without reading as content.
+    /// A quiet border tone for separators and secondary guides.
     pub fn rail(self) -> Color {
         mix(self.muted, self.background, 0.4)
     }
@@ -485,10 +484,13 @@ impl Palette {
         mix(self.surface, self.background, 0.5)
     }
 
-    /// The rail of a turn still running: the running colour, quieted toward the
-    /// background so it frames the turn without competing with its text.
+    /// Echo the signature quietly, keeping a legible line on low-colour terminals.
     pub fn running_rail(self) -> Color {
-        mix(self.secondary, self.background, 0.55)
+        if self.shows_bands() {
+            mix(self.assistant_color(), self.background, 0.4)
+        } else {
+            self.muted
+        }
     }
 
     /// `color` breathing on the composer surface: full strength at frame 0, easing to

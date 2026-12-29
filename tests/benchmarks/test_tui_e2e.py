@@ -104,18 +104,18 @@ def _frame(body: bytes) -> bytes:
 
 
 def test_reply_markers_read_from_replayed_screen() -> None:
-    # Prompt and reply share a rail. Only the reply gets the final marker.
+    # Only the submitted prompt carries the accent and only the reply gets the final marker.
     # Its first row arrives in two halves with the elapsed time between them.
     frames = [
         _frame(
-            "\x1b[2;3H▎you\x1b[3;3H│WISP_E2E_START_7F3A payload\x1b[4;3H│payload"
+            "\x1b[2;2H▎\x1b[3;2H▎ WISP_E2E_START_7F3A payload\x1b[4;2H▎ payload"
             "\x1b[23;40H◖● working◗\x1b[24;1H ◖ctx ~30%◗".encode()
         ),
         _frame(
-            "\x1b[5;3H▎wisp\x1b[6;3H│fake response to:\x1b[22;10H0.1s"
+            "\x1b[5;2H╭ ✦ Wisp\x1b[6;2H│ fake response to:\x1b[22;10H0.1s"
             "\x1b[6;22HWISP_E2E_START_7F3A payload".encode()
         ),
-        _frame("\x1b[7;3H│payload WISP_E2E_FINAL_9C2D".encode()),
+        _frame("\x1b[7;2H│ payload WISP_E2E_FINAL_9C2D".encode()),
         _frame("\x1b[23;40H   ◖• idle◗".encode()),
     ]
     screen = rust_tui_pty.PaintedScreen()

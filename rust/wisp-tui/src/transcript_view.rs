@@ -59,13 +59,12 @@ pub enum RowPosition {
         row: u16,
     },
     Spacer,
-    /// Highlighted padding above the next user's prompt. The preceding entry owns it so its
-    /// `Spacer` stays a plain gap and every entry still starts at `Header`.
+    /// Separation before the next prompt. Its own `Header` supplies the top padding.
     UserLeadIn,
     /// A plain gap below a prompt's highlighted surface, before the reply or card that follows.
     /// The prompt owns it, after its `Spacer`, which is the surface's bottom padding.
     UserLeadOut,
-    /// The run's totals, closing the turn's rail. The turn's last entry owns it, after its
+    /// The run's totals. The turn's last entry owns it, after its
     /// body and before its `Spacer`.
     RunSummary,
     /// The divider for a move to another folder after this entry, after its `RunSummary`
@@ -166,7 +165,7 @@ pub enum TranscriptRowKind {
     /// One row of an image thumbnail (or the 1-row separator between thumbnails).
     Image,
     Spacer,
-    /// The muted totals that end a finished turn's rail.
+    /// The muted totals that end a finished turn.
     RunSummary,
     /// The muted divider naming the folder the session moved to.
     DirectoryChange,
@@ -373,6 +372,16 @@ impl TranscriptRow {
             self.spans.insert(1, tail);
         }
         self.spans.first_mut()
+    }
+
+    /// The prompt header is its top padding. Keep its anchor for navigation and pinning.
+    pub(crate) fn speaker(anchor: RowAnchor, role: TranscriptRole) -> Self {
+        let label = match role {
+            TranscriptRole::User => "",
+            TranscriptRole::Assistant => "✦ Wisp",
+            TranscriptRole::Tool => unreachable!("cards use card action rows"),
+        };
+        Self::plain(anchor, role, TranscriptRowKind::Header, label.into(), 0)
     }
 
     fn plain(
@@ -1699,19 +1708,8 @@ impl TranscriptRowCache {
         anchor: RowAnchor,
         width: usize,
     ) -> ProjectedRow {
-        let label = match entry.role {
-            TranscriptRole::User => "you",
-            TranscriptRole::Assistant => "wisp",
-            TranscriptRole::Tool => unreachable!("cards use card action rows"),
-        };
         ProjectedRow {
-            row: TranscriptRow::plain(
-                anchor,
-                entry.role,
-                TranscriptRowKind::Header,
-                label.into(),
-                0,
-            ),
+            row: TranscriptRow::speaker(anchor, entry.role),
             next: self.message_body(transcript, entry, width),
         }
     }
@@ -6782,7 +6780,7 @@ fn hides_body(entry: &TranscriptEntry) -> bool {
         && entry.state == TranscriptEntryState::Complete
 }
 
-/// How a reply opens. It shows the `wisp` label only above text it wrote; until then its
+/// How a reply opens. It shows the `✦ Wisp` label only above text it wrote; until then its
 /// thought, or its working note, leads its rows the way an action line leads a card, so
 /// thoughts and tool calls read as one list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -7965,7 +7963,7 @@ mod tests {
             viewport.reduce(TranscriptViewAction::Home, &transcript, &mut cache);
             let rows = viewport.visible_rows(&transcript, &mut cache);
             let text = row_text(&rows);
-            let header = text.iter().position(|row| row == "wisp").expect("header");
+            let header = text.iter().position(|row| row == "✦ Wisp").expect("header");
             assert_eq!(
                 text[header - 2..header],
                 [
@@ -8122,7 +8120,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             &text[searched + 1..searched + 3],
-            ["wisp", "first part"],
+            ["✦ Wisp", "first part"],
             "{text:#?}"
         );
     }
@@ -8132,7 +8130,7 @@ mod tests {
         let mut transcript = searched_reply("", None, &[docs_search()]);
         assert!(transcript.attach_run_summary(RunTotals::finished(4_000, 0)));
         let text = row_text(&tail_rows(&transcript));
-        assert!(!text.iter().any(|row| row == "wisp"), "{text:#?}");
+        assert!(!text.iter().any(|row| row == "✦ Wisp"), "{text:#?}");
         assert_eq!(
             text[text.len() - 2..],
             [
@@ -8407,7 +8405,7 @@ mod tests {
         let group = "• Explored 2 files · a.rs, b.rs";
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            ["you", "go", "", "", group]
+            ["", "go", "", "", group]
         );
         assert_eq!(
             transcript
@@ -8424,7 +8422,7 @@ mod tests {
         assert_eq!(
             walked_rows(&transcript, &mut cache),
             [
-                "you", "go", "", "", group, "", "", "you", "next", "", "wisp", "done"
+                "", "go", "", "", group, "", "", "", "next", "", "✦ Wisp", "done"
             ]
         );
 
@@ -8573,15 +8571,12 @@ mod tests {
             cache.fold_mut().set_verbosity(verbosity);
             transcript.append_message_delta(1, "Checking.");
             let (streaming, rows) = walked(&transcript, &mut cache);
-            assert_eq!(rows, ["you", "go", "", "wisp", "Checking."]);
+            assert_eq!(rows, ["", "go", "", "✦ Wisp", "Checking."]);
             transcript.complete_message(1, "Checking.".into());
             finished_read(&mut transcript, "src.rs");
             let (progress, rows) = walked(&transcript, &mut cache);
             assert_eq!(&progress[..streaming.len()], streaming);
-            assert_eq!(
-                &rows[..6],
-                ["you", "go", "", "", "Checking.", "• Read src.rs"]
-            );
+            assert_eq!(&rows[..6], ["", "go", "", "", "Checking.", "• Read src.rs"]);
 
             transcript.complete_message(2, "Done.".into());
             transcript.append_prompt("why?".into());
@@ -8589,7 +8584,7 @@ mod tests {
             let rows = walked_rows(&transcript, &mut cache);
             let answers = rows
                 .windows(2)
-                .filter(|pair| pair[0] == "wisp")
+                .filter(|pair| pair[0] == "✦ Wisp")
                 .map(|pair| pair[1].as_str())
                 .collect::<Vec<_>>();
             assert_eq!(answers, ["Done.", "Because."]);
@@ -8611,7 +8606,7 @@ mod tests {
             .position(|row| row.contains("Searched"))
             .unwrap();
         assert_eq!(&rows[search - 2..search], ["plan", "verify"]);
-        assert_eq!(&rows[search + 1..], ["wisp", "Found it."]);
+        assert_eq!(&rows[search + 1..], ["✦ Wisp", "Found it."]);
 
         cache.fold_mut().set_verbosity(Verbosity::Low);
         let top = normalized(&transcript, &mut cache, reply, anchors[search].position, 80);
@@ -8621,7 +8616,7 @@ mod tests {
             .position(|row| row.contains("Searched"))
             .unwrap();
         assert_eq!(top, Some(low[search]));
-        assert_eq!(&rows[search + 1..], ["wisp", "Found it."]);
+        assert_eq!(&rows[search + 1..], ["✦ Wisp", "Found it."]);
         assert!(!rows.iter().any(|row| row.contains("plan")));
     }
 
@@ -8651,7 +8646,7 @@ mod tests {
         let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
         assert_eq!(
             rows,
-            ["wisp", "Intro", "", "Example", "run();", "", "After"]
+            ["✦ Wisp", "Intro", "", "Example", "run();", "", "After"]
         );
     }
 
@@ -8673,10 +8668,10 @@ mod tests {
         let unlabelled = rows.iter().position(|row| row.contains("Plan")).unwrap();
         assert_eq!(rows[unlabelled - 1], "• Read a.rs");
         assert_eq!(rows[unlabelled + 1], "• Read b.rs");
-        assert_eq!(rows.iter().filter(|row| *row == "wisp").count(), 1);
+        assert_eq!(rows.iter().filter(|row| *row == "✦ Wisp").count(), 1);
         let labelled = rows.iter().position(|row| row.contains("wrap up")).unwrap();
         assert_eq!(rows[labelled - 1], "• Read b.rs");
-        assert_eq!(&rows[labelled + 1..labelled + 3], ["wisp", "Done."]);
+        assert_eq!(&rows[labelled + 1..labelled + 3], ["✦ Wisp", "Done."]);
 
         // Expanded, its text follows it and a gap sets it apart from the next card.
         cache.fold_mut().expand(thought);
@@ -8721,7 +8716,7 @@ mod tests {
         );
         transcript.append_message_delta(2, "Found it.");
         let rows = walked_rows(&transcript, &mut cache);
-        assert_eq!(rows[rows.len() - 3..], ["", "wisp", "Found it."]);
+        assert_eq!(rows[rows.len() - 3..], ["", "✦ Wisp", "Found it."]);
     }
 
     /// A top row that stops existing when the reply after it finishes without text moves
@@ -8781,7 +8776,7 @@ mod tests {
         let mut cache = TranscriptRowCache::medium();
 
         let rows = walked_rows(&transcript, &mut cache);
-        assert!(!rows.contains(&"wisp".to_owned()), "{rows:#?}");
+        assert!(!rows.contains(&"✦ Wisp".to_owned()), "{rows:#?}");
         let thought = rows
             .iter()
             .position(|row| row.contains("look it up"))
@@ -10173,11 +10168,11 @@ mod tests {
         assert!(
             walked_rows(&transcript, &mut cache)
                 .iter()
-                .any(|row| row == "wisp")
+                .any(|row| row == "✦ Wisp")
         );
         assert_eq!(transcript.observe_tool_call(poll("second")), card);
         let rows = walked_rows(&transcript, &mut cache);
-        assert!(!rows.iter().any(|row| row == "wisp"), "{rows:?}");
+        assert!(!rows.iter().any(|row| row == "✦ Wisp"), "{rows:?}");
         assert_eq!(rows.last().unwrap(), "Checking again.");
     }
 
@@ -10831,7 +10826,7 @@ mod tests {
             ),
             (answer, RowPosition::UserLeadIn, TranscriptRole::User)
         );
-        assert_eq!(header.plain_text(), "you");
+        assert_eq!(header.plain_text(), "");
 
         let mut anchor = header.anchor;
         for expected in [lead_in, spacer, reply] {
@@ -13196,7 +13191,7 @@ mod tests {
         let conversation: Vec<_> = rows
             .iter()
             .map(String::as_str)
-            .filter(|text| !matches!(*text, "" | "you" | "wisp"))
+            .filter(|text| !matches!(*text, "" | "✦ Wisp"))
             .collect();
         assert_eq!(
             conversation,
