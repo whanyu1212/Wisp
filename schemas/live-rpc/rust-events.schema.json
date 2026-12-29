@@ -7278,6 +7278,18 @@
           "title": "RpcSkillCatalogEntryName",
           "type": "string"
         },
+        "prerequisites": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillPrerequisites"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "RpcSkillCatalogEntryPrerequisites"
+        },
         "source": {
           "$ref": "#/$defs/SkillSource",
           "title": "RpcSkillCatalogEntrySource"
@@ -7286,7 +7298,8 @@
       "required": [
         "name",
         "description",
-        "source"
+        "source",
+        "prerequisites"
       ],
       "title": "RpcSkillCatalogEntry",
       "type": "object"
@@ -8770,6 +8783,58 @@
         "queue_kind"
       ],
       "title": "SkillInvoked",
+      "type": "object"
+    },
+    "SkillPrerequisites": {
+      "additionalProperties": false,
+      "description": "Advisory PATH results, never permissions or a guarantee a skill works.",
+      "properties": {
+        "found": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "SkillPrerequisitesFound",
+          "type": "array"
+        },
+        "hints_found": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "SkillPrerequisitesHintsFound",
+          "type": "array"
+        },
+        "hints_missing": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "SkillPrerequisitesHintsMissing",
+          "type": "array"
+        },
+        "invalid": {
+          "default": false,
+          "title": "SkillPrerequisitesInvalid",
+          "type": "boolean"
+        },
+        "missing": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "SkillPrerequisitesMissing",
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "missing",
+        "hints_found",
+        "hints_missing",
+        "invalid"
+      ],
+      "title": "SkillPrerequisites",
       "type": "object"
     },
     "SkillSource": {

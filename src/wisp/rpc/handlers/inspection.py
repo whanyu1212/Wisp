@@ -283,6 +283,7 @@ def rpc_skill_catalog_snapshot(agent: CodingSession) -> RpcSkillCatalogSnapshot:
                 name=entry.name,
                 description=entry.description,
                 source=entry.source,
+                prerequisites=entry.prerequisites,
             )
             for entry in catalog.entries
         ),

@@ -8,27 +8,44 @@
         {
           "name": "review",
           "description": "Description for review",
-          "source": "project:wisp"
+          "source": "project:wisp",
+          "prerequisites": {
+            "found": [
+              "git"
+            ],
+            "missing": [
+              "rg"
+            ],
+            "hints_found": [],
+            "hints_missing": [
+              "optional"
+            ],
+            "invalid": false
+          }
         },
         {
           "name": "build",
           "description": "Description for build",
-          "source": "project:agents"
+          "source": "project:agents",
+          "prerequisites": null
         },
         {
           "name": "docs",
           "description": "Description for docs",
-          "source": "user:wisp"
+          "source": "user:wisp",
+          "prerequisites": null
         },
         {
           "name": "explain",
           "description": "Description for explain",
-          "source": "user:agents"
+          "source": "user:agents",
+          "prerequisites": null
         },
         {
           "name": "teach",
           "description": "Description for teach",
-          "source": "package:wisp"
+          "source": "package:wisp",
+          "prerequisites": null
         }
       ],
       "commands": [],
@@ -59,27 +76,44 @@
         {
           "name": "review",
           "description": "Description for review",
-          "source": "project:wisp"
+          "source": "project:wisp",
+          "prerequisites": {
+            "found": [
+              "git"
+            ],
+            "missing": [
+              "rg"
+            ],
+            "hints_found": [],
+            "hints_missing": [
+              "optional"
+            ],
+            "invalid": false
+          }
         },
         {
           "name": "build",
           "description": "Description for build",
-          "source": "project:agents"
+          "source": "project:agents",
+          "prerequisites": null
         },
         {
           "name": "docs",
           "description": "Description for docs",
-          "source": "user:wisp"
+          "source": "user:wisp",
+          "prerequisites": null
         },
         {
           "name": "explain",
           "description": "Description for explain",
-          "source": "user:agents"
+          "source": "user:agents",
+          "prerequisites": null
         },
         {
           "name": "teach",
           "description": "Description for teach",
-          "source": "package:wisp"
+          "source": "package:wisp",
+          "prerequisites": null
         }
       ],
       "commands": [],

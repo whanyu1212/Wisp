@@ -395,7 +395,7 @@ class RpcMcpServers:
         # to start would otherwise go unnoticed after the user confirmed it.
         failures = [
             server.error
-            for server in rpc_mcp_status_snapshot(self._runtime).servers
+            for server in rpc_mcp_status_snapshot(self._runtime, recovery=False).servers
             if server.status == "unavailable" and server.error is not None
         ]
         return "; ".join(failures) or None
@@ -823,11 +823,12 @@ def rpc_mcp_server_launch(server: McpServerConfig) -> RpcMcpServerLaunch:
     )
 
 
-def rpc_mcp_status_snapshot(runtime: WispRuntime) -> RpcMcpStatusSnapshot:
+def rpc_mcp_status_snapshot(runtime: WispRuntime, *, recovery: bool = True) -> RpcMcpStatusSnapshot:
     """Return sanitized status for every configured MCP server, sorted by name.
 
     Args:
         runtime (WispRuntime): Runtime whose MCP connections are reported.
+        recovery (bool): Include troubleshooting steps outside compact restart notices.
 
     Returns:
         RpcMcpStatusSnapshot: Status and launch settings, without environment values.
@@ -862,7 +863,10 @@ def rpc_mcp_status_snapshot(runtime: WispRuntime) -> RpcMcpStatusSnapshot:
             continue
         elif diagnostic is not None:
             snapshot = RpcMcpServerSnapshot(
-                name=name, status="unavailable", error=diagnostic.message, launch=launch
+                name=name,
+                status="unavailable",
+                error=diagnostic.status_message(config) if recovery else diagnostic.message,
+                launch=launch,
             )
         else:
             snapshot = RpcMcpServerSnapshot(

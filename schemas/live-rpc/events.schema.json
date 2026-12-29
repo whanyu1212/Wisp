@@ -7587,6 +7587,17 @@
           "title": "Name",
           "type": "string"
         },
+        "prerequisites": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillPrerequisites"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "source": {
           "$ref": "#/$defs/SkillSource"
         }
@@ -7594,7 +7605,8 @@
       "required": [
         "name",
         "description",
-        "source"
+        "source",
+        "prerequisites"
       ],
       "title": "RpcSkillCatalogEntry",
       "type": "object"
@@ -9028,6 +9040,58 @@
         "queue_kind"
       ],
       "title": "SkillInvoked",
+      "type": "object"
+    },
+    "SkillPrerequisites": {
+      "additionalProperties": false,
+      "description": "Advisory PATH results, never permissions or a guarantee a skill works.",
+      "properties": {
+        "found": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Found",
+          "type": "array"
+        },
+        "hints_found": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Hints Found",
+          "type": "array"
+        },
+        "hints_missing": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Hints Missing",
+          "type": "array"
+        },
+        "invalid": {
+          "default": false,
+          "title": "Invalid",
+          "type": "boolean"
+        },
+        "missing": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "missing",
+        "hints_found",
+        "hints_missing",
+        "invalid"
+      ],
+      "title": "SkillPrerequisites",
       "type": "object"
     },
     "SkillSource": {

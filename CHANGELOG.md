@@ -12,6 +12,11 @@ this policy.
 
 ## 0.23.1 — Unreleased
 
+- **Read-only skill and MCP diagnostics.** `wisp skills` and `d` in `/skills` show PATH
+  checks for declared command prerequisites and separate hints from `allowed-tools`.
+  Skill catalog entries now carry nullable `prerequisites` in live RPC. `/mcp` suggests
+  recovery steps for failed launchers, timeouts, connection and tool discovery errors.
+
 - **Temporary GPT profiles.** `wisp tui --profile quick` runs GPT-6.2 Sol at `medium`.
   `default` and `research` run GPT-6.3 Astra at `high`, `deep` at `xhigh`, and `hardest`
   at `max`. Profiles use `openai-codex` unless you run the root command with an explicit

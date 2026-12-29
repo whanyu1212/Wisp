@@ -87,6 +87,17 @@ def _render_catalog(catalog: SkillCatalog) -> None:
             alias_suffix = f" (alias: {alias})" if alias is not None else ""
             typer.echo(f"{entry.name} [{entry.source}]{alias_suffix}")
             typer.echo(f"  {description}")
+            if checks := entry.prerequisites:
+                if checks.invalid:
+                    typer.echo("  Invalid wisp-requires-bins: expected 1–8 command names.")
+                for label, names in (
+                    ("On PATH", checks.found),
+                    ("Missing from PATH", checks.missing),
+                    ("Command hints on PATH", checks.hints_found),
+                    ("Command hints not on PATH", checks.hints_missing),
+                ):
+                    if names:
+                        typer.echo(f"  {label}: {_display_text(', '.join(names))}")
     else:
         typer.echo("No skills found.")
 

@@ -40,6 +40,7 @@ from wisp.skills.models import (
     SkillEntry,
     SkillSource,
 )
+from wisp.skills.prerequisites import check_prerequisites
 from wisp.tools.context import ToolContext
 from wisp.tools.files.paths import is_protected_path, matches_protected_pattern
 
@@ -353,7 +354,7 @@ def discover_skills(
             redundant.add(path)
 
     return SkillCatalog(
-        entries=tuple(selected[name] for name in sorted(selected)),
+        entries=check_prerequisites(selected[name] for name in sorted(selected)),
         diagnostics=tuple(
             d for d in diagnostics if d.code != "entry-symlink" or d.path not in redundant
         ),

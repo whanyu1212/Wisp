@@ -678,6 +678,7 @@ mod tests {
         let catalog = [command("plugin")];
         let skills = SkillCatalogSnapshot {
             entries: vec![SkillCatalogEntry {
+                prerequisites: None,
                 name: "review".into(),
                 description: "Review changes".into(),
                 source: SkillSource::UserWisp,
