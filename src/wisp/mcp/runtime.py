@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import ssl
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ McpDiagnosticCode = TypeAliasType(
         "invalid-header",
         "login-required",
         "missing-executable",
+        "not-executable",
         "unavailable",
         "timeout",
         "discovery-timeout",
@@ -67,6 +69,7 @@ class McpStartupDiagnostic:
     server_name: str
     code: McpDiagnosticCode
     retried: bool = False
+    candidate_directory: str | None = None
 
     @property
     def message(self) -> str:
@@ -75,6 +78,7 @@ class McpStartupDiagnostic:
             "invalid-header": "a header value is empty or has invalid characters or spacing",
             "login-required": (f"sign in with `wisp mcp login {self.server_name}` or /mcp"),
             "missing-executable": "executable not found, check command and PATH",
+            "not-executable": "permission denied launching the server",
             "unavailable": "connection or initialization failed",
             "timeout": "connection or initialization timed out",
             "discovery-timeout": "tool discovery timed out",
@@ -88,6 +92,55 @@ class McpStartupDiagnostic:
         }
         suffix = " (retried once)" if self.retried else ""
         return f"MCP server {self.server_name} is unavailable: {reasons[self.code]}{suffix}"
+
+    def status_message(self, server: McpServerConfig | None) -> str:
+        """Keep startup notices short; offer recovery only in the status inspector."""
+
+        if self.code == "login-required":
+            return self.message
+        if self.code == "missing-executable":
+            hint = "Verify the launcher and set command to its absolute path."
+            if self.candidate_directory:
+                hint = f"Matching name in {self.candidate_directory}. {hint}"
+        elif self.code == "not-executable":
+            hint = "Check that command points to an executable file you can run."
+        elif self.code == "missing-environment":
+            hint = "Set the referenced variables in Wisp's launch environment, then restart Wisp."
+        elif self.code == "invalid-header":
+            hint = "Check headers and headers_from for empty values or invalid whitespace."
+        elif self.code in {"timeout", "discovery-timeout"}:
+            limit = server.startup_timeout_seconds if server else None
+            hint = "Check server responsiveness."
+            if limit is not None and limit < 300:
+                hint += f" For slow servers, raise startup_timeout_seconds (currently {limit:g}s)."
+        elif self.code == "resource-limit":
+            hint = "Reduce the number or size of tool definitions the server advertises."
+        elif self.code == "name-collision":
+            hint = "Check the catalog for duplicate or conflicting tool names."
+        elif self.code in {"invalid-discovery", "invalid-tool", "discovery-failed"}:
+            hint = "Check the server's tools/list response and tool input schemas."
+        elif server and server.url:
+            hint = "Check network access and confirm the URL is a Streamable HTTP MCP endpoint."
+        else:
+            hint = "Check launch arguments and ensure stdout contains only MCP messages."
+        return f"{self.message}. {hint}"
+
+
+def _candidate_directory(command: str) -> str | None:
+    """Look only for bare launcher names in known user bins. Never run a candidate."""
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,63}", command):
+        return None
+    try:
+        home = Path.home()
+        for directory in (".local/bin", "bin", ".cargo/bin", ".julia/bin"):
+            candidate = home / directory / command
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return f"~/{directory}"
+    except (OSError, RuntimeError):
+        # A hint must never turn an isolated startup failure into a runtime error.
+        return None
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,7 +358,16 @@ class McpRuntime:
                 self._disconnected_server_names.discard(server.name)
                 failure = await self._run_attempt(server, send)
             if failure is not None:
-                diagnostic = McpStartupDiagnostic(server.name, failure, retried=retry)
+                directory = None
+                if failure == "missing-executable" and server.command:
+                    # A slow home mount must not hold up other servers or the first prompt.
+                    with anyio.move_on_after(0.25):
+                        directory = await anyio.to_thread.run_sync(
+                            _candidate_directory, server.command, abandon_on_cancel=True
+                        )
+                diagnostic = McpStartupDiagnostic(
+                    server.name, failure, retried=retry, candidate_directory=directory
+                )
                 await send.send(_FailedServer(diagnostic))
 
     async def _run_attempt(
@@ -522,8 +584,11 @@ def _startup_failure(
     # The SDK can wrap transport errors in task groups. Never expose their text.
     if rejected := _found(exc, _DiscoveryRejected):
         return rejected.code
-    if server.command and stage == "connect" and _found(exc, FileNotFoundError):
-        return "missing-executable"
+    if server.command and stage == "connect":
+        if _found(exc, FileNotFoundError):
+            return "missing-executable"
+        if _found(exc, PermissionError):
+            return "not-executable"
     if _found(exc, TimeoutError) or _found(exc, httpx2.TimeoutException):
         return "timeout" if stage == "connect" else "discovery-timeout"
     if not _found(exc, ssl.SSLError) and (

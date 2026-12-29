@@ -24,7 +24,12 @@ from wisp.project_files import (
     PROJECT_PATH_PATTERN,
     is_display_safe_path,
 )
-from wisp.skills.models import SkillDiagnosticCode, SkillDiagnosticSeverity, SkillSource
+from wisp.skills.models import (
+    SkillDiagnosticCode,
+    SkillDiagnosticSeverity,
+    SkillPrerequisites,
+    SkillSource,
+)
 
 # The tool-approval posture a frontend selects; persisted per project by ``wisp.trust``.
 # A ``type`` alias so the schema bundle keeps its named ``PermissionMode`` definition.
@@ -185,6 +190,7 @@ class RpcSkillCatalogEntry(BaseModel):
     name: str
     description: str
     source: SkillSource
+    prerequisites: SkillPrerequisites | None = None
 
 
 class RpcPluginCommandEntry(BaseModel):

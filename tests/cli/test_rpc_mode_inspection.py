@@ -109,6 +109,7 @@ def test_rpc_mode_reports_active_skill_catalog(tmp_path: Path) -> None:
                     "architecture and safety boundaries."
                 ),
                 "source": "package:wisp",
+                "prerequisites": None,
             },
         ],
         "commands": [],

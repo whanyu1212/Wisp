@@ -84,6 +84,18 @@ class SkillDirectoryLink:
         return (device, inode) == (self.device, self.inode)
 
 
+class SkillPrerequisites(BaseModel):
+    """Advisory PATH results, never permissions or a guarantee a skill works."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    found: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    hints_found: tuple[str, ...] = ()
+    hints_missing: tuple[str, ...] = ()
+    invalid: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class SkillEntry:
     """Validated metadata and the internal root for one discoverable skill."""
@@ -99,6 +111,7 @@ class SkillEntry:
     plugin_root: Path | None = None
     plugin_data: Path | None = None
     directory_link: SkillDirectoryLink | None = None
+    prerequisites: SkillPrerequisites | None = None
 
 
 @dataclass(frozen=True, slots=True)

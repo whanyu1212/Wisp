@@ -2754,6 +2754,7 @@ mod tests {
         catalog.entries = ["wisp-development", "playwright", "frontend-design"]
             .into_iter()
             .map(|name| wisp_protocol::events::SkillCatalogEntry {
+                prerequisites: None,
                 name: name.into(),
                 description: format!("Instructions for {name}"),
                 source: wisp_protocol::events::SkillSource::PackageWisp,

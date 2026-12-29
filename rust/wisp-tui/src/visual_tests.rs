@@ -601,6 +601,7 @@ fn showcase_state(worked: bool) -> UiState {
         entries: ["python-testing", "release-notes"]
             .into_iter()
             .map(|name| SkillCatalogEntry {
+                prerequisites: None,
                 name: name.into(),
                 description: format!("Instructions for {name}"),
                 source: SkillSource::PackageWisp,

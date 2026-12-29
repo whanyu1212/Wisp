@@ -702,6 +702,7 @@ mod tests {
 
     fn skill_entry(name: &str, source: SkillSource) -> SkillCatalogEntry {
         SkillCatalogEntry {
+            prerequisites: None,
             name: name.into(),
             description: format!("Description for {name}"),
             source,

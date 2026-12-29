@@ -344,6 +344,11 @@ overflow replay for codemode so side effects are not repeated).
 
 ## Troubleshooting
 
+Select a failed server in `/mcp` for the startup phase and a suggested next step. If a bare
+launcher name isn't found, Wisp checks a few common user `bin` directories for a matching
+executable. It doesn't run the candidate, change `PATH` or edit settings. Verify the file before
+setting `command` to its absolute path. A match alone doesn't establish that it's the right server.
+
 Open `/mcp` to check server status and sanitized errors, confirm required environment variables were
 set at startup, and sign in with `l` if prompted (`r` refreshes status; `c` reloads settings and
 reconnects, clearing MCP session grants). See

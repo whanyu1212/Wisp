@@ -595,6 +595,27 @@ impl SkillsView {
                 if catalog.diagnostics.is_empty() {
                     status.push("No discovery diagnostics.".into());
                 }
+                for entry in &catalog.entries {
+                    let Some(check) = &entry.prerequisites else {
+                        continue;
+                    };
+                    status.push(format!("/skill:{} · PATH check", entry.name));
+                    if check.invalid {
+                        status
+                            .push("Invalid wisp-requires-bins: expected 1–8 command names.".into());
+                    }
+                    for (label, names) in [
+                        ("On PATH", &check.found),
+                        ("Missing from PATH", &check.missing),
+                        ("Command hints on PATH", &check.hints_found),
+                        ("Command hints not on PATH", &check.hints_missing),
+                    ] {
+                        if !names.is_empty() {
+                            status.push(format!("{label}: {}", names.join(", ")));
+                        }
+                    }
+                    status.push(String::new());
+                }
                 for diagnostic in &catalog.diagnostics {
                     status.push(format!(
                         "{} · {} · {}",
@@ -683,15 +704,15 @@ impl SkillsView {
             .enumerate()
         {
             let label = format!("/skill:{}", entry.name);
-            let tag = format!(
-                "[{}]{}",
-                entry.source.as_str(),
-                if entry.is_invocable() {
-                    ""
-                } else {
-                    " (invalid name)"
-                }
-            );
+            let note = match &entry.prerequisites {
+                _ if !entry.is_invocable() => " (invalid name)",
+                Some(check) if check.invalid => " · invalid requirements",
+                Some(check) if !check.missing.is_empty() => " · missing command",
+                Some(check) if !check.found.is_empty() => " · on PATH",
+                Some(_) => " · command hints",
+                None => "",
+            };
+            let tag = format!("[{}]{note}", entry.source.as_str());
             let row = Rect::new(list.x, list.y + (visible_index * 2) as u16, list.width, 2);
             PickerRow {
                 label: &label,
@@ -1392,6 +1413,32 @@ mod tests {
             } else {
                 assert!(!rendered.contains("Scripts can call"));
             }
+        }
+    }
+
+    #[test]
+    fn skill_prerequisites_are_advisory_and_separate_from_discovery_errors() {
+        let mut state = UiState::unconfigured();
+        let mut catalog = crate::commands::tests::skills();
+        catalog.diagnostics.clear();
+        // Exercise the same catalog fixture the Python live RPC schema validates.
+        state.skills.snapshot = Some(Arc::new(catalog));
+        let mut view = DiscoveryView::skills(state.skills.snapshot.as_deref());
+        let list = draw(&mut view, &state, 90, 18);
+        assert!(list.contains("missing command"), "{list}");
+        assert!(list.contains("0 diagnostics"));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter), &state),
+            DiscoveryAction::InsertSkill(_)
+        ));
+        view.handle_key(key(KeyCode::Char('d')), &state);
+        let detail = draw(&mut view, &state, 90, 18);
+        for line in [
+            "On PATH: git",
+            "Missing from PATH: rg",
+            "Command hints not on PATH: optional",
+        ] {
+            assert!(detail.contains(line), "{detail}");
         }
     }
 

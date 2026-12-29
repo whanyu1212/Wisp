@@ -38,6 +38,26 @@ extensions cannot grant permissions. Invalid skills are reported individually.
 Wisp scans project locations only after project trust is granted. User locations remain available
 in untrusted projects.
 
+### Command prerequisites
+
+Run `wisp skills` or press `d` in `/skills` to see which declared commands Wisp found on `PATH`
+when it built the catalog. To declare required executables in a skill you maintain, use a
+space-separated string in the existing frontmatter:
+
+```yaml
+metadata:
+  wisp-requires-bins: "git rg"
+```
+
+Use up to eight distinct command names, not paths or shell commands. Wisp also recognizes up
+to eight simple `Bash(name:*)` entries in `allowed-tools` as **hints**, not requirements.
+A missing hint may have a local fallback. Skills with no declarations or recognized hints have
+no status. Wisp doesn't scan instructions, run the commands, check versions or grant access.
+A missing command doesn't block invocation or add a Session panel warning.
+
+Checks use absolute `PATH` directories. Restart Wisp after changing its launch environment;
+reopening `/skills` shows the cached results.
+
 ### Installer-managed directory links
 
 On macOS and Linux, a single directory symlink directly under `~/.agents/skills` or

@@ -39,6 +39,18 @@ pub struct SkillCatalogEntry {
     pub name: String,
     pub description: String,
     pub source: SkillSource,
+    #[serde(default)]
+    pub prerequisites: Option<SkillPrerequisites>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+pub struct SkillPrerequisites {
+    pub found: Vec<String>,
+    pub missing: Vec<String>,
+    pub hints_found: Vec<String>,
+    pub hints_missing: Vec<String>,
+    pub invalid: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -446,6 +458,13 @@ impl From<&crate::events::wire::RpcSkillCatalogEntry> for SkillCatalogEntry {
             name: wire.name.clone(),
             description: wire.description.clone(),
             source: SkillSource::from(&wire.source),
+            prerequisites: wire.prerequisites.as_ref().map(|check| SkillPrerequisites {
+                found: check.found.clone(),
+                missing: check.missing.clone(),
+                hints_found: check.hints_found.clone(),
+                hints_missing: check.hints_missing.clone(),
+                invalid: check.invalid,
+            }),
         }
     }
 }
