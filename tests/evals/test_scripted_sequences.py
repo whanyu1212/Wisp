@@ -321,3 +321,26 @@ def test_proxied_call_needs_target_approval(tmp_path: Path, granted: bool) -> No
     else:
         assert [(event.target, event.safety) for event in requests] == [(target, "command")]
         assert result.failure_code == "approval_denied"
+
+
+def test_oversized_edit_reports_limit_without_changing_file(tmp_path: Path) -> None:
+    from wisp.tools.files.operations import _MAX_EDIT_BYTES
+
+    path = tmp_path / "large.txt"
+    with path.open("wb") as target:
+        target.write(b"first\n")
+        target.truncate(_MAX_EDIT_BYTES + 1)
+    steps = [
+        _call("read", path=path.name, limit=1),
+        _call("edit", path=path.name, edits=[{"oldText": "first", "newText": "second"}]),
+        _answer("The file exceeds the editing limit."),
+    ]
+    events = anyio.run(lambda: _run(tmp_path, steps, tools=["read", "edit"], settings={}))
+    read, edit = _results(events)
+    assert not read.is_error
+    assert edit.is_error and not edit.retryable
+    assert edit.failure_code == "resource_limit"
+    assert edit.recovery_hint and edit.recovery_hint in edit.output
+    assert str(_MAX_EDIT_BYTES) in edit.output
+    with path.open("rb") as source:
+        assert source.readline() == b"first\n"

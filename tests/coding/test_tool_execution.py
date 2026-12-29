@@ -363,7 +363,7 @@ def test_executor_classifies_tool_argument_errors() -> None:
     "exc",
     [
         pytest.param(
-            ToolError("retry me", retryable=True, recovery_hint="secret hint"),
+            ToolError("retry me", retryable=True, recovery_hint="secret hint"),  # type: ignore[call-overload]
             id="inconsistent-metadata",
         ),
         pytest.param(RuntimeError("api-key=secret"), id="unexpected-exception"),
@@ -846,3 +846,37 @@ def test_executor_prepares_bash_poll_as_parallel_safe(
     prepared = anyio.run(prepare_only)
 
     assert prepared.parallel_safe is expected_parallel_safe
+
+
+@pytest.mark.process
+def test_full_process_pool_returns_recovery_without_command_text(tmp_path: Path) -> None:
+    from tests.tools.shell.supervisor_support import python_command
+    from wisp.tools.shell.supervisor import ProcessSupervisor
+    from wisp.tools.shell.tool import BashTool
+
+    async def run() -> None:
+        supervisor = ProcessSupervisor(max_processes=1)
+        registry = ToolRegistry()
+        registry.register(BashTool(supervisor))
+        executor = ConfiguredToolExecutor(
+            registry=registry,
+            context=ToolContext(cwd=tmp_path),
+            policy=ToolPolicy.allow_all_tools(),
+            approval_policy=ToolApprovalPolicy.approve_all(),
+        )
+        try:
+            # A finished job still occupies its slot until its result is collected.
+            held = await supervisor.start(
+                python_command("print('private marker')"), cwd=tmp_path, timeout=10
+            )
+            call = ToolCall(call_id="blocked", name="bash", arguments={"command": "echo blocked"})
+            events = [event async for event in executor.execute(call)]
+            result = next(e for e in events if isinstance(e, ToolExecutionEnded))
+            assert result.is_error and result.retryable
+            assert result.failure_code == "resource_limit"
+            assert held in result.output and "private marker" not in result.output
+            assert result.recovery_hint and "poll" in result.recovery_hint.lower()
+        finally:
+            await supervisor.aclose()
+
+    anyio.run(run)

@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Tool limits.** Live RPC now reports `resource_limit` for a full command pool or a file
+  too large to edit. A full pool identifies jobs by ID and state without repeating commands.
+  Wisp suggests how to recover and distinguishes temporary capacity from the file size limit.
+
 - **Repeated tool calls.** Direct `skill` calls can return a short reminder when the same
   instructions are still in context. Pass `refresh: true` to request the text again.
   Repeated file and search errors and shell exits 126 or 127 can include retry guidance.

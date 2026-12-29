@@ -427,7 +427,8 @@ def _read_descriptor(descriptor: int, path: SecureToolPath) -> str:
         raise ToolError(
             f"{path.display} is {size} bytes, more than the {_MAX_EDIT_BYTES} bytes edit "
             "can change at once",
-            recovery_hint="Change it with a bash command instead, for example sed -i.",
+            failure_code="resource_limit",
+            recovery_hint="Use a bounded streaming edit if permitted, or ask how to proceed.",
         )
     with os.fdopen(os.dup(descriptor), "r", encoding="utf-8", newline="") as file:
         return file.read()

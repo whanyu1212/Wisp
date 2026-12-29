@@ -138,6 +138,7 @@ _FAILURE_CODES: frozenset[ToolFailureCode] = frozenset(
         "not_found",
         "path_outside_workspace",
         "policy_denied",
+        "resource_limit",
         "stale_input",
         "timeout",
         "unknown_tool",

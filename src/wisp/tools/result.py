@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Literal, overload
 
 from wisp.tool_types import ToolFailureCode
 
@@ -36,6 +37,27 @@ _INVALID_ARGUMENT_RECOVERY_HINT = "Retry with arguments that match the tool's in
 
 class ToolError(RuntimeError):
     """A safe, optionally actionable tool failure returned to the model."""
+
+    # Recovery metadata requires a classified error on the event boundary.
+    @overload
+    def __init__(
+        self,
+        message: str,
+        *,
+        failure_code: ToolFailureCode | None = None,
+        retryable: Literal[False] = False,
+        recovery_hint: None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        message: str,
+        *,
+        failure_code: ToolFailureCode,
+        retryable: bool = False,
+        recovery_hint: str | None = None,
+    ) -> None: ...
 
     def __init__(
         self,
