@@ -459,7 +459,7 @@ def _parse_entry(
     compatibility = _optional_string(raw, "compatibility")
     if compatibility is not None and len(compatibility) > 500:
         raise SkillMetadataError("invalid-metadata", "compatibility exceeds 500 characters")
-    allowed_tools = _optional_string(raw, "allowed-tools")
+    allowed_tools = _allowed_tools(raw)
     metadata_value = raw.get("metadata", _MISSING)
     metadata = () if metadata_value is _MISSING else _metadata_items(metadata_value)
 
@@ -510,6 +510,17 @@ def _optional_string(raw: dict[str, object], field: str) -> str | None:
             f"{field} must be a non-empty string when provided",
         )
     return value.strip()
+
+
+def _allowed_tools(raw: dict[str, object]) -> str | None:
+    """Accept the string and YAML sequence spellings as descriptive metadata only."""
+
+    tools = raw.get("allowed-tools")
+    if not isinstance(tools, list):
+        return _optional_string(raw, "allowed-tools")
+    if any(type(tool) is not str or not tool.strip() for tool in tools):
+        raise SkillMetadataError("invalid-metadata", "allowed-tools must list non-empty strings")
+    return " ".join(tool.strip() for tool in tools) or None
 
 
 def _metadata_items(value: object) -> tuple[tuple[str, str], ...]:

@@ -51,12 +51,41 @@ metadata:
 
 Use up to eight distinct command names, not paths or shell commands. Wisp also recognizes up
 to eight simple `Bash(name:*)` entries in `allowed-tools` as **hints**, not requirements.
+`allowed-tools` can be a space- or comma-separated string or a YAML list of strings.
 A missing hint may have a local fallback. Skills with no declarations or recognized hints have
 no status. Wisp doesn't scan instructions, run the commands, check versions or grant access.
 A missing command doesn't block invocation or add a Session panel warning.
 
 Checks use absolute `PATH` directories. Restart Wisp after changing its launch environment;
 reopening `/skills` shows the cached results.
+
+When loading the main instructions, Wisp tells the model about missing commands. In a trusted
+workspace, it also looks for matching executables under `node_modules/.bin` and `.venv/bin` in
+the current directory and the workspace root. `Bash(npx name:*)` can identify a local Node
+candidate even when the global command has a different name. Wisp doesn't invoke `npx`, search
+subdirectories recursively, or report protected files or targets outside the workspace.
+Candidates are suggestions, not proof that dependencies are installed or that a tool works.
+
+### Wisp-only guidance for shared skills
+
+To adapt a user-installed skill without editing or copying it, put plain UTF-8 Markdown in
+`~/.wisp/skill-overrides/<name>.md`. For example, `~/.wisp/skill-overrides/review.md` could say:
+
+```text
+Use Wisp's session scratch directory for reports. If a checker is missing, tell me
+which checks you skipped instead of installing packages.
+```
+
+Both `/skill:review` and the `skill` tool append these notes to the current `SKILL.md` body.
+The file doesn't register a skill, replace upstream instructions or grant permissions. Only
+skills selected from `~/.agents/skills` or `~/.wisp/skills` receive personal guidance. A project
+skill shadowing `review` won't receive it. There are no project overlays or template substitutions.
+
+Keep secrets out: the notes go to the model and can be saved in session history. Wisp ignores
+missing, linked, protected, unreadable or oversized files (over 4,096 bytes or 80 lines). It
+omits supplemental blocks that don't fit the output budget rather than shortening the original
+instructions. Neither personal guidance nor runtime notes are added to the skill index or supporting
+files. Edit or remove the overlay to change the next load; saved prompts keep their original text.
 
 ### Installer-managed directory links
 

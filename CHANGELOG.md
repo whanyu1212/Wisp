@@ -12,6 +12,11 @@ this policy.
 
 ## 0.23.1 — Unreleased
 
+- **Wisp-only guidance for shared skills.** Add `~/.wisp/skill-overrides/<name>.md` to
+  supplement a user-installed skill without editing the original. Main skill loads now
+  report missing commands and possible local alternatives in trusted workspaces. Wisp
+  also accepts YAML lists of strings in `allowed-tools` without granting permissions.
+
 - **Read-only skill and MCP diagnostics.** `wisp skills` and `d` in `/skills` show PATH
   checks for declared command prerequisites and separate hints from `allowed-tools`.
   Skill catalog entries now carry nullable `prerequisites` in live RPC. `/mcp` suggests

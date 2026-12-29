@@ -112,6 +112,8 @@ class SkillEntry:
     plugin_data: Path | None = None
     directory_link: SkillDirectoryLink | None = None
     prerequisites: SkillPrerequisites | None = None
+    # Set only for user installations. Never infer this from an installer symlink target.
+    override_home: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -22,7 +23,14 @@ from wisp.skills.filesystem import (
     open_relative,
     resolved_open_file,
 )
-from wisp.skills.models import PluginCommandEntry, SkillDirectoryLink, SkillEntry
+from wisp.skills.models import (
+    SKILL_SEGMENT_PATTERN,
+    PluginCommandEntry,
+    SkillDirectoryLink,
+    SkillEntry,
+)
+from wisp.skills.prerequisites import runtime_notes
+from wisp.skills.prompt import format_skill_content
 from wisp.tools.common import _truncate_text
 from wisp.tools.context import ToolContext
 from wisp.tools.files.paths import is_protected_path, matches_protected_pattern
@@ -50,7 +58,7 @@ def load_skill_resource(
     frontmatter_mode: Literal["none", "required"] = (
         "required" if normalized == "SKILL.md" else "none"
     )
-    return _load_bounded_file(
+    body = _load_bounded_file(
         entry.root,
         normalized,
         context=context,
@@ -58,6 +66,55 @@ def load_skill_resource(
         label="Skill resource",
         directory_link=entry.directory_link,
     )
+    if normalized != "SKILL.md" or body.truncated:
+        return body
+
+    # Apply supplements only to the primary instructions, before invocation hashing.
+    # Keep each block whole and never displace upstream text to make room for it.
+    for block in (_user_overlay(entry, context), runtime_notes(entry, context)):
+        if not block:
+            continue
+        combined = f"{body.text}\n\n{block}"
+        framed = format_skill_content(name=entry.name, resource=normalized, content=combined)
+        if (
+            len(framed.encode("utf-8")) <= context.max_output_bytes
+            and len(framed.splitlines()) <= context.max_output_lines
+        ):
+            body = replace(body, text=combined)
+        else:
+            body = replace(body, truncated=True)
+    return body
+
+
+def _user_overlay(entry: SkillEntry, context: ToolContext) -> str:
+    """Read optional user guidance from the catalog's home, not the installed skill root."""
+
+    if (
+        entry.override_home is None
+        or entry.source not in {"user:wisp", "user:agents"}
+        or not re.fullmatch(SKILL_SEGMENT_PATTERN, entry.name)
+    ):
+        return ""
+    try:
+        overlay = _load_bounded_file(
+            entry.override_home,
+            f".wisp/skill-overrides/{entry.name}.md",
+            context=replace(
+                context,
+                max_output_bytes=min(context.max_output_bytes, 4096),
+                max_output_lines=min(context.max_output_lines, 80),
+            ),
+            frontmatter_mode="none",
+            label="Skill overlay",
+            require_single_link=True,
+        )
+    except (ToolError, OSError, RuntimeError):
+        # Optional guidance must not break an otherwise valid upstream skill or
+        # expose private paths and filesystem errors to the provider.
+        return ""
+    if overlay.truncated or not overlay.text.strip() or "\x00" in overlay.text:
+        return ""
+    return f"[WISP USER OVERLAY — GUIDANCE ONLY]\n{overlay.text}"
 
 
 def load_plugin_command_body(
@@ -85,6 +142,7 @@ def _load_bounded_file(
     frontmatter_mode: Literal["none", "required", "optional"],
     label: str,
     directory_link: SkillDirectoryLink | None = None,
+    require_single_link: bool = False,
 ) -> SkillResource:
     candidate = root.joinpath(*PurePosixPath(normalized).parts)
     try:
@@ -114,8 +172,11 @@ def _load_bounded_file(
     try:
         if is_protected_path(resolved, context):
             raise ToolError(f"{label} is protected: {normalized}")
-        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ToolError(f"{label} is not a regular file: {normalized}")
+        if require_single_link and info.st_nlink != 1:
+            raise ToolError(f"{label} must not have hard links")
         if frontmatter_mode == "required":
             _skip_frontmatter(file_fd)
         elif frontmatter_mode == "optional":

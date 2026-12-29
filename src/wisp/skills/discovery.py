@@ -175,6 +175,8 @@ def discover_skills(
         directory_links.update(scan.directory_links)
         diagnostics.extend(scan.diagnostics)
         for entry in scan.entries:
+            if entry.source in _USER_SOURCES:
+                entry = replace(entry, override_home=home)
             catalog_limit_reported = _record_selected_entry(
                 entry,
                 source=root.source,
