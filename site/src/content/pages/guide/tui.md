@@ -161,9 +161,10 @@ next prompt (or press `Alt+S` again, or `Backspace` on an empty draft, to detach
 
 When the agent runs a long command in the background (`Ctrl+B` moves a running command to the
 background), it appears in the `Session` side panel (and a compact strip below the composer when the
-panel is hidden). The docked Session panel shows the first running command’s latest output under
-**Running**. Colors and progress updates appear as the command prints them. To inspect another
-process, open `/ps` (or press `↓` from an empty composer), select its row, and press `Enter`.
+panel is hidden). In Low, the dock shows one row per visible running command or subagent.
+When work ends, **Finished** folds by default and shows a failure count if needed. In Medium
+and High, the dock follows the first running command’s output. At any level, open `/ps`
+(or press `↓` from an empty composer), select a process and press `Enter` to see its output.
 Click **Expand output** or press `f` in the focused peek for a read-only view of the retained output.
 Use `↑` / `↓` or Page Up / Page Down to scroll, `End` to follow new output, and `Esc` to return.
 In the compact peek, `Enter` jumps to the transcript card and `x` then `y` stops the process.
@@ -222,16 +223,13 @@ are never written into session history.
   Adal Mark Braille, or Random. Use `/logo wisp-braille` to restore the default.
 - `/verbosity [low|medium|high]` switches transcript detail live without touching saved history.
   Wisp keeps your saved choice across sessions.
-  - `low` (default) gives each file change and recognized test, lint run or type check its own
-    row. Edits show change counts when available. Press `F6`, select an edit with `Tab`, then
-    press `Enter` to [review the diff](tui/sessions.md). Completed thoughts and inline previews
-    stay hidden. Turn summaries focus on outcomes, edits, and elapsed time.
-    Routine calls share an expandable row such as `Activity 1 command, 4 reads`.
-    This row also counts missing files on `read` and simple `rg` or `grep` searches that
-    exit 1 without output. Search diagnostics stay visible.
-    Counts reflect operations, so reading one file twice counts as two reads. Recognized MCP
-    reads, searches and listings count alongside local ones. On narrow screens, `+4` means four
-    more actions. Replies, prompts, permission denials and pending approvals stay separate.
+  - `low` (default) combines consecutive successful actions, including edits and passed checks,
+    into one expandable row: `Edited 2 files · Ran 7 commands · Read 1 file, 1 search`.
+    Repeated edits and writes to one file count once per group, as do repeated reads of one file.
+    `+4 more` means four counted items did not fit. Open the row with `F6` and `Enter`, select
+    an edit with `Tab` and press `Enter` to [review the diff](tui/sessions.md).
+    Missing files and simple empty searches can join the summary. Unresolved failures, permission
+    decisions and replies stay separate. Completed thoughts and inline previews stay hidden.
   - `medium` groups exploration calls and shows compact diff previews. Turn summaries
     add tool counts. When settings change, the summary shows the mode and, for editing turns,
     the model and reasoning effort.

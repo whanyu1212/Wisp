@@ -2624,7 +2624,7 @@ fn late_read_moves_activity_header() {
         ui.transcript_viewport.scrolled_top().unwrap().entry_id,
         start
     );
-    cell_of(&buffer, "Activity 1 command, 3 reads");
+    cell_of(&buffer, "Ran 1 command · Read 3 files");
 }
 
 #[tokio::test]
@@ -2640,7 +2640,7 @@ async fn collapsing_revealed_member_keeps_selection() {
     for (target, text) in [
         (BrowseTarget::Entry(second), "Read b.rs"),
         (BrowseTarget::Subgroup(start), "Explored 2 files"),
-        (BrowseTarget::Group(start), "Activity"),
+        (BrowseTarget::Group(start), "Ran 1 command"),
     ] {
         ui.handle_input(key(KeyCode::Left), &writer, 8192)
             .await

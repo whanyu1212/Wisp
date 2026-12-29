@@ -27,7 +27,11 @@ this policy.
 - **Session checkpoints.** Compaction now explicitly asks for acceptance criteria, user
   corrections, ownership of edits and the outcomes of verification commands.
 
-- **Quieter transcript in Low verbosity.** The Activity row counts missing files on
+- **Quieter transcript and Session panel in Low verbosity.** Consecutive actions share an
+  expandable row like `Edited 2 files · Ran 7 commands · Read 1 file, 1 search`. Each edited
+  or read path counts once in its category. The dock lists active work without streaming
+  output and folds finished work by default. Open `/ps` for process details.
+  The summary also counts missing files on
   `read` and simple `rg` or `grep` searches that exit 1 without output. When the same
   command succeeds after consecutive failures in the same directory, you can see
   `✓ Passed after 2 retries · cargo test`. Expand the row to inspect each attempt.

@@ -4780,6 +4780,7 @@ impl LiveUi {
             return;
         };
         self.transcript_row_cache.fold_mut().set_verbosity(level);
+        self.side_panel.set_verbosity(level);
         self.transcript_viewport
             .reanchor(&self.state.transcript, &mut self.transcript_row_cache);
         self.reconcile_browse_selection();
@@ -7926,6 +7927,7 @@ where
             };
             // `WISP_TUI_STREAM_PACING=0` shows each streamed delta as it arrives.
             live_ui.transcript_row_cache.fold_mut().set_verbosity(verbosity);
+            live_ui.side_panel.set_verbosity(verbosity);
             live_ui.state.stream_pacing =
                 std::env::var("WISP_TUI_STREAM_PACING").map_or(true, |value| value != "0");
             live_ui.stream_trace = stream_reveal::StreamTrace::from_env();

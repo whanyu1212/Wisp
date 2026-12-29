@@ -79,8 +79,9 @@ such as `linear/get_issue · 5 times`. Expanding the group reveals each call. Wh
 the group follows its subject with `· 4 of 5 done`; approval, denial, and failure stay visible.
 
 Consecutive `read` / `grep` / `find` / `ls` cards form exploration groups. In `/verbosity low`
-(the default), open a mixed `Activity` row to see those groups alongside routine commands.
-File changes and recognized verification commands stay visible outside the group.
+(the default), open a summary such as `Edited 3 files · Ran 2 commands` to see individual
+file changes, commands, passed checks and exploration groups. Unresolved failures and checks
+without a confirmed exit status stay visible. Replies and prompts end a group.
 An activity containing only exploration opens directly to its calls. In `medium`, exploration
 and the `thought` row start collapsed. In `high`, successful exploration starts expanded.
 

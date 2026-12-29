@@ -73,7 +73,23 @@ pub(super) fn running_lines(
     let command_icon = Style::default()
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
+    let quiet = panel.quiet_dock();
+    let failures = finished_processes
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.state,
+                ProcessDisplayState::Failed | ProcessDisplayState::TimedOut
+            )
+        })
+        .count()
+        + finished_subagents
+            .iter()
+            .filter(|s| !matches!(s.status, ToolStatus::Done | ToolStatus::Cancelled))
+            .count();
     let count = match (total_running, total_finished) {
+        (0, done) if quiet && failures > 0 => format!("{done} ended · {failures} failed"),
+        (running, _) if quiet && failures > 0 => format!("{running} active · {failures} failed"),
         (running, 0) => format!("{running} active"),
         (0, done) => format!("{done} ended"),
         (running, done) => format!("{running} active · {done} done"),
@@ -103,7 +119,7 @@ pub(super) fn running_lines(
         peek: None,
         peek_confirming: false,
     };
-    if !panel.is_open(Section::Running, true) {
+    if !panel.is_open(Section::Running, !quiet || rows.active) {
         return Some(rows);
     }
     let lines = &mut rows.lines;
@@ -178,7 +194,7 @@ pub(super) fn running_lines(
                 palette,
             ));
             rows.peek = Some((first, lines.len() - 1));
-        } else if let Some(latest) = process_latest_line(state, &process.process_id) {
+        } else if !quiet && let Some(latest) = process_latest_line(state, &process.process_id) {
             lines.push(Line::styled(
                 format!("  {}", ui::clip_columns(&latest, width.saturating_sub(2))),
                 muted,
@@ -224,6 +240,9 @@ pub(super) fn running_lines(
             vec![Span::styled(state_label, muted)],
             width,
         ));
+        if quiet {
+            continue;
+        }
         if !subagent.recent_calls.is_empty() {
             for call in &subagent.recent_calls {
                 let (mark, mark_color, text_color) = match call.state {
@@ -256,6 +275,17 @@ pub(super) fn running_lines(
                 muted,
             ));
         }
+    }
+
+    // In the unfocused Low dock, keep old output and process history behind /ps.
+    if quiet && rows.active {
+        if total_running > active_listed {
+            lines.push(Line::styled(
+                format!("+{} active · /ps", total_running - active_listed),
+                muted,
+            ));
+        }
+        return Some(rows);
     }
 
     // Finished subagents from the current/latest turn.
@@ -294,7 +324,8 @@ pub(super) fn running_lines(
     let finished_rows = finished_processes
         .iter()
         .filter(|process| {
-            panel.overlay_open()
+            quiet
+                || panel.overlay_open()
                 || peek_open(&process.process_id)
                 || process.state != ProcessDisplayState::Completed
         })
