@@ -180,7 +180,11 @@ pub(super) fn routine_miss(card: &ToolCardSnapshot) -> bool {
         && card.failure_code.is_none()
         && !card.backend_truncated
         && card.retained_output.dropped_bytes == 0
-        && card.retained_output.text == "Command exited with code 1"
+        && matches!(
+            card.retained_output.text.as_str(),
+            "Command exited with code 1"
+                | "Command exited with code 1\n[Standalone rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
+        )
         && (command.starts_with("rg ") || command.starts_with("grep "))
         && command
             .chars()

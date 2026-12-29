@@ -1,6 +1,8 @@
 //! Bounded styled projection and viewport navigation for transcripts.
 
 mod action;
+mod activity;
+use activity::ActivityCounts;
 mod groups;
 mod summary;
 pub(crate) use action::{ActionFamily, ActionMark};
@@ -1986,6 +1988,22 @@ impl TranscriptRowCache {
             self.fold.expand_hint()
         };
         let kind = group.kind(entry, verbosity)?;
+        if kind == CardGroupKey::Work {
+            let mut row = TranscriptRow::plain(
+                anchor,
+                TranscriptRole::Tool,
+                TranscriptRowKind::CardGroup,
+                String::new(),
+                0,
+            );
+            row.spans = ActivityCounts::collect(transcript, members).spans(width);
+            row.tone = TranscriptRowTone::Action(ActionFamily::Summary, ActionMark::Done);
+            let used: usize = row.spans.iter().map(|span| span.text.width()).sum();
+            if used + hint.width() <= width {
+                row.fold_hint = hint;
+            }
+            return Some(ProjectedRow { row, next });
+        }
         if !matches!(kind, CardGroupKey::Mcp(_, _)) {
             let outcomes = group_outcomes(transcript, members);
             let (family, mark) = group_action(transcript, &kind, members)?;
@@ -1996,7 +2014,7 @@ impl TranscriptRowCache {
                 CardGroupKey::Explore => "Explored".to_owned(),
                 CardGroupKey::Tool(_, _) => tool_group_verb(transcript, members)?,
                 CardGroupKey::Process => PROCESS_LABEL.to_owned(),
-                CardGroupKey::Work => "Activity".to_owned(),
+                CardGroupKey::Work => unreachable!("activity has its own header"),
                 CardGroupKey::Retry => {
                     let retries = members.len() - 1;
                     let noun = if retries == 1 { "retry" } else { "retries" };
@@ -2019,11 +2037,9 @@ impl TranscriptRowCache {
                 CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
             };
             let mut source = format!("{marker}{label}{ACTION_GAP}");
-            let budget = width.saturating_sub(source.width());
-            source.push_str(&group_counts(transcript, &kind, members, budget));
+            source.push_str(&group_counts(transcript, &kind, members));
             let count_end = source.len();
-            // In Low the counts are the whole summary. Drop optional hints and timing first.
-            let minimum = if matches!(kind, CardGroupKey::Work | CardGroupKey::Retry) {
+            let minimum = if kind == CardGroupKey::Retry {
                 source.width()
             } else {
                 ACTION_COLUMNS_BESIDE_HINT
@@ -5288,12 +5304,11 @@ fn group_preview_items(transcript: &Transcript, members: &[TranscriptEntryId]) -
 /// What a group's line says it covers, in the terms of what its calls touched:
 /// `4 files, 1 search` for exploration, `2 files` for edits and writes, `3 commands` for
 /// shell calls and background processes, and `3 times` for any other tool. Files and
-/// folders count once however often a call names them. Low counts each action instead.
+/// folders count once however often a call names them.
 fn group_counts(
     transcript: &Transcript,
     kind: &CardGroupKey,
     members: &[TranscriptEntryId],
-    budget: usize,
 ) -> String {
     let cards = || {
         members
@@ -5302,20 +5317,11 @@ fn group_counts(
     };
     // A call whose target is unknown still counts, as a target of its own.
     let targets = |names: &[&str]| {
-        let mut distinct = HashSet::new();
-        let mut unknown = 0;
+        let mut targets = activity::Targets::default();
         for card in cards().filter(|card| names.contains(&card.name.as_str())) {
-            match card.referenced_path() {
-                Some(path) => {
-                    distinct.insert(path);
-                }
-                None if card.action_arguments.is_empty() => unknown += 1,
-                None => {
-                    distinct.insert(card.action_arguments.clone().into());
-                }
-            }
+            targets.record(card);
         }
-        distinct.len() + unknown
+        targets.count()
     };
     let counted = |count: usize, one: &str, many: &str| {
         (count > 0).then(|| format!("{count} {}", if count == 1 { one } else { many }))
@@ -5344,105 +5350,8 @@ fn group_counts(
         CardGroupKey::Tool(name, _) if matches!(name.as_str(), "edit" | "write") => {
             counted(targets(&[name.as_str()]), "file", "files").unwrap_or_default()
         }
-        CardGroupKey::Work => ActivityCounts::collect(transcript, members).summary(budget),
+        CardGroupKey::Work => unreachable!("activity has a styled summary"),
         CardGroupKey::Tool(_, _) | CardGroupKey::Mcp(_, _) => format!("{} times", members.len()),
-    }
-}
-
-/// One completed action per card, including one command per coalesced background process.
-#[derive(Default, Hash)]
-struct ActivityCounts {
-    missing_files: usize,
-    empty_searches: usize,
-    builds: usize,
-    commands: usize,
-    reads: usize,
-    searches: usize,
-    listings: usize,
-    browser: usize,
-    skills: usize,
-    proposals: usize,
-    mcp: usize,
-    other: usize,
-}
-
-impl ActivityCounts {
-    fn collect(transcript: &Transcript, members: &[TranscriptEntryId]) -> Self {
-        let mut counts = Self::default();
-        for entry in members.iter().filter_map(|id| transcript.entry(*id)) {
-            let Some(card) = entry.tool_card() else {
-                // Only successful process cards can join a work group without a tool card.
-                counts.commands += 1;
-                continue;
-            };
-            if card.status == ToolStatus::Error {
-                // Only missing reads and empty shell searches can join Activity.
-                if card.name == "read" {
-                    counts.missing_files += 1;
-                } else {
-                    counts.empty_searches += 1;
-                }
-                continue;
-            }
-            match card.action_kind() {
-                ActionKind::Build => counts.builds += 1,
-                ActionKind::Command | ActionKind::Start | ActionKind::Format => {
-                    counts.commands += 1
-                }
-                ActionKind::Read => counts.reads += 1,
-                ActionKind::Search => counts.searches += 1,
-                ActionKind::List => counts.listings += 1,
-                ActionKind::Browser => counts.browser += 1,
-                ActionKind::Skill => counts.skills += 1,
-                ActionKind::Proposal => counts.proposals += 1,
-                ActionKind::Mcp => counts.mcp += 1,
-                // Changes and verification already have standalone rows.
-                _ => counts.other += 1,
-            }
-        }
-        counts
-    }
-
-    /// Keep whole categories in priority order. The suffix counts omitted actions.
-    fn summary(&self, budget: usize) -> String {
-        let categories = [
-            (self.missing_files, "missing file", "missing files"),
-            (self.empty_searches, "empty search", "empty searches"),
-            (self.builds, "build", "builds"),
-            (self.commands, "command", "commands"),
-            (self.reads, "read", "reads"),
-            (self.searches, "search", "searches"),
-            (self.listings, "listing", "listings"),
-            (self.browser, "browser action", "browser actions"),
-            (self.skills, "skill", "skills"),
-            (self.proposals, "proposal", "proposals"),
-            (self.mcp, "MCP call", "MCP calls"),
-            (self.other, "other tool", "other tools"),
-        ];
-        let mut remaining: usize = categories.iter().map(|(count, ..)| count).sum();
-        let mut summary = String::new();
-        for (count, one, many) in categories {
-            if count == 0 {
-                continue;
-            }
-            let noun = if count == 1 { one } else { many };
-            let separator = if summary.is_empty() { "" } else { ", " };
-            let item = format!("{separator}{count} {noun}");
-            let rest = remaining - count;
-            // All labels are ASCII. Reserve the space, plus sign and remaining digits.
-            let reserve = rest
-                .checked_ilog10()
-                .map_or(0, |log| " +".len() + 1 + log as usize);
-            if summary.len() + item.len() + reserve > budget {
-                if summary.is_empty() {
-                    return format!("{remaining} actions");
-                }
-                return format!("{summary} +{remaining}");
-            }
-            summary.push_str(&item);
-            remaining = rest;
-        }
-        summary
     }
 }
 
@@ -5472,7 +5381,7 @@ fn card_group_signature(
                 tool_group_verb(transcript, members)?.hash(&mut hasher);
             }
             // A closed group counts and previews its members, so both key the row too.
-            group_counts(transcript, &key, members, usize::MAX).hash(&mut hasher);
+            group_counts(transcript, &key, members).hash(&mut hasher);
             group_outcomes(transcript, members).hash(&mut hasher);
             group_preview_items(transcript, members).hash(&mut hasher);
         }
@@ -7266,15 +7175,6 @@ fn is_exploration(entry: &TranscriptEntry) -> bool {
         .is_some_and(|card| matches!(card.name.as_str(), "read" | "grep" | "find" | "ls"))
 }
 
-/// The launch and exit of a background check both stay visible. Only the
-/// observed exit reports the outcome; the launch still reads "Started".
-fn low_activity_group(kind: ActionKind) -> Option<CardGroupKey> {
-    match ActionFamily::from(kind) {
-        ActionFamily::Change | ActionFamily::Verification => None,
-        _ => Some(CardGroupKey::Work),
-    }
-}
-
 /// The specialized group a card can join.
 fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardGroupKey> {
     if let Some(process) = entry.process_card() {
@@ -7283,7 +7183,7 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
         }
         return match verbosity {
             // Without the launch, this could be the only visible result of a check.
-            Verbosity::Low => low_activity_group(process.launch_kind?),
+            Verbosity::Low => process.launch_kind.map(|_| CardGroupKey::Work),
             Verbosity::Medium => Some(CardGroupKey::Process),
             Verbosity::High => None,
         };
@@ -7302,7 +7202,13 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
         if card.status != ToolStatus::Done {
             return None;
         }
-        return low_activity_group(card.activity_kind());
+        // Keep inconclusive verification visible; a completed launch isn't a passed check.
+        if ActionFamily::from(card.action_kind()) == ActionFamily::Verification
+            && card.exit_code != Some(0)
+        {
+            return None;
+        }
+        return Some(CardGroupKey::Work);
     }
     if verbosity == Verbosity::High {
         return (card.status == ToolStatus::Done && is_exploration(entry))
@@ -13048,14 +12954,11 @@ mod tests {
         error.failure_code = Some("not_found".into());
         error.is_error = true;
         transcript.observe_tool_result(error);
-        assert_eq!(
-            walked_rows(&transcript, &mut cache),
-            ["• Activity 1 missing file"]
-        );
+        assert_eq!(walked_rows(&transcript, &mut cache), ["1 missing file"]);
         finished_read(&mut transcript, "actual.rs");
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            ["• Activity 1 missing file, 1 read"]
+            ["Read 1 file · 1 missing file"]
         );
         cache.fold_mut().expand_group(missing);
         let rows = walked_rows(&transcript, &mut cache);
@@ -13138,7 +13041,7 @@ mod tests {
         let mut cache = TranscriptRowCache::default();
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            ["• Activity 1 empty search, 1 read"]
+            ["Read 1 file · 1 empty search"]
         );
         cache.fold_mut().expand_group(search);
         let rows = walked_rows(&transcript, &mut cache);
@@ -13226,7 +13129,7 @@ mod tests {
         }
         let transcript = crate::history::project_rpc_messages(&messages).unwrap();
         let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
-        assert_eq!(rows[0], "• Activity 1 missing file");
+        assert_eq!(rows[0], "1 missing file");
         assert!(rows.iter().any(|line| line.starts_with('⊘')), "{rows:?}");
         assert!(rows.iter().any(|line| line.starts_with('✗')), "{rows:?}");
     }
@@ -13299,13 +13202,42 @@ mod tests {
             conversation,
             [
                 "inspect",
-                "• Activity 2 reads",
+                "Read 2 files",
                 "Checking the tests.",
-                "• Activity 2 reads",
+                "Read 2 files",
                 "check the build too",
-                "• Activity 2 reads",
+                "Read 2 files",
             ]
         );
+    }
+
+    #[test]
+    fn low_counts_distinct_targets_as_activity_grows() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        for (id, name) in [
+            ("a", "write"),
+            ("b", "edit"),
+            ("c", "edit"),
+            ("d", "read"),
+            ("e", "read"),
+        ] {
+            transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: id.into(),
+                name: name.into(),
+                arguments: serde_json::json!({"path":"same.rs"}),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+            });
+            let mut result = tool_result(id, "ok");
+            result.name = name.into();
+            result.created = name == "write";
+            transcript.observe_tool_result(result);
+            let rows = walked_rows(&transcript, &mut cache);
+            assert_eq!(rows.len(), 1);
+            if name == "read" {
+                assert_eq!(rows, ["Edited 1 file · Read 1 file"]);
+            }
+        }
     }
 
     #[test]
@@ -13329,10 +13261,7 @@ mod tests {
             ["• Wrote 2 files · a.rs, b.rs"]
         );
         cache.fold_mut().set_verbosity(Verbosity::Low);
-        assert_eq!(
-            walked_rows(&transcript, &mut cache),
-            ["• Created a.rs", "• Wrote b.rs"]
-        );
+        assert_eq!(walked_rows(&transcript, &mut cache), ["Wrote 2 files"]);
     }
 
     fn start_background(transcript: &mut Transcript, command: &str) -> TranscriptEntryId {
@@ -13351,15 +13280,14 @@ mod tests {
     }
 
     #[test]
-    fn background_checks_stay_visible() {
+    fn background_launch_and_exit_count_once_each() {
         let mut transcript = Transcript::default();
         finished_read(&mut transcript, "tests.rs");
-        let start = start_background(&mut transcript, "uv run pytest -q");
+        start_background(&mut transcript, "uv run pytest -q");
         let mut cache = TranscriptRowCache::default();
         let launched = rows_of(&transcript, &mut cache);
         assert!(
-            launched.iter().any(|row| row.anchor.entry_id == start
-                && row.plain_text().starts_with("• Started uv run pytest -q")),
+            row_text(&launched) == ["Read 1 file · Started 1 shell"],
             "{:?}",
             row_text(&launched)
         );
@@ -13385,8 +13313,7 @@ mod tests {
         finished_read(&mut transcript, "results.txt");
         let rows = rows_of(&transcript, &mut cache);
         assert!(
-            rows.iter().any(|row| row.anchor.entry_id == exit
-                && row.plain_text().contains("Python tests · exit 0")),
+            row_text(&rows) == ["Read 2 files · Finished 1 shell · Started 1 shell"],
             "{:?}",
             row_text(&rows)
         );
@@ -13449,13 +13376,9 @@ mod tests {
         cache.fold_mut().set_verbosity(Verbosity::Low);
         assert_eq!(
             walked_rows(&transcript, &mut cache),
-            [
-                "✓ Ran cargo test",
-                "✓ Ran cargo clippy",
-                "• Ran cargo test",
-                "• Activity 1 build, 1 command"
-            ]
+            ["Ran 2 commands", "• Ran cargo test", "Ran 2 commands"]
         );
+        cache.fold_mut().expand_group(transcript.entries()[0].id);
         cache.fold_mut().expand_group(transcript.entries()[3].id);
         let actions = rows_of(&transcript, &mut cache)
             .into_iter()
@@ -13490,7 +13413,7 @@ mod tests {
                         json!({"url":"https://example.org"}),
                     ),
                 ],
-                vec!["• Activity 2 reads, 2 searches, 1 listing"],
+                vec!["2 searches · 2 reads · 1 listing"],
             ),
             (
                 vec![
@@ -13503,7 +13426,7 @@ mod tests {
                 vec![
                     "• Ran cargo test && cargo clippy",
                     "• Ran git diff --check",
-                    "• Activity 1 build, 2 commands",
+                    "Ran 3 commands",
                 ],
             ),
             (
@@ -13513,7 +13436,7 @@ mod tests {
                     ("mcp__playwright__browser_click", json!({"ref":"e1"})),
                     ("browser_screenshot", json!({})),
                 ],
-                vec!["• Activity 1 read, 2 browser actions, 1 skill"],
+                vec!["1 read · 2 browser actions · Loaded 1 skill"],
             ),
             (
                 vec![
@@ -13521,7 +13444,7 @@ mod tests {
                     ("mcp__custom__get_issue", json!({})),
                     ("get_extension_data", json!({})),
                 ],
-                vec!["• Activity 1 proposal, 1 MCP call, 1 other tool"],
+                vec!["1 proposal · 1 MCP call · 1 other tool"],
             ),
         ] {
             let mut transcript = Transcript::default();
@@ -13568,7 +13491,7 @@ mod tests {
         for status in ["awaiting approval", "denied"] {
             let rows = rows_of(&transcript, &mut cache);
             assert!(rows.iter().any(|row| row.anchor.entry_id == exit
-                && row.plain_text() == "• Activity 1 command, 1 read"));
+                && row.plain_text() == "Read 1 file · Finished 1 shell"));
             assert!(
                 rows.iter().any(|row| row.anchor.entry_id == pending
                     && row.kind == TranscriptRowKind::CardAction
@@ -13583,7 +13506,7 @@ mod tests {
     }
 
     #[test]
-    fn low_keeps_edits_checks_and_failures_visible() {
+    fn low_folds_edits_and_passed_checks_but_keeps_failures_visible() {
         use crate::tool_cards::{ToolCallInput, ToolResultInput};
         use crate::tool_detail::{EditDetailHunk, EditDetailSource, ToolDetailSource};
 
@@ -13688,6 +13611,22 @@ mod tests {
                 .any(|row| row.kind == TranscriptRowKind::Thought),
             "completed thought should be hidden in low verbosity: {texts:?}"
         );
+        let actions: Vec<_> = rows
+            .iter()
+            .filter(|row| row.kind == TranscriptRowKind::CardAction)
+            .map(|row| row.anchor.entry_id)
+            .collect();
+        assert_eq!(actions, [fail_bash]);
+        assert!(
+            texts
+                .iter()
+                .any(|s| s == "Edited 1 file · Ran 1 command · Read 1 file"),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|s| s.contains("Edited src/lib.rs")));
+        cache.fold_mut().expand_group(read_id);
+        let rows = viewport.visible_rows(&transcript, &mut cache);
+        let texts = row_text(&rows);
         let actions: Vec<_> = rows
             .iter()
             .filter(|row| row.kind == TranscriptRowKind::CardAction)
@@ -14049,10 +13988,7 @@ mod tests {
         let rows = viewport.visible_rows(&transcript, &mut cache);
         assert!(!rows.is_empty());
         assert!(
-            rows.first()
-                .unwrap()
-                .plain_text()
-                .contains("Activity 2 reads"),
+            rows.first().unwrap().plain_text().contains("Read 2 files"),
             "hidden thought-only anchor should advance to the grouped tool row: {:?}",
             row_text(&rows)
         );

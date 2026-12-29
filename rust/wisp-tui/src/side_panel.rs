@@ -16,6 +16,7 @@ use crate::reducer::UiState;
 use crate::reducer::git_diff::{GitDiff, GitDiffSnapshot};
 use crate::theme::Palette;
 use crate::transcript::TranscriptRole;
+use crate::transcript_view::Verbosity;
 use crate::ui::{self, sanitize_for_terminal};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use ratatui::Frame;
@@ -120,6 +121,7 @@ struct SlideTransition {
 /// Where the panel is and whether the reducer knows it is on screen.
 #[derive(Debug, Default)]
 pub(crate) struct SidePanel {
+    verbosity: Verbosity,
     /// Active view shown inside the panel.
     mode: PanelMode,
     /// Hidden with Ctrl+P on a terminal wide enough to dock it.
@@ -505,6 +507,17 @@ impl SidePanel {
         std::mem::take(&mut self.processes_wanted)
     }
 
+    pub(crate) fn set_verbosity(&mut self, verbosity: Verbosity) {
+        self.verbosity = verbosity;
+        if self.quiet_dock() {
+            self.close_peek();
+        }
+    }
+
+    fn quiet_dock(&self) -> bool {
+        self.verbosity == Verbosity::Low && !self.overlay
+    }
+
     /// The peek to give the reducer, which reads its output, when the two differ. A
     /// peek whose process the panel no longer lists closes first. The reducer's own
     /// peek is the comparison, since a transcript rebuild closes it there alone.
@@ -523,6 +536,7 @@ impl SidePanel {
                 .slide
                 .is_some_and(|slide| slide.direction == SlideDirection::Closing);
             if !listed
+                || self.quiet_dock()
                 || (!self.visible() && !closing_slide)
                 || self.mode != PanelMode::LiveWork
                 || self.timeline_active()
@@ -530,9 +544,9 @@ impl SidePanel {
                 self.close_peek();
             }
         }
-        // The docked Session panel follows one running command without taking the
-        // composer focus. Retain its final output until another command starts.
-        if self.docked()
+        // Low only fetches output on demand. More detailed modes follow the first command.
+        if !self.quiet_dock()
+            && self.docked()
             && !self.overlay
             && self.mode == PanelMode::LiveWork
             && !self.timeline_active()
@@ -1686,7 +1700,6 @@ fn render_panel_with_surface(
     } else {
         (running::MAX_RUNNING_ROWS, running::MAX_FINISHED_ROWS)
     };
-    let running_open = panel.is_open(Section::Running, true);
     let running_rows = |peek_lines| {
         running::running_lines(
             state,
@@ -1699,6 +1712,10 @@ fn render_panel_with_surface(
         )
     };
     let mut running = running_rows(peek::MIN_PEEK_LINES);
+    let running_open = panel.is_open(
+        Section::Running,
+        !panel.quiet_dock() || running.as_ref().is_some_and(|r| r.active),
+    );
     let idle = state.pending_approval.is_none()
         && !ui::run_in_status_line(state)
         && !running.as_ref().is_some_and(|items| items.active);
@@ -2837,13 +2854,14 @@ mod tests {
 
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         let focused = overlay_text(&state);
+        assert!(!docked.contains("Reading side_panel.rs"));
+        assert!(focused.contains("Reading side_panel.rs"));
         for panel in [&docked, &focused] {
             for expected in [
                 "Running",
                 "1  cargo watch -x test",
                 " audit side panel tests",
                 "1 call",
-                "Reading side_panel.rs",
                 "Plan",
                 "2 of 3",
                 "○ Verify tests",
@@ -3885,11 +3903,13 @@ mod tests {
         assert!(docked.contains("2 ended"), "{docked}");
         assert!(docked.contains("✗ make tests"), "{docked}");
         assert!(!docked.contains("make lint"), "{docked}");
-        assert!(docked.contains("+1 more · /ps"), "{docked}");
+        assert!(docked.contains("2 ended · 1 failed"), "{docked}");
+        assert!(!docked.contains("+1 more · /ps"));
 
         // A previously watched successful command keeps its final output while
         // the composer owns focus, even when another section opens.
         let mut panel = SidePanel {
+            verbosity: Verbosity::Medium,
             peek: Some("lint".into()),
             ..Default::default()
         };
@@ -4127,7 +4147,7 @@ mod tests {
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(docked.contains("5  job 5"), "{docked}");
         assert!(!docked.contains("job 6"), "{docked}");
-        assert!(docked.contains("+3 more · /ps"), "{docked}");
+        assert!(docked.contains("+3 active · /ps"), "{docked}");
 
         // Focused, every process is listed and the last one can be selected.
         let mut panel = SidePanel::default();
@@ -4715,6 +4735,7 @@ mod tests {
 
         let mut panel = SidePanel::default();
         panel.observe_width(200);
+        panel.set_verbosity(Verbosity::Medium);
         panel.peek_change(&state);
         assert_eq!(panel.peek.as_deref(), Some("server"));
         let short = panel_text(&screen_of_height(&state, &mut panel, 200, 16), 200);
@@ -4785,9 +4806,9 @@ mod tests {
 
         let active = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(active.contains("2 calls"), "{active}");
-        assert!(active.contains("Read a.rs"), "{active}");
+        assert!(!active.contains("Read a.rs"), "{active}");
         assert!(
-            active.contains("Searching text for “PEEK_LINES”"),
+            !active.contains("Searching text for “PEEK_LINES”"),
             "{active}"
         );
         assert!(!active.contains("■ messages"), "{active}");

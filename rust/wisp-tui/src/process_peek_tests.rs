@@ -506,10 +506,55 @@ async fn expanded_output_preserves_peek() {
 }
 
 #[tokio::test]
+async fn low_dock_shows_status_without_following_output() {
+    use crate::transcript_view::Verbosity;
+    let (writer, mut receiver) = mpsc::channel(32);
+    let mut ui = server_running();
+    let mut terminal = Terminal::new(TestBackend::new(180, HEIGHT)).unwrap();
+    let connection = ConnectionInfo {
+        backend_version: "test".into(),
+    };
+    ui.draw(&mut terminal, &connection).unwrap();
+    ui.sync_side_panel(&writer, 8192).await.unwrap();
+    assert!(of_type(&sent(&mut receiver), "get_process_output").is_empty());
+    assert!(
+        rows(terminal.backend().buffer())
+            .iter()
+            .any(|row| row.contains("1 active"))
+    );
+
+    ui.apply_verbosity_command(Some(Verbosity::Medium));
+    ui.sync_side_panel(&writer, 8192).await.unwrap();
+    let commands = sent(&mut receiver);
+    let read = of_type(&commands, "get_process_output")[0]["id"]
+        .as_str()
+        .unwrap();
+    backend(&mut ui, output_reply(read, "running", "verbose log"));
+    ui.apply_verbosity_command(Some(Verbosity::Low));
+    ui.sync_side_panel(&writer, 8192).await.unwrap();
+    assert!(ui.state.background_processes.peek().is_none());
+    process_ended(&mut ui, "server", "npm run dev");
+    ui.draw(&mut terminal, &connection).unwrap();
+    let frame = rows(terminal.backend().buffer());
+    assert!(
+        frame
+            .iter()
+            .any(|row| row.contains("Finished") && row.contains("1 ended"))
+    );
+    assert!(
+        !frame
+            .iter()
+            .any(|row| row.contains("verbose log") || row.contains("Expand output"))
+    );
+}
+
+#[tokio::test]
 async fn docked_output_keeps_composer() {
     let (writer, mut receiver) = mpsc::channel(32);
     let mut ui = server_running();
     ui.mouse_enabled = true;
+    ui.side_panel
+        .set_verbosity(crate::transcript_view::Verbosity::Medium);
     let mut terminal = Terminal::new(TestBackend::new(180, HEIGHT)).unwrap();
     let connection = ConnectionInfo {
         backend_version: "test".into(),

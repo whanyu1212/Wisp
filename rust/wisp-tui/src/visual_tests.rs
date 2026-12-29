@@ -285,6 +285,10 @@ fn fixture(scenario: &str) -> LiveUi {
             let mut finished = result.clone();
             finished.call_id = call_id;
             finished.name = name.into();
+            if name == "bash" {
+                finished.exit_code = Some(0);
+                finished.output_has_exit_status = true;
+            }
             finished.created = name == "write";
             ui.state.transcript.observe_tool_result(finished);
         }
@@ -830,8 +834,12 @@ fn saved_session_share_layout() {
 }
 
 #[test]
-fn default_edit_headers_keep_paths() {
+fn low_edits_expand_to_headers_with_paths() {
     let mut ui = fixture("default-edits");
+    let buffer = draw(&mut ui, 80, 36);
+    row_containing(&buffer, "Edited 3 files");
+    assert!(!screen_text(&buffer).contains("site/package.json"));
+    ui.toggle_clicked_fold(BrowseTarget::Group(ui.state.transcript.entries()[1].id));
     for width in [40, 80, 120, 40] {
         let buffer = draw(&mut ui, width, 36);
         let edit = row_containing(&buffer, "Edited site/package.json");
@@ -851,12 +859,18 @@ fn default_edit_headers_keep_paths() {
 }
 
 #[tokio::test]
-async fn default_edits_open_directly() {
+async fn low_edits_open_from_activity() {
     let mut ui = fixture("default-edits");
     let (writer, _receiver) = mpsc::channel(4);
     draw(&mut ui, 80, 32);
     press(&mut ui, &writer, KeyCode::F(6)).await;
     let edit = ui.state.transcript.entries().last().unwrap().id;
+    assert!(matches!(ui.browse_selected, Some(BrowseTarget::Group(_))));
+    press(&mut ui, &writer, KeyCode::Enter).await;
+    draw(&mut ui, 80, 32);
+    for _ in 0..3 {
+        press(&mut ui, &writer, KeyCode::Tab).await;
+    }
     assert_eq!(ui.browse_selected, Some(BrowseTarget::Entry(edit)));
     press(&mut ui, &writer, KeyCode::Enter).await;
     row_containing(&draw(&mut ui, 80, 32), "await menu.click()");
@@ -875,14 +889,13 @@ fn low_activity_survives_resize() {
     for width in [30, 40, 80, 150, 40] {
         let buffer = draw(&mut ui, width, 32);
         let summary = match width {
-            30 => "• Activity 5 commands +3",
-            40 => "• Activity 5 commands, 1 read +2",
-            _ => "• Activity 5 commands, 1 read, 1 search, 1 listing",
+            30 | 40 => "Edited 2 files · +11 more",
+            _ => "Edited 2 files · Ran 7 commands · Read 1 file, 1 search",
         };
         row_containing(&buffer, summary);
-        row_containing(&buffer, "Edited README.md");
-        row_containing(&buffer, "Created notes.md");
-        row_containing(&buffer, "git diff --check");
+        assert!(!screen_text(&buffer).contains("Edited README.md"));
+        assert!(!screen_text(&buffer).contains("Created notes.md"));
+        assert!(!screen_text(&buffer).contains("git diff --check"));
         row_containing(&buffer, "Updated the project");
         assert!(!screen_text(&buffer).contains("AGENTS.md"));
     }

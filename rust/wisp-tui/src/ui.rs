@@ -2549,6 +2549,11 @@ fn action_span_style(
 ) -> Style {
     let muted = base.fg(palette.muted);
     match span.inline {
+        InlineStyle::ToolArgument
+            if family == ActionFamily::Summary && mark == ActionMark::Done =>
+        {
+            base.fg(palette.foreground)
+        }
         InlineStyle::ToolName => base.patch(palette.action_verb(family, mark)),
         InlineStyle::ToolStatus => base.patch(palette.action_marker(family, mark)),
         InlineStyle::ToolPath if family == ActionFamily::Change && mark == ActionMark::Done => {
@@ -8245,7 +8250,7 @@ mod tests {
                     frame,
                     &state,
                     &mut TranscriptViewport::default(),
-                    &mut TranscriptRowCache::default(),
+                    &mut TranscriptRowCache::medium(),
                     &PromptEditor::default(),
                     &connection(),
                     None,
@@ -10938,7 +10943,7 @@ mod tests {
         let draw_with_motion = |state: &UiState, tick, palette, selected, mode| {
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
             let mut viewport = TranscriptViewport::default();
-            let mut cache = TranscriptRowCache::default();
+            let mut cache = TranscriptRowCache::medium();
             let mut composer_layout_cache = ComposerLayoutCache::default();
             terminal
                 .draw(|frame| {

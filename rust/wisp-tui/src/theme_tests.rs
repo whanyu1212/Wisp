@@ -1741,7 +1741,14 @@ fn verbosity_fold_toggling_and_low_rail_spacer() {
         );
     }
 
-    // Edits are directly accessible without opening an activity group.
+    // Low exposes the retained edit after the summary is opened.
+    let group = ui
+        .visible_browse_targets()
+        .into_iter()
+        .find(|target| matches!(target, BrowseTarget::Group(_)))
+        .unwrap();
+    ui.toggle_clicked_fold(group);
+    draw(&mut ui, 100, 30);
     assert!(
         ui.visible_browse_targets()
             .contains(&BrowseTarget::Entry(edit_id))
