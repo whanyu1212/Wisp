@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Background diagnostics.** The first completed shell result now explains ambiguous exits
+  just like a foreground command. Missing paths and shell syntax errors also get guidance.
+  Hints leave the actual exit status and captured streams unchanged.
+
 - **Shell arguments.** Wisp rejects unknown and misplaced fields before approval. Set
   `timeout` for a foreground run, `lifetime_seconds` for a background job, and
   `wait_seconds` for a poll. Omit unused options instead of sending null.

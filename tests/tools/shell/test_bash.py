@@ -24,6 +24,7 @@ from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.shell import process as process_tools_module
 from wisp.tools.shell import supervisor as process_manager_module
 from wisp.tools.shell import tool as shell_tools_module
+from wisp.tools.shell.diagnostics import command_exit_hint
 
 
 def test_process_result_preserves_public_positional_stdout_count_slot() -> None:
@@ -49,7 +50,7 @@ def test_process_result_preserves_public_positional_stdout_count_slot() -> None:
     ],
 )
 def test_empty_search_notice_is_conservative(command: str, hint: bool) -> None:
-    notice = shell_tools_module._command_exit_notice
+    notice = command_exit_hint
     assert bool(notice(command, 1, "", "")) == hint
     assert not notice(command, 1, "", "permission denied")
     assert not notice(command, 1, "output", "")
@@ -74,7 +75,7 @@ def test_command_hint_preserves_exit_and_streams(
 
 
 def test_partial_output_with_head_is_not_proof_of_success() -> None:
-    notice = shell_tools_module._command_exit_notice
+    notice = command_exit_hint
     command = "uv run --no-sync wisp --help | head -24; exit ${PIPESTATUS[0]}"
     assert "broken pipe" in (notice(command, 1, "Usage: wisp", "") or "")
     assert not notice(command, 0, "Usage: wisp", "")

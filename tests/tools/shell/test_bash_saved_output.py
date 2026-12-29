@@ -200,3 +200,38 @@ def test_closing_the_tool_deletes_saved_output(tmp_path: Path) -> None:
         return shell.saved_files()
 
     assert anyio.run(scenario) == []
+
+
+@pytest.mark.parametrize("operation", ["run", "start", "poll"])
+@pytest.mark.parametrize("budget", [200, 4096])
+def test_saved_output_takes_priority_over_exit_hint(
+    tmp_path: Path, operation: str, budget: int
+) -> None:
+    async def scenario(shell: Shell) -> ToolResult:
+        shell.context = ToolContext(cwd=tmp_path, max_output_bytes=budget, max_output_lines=10)
+        command = f"{_NOISY_COMMAND}; exit 127"
+        if operation == "run":
+            return await shell.run({"command": command})
+        start = await shell.run(
+            {
+                "operation": "start",
+                "command": command,
+                "until": "exit",
+                "yield_seconds": 5 if operation == "start" else 0,
+            }
+        )
+        if start.data["process_state"] == "completed":
+            return start
+        return await shell.run(
+            {
+                "operation": "poll",
+                "process_id": start.data["process_id"],
+                "until": "exit",
+                "wait_seconds": 5,
+            }
+        )
+
+    result = with_shell(tmp_path, scenario)
+    assert result.data["exit_code"] == 127
+    assert output_ids(result.text)["stdout"] == result.data["stdout_output_id"]
+    assert ("check its name, PATH" in result.text) == (budget == 4096)
