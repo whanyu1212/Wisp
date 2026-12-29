@@ -184,6 +184,14 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.23.1 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.23.1`.
+The [transcript changes](../guide/tui.md) affect display only. The agent receives the
+same tool results, and saved sessions retain the individual attempts. Live RPC and
+persisted session schemas are unchanged from `0.23.0`. No migration is required.
+See the [0.23.1 release checklist](../maintainers/releases/0.23.1-release.md).
+
 ## Wisp 0.23.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.23.0`.

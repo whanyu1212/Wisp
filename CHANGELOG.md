@@ -10,7 +10,24 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.23.0 — Unreleased
+## 0.23.1 — Unreleased
+
+- **Quieter transcript in Low verbosity.** The Activity row counts missing files on
+  `read` and simple `rg` or `grep` searches that exit 1 without output. When the same
+  command succeeds after consecutive failures in the same directory, you can see
+  `✓ Passed after 2 retries · cargo test`. Expand the row to inspect each attempt.
+  Unresolved command failures and permission denials stay visible.
+
+- **Consistent speaker labels.** A short accent marks `you` and `wisp`, with a thin
+  line beside the message text. Your prompt keeps its background.
+
+- **Compatibility.** Upgrade the backend and clients together to `0.23.1`. Tool results,
+  saved session formats and the live RPC contract are unchanged from `0.23.0`.
+
+<!-- Keeps links to the pre-release "0.23.0 — Unreleased" heading working. -->
+<a id="0230--unreleased"></a>
+
+## 0.23.0 — 2026-12-28
 
 - **Find sessions by title.** If the active provider has a `title_model`, Wisp asks that
   lightweight model for a title after the first successful exchange in a new interactive
