@@ -1598,7 +1598,7 @@ impl TranscriptRowCache {
             }
             RowPosition::RunSummary => {
                 let (spans, fold_hint) =
-                    summary::project(entry, verbosity, width, self.fold.click_hints)?;
+                    summary::project(transcript, entry, verbosity, width, self.fold.click_hints)?;
                 let row = TranscriptRow {
                     anchor,
                     role: entry.role,
@@ -1691,7 +1691,11 @@ impl TranscriptRowCache {
         Some(CachedRow {
             row: projected.row,
             next: projected.next,
-            entry_revision: entry.revision(),
+            entry_revision: if anchor.position == RowPosition::RunSummary {
+                transcript.generation()
+            } else {
+                entry.revision()
+            },
             content_len: entry.display_content().len(),
             markdown_presentation_identity,
             group_signature,
@@ -6303,6 +6307,10 @@ fn cached_row_valid(
             cached,
             groups.as_ref(),
         );
+    }
+    // A background exit can update a check after the closing message was cached.
+    if cached.row.kind == TranscriptRowKind::RunSummary {
+        return cached.entry_revision == transcript.generation();
     }
     if cached.entry_revision == entry.revision() {
         return true;
@@ -13405,6 +13413,29 @@ mod tests {
     }
 
     #[test]
+    fn checks_refresh_summary_after_background_exit() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("Verify".into());
+        start_background(&mut transcript, "cargo test");
+        transcript.complete_message(1, "Launched".into());
+        transcript.attach_run_summary(RunTotals::finished(1000, 1));
+        let mut cache = TranscriptRowCache::default();
+        let summary = |cache: &mut TranscriptRowCache, transcript: &Transcript| {
+            let rows = rows_of(transcript, cache);
+            row_text(&rows).join(" ")
+        };
+        assert!(summary(&mut cache, &transcript).contains("0/1 check passed"));
+        transcript.observe_process_ended(
+            "proc",
+            "cargo test",
+            ProcessDisplayState::Completed,
+            Some(0),
+            2000,
+        );
+        assert!(summary(&mut cache, &transcript).contains("1/1 check passed"));
+    }
+
+    #[test]
     fn background_launch_and_exit_count_once_each() {
         let mut transcript = Transcript::default();
         finished_read(&mut transcript, "tests.rs");
@@ -13785,7 +13816,7 @@ mod tests {
         assert!(!summary.contains("Build"), "{summary:?}");
         assert!(!summary.contains("tok/s"), "{summary:?}");
         assert!(summary.contains("12s"), "{summary:?}");
-        assert_eq!(summary, "+4 −4 in 1 file · 12s");
+        assert_eq!(summary, "+4 −4 in 1 file · 1/2 checks passed · 12s");
         cache.fold_mut().set_verbosity(Verbosity::Medium);
         let rows = viewport.visible_rows(&transcript, &mut cache);
         let summary = rows
@@ -13794,7 +13825,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             summary.plain_text(),
-            "Build · +4 −4 in 1 file · 12s · 4 tools · claude-sonnet-4 · high"
+            "Build · +4 −4 in 1 file · 1/2 checks passed · 12s · 4 tools · claude-sonnet-4 · high"
         );
     }
 

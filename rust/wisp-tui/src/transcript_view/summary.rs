@@ -18,6 +18,7 @@ enum Field {
     Files,
     Duration,
     Tools,
+    Checks,
     Detail,
     Cost,
 }
@@ -31,7 +32,7 @@ impl Field {
             Self::Added => style.tone = Some(TranscriptRowTone::Success),
             Self::Mode => style.inline = InlineStyle::RunMode,
             Self::Duration => style.inline = InlineStyle::RunDuration,
-            Self::Files | Self::Tools | Self::Detail | Self::Cost => {}
+            Self::Files | Self::Checks | Self::Tools | Self::Detail | Self::Cost => {}
         }
         style.strong = style.tone.is_some() || self == Self::Duration;
         style
@@ -90,6 +91,7 @@ fn fields_for(
     entry: &TranscriptEntry,
     verbosity: Verbosity,
     edits: TurnChanges,
+    checks: crate::transcript::TurnChecks<'_>,
 ) -> Option<Vec<(Field, String)>> {
     entry.run_summary()?;
     let totals = entry.run_totals()?;
@@ -119,6 +121,14 @@ fn fields_for(
         fields.push((Field::Mode, label));
     }
     push_changes(&mut fields, edits);
+    if !checks.checks.is_empty() {
+        let total = checks.checks.len();
+        let noun = if total == 1 { "check" } else { "checks" };
+        fields.push((
+            Field::Checks,
+            format!("{}/{total} {noun} passed", checks.passed()),
+        ));
+    }
     if let Some(ms) = totals.duration_ms {
         fields.push((Field::Duration, crate::tool_cards::format_duration(ms)));
     }
@@ -168,7 +178,13 @@ fn columns(fields: &[(Field, String)], between: &'static str) -> usize {
 /// separator that fits, keeping counts and the file label together.
 fn fit(fields: &mut Vec<(Field, String)>, files: usize, width: usize) -> &'static str {
     const DOT: &str = " · ";
-    for optional in [Field::Detail, Field::Cost, Field::Mode, Field::Tools] {
+    for optional in [
+        Field::Detail,
+        Field::Cost,
+        Field::Mode,
+        Field::Tools,
+        Field::Checks,
+    ] {
         if columns(fields, DOT) <= width {
             return DOT;
         }
@@ -205,13 +221,14 @@ fn fit(fields: &mut Vec<(Field, String)>, files: usize, width: usize) -> &'stati
 }
 
 pub(super) fn project(
+    transcript: &crate::transcript::Transcript,
     entry: &TranscriptEntry,
     verbosity: Verbosity,
     width: usize,
     click_hints: bool,
 ) -> Option<(Vec<TranscriptSpan>, FoldHint)> {
     let edits = entry.run_summary_changes().unwrap_or_default();
-    let mut fields = fields_for(entry, verbosity, edits)?;
+    let mut fields = fields_for(entry, verbosity, edits, transcript.checks_through(entry.id))?;
     let between = fit(&mut fields, edits.files, width);
     let mut spans = Vec::new();
     let mut offset = entry.display_content().len();

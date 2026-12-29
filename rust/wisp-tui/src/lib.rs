@@ -5373,6 +5373,15 @@ impl LiveUi {
                 self.reveal_card(entry);
                 Ok(LoopControl::Continue)
             }
+            side_panel::Target::Check(entry_id) => {
+                self.render_pending = true;
+                if self.state.transcript.entry(entry_id).is_some() {
+                    self.reveal_card(entry_id);
+                } else {
+                    self.notice = Some("That check is no longer in the transcript.".into());
+                }
+                Ok(LoopControl::Continue)
+            }
             side_panel::Target::Turn(entry_id) => {
                 self.render_pending = true;
                 if self

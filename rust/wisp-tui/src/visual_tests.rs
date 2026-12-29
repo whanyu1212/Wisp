@@ -947,7 +947,16 @@ fn low_activity_survives_resize() {
         row_containing(&buffer, summary);
         assert!(!screen_text(&buffer).contains("Edited README.md"));
         assert!(!screen_text(&buffer).contains("Created notes.md"));
-        assert!(!screen_text(&buffer).contains("git diff --check"));
+        // Low keeps the command folded in the transcript. Only the dock
+        // should show it, as an independently selectable check.
+        let check = "git diff --check";
+        if ui.side_panel.docked() {
+            let row = row_containing(&buffer, check);
+            assert!(column_of(&buffer, row, check) >= ui.side_panel.split(buffer.area).1.x);
+            assert_eq!(screen_text(&buffer).matches(check).count(), 1);
+        } else {
+            assert!(!screen_text(&buffer).contains(check));
+        }
         row_containing(&buffer, "Updated the project");
         assert!(!screen_text(&buffer).contains("AGENTS.md"));
     }
@@ -4760,4 +4769,53 @@ async fn plugin_overlay_tabs_sanitization_and_docked_flows_render_cleanly() {
         },
     )));
     assert!(ui.rendered_overlay.is_none());
+}
+
+#[tokio::test]
+async fn checks_open_each_retained_attempt() {
+    let mut ui = LiveUi {
+        mouse_enabled: true,
+        ..LiveUi::default()
+    };
+    ui.state.transcript.set_tool_cwd("/repo");
+    ui.state.transcript.append_prompt("Verify".into());
+    for (call, code, output) in [("one", 1, "assertion failed"), ("two", 0, "24 passed")] {
+        for event in [
+            json!({"type":"tool.call","name":"bash","call_id":call,"arguments":{"command":"pytest tests/client.py"}}),
+            json!({"type":"tool.result","name":"bash","call_id":call,"message_entry_id":null,"is_error":code!=0,"exit_code":code,"output_has_exit_status":true,"output":output}),
+        ] {
+            match BackendEvent::from_projection_value(&event).unwrap() {
+                BackendEvent::ToolCall(call) => {
+                    ui.state.transcript.observe_tool_call(call);
+                }
+                BackendEvent::ToolResult(result) => {
+                    ui.state.transcript.observe_tool_result(*result);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    ui.state
+        .transcript
+        .attach_run_summary(crate::transcript::RunTotals::finished(2000, 2));
+    let (writer, _receiver) = mpsc::channel(4);
+    let buffer = draw(&mut ui, 150, 32);
+    row_containing(&buffer, "1/1 check passed");
+    row_containing(&buffer, "1/1 passed");
+    for (label, output) in [
+        ("Passed on rerun", "24 passed"),
+        ("Attempt 1", "assertion failed"),
+    ] {
+        let buffer = draw(&mut ui, 150, 32);
+        let y = row_containing(&buffer, label);
+        let at = (column_of(&buffer, y, label), y);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            mouse(&mut ui, &writer, kind, at).await;
+        }
+        let shown = draw(&mut ui, 150, 32);
+        row_containing(&shown, output);
+    }
 }

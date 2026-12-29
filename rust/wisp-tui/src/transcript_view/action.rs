@@ -56,8 +56,7 @@ impl From<ToolStatus> for ActionMark {
 impl ActionMark {
     pub(super) fn for_card(card: &ToolCardSnapshot) -> Self {
         // A successful tool result alone needn't contain an observed command exit.
-        if card.status == ToolStatus::Done
-            && card.exit_code == Some(0)
+        if card.check_outcome() == Some(crate::transcript::CheckOutcome::Passed)
             && ActionFamily::from(card.action_kind()) == ActionFamily::Verification
         {
             Self::Verified

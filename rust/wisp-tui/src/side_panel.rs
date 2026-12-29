@@ -257,6 +257,7 @@ pub(crate) enum Section {
     Attention,
     Context,
     Performance,
+    Checks,
     ChangedFiles,
     Timeline,
     Plan,
@@ -272,6 +273,7 @@ impl Section {
             Self::Performance => "performance",
             Self::Running => "running",
             Self::Attention => "attention",
+            Self::Checks => "checks",
             Self::ChangedFiles => "changed_files",
             Self::Plan => "plan",
             Self::Queue => "queue",
@@ -308,6 +310,8 @@ pub(crate) enum Target {
     Subagent(String),
     /// The transcript card of a tool call, by its call id.
     ToolCall(String),
+    /// The exact retained attempt, independent of call-index eviction or reuse.
+    Check(crate::transcript::TranscriptEntryId),
     /// A conversation turn in the transcript, by its prompt entry id.
     Turn(crate::transcript::TranscriptEntryId),
 }
@@ -2033,6 +2037,7 @@ fn workspace_rows(
             open,
         );
     }
+    checks::rows(&mut workspace, state, panel, width, palette);
     let room = height.saturating_sub(workspace.lines.len());
     // Prefer extra path rows when there is still room for history and diagnostics.
     let file_rows = if room >= 2 * reading::MAX_CHANGED_FILE_ROWS + 10 {
@@ -2484,6 +2489,7 @@ fn push_controls(rows: &mut PanelRows, panel: &SidePanel, width: usize, palette:
     rows.action_range(0, start, width as u16, PanelAction::ToggleExpand);
 }
 
+mod checks;
 mod files;
 mod inventory;
 mod peek;

@@ -132,7 +132,34 @@ fn classify(words: &[&str]) -> Option<(Label, ActionKind)> {
     }
     let options = words.split(|word| *word == "--").next()?;
     Some(match words {
+        // Cache inspection bypasses pytest collection. An optional npm
+        // script may be absent, in which case npm still exits successfully.
+        ["pytest", ..]
+            if options
+                .iter()
+                .any(|arg| arg.split('=').next() == Some("--cache-show")) =>
+        {
+            return None;
+        }
+        ["npm", ..]
+            if options
+                .iter()
+                .any(|arg| arg.split('=').next() == Some("--if-present")) =>
+        {
+            return None;
+        }
         ["pytest", ..] => (PythonTests, Test),
+        // Ruff can explicitly report success even when lint violations remain.
+        ["ruff", "check", ..]
+            if options.iter().any(|arg| {
+                *arg == "--exit-zero"
+                    || arg
+                        .strip_prefix('-')
+                        .is_some_and(|flags| !flags.starts_with('-') && flags.contains('e'))
+            }) =>
+        {
+            return None;
+        }
         ["ruff", "check", ..]
             if options
                 .iter()

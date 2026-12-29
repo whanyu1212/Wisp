@@ -23,7 +23,7 @@ pub(super) fn attention_rows(
     let muted = Style::default().fg(palette.muted);
     let mut entries: Vec<(Line<'static>, PanelAction)> = Vec::new();
 
-    if let Some((name, target)) = latest_failure(state) {
+    if let Some((name, target)) = latest_failure(state, panel.is_open(Section::Checks, true)) {
         entries.push((
             attention_spread(
                 vec![
@@ -200,7 +200,7 @@ pub(super) fn attention_rows(
     }
 }
 
-fn latest_failure(state: &UiState) -> Option<(String, Target)> {
+fn latest_failure(state: &UiState, checks_open: bool) -> Option<(String, Target)> {
     use crate::tool_cards::{ProcessDisplayState, ToolStatus};
 
     let entry = state
@@ -211,6 +211,10 @@ fn latest_failure(state: &UiState) -> Option<(String, Target)> {
         .take_while(|entry| entry.role != TranscriptRole::User)
         .find(|entry| entry.tool_card().is_some() || entry.process_card().is_some())?;
     if let Some(card) = entry.tool_card() {
+        // Checks keeps this failure visible even after an unrelated tool finishes.
+        if checks_open && card.check_outcome() == Some(crate::transcript::CheckOutcome::Failed) {
+            return None;
+        }
         return (card.status == ToolStatus::Error).then(|| {
             let label = format!("{} {}", card.action_label(), card.display_arguments());
             (first_line(&label), Target::ToolCall(card.call_id.clone()))

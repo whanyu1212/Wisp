@@ -1565,7 +1565,7 @@ fn elide_start(text: &str, width: usize) -> String {
     }
 }
 
-fn elide_middle(text: &str, width: usize) -> String {
+pub(super) fn elide_middle(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
