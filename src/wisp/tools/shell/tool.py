@@ -5,10 +5,8 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import pairwise
 from typing import Final, Literal, cast, overload
 
 import anyio
@@ -18,6 +16,7 @@ from wisp.tools.common import _optional_bool, _optional_int, _required_string
 from wisp.tools.context import SCRATCH_ENVIRONMENT_VARIABLE, ToolContext
 from wisp.tools.output_store import SavedOutput, SavedStream, SaveStatus, saved_output_notice
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
+from wisp.tools.shell.diagnostics import ExitHint, command_exit_hint
 from wisp.tools.shell.process import _format_process_output_preview, _run_shell
 from wisp.tools.shell.seatbelt import ProcessAuthority, activate_seatbelt
 from wisp.tools.shell.supervisor import PollUntil, ProcessSupervisor, ProcessUpdate
@@ -37,12 +36,6 @@ _MAX_MANAGED_WAIT_SECONDS = 600
 _BACKGROUND_STOPPED_NOTICE = (
     "[Processes the command left running were stopped when it exited. "
     "To keep a process running, use operation=start and run it in the foreground.]"
-)
-
-_HEREDOC_SUBSTITUTION_NOTICE = (
-    "[The shell could not parse a heredoc inside $(...): bash 3.2, the macOS /bin/bash, "
-    "misreads quotes in its text. Write the text to a file instead{where}, and pass the "
-    "file (gh pr create --body-file, git commit -F).]"
 )
 
 # Notices are held for the next prompt; within this turn, only a poll sees the exit.
@@ -396,8 +389,16 @@ class BashTool:
         )
         result_notice = (
             _join_notices(
-                _heredoc_substitution_notice(command, result.exit_code, result.stderr, context),
-                _command_exit_notice(command, result.exit_code, result.stdout, result.stderr),
+                _render_hint(
+                    command_exit_hint(
+                        command,
+                        result.exit_code,
+                        result.stdout,
+                        result.stderr,
+                        incomplete=result.stdout_truncated or result.stderr_truncated,
+                    ),
+                    context,
+                ),
                 _BACKGROUND_STOPPED_NOTICE if result.background_stopped else None,
             )
             or None
@@ -422,7 +423,7 @@ class BashTool:
                 stdout=result.stdout_saved, stderr=result.stderr_saved
             )
             if saved_notice := saved_output_notice(saved_streams):
-                output = format_output(_join_notices(saved_notice, result_notice))
+                output = format_output(_saved_notice(saved_notice, result_notice, context))
         stdout_dropped_bytes = result.stdout_dropped_bytes + _additional_dropped_bytes(
             result.stdout,
             stdout,
@@ -655,66 +656,21 @@ def _join_notices(*notices: str | None) -> str:
     return " ".join(notice for notice in notices if notice)
 
 
-def _command_exit_notice(command: str, exit_code: int, stdout: str, stderr: str) -> str | None:
-    """Explain ambiguous command exits without changing execution, status or captured streams.
-
-    Args:
-        command (str): Original shell input, used only to select a diagnostic.
-        exit_code (int): Actual shell status.
-        stdout (str): Captured standard output.
-        stderr (str): Captured standard error.
-
-    Returns:
-        str | None: A fixed hint for a possible launch failure, broken pipe or empty search.
-    """
-    if exit_code in (126, 127):
-        return (
-            "[If a command could not start, check its name, PATH, permissions and local "
-            "alternatives before retrying. Programs can also return this code themselves.]"
-        )
-    if exit_code not in (1, 141) or stderr or len(command) > 2048:
-        return None
-    # Avoid attributing the status of another command to grep. Quoted regex alternation
-    # is common, so tokenize rather than treating every pipe in the input as a pipeline.
-    if any(c in command for c in "\n`()"):
-        return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
-        return None
-    # Some producers report an early close as exit 1 instead of dying with SIGPIPE.
-    if "|" in words and (exit_code == 141 or (stdout and ("|", "head") in pairwise(words))):
-        return (
-            "[A downstream reader may have closed early (broken pipe or SIGPIPE). "
-            "For finite checks, capture output directly instead of piping to head. "
-            "This does not establish that the producer succeeded.]"
-        )
-    if exit_code != 1 or stdout or len(words) < 2 or words[0] not in {"rg", "grep"}:
-        return None
-    if any(word and not word.strip(lexer.punctuation_chars) for word in words):
-        return None
-    return "[Standalone rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
+def _saved_notice(saved: str, hint: str | None, context: ToolContext) -> str:
+    """Keep the output handle when an optional diagnostic would crowd it out."""
+    combined = _join_notices(saved, hint)
+    return combined if len(combined.encode()) + 1 < context.max_output_bytes else saved
 
 
-def _heredoc_substitution_notice(
-    command: str, exit_code: int | None, stderr: str, context: ToolContext
-) -> str | None:
-    # macOS's /bin/bash is 3.2, which ends a heredoc's quoting early inside $(...):
-    # an apostrophe in the text opens a quote that never closes, so the whole
-    # command fails to parse. Models write $(cat <<'EOF' ...) for commit messages
-    # and pull request bodies, so name the cause and the way around it.
-    if exit_code == 0 or "<<" not in command or "$(" not in command:
-        return None
-    if "unexpected EOF while looking for matching" not in stderr:
-        return None
+def _render_hint(hint: ExitHint | None, context: ToolContext) -> str | None:
+    if hint is not ExitHint.HEREDOC:
+        return hint
     where = (
         ""
         if context.scratch_root is None
         else f", in ${SCRATCH_ENVIRONMENT_VARIABLE} when it does not belong to the project"
     )
-    return _HEREDOC_SUBSTITUTION_NOTICE.format(where=where)
+    return hint.replace("{where}", where)
 
 
 async def _managed_update_result(update: ProcessUpdate, *, context: ToolContext) -> ToolResult:
@@ -730,7 +686,10 @@ async def _managed_update_result(update: ProcessUpdate, *, context: ToolContext)
     )
     stdout_truncated = update.stdout_truncated or stdout.truncated
     stderr_truncated = update.stderr_truncated or stderr.truncated
-    output = _format_managed_update(update, stdout=stdout.text, stderr=stderr.text, context=context)
+    hint = _render_hint(update.exit_hint, context)
+    output = _format_managed_update(
+        update, stdout=stdout.text, stderr=stderr.text, context=context, notice=hint
+    )
     saved_streams: tuple[tuple[str, SaveStatus | None], ...] = ()
     if stdout_truncated or stderr_truncated or output.truncated:
         saved_streams = await _save_streams(stdout=update.stdout_saved, stderr=update.stderr_saved)
@@ -740,7 +699,7 @@ async def _managed_update_result(update: ProcessUpdate, *, context: ToolContext)
                 stdout=stdout.text,
                 stderr=stderr.text,
                 context=context,
-                notice=saved_notice,
+                notice=_saved_notice(saved_notice, hint, context),
             )
     stdout_dropped_bytes = update.stdout_dropped_bytes + _additional_dropped_bytes(
         update.stdout,
@@ -898,6 +857,8 @@ def _format_managed_update(
     if stderr:
         parts.append(f"stderr:\n{stderr}")
     if not parts:
+        if notice and len(notice.encode()) <= context.max_output_bytes and context.max_output_lines:
+            return TruncatedText(f"{header}\n{notice}", truncated=False)
         return TruncatedText(header, truncated=False)
     if context.max_output_bytes <= 0 or context.max_output_lines <= 0:
         return TruncatedText(header, truncated=True)

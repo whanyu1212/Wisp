@@ -20,6 +20,7 @@ import anyio
 from wisp.tools.output_store import OutputStore, SavedStream, saved_output_notice
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError
+from wisp.tools.shell.diagnostics import ExitHint, command_exit_hint
 from wisp.tools.shell.output_tail import OutputTail, OutputTailSnapshot, ProcessStream
 from wisp.tools.shell.process import (
     ProcessResult,
@@ -98,6 +99,7 @@ class ProcessUpdate:
     # Whether the user stopped the process (``stop``), rather than a caller's cancel
     # or the supervisor closing; only ever true with state ``cancelled``.
     stopped_by_user: bool = False
+    exit_hint: ExitHint | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1633,6 +1635,18 @@ class ProcessSupervisor:
     def _snapshot(self, managed: _ManagedProcess) -> ProcessUpdate:
         stdout, stdout_dropped, stdout_retained, stdout_source_byte_lengths = managed.stdout.drain()
         stderr, stderr_dropped, stderr_retained, stderr_source_byte_lengths = managed.stderr.drain()
+        hint = None
+        if managed.state == "completed" and managed.exit_code and not managed.terminal_reported:
+            # A prior poll may have drained either stream. The tail survives polls
+            # and foreground handovers, and records whether it dropped any output.
+            tail = managed.output_tail.snapshot()
+            hint = command_exit_hint(
+                managed.command,
+                managed.exit_code,
+                "".join(chunk.text for chunk in tail.chunks if chunk.stream == "stdout"),
+                "".join(chunk.text for chunk in tail.chunks if chunk.stream == "stderr"),
+                incomplete=tail.omitted_bytes > 0,
+            )
         if managed.state != "running":
             managed.terminal_reported = True
         return ProcessUpdate(
@@ -1658,6 +1672,7 @@ class ProcessSupervisor:
             stdout_saved=managed.stdout_saved,
             stderr_saved=managed.stderr_saved,
             stopped_by_user=managed.state == "cancelled" and managed.stopped_by_user,
+            exit_hint=hint,
         )
 
     def _evict_terminals_for_capacity(self) -> None:
