@@ -53,8 +53,9 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   Consecutive reads, repeated commands and repeated MCP calls can share an expandable row.
   Codemode scripts and subagent delegations keep their task title
   and nested call counts (`F6` + `→` or a click expands any card; `Enter` opens full detail).
-- **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Low shows change counts
-  when available. Medium previews the diff inline, and High shows the full retained diff.
+- **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Low previews the latest
+  retained edit during a run. Medium shows compact inline previews, and High shows the full
+  retained diff.
   At any verbosity, press `F6`, select an edit or write with `Tab`, and press `Enter` to
   review its retained before/after diff. The turn summary shows
   successful edits (`+N −M in K files · 41s`). A failed or cancelled turn starts its summary
@@ -233,8 +234,11 @@ are never written into session history.
     `+4 more` means four counted items did not fit. Open the row with `F6` and `Enter`, select
     an edit with `Tab` and press `Enter` to [review the diff](tui/sessions.md).
     Missing files and simple empty searches can join the summary. Unresolved failures, permission
-    decisions and replies stay separate. Completed thoughts and inline previews stay hidden.
-  - `medium` groups exploration calls and shows compact diff previews. Turn summaries
+    decisions and replies stay separate. A failed command shows one diagnostic line. The latest
+    retained edit gets up to three rows of code while Wisp works, then folds when the run ends.
+    Completed thoughts stay hidden.
+  - `medium` groups exploration calls and shows compact diff previews. Failed commands can
+    show up to three diagnostic lines. Turn summaries
     add tool counts. When settings change, the summary shows the mode and, for editing turns,
     the model and reasoning effort.
   - `high` opens successful exploration groups by default. You can still collapse them.

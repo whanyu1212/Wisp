@@ -1104,12 +1104,16 @@ fn render_transcript(
     let content = content_area(rows_area);
     let content_width = usize::from(content.width).max(1);
     let visible_lines = usize::from(rows_area.height).max(1);
+    let active = active_prompt_index(state);
+    let turn = active.map_or(&[][..], |start| &state.transcript.entries()[start..]);
+    if row_cache.fold_mut().sync_active_edit(turn) {
+        viewport.reanchor(&state.transcript, row_cache);
+    }
     // Size first: a resize can normalize the scrolled top that decides whether the prompt pins.
     viewport.set_geometry(&state.transcript, row_cache, content_width, visible_lines);
     let mut links = Vec::new();
     let mut painted_images = Vec::new();
     let verbosity = row_cache.fold().verbosity();
-    let active = active_prompt_index(state);
     let mut rows = visible_transcript_rows(state, viewport, row_cache);
     place_speaker_headings(&mut rows, state, verbosity);
     let painted_rows = rows.len();
@@ -1198,7 +1202,7 @@ fn render_transcript(
                 .filter(|_| row.live_timer)
                 .and_then(|_| state.transcript.entry(row.anchor.entry_id))
                 .and_then(TranscriptEntry::running_elapsed);
-            let glow = finished_age(state, row, motion, activity_frame, verbosity)
+            let glow = finished_age(state, row, motion, activity_frame, row_cache.fold())
                 .and_then(|age| palette.finish_glow(motion.mode, age));
             render_transcript_row(
                 frame,
@@ -2049,6 +2053,8 @@ fn render_transcript_row(
             RowGutter::Indent => RESULT_INDENT,
             RowGutter::NestedConnector => "  └ ",
             RowGutter::NestedIndent => "    ",
+            RowGutter::Disclosure { expanded: true } => "▾ ",
+            RowGutter::Disclosure { expanded: false } => "▸ ",
         };
         let columns = u16::try_from(gutter.width())
             .unwrap_or(u16::MAX)
@@ -2136,23 +2142,31 @@ fn render_transcript_row(
         let style = palette.run_mode(spans[mode].content.trim());
         spans[mode].style = on_row(spans[mode].style.patch(style));
     }
-    // The time follows the row's text after one space, and a selected row's hint comes
-    // after it, so selecting a row never moves its time. The row reserved both.
-    // A finished call's time is muted; a running call's ticks in the running colour.
+    // Keep the time in the same column while browsing. Show the hint in the
+    // space reserved between the action and its trailing metadata.
     let live = live_elapsed.map(|elapsed| {
         crate::tool_cards::format_duration(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
     });
     let trailing = match (row.trailing.as_deref(), live.as_deref()) {
         (Some(trailing), _) => Some((trailing, palette.muted)),
-        (None, Some(live)) => Some((live, palette.secondary)),
+        (None, Some(live)) => Some((live, palette.muted)),
         (None, None) => None,
     };
-    if let Some((text, color)) = trailing {
-        spans.push(Span::styled(" ", on_row(base)));
-        spans.push(Span::styled(text.to_owned(), on_row(base.fg(color))));
-    }
     if let Some(hint) = row.fold_hint.text().filter(|_| selected) {
         spans.push(Span::styled(hint, on_row(base.fg(palette.muted))));
+    }
+    if let Some((text, color)) = trailing {
+        let gap = if matches!(
+            row.kind,
+            TranscriptRowKind::CardAction | TranscriptRowKind::CardGroup
+        ) {
+            let used = spans.iter().map(Span::width).sum::<usize>() + text.width();
+            usize::from(content.width).saturating_sub(used).max(1)
+        } else {
+            1
+        };
+        spans.push(Span::styled(" ".repeat(gap), on_row(base)));
+        spans.push(Span::styled(text.to_owned(), on_row(base.fg(color))));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), content);
     for (start, width, link) in linked {
@@ -2280,7 +2294,7 @@ fn finished_age(
     row: &TranscriptRow,
     motion: Motion<'_>,
     frame: u8,
-    verbosity: crate::transcript_view::Verbosity,
+    fold: &crate::transcript_view::FoldState,
 ) -> Option<u8> {
     if motion.finished.is_empty() {
         return None;
@@ -2288,16 +2302,14 @@ fn finished_age(
     match row.kind {
         TranscriptRowKind::CardAction => motion.finished_age(row.anchor.entry_id, frame),
         TranscriptRowKind::CardGroup => {
-            CardGroups::for_entry(&state.transcript, row.anchor.entry_id, verbosity).and_then(
-                |groups| {
-                    groups
-                        .for_target(BrowseTarget::for_row(row))?
-                        .members
-                        .iter()
-                        .filter_map(|member| motion.finished_age(*member, frame))
-                        .min()
-                },
-            )
+            CardGroups::for_entry(&state.transcript, row.anchor.entry_id, fold).and_then(|groups| {
+                groups
+                    .for_target(BrowseTarget::for_row(row))?
+                    .members
+                    .iter()
+                    .filter_map(|member| motion.finished_age(*member, frame))
+                    .min()
+            })
         }
         _ => None,
     }
@@ -6514,25 +6526,20 @@ mod tests {
         let text = (0..buffer.area.width)
             .map(|x| buffer[(x, row)].symbol())
             .collect::<String>();
-        // The card's own clock ticks right after its command, in the running colour.
+        // The live timer is muted and right-aligned like completed durations.
         let end = (0..buffer.area.width)
             .rev()
             .find(|&x| buffer[(x, row)].symbol() == "s")
             .expect("timer");
-        // The timer starts one column after the command.
-        let start = text.find("sleep 5").unwrap() + "sleep 5 ".len();
-        assert!(text.contains("Running sleep 5 "), "{text}");
+        let (_, trailing) = text.split_once("Running sleep 5  ").unwrap();
         assert!(
-            text[start..].starts_with(|c: char| c.is_ascii_digit() || c == '<'),
+            trailing
+                .trim()
+                .starts_with(|c: char| c.is_ascii_digit() || c == '<'),
             "{text}"
         );
-        // `end` is a column; the rail and spinner are multi-byte, so count characters.
-        assert!(usize::from(end) > text[..start].chars().count(), "{text}");
-        assert_eq!(
-            buffer[(end, row)].fg,
-            Palette::default().secondary,
-            "{text}"
-        );
+        assert!(end >= buffer.area.width - 4, "{text}");
+        assert_eq!(buffer[(end, row)].fg, Palette::default().muted, "{text}");
     }
 
     #[test]
@@ -8808,13 +8815,17 @@ mod tests {
         result.duration_ms = Some(252_000);
         state.transcript.observe_tool_result(result);
         let screen = draw_cards(&state, &mut TranscriptRowCache::default());
-        // The duration follows the action text, set apart by a space.
+        // The duration occupies the rightmost columns of the action row.
         let row = screen
             .lines()
             .find(|line| line.contains("cargo test"))
             .expect("action row");
         assert!(!row.contains("· 4m 12s"), "{screen}");
-        assert!(row.contains("Ran cargo test 4m 12s"), "{screen}");
+        assert!(
+            row.contains("Ran cargo test  ")
+                && row.trim_end_matches([' ', '"']).ends_with("4m 12s"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -9962,9 +9973,17 @@ mod tests {
                 .collect::<String>()
         };
         let (plain, selected) = (line(0), line(1));
-        // Selecting the row adds its hint after the time, not before it.
-        assert_eq!(plain.find("4m 12s"), selected.find("4m 12s"), "{selected}");
-        assert!(selected.contains("4m 12s (→ to expand)"), "{selected}");
+        // A selected row uses the gap before the right-aligned time for its hint.
+        assert_eq!(
+            plain.split_once("4m 12s").unwrap().0.width(),
+            selected.split_once("4m 12s").unwrap().0.width(),
+            "{selected}"
+        );
+        assert!(
+            selected.trim_end().ends_with("4m 12s")
+                && selected.contains("cargo test (→ to expand)"),
+            "{selected}"
+        );
     }
 
     #[test]
