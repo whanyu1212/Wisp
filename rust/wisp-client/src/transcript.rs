@@ -1995,9 +1995,9 @@ impl Transcript {
             }
         }
 
-        let entry_id = self.push_card(TranscriptEntryKind::Tool(Box::new(
-            ToolCardSnapshot::requested(input, initial_status),
-        )));
+        let mut card = ToolCardSnapshot::requested(input, initial_status);
+        card.call_sequence = self.next_tool_sequence;
+        let entry_id = self.push_card(TranscriptEntryKind::Tool(Box::new(card)));
         let binding = self.new_tool_binding(entry_id, ToolBindingKind::Tool, false);
         self.insert_tool_binding(input.call_id.clone(), binding);
         entry_id

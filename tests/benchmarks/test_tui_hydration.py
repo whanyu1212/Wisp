@@ -175,7 +175,7 @@ def test_single_accepted_probe(
     assert writes == [b"WispProbe42\r"]
 
     profile.write_text(line * 2, encoding="utf-8")  # post-prompt refresh
-    paint.observe(_frame("\x1b[2;1H▎WispProbe42\x1b[23;31H   ◖● working◗"), 40)
+    paint.observe(_frame("\x1b[2;1H│WispProbe42\x1b[23;31H   ◖● working◗"), 40)
     paint.submit_if_ready(1, tmp_path)
     assert paint.reply_ns is None
     assert not paint.reply_idle

@@ -1274,8 +1274,12 @@ fn user_and_code_surfaces_fill_only_their_allocated_rows() {
             let user = row_containing(&buffer, "Review the startup");
             let label = row_containing(&buffer, "you");
             assert_eq!(buffer[(3, label - 1)].symbol(), " ");
-            // The prompt's bar covers its top padding too.
-            assert_eq!(buffer[(2, label - 1)].symbol(), buffer[(2, label)].symbol());
+            assert_eq!(buffer[(2, label - 1)].symbol(), " ");
+            assert_eq!(buffer[(2, label)].symbol(), "▎");
+            assert_eq!(buffer[(2, label)].fg, palette.primary);
+            assert_eq!(buffer[(2, user)].symbol(), "│");
+            assert_eq!(buffer[(2, user)].fg, palette.rail());
+            assert_eq!(buffer[(2, user + 1)].symbol(), " ");
             assert_eq!(buffer[(2, label - 1)].bg, band);
             assert_eq!(buffer[(97, label - 1)].bg, band);
             assert_eq!(buffer[(3, label - 2)].bg, canvas);

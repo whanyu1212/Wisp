@@ -5,6 +5,7 @@ use super::{
     BrowseTarget, CardGroupKey, FoldState, RowAnchor, RowGutter, RowPosition, Verbosity,
     card_action_anchor, card_group_key, card_run_for, is_exploration,
 };
+use crate::tool_cards::{ToolCardSnapshot, ToolStatus};
 use crate::transcript::{Transcript, TranscriptEntry, TranscriptEntryId};
 use std::ops::Range;
 
@@ -121,14 +122,21 @@ impl CardGroups {
     }
 }
 
-/// Limit the inner run to the parent's successful calls. A pure exploration activity
-/// opens directly onto its calls, without a second fold over the exact same members.
+/// Opening Activity exposes misses directly. Only successful exploration calls
+/// can form a subgroup, and only when it would cover fewer rows than its parent.
 fn exploration_range(
     transcript: &Transcript,
     members: &[TranscriptEntryId],
     id: TranscriptEntryId,
 ) -> Option<Range<usize>> {
-    let explores = |id| transcript.entry(id).is_some_and(is_exploration);
+    let explores = |id| {
+        transcript.entry(id).is_some_and(|entry| {
+            is_exploration(entry)
+                && entry
+                    .tool_card()
+                    .is_some_and(|card| card.status == ToolStatus::Done)
+        })
+    };
     if !explores(id) {
         return None;
     }
@@ -142,6 +150,61 @@ fn exploration_range(
         end += 1;
     }
     (end - start > 1 && end - start < members.len()).then_some(start..end)
+}
+
+/// Only the built-in read's missing-file result and a silent, simple search
+/// exiting 1 are expected misses. An arbitrary exit 1 can be a real failure.
+pub(super) fn routine_miss(card: &ToolCardSnapshot) -> bool {
+    if card.status != ToolStatus::Error || !card.arguments_available {
+        return false;
+    }
+    if card.name == "read" {
+        // History retains the diagnostic but not the structured failure code.
+        return match card.failure_code.as_deref() {
+            Some(code) => code == "not_found",
+            None => {
+                card.retained_output
+                    .text
+                    .starts_with("File does not exist: ")
+                    && card
+                        .retained_output
+                        .text
+                        .ends_with("\nRecovery: Check the path with find or ls, then retry.")
+            }
+        };
+    }
+    let Some(command) = card.foreground_command() else {
+        return false;
+    };
+    card.exit_code == Some(1)
+        && card.failure_code.is_none()
+        && !card.backend_truncated
+        && card.retained_output.dropped_bytes == 0
+        && card.retained_output.text == "Command exited with code 1"
+        && (command.starts_with("rg ") || command.starts_with("grep "))
+        && command
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || " ./_-".contains(ch))
+}
+
+pub(super) fn failed_command(card: &ToolCardSnapshot) -> bool {
+    card.status == ToolStatus::Error
+        && card.failure_code.is_none()
+        && card.exit_code.is_some_and(|code| code != 0)
+        && card.foreground_command().is_some()
+}
+
+pub(super) fn retry_follows(previous: &TranscriptEntry, next: &TranscriptEntry) -> bool {
+    let (Some(first), Some(second)) = (previous.tool_card(), next.tool_card()) else {
+        return false;
+    };
+    previous.run_summary().is_none()
+        && previous.moved_to().is_none()
+        && failed_command(first)
+        && !routine_miss(first)
+        && (failed_command(second) && !routine_miss(second)
+            || second.status == ToolStatus::Done && second.exit_code == Some(0))
+        && second.repeats_command(first)
 }
 
 impl<'a> CardGroup<'a> {
