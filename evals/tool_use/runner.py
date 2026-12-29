@@ -268,6 +268,8 @@ class RunRow:
     core_prompt_sha256: str | None = None
     model_requests: int | None = None
     tool_rounds: int | None = None
+    shell_exits: int | None = None
+    shell_timeouts: int | None = None
     nonzero_exits: int | None = None
     repeated_failures: int | None = None
     skill_reuses: int | None = None
@@ -887,6 +889,8 @@ def _row(
         turns=measured.turns,
         tool_calls=dict(measured.tool_calls),
         tool_errors=dict(measured.tool_errors),
+        shell_exits=measured.shell_exits,
+        shell_timeouts=measured.shell_timeouts,
         nonzero_exits=measured.nonzero_exits,
         repeated_failures=measured.repeated_failures,
         skill_reuses=measured.skill_reuses,

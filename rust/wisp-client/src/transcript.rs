@@ -3857,7 +3857,9 @@ mod tests {
             ("completed", Some(0), CheckOutcome::Passed),
             ("completed", None, CheckOutcome::Inconclusive),
             ("failed", Some(1), CheckOutcome::Failed),
-            ("timed_out", None, CheckOutcome::Failed),
+            ("timed_out", None, CheckOutcome::Inconclusive),
+            ("timed_out", Some(124), CheckOutcome::Inconclusive),
+            ("completed", Some(124), CheckOutcome::Failed),
             ("cancelled", None, CheckOutcome::Cancelled),
             ("running", Some(0), CheckOutcome::Running),
         ] {
@@ -3874,6 +3876,48 @@ mod tests {
             transcript.observe_tool_result(done);
             assert_eq!(transcript.checks_through(entry).checks[0].outcome, expected);
         }
+    }
+
+    #[test]
+    fn checks_keep_deadline_evidence_separate_from_raw_status() {
+        let mut transcript = Transcript::default();
+        let entry = transcript.observe_tool_call(call(
+            "test",
+            "bash",
+            serde_json::json!({"command":"cargo test"}),
+        ));
+        let mut expired = check_result("test", Some(124));
+        expired.is_error = true;
+        expired.failure_code = Some("timeout".into());
+        transcript.observe_tool_result(expired);
+        let report = transcript.checks_through(entry);
+        assert_eq!(report.checks[0].outcome, CheckOutcome::Inconclusive);
+        assert_eq!(report.checks[0].attempts[0].card.exit_code, Some(124));
+    }
+
+    #[test]
+    fn checks_keep_background_deadlines_inconclusive_after_launch() {
+        let mut transcript = Transcript::default();
+        let entry = transcript.observe_tool_call(call(
+            "launch",
+            "bash",
+            serde_json::json!({"operation":"start","command":"cargo test"}),
+        ));
+        let mut running = check_result("launch", None);
+        running.process_id = Some(bounded_identity("proc"));
+        running.process_state = Some("running".into());
+        transcript.observe_tool_result(running);
+        let process = transcript.observe_process_ended(
+            "proc",
+            "cargo test",
+            ProcessDisplayState::TimedOut,
+            None,
+            100,
+        );
+        let report = transcript.checks_through(entry);
+        assert_eq!(report.checks[0].attempts[0].process, process);
+        assert_eq!(report.checks[0].outcome, CheckOutcome::Inconclusive);
+        assert_eq!(report.passed(), 0);
     }
 
     #[test]

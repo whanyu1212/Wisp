@@ -96,6 +96,13 @@ A proxied `mcp_call` counts under the MCP tool it ran, so both exposure modes co
 way; rows also record the exposure, the number of proxied calls, and how many of them were
 rejected for their arguments.
 
+`shell_exits` counts bash tool results with a recorded status, including zero.
+`shell_timeouts` counts explicit Wisp timeouts in tool results, including managed lifetimes.
+Each metric counts a managed process once across repeated polls. Jobs without a terminal
+tool result are unobserved. A foreground timeout also appears among tool errors. A shell
+wrapper returning 124 alone counts as a nonzero exit. The report's separate `Timed out`
+column counts entire evaluation runs stopped by the runner.
+
 `nonzero_exits` counts observed nonzero `bash` exit statuses independently of tool errors.
 A managed process counts once even if polled again. The report shows the mean per scored run
 only when all scored rows for a task/model recorded it. Missing legacy counts are not zero.

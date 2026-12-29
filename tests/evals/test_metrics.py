@@ -136,8 +136,36 @@ def test_shell_exits_are_not_tool_failures_or_repeated_polls() -> None:
             )
         )
     metrics = measure(parse_events(_lines(events)))
+    assert metrics.shell_exits == 3
+    assert metrics.shell_timeouts == 1
     assert metrics.nonzero_exits == 2
     assert dict(metrics.tool_errors) == {"timeout": 1}
+
+
+def test_deadlines_require_typed_evidence_and_ignore_duplicate_polls() -> None:
+    events: list[WispEvent] = [
+        ToolResultReady(
+            call_id="a", name="bash", output="timed out", is_error=False, exit_code=124
+        ),
+        ToolResultReady(
+            call_id="b", name="other", output="", is_error=True, failure_code="timeout"
+        ),
+        ToolResultReady(call_id="c", name="bash", output="", is_error=True, failure_code="timeout"),
+    ]
+    for call, state in [("launch", "running"), ("poll", "timed_out"), ("again", "timed_out")]:
+        events.append(
+            ToolResultReady(
+                call_id=call,
+                name="bash",
+                output="",
+                is_error=False,
+                process_id="proc",
+                process_state=state,
+            )
+        )
+    metrics = measure(parse_events(_lines(events)))
+    assert (metrics.shell_exits, metrics.nonzero_exits, metrics.shell_timeouts) == (1, 1, 2)
+    assert dict(metrics.tool_errors) == {"timeout": 2}
 
 
 def test_repetition_counts_only_matching_outcomes_and_structured_reuse() -> None:

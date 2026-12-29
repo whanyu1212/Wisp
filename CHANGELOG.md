@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Check outcomes.** The Checks panel shows a timed-out background check as
+  inconclusive. The tool-use report tracks observed shell exits and confirmed shell
+  timeouts separately, counting each managed process once per metric.
+
 - **File recovery.** Missing paths suggest bounded native lookups. Ambiguous edits
   report up to three matching line numbers without copying file content. Stale edits
   still require a fresh read and never overwrite intervening changes automatically.
