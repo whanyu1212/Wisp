@@ -55,7 +55,7 @@ _BUILTIN_TOOL_PROMPTS = {
             "long-running processes."
         ),
         guidelines=(
-            "Treat nonzero exit codes and timeouts as failures unless documented otherwise. "
+            "Timeouts are inconclusive. Nonzero exits signal failure unless documented otherwise. "
             "A standalone rg or grep exits 1 for no matches; don't repeat the same search.",
             "Run checks directly when possible. In bash use set -o pipefail before filtering "
             "check output; for finite output use sed -n '1,40p' instead of head, which can "

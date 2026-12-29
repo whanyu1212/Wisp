@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Command deadlines.** Shell guidance distinguishes a stopped job from a possible
+  external timeout. Inspect partial output and side effects before repeating work.
+  A poll waits for a running job without extending its lifetime.
+
 - **Shell verification.** Wisp warns when a successful filter or final command may hide an
   earlier failure. The warning leaves the command, approval and actual exit code intact.
 

@@ -98,6 +98,9 @@ class BashTool:
         "process to finish instead, such as for a watcher that prints progress. Use reasonable "
         "wait_seconds (for example 30-120 with until=exit) for builds or tests rather than "
         "0.1-1s busy-polling loops. "
+        "A run defaults to 30s. For long checks use start with an explicit lifetime_seconds "
+        "(default 300s). A shell timeout and Wisp's deadline both apply. Poll the same "
+        "process_id while running. Waiting does not extend its lifetime. "
         "For work whose result you need but need not wait on, such as CI checks or a long "
         "build, start it with notify_on_exit=true; the start result says whether you will be "
         "told when it stops, so you do not need to poll immediately when deferring the wait. "
@@ -387,6 +390,7 @@ class BashTool:
             max_lines=context.max_output_lines,
             input_truncated=result.stderr_truncated,
         )
+        stopped_notice = _BACKGROUND_STOPPED_NOTICE if result.background_stopped else None
         result_notice = (
             _join_notices(
                 _render_hint(
@@ -399,7 +403,7 @@ class BashTool:
                     ),
                     context,
                 ),
-                _BACKGROUND_STOPPED_NOTICE if result.background_stopped else None,
+                stopped_notice,
             )
             or None
         )
@@ -418,6 +422,15 @@ class BashTool:
         stdout_truncated = result.stdout_truncated or stdout.truncated
         stderr_truncated = result.stderr_truncated or stderr.truncated
         saved_streams: tuple[tuple[str, SaveStatus | None], ...] = ()
+        # An optional hint must not force otherwise complete output into the store.
+        if (
+            output.truncated
+            and result_notice != stopped_notice
+            and not (stdout_truncated or stderr_truncated)
+        ):
+            plain = format_output(stopped_notice)
+            if not plain.truncated:
+                output = plain
         if stdout_truncated or stderr_truncated or output.truncated:
             saved_streams = await _save_streams(
                 stdout=result.stdout_saved, stderr=result.stderr_saved
@@ -691,6 +704,12 @@ async def _managed_update_result(update: ProcessUpdate, *, context: ToolContext)
         update, stdout=stdout.text, stderr=stderr.text, context=context, notice=hint
     )
     saved_streams: tuple[tuple[str, SaveStatus | None], ...] = ()
+    if output.truncated and hint and not (stdout_truncated or stderr_truncated):
+        plain = _format_managed_update(
+            update, stdout=stdout.text, stderr=stderr.text, context=context, notice=None
+        )
+        if not plain.truncated:
+            output = plain
     if stdout_truncated or stderr_truncated or output.truncated:
         saved_streams = await _save_streams(stdout=update.stdout_saved, stderr=update.stderr_saved)
         if saved_notice := saved_output_notice(saved_streams):

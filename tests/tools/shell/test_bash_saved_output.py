@@ -122,6 +122,9 @@ def test_timeout_reports_saved_output_and_its_tail(tmp_path: Path) -> None:
     async def scenario(shell: Shell) -> tuple[str, str]:
         with pytest.raises(ToolError) as caught:
             await shell.run({"command": command, "timeout": 1})
+        assert caught.value.failure_code == "timeout"
+        hint = caught.value.recovery_hint
+        assert hint and "read_output" in hint and "operation=start" in hint
         message = str(caught.value)
         return message, await shell.read(output_ids(message)["stdout"])
 
@@ -235,3 +238,22 @@ def test_saved_output_takes_priority_over_exit_hint(
     assert result.data["exit_code"] == 127
     assert output_ids(result.text)["stdout"] == result.data["stdout_output_id"]
     assert ("check its name, PATH" in result.text) == (budget == 4096)
+
+
+@pytest.mark.parametrize("operation", ["run", "start"])
+def test_hint_alone_cannot_force_output_to_disk(tmp_path: Path, operation: str) -> None:
+    async def scenario(shell: Shell) -> tuple[ToolResult, list[Path]]:
+        args: dict[str, object] = {
+            "operation": operation,
+            "command": "printf '%0300d' 0; exit 127",
+        }
+        if operation == "start":
+            args.update(until="exit", yield_seconds=5)
+        return await shell.run(args), shell.saved_files()
+
+    result, files = with_shell(tmp_path, scenario)
+    assert result.data["exit_code"] == 127
+    assert "0" * 300 in result.text
+    assert not result.truncated
+    assert "stdout_output_id" not in result.data
+    assert not files

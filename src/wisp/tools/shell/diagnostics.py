@@ -7,10 +7,25 @@ import shlex
 from enum import StrEnum
 from itertools import pairwise
 
+TIMEOUT_RECOVERY = (
+    "The result is inconclusive. Inspect partial output (read_output for a saved output_id) "
+    "and any side effects before repeating work. For safe long checks, if available, "
+    "use operation=start "
+    "with lifetime_seconds and notify_on_exit=true. Respect the user's deadline."
+)
+
 
 class ExitHint(StrEnum):
     """Only static text can cross from the supervisor to the model as a hint."""
 
+    WRAPPER = (
+        "[The command may have timed out. Exit 124 alone is not proof. Inspect partial output "
+        "and side effects, then check the wrapper and Wisp deadlines before any retry.]"
+    )
+    LIFETIME = (
+        "[Result inconclusive. Inspect partial output and side effects before retrying. "
+        "Check lifetime_seconds against the user's deadline. Longer polls cannot extend it.]"
+    )
     HEREDOC = (
         "[The shell could not parse a heredoc inside $(...): bash 3.2, the macOS /bin/bash, "
         "misreads quotes in its text. Write the text to a file instead{where}, and pass the "
@@ -50,6 +65,8 @@ def command_exit_hint(
         and "unexpected EOF while looking for matching" in stderr
     ):
         return ExitHint.HEREDOC
+    if exit_code == 124 and _has_deadline_wrapper(command):
+        return ExitHint.WRAPPER
     if exit_code in (126, 127):
         return ExitHint.LAUNCH
     if exit_code == 2 and "syntax error" in stderr.lower():
@@ -59,6 +76,46 @@ def command_exit_hint(
     if exit_code not in (1, 141) or stderr or incomplete or len(command) > 2048:
         return None
     return _pipeline_or_search(command, exit_code, stdout)
+
+
+def _chain_words(command: str) -> list[str]:
+    if any(c in command for c in "\n`()#\\"):
+        return []
+    # POSIX tokenization handles quotes within an option value, but strips
+    # quotes from a literal separator. Skip that ambiguous case.
+    if re.search(r"""['"](?:[|&]{1,2}|;)['"]""", command):
+        return []
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="|;&<>")
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _has_deadline_wrapper(command: str) -> bool:
+    """Recognize a simple final timeout command, including common pipefail checks."""
+    if len(command) > 2048:
+        return False
+    words = _chain_words(command)
+    if "&" in words:
+        return False
+    if words[-1:] == [";"]:
+        words.pop()
+    # Only the final pipeline supplies the status. Under pipefail, a wrapper
+    # upstream of a successful output filter can supply it too.
+    start = max((i + 1 for i, word in enumerate(words) if word in {";", "&&", "||"}), default=0)
+    last = words[start:]
+    if "|" in last:
+        if words[:4] != ["set", "-o", "pipefail", ";"]:
+            return False
+        last = last[: last.index("|")]
+    if len(last) < 3 or last[0] not in {"timeout", "gtimeout"}:
+        return False
+    duration = last[1]
+    return bool(
+        re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", duration) and re.search("[1-9]", duration)
+    )
 
 
 def _composition_hint(command: str, stderr: str) -> ExitHint | None:
@@ -73,18 +130,9 @@ def _composition_hint(command: str, stderr: str) -> ExitHint | None:
         for line in stderr.splitlines()
     ):
         return ExitHint.MASKED_PATH
-    if any(c in command for c in "\n`$()#\\"):
+    if "$" in command:
         return None
-    # POSIX tokenization handles quotes within an option value, but strips
-    # quotes from a literal separator. Skip that ambiguous case.
-    if re.search(r"""['"][|;]['"]""", command):
-        return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="|;&<>")
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
-        return None
+    words = _chain_words(command)
     steps = [(sep, nxt) for sep, nxt in pairwise(words) if sep in {"|", ";"}]
     if len(steps) != 1 or any(token in words for token in ("&&", "||", "&")):
         return None

@@ -20,7 +20,7 @@ import anyio
 from wisp.tools.output_store import OutputStore, SavedStream, saved_output_notice
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError
-from wisp.tools.shell.diagnostics import ExitHint, command_exit_hint
+from wisp.tools.shell.diagnostics import TIMEOUT_RECOVERY, ExitHint, command_exit_hint
 from wisp.tools.shell.output_tail import OutputTail, OutputTailSnapshot, ProcessStream
 from wisp.tools.shell.process import (
     ProcessResult,
@@ -801,9 +801,7 @@ class ProcessSupervisor:
                     message,
                     failure_code="timeout",
                     retryable=True,
-                    recovery_hint=(
-                        "The result is inconclusive; retry with a suitable timeout if appropriate."
-                    ),
+                    recovery_hint=TIMEOUT_RECOVERY,
                 ) from exc
             except BaseException:
                 cleanup_task = asyncio.create_task(self._terminate_one_shot(process, wait=True))
@@ -1652,6 +1650,8 @@ class ProcessSupervisor:
                 "".join(chunk.text for chunk in tail.chunks if chunk.stream == "stderr"),
                 incomplete=tail.omitted_bytes > 0,
             )
+        elif managed.state == "timed_out" and not managed.terminal_reported:
+            hint = ExitHint.LIFETIME
         if managed.state != "running":
             managed.terminal_reported = True
         return ProcessUpdate(
