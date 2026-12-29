@@ -26,7 +26,7 @@ def test_replay_split_frames(monkeypatch: pytest.MonkeyPatch) -> None:
             probe.SYNC_QUERY[:-1],
             "p\x1b[1;1H› Ask Wisp anything…\x1b[2;1Hidle ctx ~?".encode() + FRAME_END,
             b"\x1b[2;1Hidle ctx ~100" + FRAME_END[:-1],
-            FRAME_END[-1:] + "\x1b[1;1H│Zq7Probe".encode() + FRAME_END,
+            FRAME_END[-1:] + "\x1b[1;1H▎ Zq7Probe".encode() + FRAME_END,
         ]
     )
     send = Mock()
@@ -43,7 +43,7 @@ def test_replay_split_frames(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_echo_excludes_stale_draft() -> None:
     terminal = probe.Terminal(42, Mock())
-    terminal.frames = iter([(20, "› Zq7Probe"), (30, "› Zq7Probe"), (40, "│Zq7Probe\nAx5Begin")])
+    terminal.frames = iter([(20, "› Zq7Probe"), (30, "› Zq7Probe"), (40, "▎ Zq7Probe\nAx5Begin")])
     assert terminal.wait(probe.PROMPT) == 20
     assert terminal.prompt_echo() == 40
     assert terminal.wait(probe.FIRST) == 40
@@ -111,7 +111,7 @@ def test_input_overlaps_backend_stream(
             (10, "Loading session history"),
             (20, "\n".join(terminal.screen.rows())),
             (30, probe.PROMPT),
-            (50, f"│{probe.PROMPT}"),
+            (50, f"▎ {probe.PROMPT}"),
             (60, probe.FIRST),
             (80, probe.DRAFT),
             (90, probe.LAST),

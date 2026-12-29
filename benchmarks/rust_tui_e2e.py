@@ -262,7 +262,7 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
         ):
             directory.mkdir(parents=True, exist_ok=True)
         child_environment = build_child_environment(config.rust_binary, home=home)
-        # Prompt and reply text share a rail. Only the reply gets the final marker.
+        # The submitted prompt has a permanent accent. Only the reply gets the final marker.
         child_environment["WISP_FAKE_RESPONSE_SUFFIX"] = FINAL_TOKEN
         command = (
             sys.executable,
@@ -336,7 +336,7 @@ def _run_sample(config: BenchmarkConfig, *, run: int) -> BenchmarkSample:
                             rows = screen.rows()
                             # Both the draft and the fake reply also contain START_TOKEN.
                             if prompt_echo_ns is None and any(
-                                f"│{START_TOKEN}" in row for row in rows
+                                f"▎ {START_TOKEN}" in row for row in rows
                             ):
                                 prompt_echo_ns = now_ns
                             reply.observe(rows, now_ns)

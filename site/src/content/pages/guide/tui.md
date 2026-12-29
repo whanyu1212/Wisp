@@ -36,8 +36,8 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
 
 - **Composer and live transcript:** Your prompt sits in a rounded `›` composer above the status line. Assistant Markdown streams into a
   `100`-column reading measure while code blocks and tables use the full transcript width, with
-  clickable OSC 8 file paths and `http`/`https` links. A short accent marks each `you` and
-  `wisp` label. A thin line runs beside the message text.
+  clickable OSC 8 file paths and `http`/`https` links. A `▎` marks your prompt and `✦ Wisp` introduces the reply.
+  A thin line connects the work in progress to its live status and clears when the run ends.
 - **Calm stream pacing:** Providers deliver tokens in uneven bursts, so Wisp reveals text at a
   steady word pace and holds back unfinished inline Markdown markers (like `**bold**`, `` `code` ``,
   table rows, or code fences) until complete. That prevents jitter and raw syntax flashes, then
@@ -56,8 +56,8 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
 - **Per-turn change summary and `delta`-style `/diff` (`Alt+G`):** Low shows change counts
   when available. Medium previews the diff inline, and High shows the full retained diff.
   At any verbosity, press `F6`, select an edit or write with `Tab`, and press `Enter` to
-  review its retained before/after diff. The bottom of the turn rail summarizes
-  successful edits (`╰ +N −M in K files · 41s`). A failed or cancelled turn starts its summary
+  review its retained before/after diff. The turn summary shows
+  successful edits (`+N −M in K files · 41s`). A failed or cancelled turn starts its summary
   with `✗ Failed` or `⊘ Cancelled`, even when some edits succeeded. Press `Alt+G` to review the
   latest editing turn, or click / press `Enter` on an earlier change summary to open `/diff`
   filtered to the files touched in that turn—showing each file's

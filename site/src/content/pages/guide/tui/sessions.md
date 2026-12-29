@@ -108,10 +108,11 @@ current workflow's keys. The key still works when the hint is hidden.
 
 While following the tail, the latest user prompt stays pinned at the top of the conversation pane
 until you scroll away. The live view contains only that prompt and the replies and tools that
-follow it; older turns remain in scrollback. The `wisp` label sits immediately above the reply
-text, after any thoughts or web searches. It stays visible when a long reply scrolls past the
-top of the live view. If another tool or reply follows in the same turn, the earlier text
-becomes a muted progress update. Its label leaves a blank line so the text stays in place.
+follow it; older turns remain in scrollback. A `▎` marks your prompt. The `✦ Wisp` heading
+introduces the response, including any thoughts or tool calls before the first line of text.
+Earlier progress updates fade as more work arrives. The thin line beside the response stays
+while Wisp works or waits for approval. When the run finishes, fails or is cancelled, the line
+disappears and the text keeps its alignment.
 
 Before reply text arrives, a working row animates below the transcript, for example
 `⠹ Thinking · 12s · Esc to interrupt`. It shows a braille spinner, what the agent is waiting on
