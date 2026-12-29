@@ -1636,7 +1636,12 @@ class ProcessSupervisor:
         stdout, stdout_dropped, stdout_retained, stdout_source_byte_lengths = managed.stdout.drain()
         stderr, stderr_dropped, stderr_retained, stderr_source_byte_lengths = managed.stderr.drain()
         hint = None
-        if managed.state == "completed" and managed.exit_code and not managed.terminal_reported:
+        if (
+            managed.state == "completed"
+            and managed.exit_code is not None
+            and not managed.terminal_reported
+            and (managed.exit_code != 0 or "|" in managed.command or ";" in managed.command)
+        ):
             # A prior poll may have drained either stream. The tail survives polls
             # and foreground handovers, and records whether it dropped any output.
             tail = managed.output_tail.snapshot()

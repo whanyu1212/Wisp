@@ -12,6 +12,9 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Shell verification.** Wisp warns when a successful filter or final command may hide an
+  earlier failure. The warning leaves the command, approval and actual exit code intact.
+
 - **Background diagnostics.** The first completed shell result now explains ambiguous exits
   just like a foreground command. Missing paths and shell syntax errors also get guidance.
   Hints leave the actual exit status and captured streams unchanged.
