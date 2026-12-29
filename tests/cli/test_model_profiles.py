@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from click.utils import strip_ansi
 from pytest import MonkeyPatch
 from typer.testing import CliRunner
 
@@ -46,11 +47,31 @@ def test_tui_profile_forwards_only_explicit_choices(
     assert not config.web_search
 
 
+@pytest.mark.parametrize("mode", ["rpc", "text", "json"])
+def test_profile_respects_explicit_mode_in_terminal(monkeypatch: MonkeyPatch, mode: str) -> None:
+    from wisp.cli import rpc
+
+    handshakes: list[str] = []
+
+    async def handshake() -> bool:
+        handshakes.append("rpc")
+        return False
+
+    monkeypatch.setattr(application, "_terminal_is_interactive", lambda: True)
+    monkeypatch.setattr(rpc, "_negotiate_rpc_connection", handshake)
+    monkeypatch.setattr(
+        application, "_run_tui_from_cli_options", lambda **kwargs: pytest.fail("unexpected TUI")
+    )
+    result = CliRunner().invoke(application.app, ["--profile", "deep", "--mode", mode])
+    assert result.exit_code == 0, result.output
+    assert handshakes == (["rpc"] if mode == "rpc" else [])
+
+
 @pytest.mark.parametrize("args", [["--model", "other"], ["--provider", "fake"]])
 def test_profile_rejects_conflicting_options(args: list[str]) -> None:
     result = CliRunner().invoke(application.app, ["--profile", "deep", *args])
     assert result.exit_code == 2
-    assert "--profile" in result.output
+    assert "--profile" in strip_ansi(result.output)
 
 
 def test_profile_effort_survives_rpc_rebuild(monkeypatch: MonkeyPatch) -> None:

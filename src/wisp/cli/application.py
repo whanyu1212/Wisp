@@ -260,16 +260,16 @@ def cli_callback(
         model, effort = _profile_selection(profile)
 
     console = Console(stderr=True)
-    # Explicit CLI/env modes still win; only a bare interactive terminal defaults
-    # to the Rust TUI before trust and project config are resolved.
+    # Bare and profiled interactive launches default to the TUI unless a mode was selected.
     mode_was_provided = _option_was_provided(ctx, "mode")
-    bare_interactive_invocation = (
-        prompt is None
+    default_to_tui = (
+        not mode_was_provided
+        and prompt is None
         and (profile is not None or not _has_callback_cli_args(ctx))
         and _terminal_is_interactive()
     )
     resolved_mode = _resolve_cli_mode(
-        OutputMode.tui if bare_interactive_invocation else mode,
+        OutputMode.tui if default_to_tui else mode,
         prompt=prompt,
         mode_was_provided=mode_was_provided,
         console=console,
