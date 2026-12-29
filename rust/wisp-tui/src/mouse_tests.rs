@@ -2728,6 +2728,7 @@ async fn keyboard_browse_distinguishes_group_header_from_first_member() {
             }
             BrowseTarget::Entry(_) => "echo one",
             BrowseTarget::Subgroup(_)
+            | BrowseTarget::Turn(_)
             | BrowseTarget::Output(_)
             | BrowseTarget::Message(_)
             | BrowseTarget::CodeBlock { .. }
@@ -3061,4 +3062,85 @@ async fn welcome_menu_waits_for_empty_draft() {
         .unwrap();
     assert_eq!(ui.welcome_selected, 0);
     assert_eq!(ui.editor.text(), "draft");
+}
+
+#[tokio::test]
+async fn completed_turn_controls_preserve_inner_groups() {
+    let (writer, _receiver) = mpsc::channel(16);
+    let mut ui = ui("draft");
+    ui.transcript_row_cache
+        .fold_mut()
+        .set_verbosity(Verbosity::Low);
+    ui.state.transcript.append_prompt("Check the change".into());
+    let first = ui
+        .state
+        .transcript
+        .complete_message(1, "Inspecting the files".into())
+        .unwrap();
+    for file in ["a.rs", "b.rs"] {
+        finish_tool(
+            &mut ui,
+            file,
+            "read",
+            serde_json::json!({"path":file}),
+            "retained output",
+        );
+    }
+    let read = ui.state.transcript.entries()[2].id;
+    ui.state
+        .transcript
+        .complete_message(2, "Looks good.".into());
+    ui.state
+        .transcript
+        .attach_run_summary(transcript::RunTotals::finished(1400, 2));
+    let turn = BrowseTarget::Turn(first);
+    let closed = draw(&mut ui, 80, 26);
+    let (x, y) = cell_of(&closed, "Activity");
+    assert!(
+        !ui.visible_browse_targets()
+            .contains(&BrowseTarget::Group(read))
+    );
+    plain_click(&mut ui, &writer, x, y).await;
+    cell_of(&draw(&mut ui, 80, 26), "Inspecting the files");
+    assert_eq!(ui.browse_selected, None);
+    assert_eq!(ui.editor.text(), "draft");
+    ui.toggle_clicked_fold(BrowseTarget::Group(read));
+    plain_click(&mut ui, &writer, x, y).await;
+    draw(&mut ui, 80, 26);
+    assert!(!ui.transcript_row_cache.turn_open(first));
+    ui.handle_input(key(KeyCode::F(6)), &writer, 8192)
+        .await
+        .unwrap();
+    for _ in 0..ui.visible_browse_targets().len() {
+        if ui.browse_selected == Some(turn) {
+            break;
+        }
+        ui.handle_input(key(KeyCode::Tab), &writer, 8192)
+            .await
+            .unwrap();
+    }
+    assert_eq!(ui.browse_selected, Some(turn));
+    for (code, open) in [
+        (KeyCode::Right, true),
+        (KeyCode::Left, false),
+        (KeyCode::Enter, true),
+    ] {
+        ui.handle_input(key(code), &writer, 8192).await.unwrap();
+        draw(&mut ui, 40, 26);
+        assert_eq!(ui.browse_selected, Some(turn));
+        assert_eq!(
+            ui.visible_browse_targets()
+                .contains(&BrowseTarget::Entry(read)),
+            open
+        );
+    }
+    assert!(
+        ui.browse_target_copy_payload(turn)
+            .unwrap()
+            .1
+            .contains("Read 2 files")
+    );
+    ui.set_turn_open(first, false);
+    ui.reveal_card(read);
+    cell_of(&draw(&mut ui, 80, 26), "retained output");
 }

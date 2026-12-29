@@ -4107,6 +4107,10 @@ impl LiveUi {
                 };
                 (!text.is_empty()).then(|| ("output".into(), text.to_owned()))
             }
+            BrowseTarget::Turn(entry_id) => self
+                .transcript_row_cache
+                .turn_label(&self.state.transcript, entry_id)
+                .map(|label| ("turn activity".into(), label)),
             BrowseTarget::Group(entry_id) | BrowseTarget::Subgroup(entry_id) => {
                 let groups = self.browse_groups(entry_id)?;
                 let lines = groups
@@ -4188,11 +4192,28 @@ impl LiveUi {
         }
     }
 
+    fn set_turn_open(&mut self, first: TranscriptEntryId, open: bool) {
+        self.transcript_row_cache.set_turn_open(first, open);
+        if self.transcript_viewport.is_sized()
+            && !self
+                .visible_browse_targets()
+                .contains(&BrowseTarget::Turn(first))
+        {
+            self.transcript_viewport
+                .reveal_header(transcript_view::RowAnchor {
+                    entry_id: first,
+                    position: RowPosition::TurnActivity,
+                });
+        }
+        self.render_pending = true;
+    }
+
     fn expand_selected_fold(&mut self) {
         let Some(selected) = self.browse_selected else {
             return;
         };
         match selected {
+            BrowseTarget::Turn(first) => self.set_turn_open(first, true),
             BrowseTarget::Group(entry) | BrowseTarget::Subgroup(entry) => {
                 if let Some(groups) = self.browse_groups(entry)
                     && let Some(group) = groups.for_target(selected)
@@ -4220,7 +4241,10 @@ impl LiveUi {
     /// card was expanded on its own.
     fn toggle_clicked_fold(&mut self, target: BrowseTarget) {
         let entry = target.entry_id();
-        let selected = if matches!(target, BrowseTarget::Group(_) | BrowseTarget::Subgroup(_)) {
+        let selected = if let BrowseTarget::Turn(first) = target {
+            self.set_turn_open(first, !self.transcript_row_cache.turn_open(first));
+            target
+        } else if matches!(target, BrowseTarget::Group(_) | BrowseTarget::Subgroup(_)) {
             let Some(groups) = self.browse_groups(entry) else {
                 return;
             };
@@ -4278,7 +4302,9 @@ impl LiveUi {
             .transcript
             .entry(entry)
             .is_some_and(|e| self.transcript_row_cache.fold().is_entry_expanded(e));
-        if matches!(selected, BrowseTarget::Output(_)) {
+        if let BrowseTarget::Turn(first) = selected {
+            self.set_turn_open(first, false);
+        } else if matches!(selected, BrowseTarget::Output(_)) {
             self.transcript_row_cache.fold_mut().collapse_output(entry);
             self.transcript_viewport.reveal_output(entry);
         } else if matches!(selected, BrowseTarget::Entry(_)) && entry_expanded {
@@ -4361,6 +4387,7 @@ impl LiveUi {
                 })
             }
             BrowseTarget::Entry(_)
+            | BrowseTarget::Turn(_)
             | BrowseTarget::Output(_)
             | BrowseTarget::Message(_)
             | BrowseTarget::CodeBlock { .. }
@@ -5447,6 +5474,8 @@ impl LiveUi {
     /// Unfolds a card, and the group folding it, and scrolls it to the top of the
     /// transcript.
     fn reveal_card(&mut self, entry: TranscriptEntryId) {
+        self.transcript_row_cache
+            .reveal_turn(&self.state.transcript, entry);
         let fold = self.transcript_row_cache.fold_mut();
         fold.reveal_groups(&self.state.transcript, entry);
         fold.expand(entry);
@@ -5779,6 +5808,7 @@ impl LiveUi {
                 }
                 if let Some(
                     target @ (BrowseTarget::Output(_)
+                    | BrowseTarget::Turn(_)
                     | BrowseTarget::Group(_)
                     | BrowseTarget::Subgroup(_)),
                 ) = self.browse_selected

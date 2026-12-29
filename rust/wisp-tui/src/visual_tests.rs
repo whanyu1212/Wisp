@@ -4819,3 +4819,108 @@ async fn checks_open_each_retained_attempt() {
         row_containing(&shown, output);
     }
 }
+
+fn completed_edit_session() -> LiveUi {
+    let mut ui = fixture("default-edits");
+    ui.mouse_enabled = true;
+    let transcript = &mut ui.state.transcript;
+    transcript.complete_message(1, "I’ll check mobile navigation.".into());
+    let BackendEvent::ToolCall(call) = BackendEvent::from_projection_value(&json!({
+        "type":"tool.call","name":"bash","call_id":"browser-check",
+        "arguments":{"command":"npm run test:browser"},
+    }))
+    .unwrap() else {
+        panic!("expected a tool call");
+    };
+    transcript.observe_tool_call(call);
+    let BackendEvent::ToolResult(result) = BackendEvent::from_projection_value(&json!({
+        "type":"tool.result","name":"bash","call_id":"browser-check","message_entry_id":null,
+        "is_error":false,"exit_code":0,"output_has_exit_status":true,"output":"291 passed",
+    }))
+    .unwrap() else {
+        panic!("expected a tool result");
+    };
+    transcript.observe_tool_result(*result);
+    transcript.complete_message(
+        2,
+        "Added a mobile navigation test. All 291 browser tests passed.".into(),
+    );
+    transcript.attach_run_summary(transcript::RunTotals::finished(42000, 4));
+    ui
+}
+
+#[tokio::test]
+async fn completed_turn_retains_signature_and_diff() {
+    let mut ui = completed_edit_session();
+    let (writer, _receiver) = mpsc::channel(4);
+    for width in [150, 40, 80] {
+        let buffer = draw(&mut ui, width, 30);
+        let text = screen_text(&buffer);
+        assert_eq!(text.matches("✦ Wisp").count(), 1, "{text}");
+        let speaker = row_containing(&buffer, "✦ Wisp");
+        let activity = row_containing(&buffer, "▸ Activity");
+        let answer = row_containing(&buffer, "Added a mobile");
+        assert!(speaker < activity && activity < answer);
+        assert!(!text.contains("I’ll check"));
+    }
+    ui.browse_selected = Some(BrowseTarget::RunSummary(
+        ui.state.transcript.entries().last().unwrap().id,
+    ));
+    let summary = row_containing(&draw(&mut ui, 120, 30), "click for diff");
+    click(&mut ui, &writer, summary).await;
+    assert_eq!(
+        ui.git_diff_view.as_ref().unwrap().scope(),
+        git_diff_view::DiffScope::Turn(1)
+    );
+    let edit = ui.state.transcript.entries()[3].id;
+    ui.git_diff_view = None;
+    ui.reveal_card(edit);
+    row_containing(&draw(&mut ui, 100, 30), "await page.goto");
+}
+
+#[test]
+fn completed_turn_keeps_search_hit_below_pin() {
+    let mut ui = completed_edit_session();
+    let transcript = &mut ui.state.transcript;
+    let progress = transcript.entries()[4].id;
+    // A long answer fills the viewport below the search match.
+    ui.transcript_viewport
+        .set_geometry(transcript, &mut ui.transcript_row_cache, 32, 5);
+    ui.transcript_viewport.reveal_match(
+        transcript,
+        &mut ui.transcript_row_cache,
+        transcript_view::RowAnchor {
+            entry_id: progress,
+            position: RowPosition::Content(0),
+        },
+    );
+    let rows = ui::visible_transcript_rows(
+        &ui.state,
+        &mut ui.transcript_viewport,
+        &mut ui.transcript_row_cache,
+    );
+    let text: Vec<_> = rows.iter().map(|row| row.plain_text()).collect();
+    assert!(text.iter().any(|s| s.contains("I’ll check")), "{text:?}");
+}
+
+#[test]
+fn completed_turn_scrolls_into_answer_one_line_at_a_time() {
+    let mut ui = completed_edit_session();
+    let transcript = &ui.state.transcript;
+    let cache = &mut ui.transcript_row_cache;
+    let viewport = &mut ui.transcript_viewport;
+    viewport.set_geometry(transcript, cache, 20, 5);
+    viewport.reveal_header(transcript_view::RowAnchor {
+        entry_id: transcript.entries()[1].id,
+        position: RowPosition::TurnActivity,
+    });
+    let rows = ui::visible_transcript_rows(&ui.state, viewport, cache);
+    assert!(
+        rows.iter()
+            .any(|row| row.anchor.position == RowPosition::TurnActivity)
+    );
+    viewport.reduce(TranscriptViewAction::ScrollLines(1), transcript, cache);
+    let rows = ui::visible_transcript_rows(&ui.state, viewport, cache);
+    let text: Vec<_> = rows.iter().map(|row| row.plain_text()).collect();
+    assert!(text.iter().any(|s| s.starts_with("Added")), "{text:?}");
+}
