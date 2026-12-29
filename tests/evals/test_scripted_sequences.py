@@ -165,6 +165,28 @@ def test_cut_output_read_back(tmp_path: Path) -> None:
     assert _outcome(events) == "completed"
 
 
+@pytest.mark.process
+def test_shell_recovery_keeps_status_and_avoids_a_guessed_path(tmp_path: Path) -> None:
+    (tmp_path / "actual").mkdir()
+    (tmp_path / "actual" / "notes.txt").write_text("ready\n")
+    steps = [
+        _call("bash", command="cat notes.txt; printf done"),
+        _call("find", pattern="notes.txt", max_results=10),
+        _call("read", path="actual/notes.txt"),
+        _call("bash", command="grep absent actual/notes.txt"),
+        _call("bash", command="exit 124"),
+        _answer("Found notes. No match. The last command exited 124."),
+    ]
+    events = anyio.run(lambda: _run(tmp_path, steps, tools=["bash", "find", "read"], settings={}))
+    masked, found, read, empty, exited = _results(events)
+    assert masked.exit_code == 0 and "earlier step" in masked.output
+    assert "actual/notes.txt" in found.output and "ready" in read.output
+    assert empty.exit_code == 1 and "no matches" in empty.output
+    assert exited.exit_code == 124 and "timed out" not in exited.output
+    assert not any(result.is_error for result in _results(events))
+    assert _outcome(events) == "completed"
+
+
 def test_failed_edit_recovers(tmp_path: Path) -> None:
     handlers = tmp_path / "handlers.py"
     handlers.write_text(
@@ -195,6 +217,7 @@ def test_failed_edit_recovers(tmp_path: Path) -> None:
         True,
     )
     assert ambiguous.recovery_hint is not None and "unique" in ambiguous.recovery_hint
+    assert "lines 2, 6" in ambiguous.recovery_hint
     assert not fixed.is_error
     text = handlers.read_text(encoding="utf-8")
     assert text.count("timeout=30") == 1 and text.endswith("timeout=90)\n")

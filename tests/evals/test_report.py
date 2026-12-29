@@ -113,6 +113,21 @@ def test_nonzero_exits_do_not_treat_missing_legacy_counts_as_zero() -> None:
     assert "Nonzero exits" not in render_markdown(build_report([legacy]))
 
 
+def test_shell_outcome_means_leave_missing_metrics_unknown() -> None:
+    rows = [
+        _row("a", "failed", rep=1) | {"shell_timeouts": 1, "shell_exits": 2},
+        _row("a", "passed", rep=2) | {"shell_timeouts": 0, "shell_exits": 4},
+        _row("a", "errored", rep=3) | {"shell_timeouts": 9, "shell_exits": 12},
+        _row("b", "passed", rep=1),
+    ]
+    report = build_report(rows)
+    first, second = report.task_scores
+    assert (first.mean_shell_timeouts, first.mean_shell_exits) == (0.5, 3)
+    assert (second.mean_shell_timeouts, second.mean_shell_exits) == (None, None)
+    assert "Shell timeouts" in render_markdown(report)
+    assert "Shell exits" not in render_markdown(build_report([rows[-1]]))
+
+
 def test_repetition_means_exclude_errored_runs_and_leave_legacy_counts_unknown() -> None:
     legacy = _row("b", "passed", rep=1)
     rows = [

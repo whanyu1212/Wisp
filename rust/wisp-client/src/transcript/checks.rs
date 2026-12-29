@@ -138,7 +138,7 @@ impl Transcript {
         attempt.outcome = match process.display_state {
             State::Completed if process.exit_code == Some(0) => CheckOutcome::Passed,
             State::Completed if process.exit_code.is_some() => CheckOutcome::Failed,
-            State::Failed | State::TimedOut => CheckOutcome::Failed,
+            State::Failed => CheckOutcome::Failed,
             State::Cancelled => CheckOutcome::Cancelled,
             State::Running | State::Polling | State::Cancelling => CheckOutcome::Running,
             _ => CheckOutcome::Inconclusive,

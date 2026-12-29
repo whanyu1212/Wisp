@@ -261,7 +261,7 @@ impl ToolResultInput {
             {
                 CheckOutcome::Passed
             }
-            "failed" | "timed_out" => CheckOutcome::Failed,
+            "failed" => CheckOutcome::Failed,
             _ => CheckOutcome::Inconclusive,
         })
     }
@@ -684,8 +684,11 @@ impl ToolCardSnapshot {
         }
         self.status = tool_result_status(input);
         self.managed_outcome = input.managed_outcome();
-        self.command_exited_nonzero =
-            self.name == "bash" && input.exit_code.is_some_and(|code| code != 0);
+        // A deadline can carry a termination status without a check verdict.
+        self.command_exited_nonzero = self.name == "bash"
+            && input.process_state.as_deref() != Some("timed_out")
+            && input.failure_code.as_deref() != Some("timeout")
+            && input.exit_code.is_some_and(|code| code != 0);
         self.failure_reason = crate::tool_presentation::inline_failure_reason(
             &self.name,
             input.exit_code,

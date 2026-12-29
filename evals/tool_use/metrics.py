@@ -53,6 +53,8 @@ class RunMetrics:
         tool_errors (Counter[str]): Failed tool results, by `failure_code`
             (`unknown` when the result names none).
         commands (list[str]): Every `bash` command started, in order.
+        shell_exits (int): Observed shell exit statuses, including successful exits.
+        shell_timeouts (int): Confirmed shell deadlines from tool results, including managed jobs.
         nonzero_exits (int): Nonzero shell exits observed in tool results, counting
             a managed process once even when its final result is polled again.
         repeated_failures (int): Matching failed calls since the last user or context reset.
@@ -93,6 +95,8 @@ class RunMetrics:
     tool_calls: Counter[str] = field(default_factory=Counter)
     tool_errors: Counter[str] = field(default_factory=Counter)
     commands: list[str] = field(default_factory=list)
+    shell_exits: int = 0
+    shell_timeouts: int = 0
     nonzero_exits: int = 0
     repeated_failures: int = 0
     skill_reuses: int = 0
@@ -153,7 +157,8 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
     metrics = RunMetrics()
     # Calls made so far, by the script or subagent call that made them.
     nested_by_parent: Counter[str] = Counter()
-    counted_processes: set[str] = set()
+    counted_exits: set[str] = set()
+    counted_timeouts: set[str] = set()
     calls: dict[str, ToolExecutionStarted] = {}
     failures: dict[tuple[str, str], str | int] = {}
     for event in events:
@@ -176,11 +181,13 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
                 metrics.skill_reuses += 1
         # A command can exit nonzero even when the tool executed correctly. Don't
         # conflate that with a tool failure or infer status from untrusted stdout.
-        if isinstance(event, ToolResultReady) and event.name == "bash" and event.exit_code:
-            if event.process_id is None or event.process_id not in counted_processes:
-                metrics.nonzero_exits += 1
-                if event.process_id is not None:
-                    counted_processes.add(event.process_id)
+        if isinstance(event, ToolResultReady) and event.name == "bash":
+            if event.exit_code is not None and _first_observation(event, counted_exits):
+                metrics.shell_exits += 1
+                metrics.nonzero_exits += event.exit_code != 0
+            timed_out = event.failure_code == "timeout" or event.process_state == "timed_out"
+            if timed_out and _first_observation(event, counted_timeouts):
+                metrics.shell_timeouts += 1
         if isinstance(event, AgentStarted):
             metrics.setup = event.setup
         elif isinstance(event, AgentCompleted):
@@ -228,6 +235,16 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
         elif isinstance(event, ErrorEvent):
             metrics.errors.append(event.message)
     return metrics
+
+
+def _first_observation(result: ToolResultReady, counted: set[str]) -> bool:
+    """Count a managed process once per metric and each foreground result separately."""
+    if result.process_id is None:
+        return True
+    if result.process_id in counted:
+        return False
+    counted.add(result.process_id)
+    return True
 
 
 def _repeated_failure(

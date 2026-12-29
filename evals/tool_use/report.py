@@ -95,6 +95,8 @@ class TaskScore:
         pass_k (float | None): pass^k, or None with fewer than k scored runs.
         mean_calls (float | None): Mean tool calls per scored run.
         mean_tool_errors (float | None): Mean failed tool calls per scored run.
+        mean_shell_exits (float | None): Mean observed shell exits per scored run.
+        mean_shell_timeouts (float | None): Mean confirmed shell timeouts per scored run.
         mean_nonzero_exits (float | None): Mean nonzero command exits, if all runs recorded them.
         mean_repeated_failures (float | None): Mean repeated failures per scored run.
         mean_skill_reuses (float | None): Mean shortened skill results per scored run.
@@ -118,6 +120,8 @@ class TaskScore:
     pass_k: float | None
     mean_calls: float | None
     mean_tool_errors: float | None
+    mean_shell_exits: float | None
+    mean_shell_timeouts: float | None
     mean_nonzero_exits: float | None
     mean_repeated_failures: float | None
     mean_skill_reuses: float | None
@@ -373,6 +377,8 @@ def render_markdown(report: Report) -> str:
 
     show_rounds = any(score.rounds.recorded for score in report.task_scores)
     optional = {
+        "Shell exits": [score.mean_shell_exits for score in report.task_scores],
+        "Shell timeouts": [score.mean_shell_timeouts for score in report.task_scores],
         "Nonzero exits": [score.mean_nonzero_exits for score in report.task_scores],
         "Repeated failures": [score.mean_repeated_failures for score in report.task_scores],
         "Skill reuses": [score.mean_skill_reuses for score in report.task_scores],
@@ -469,6 +475,8 @@ def _score_task(
         pass_k=pass_hat_k(passed, len(scored), k),
         mean_calls=fmean(calls) if calls else None,
         mean_tool_errors=fmean(tool_errors) if tool_errors else None,
+        mean_shell_exits=recorded_mean("shell_exits"),
+        mean_shell_timeouts=recorded_mean("shell_timeouts"),
         mean_nonzero_exits=recorded_mean("nonzero_exits"),
         mean_repeated_failures=recorded_mean("repeated_failures"),
         mean_skill_reuses=recorded_mean("skill_reuses"),
