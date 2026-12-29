@@ -706,6 +706,35 @@ def test_tui_settings_effective_values_env_override_and_coordinator_idle_check(
     anyio.run(scenario)
 
 
+def test_settings_during_mcp_startup_report_the_readiness_event(tmp_path: Path) -> None:
+    from wisp.mcp.config import McpServerConfig
+
+    async def scenario() -> None:
+        home = tmp_path / "home"
+        fixture = await build_rpc_executor_fixture(tmp_path / "sessions")
+        try:
+            fixture.runtime.prepare_deferred_mcp_servers(
+                (McpServerConfig(name="pending", command="stub"),)
+            )
+            await handle_rpc_update_settings_command(
+                UpdateSettingsCommand(id="early", web_search=True),
+                running_command=None,
+                agent=fixture.agent,
+                runtime=fixture.runtime,
+                sessions=fixture.sessions,
+                configure_overrides=fixture.configure_overrides,
+                write_event=fixture.writer,
+                home_dir=home,
+            )
+            finished = next(e for e in fixture.events if isinstance(e, RpcCommandFinished))
+            assert not finished.ok and "mcp.status.updated" in (finished.error or "")
+            assert not user_settings_path(home_dir=home).exists()
+        finally:
+            await fixture.runtime.aclose()
+
+    anyio.run(scenario)
+
+
 def test_update_settings_rejects_malformed_trusted_project_before_writing(
     tmp_path: Path,
 ) -> None:

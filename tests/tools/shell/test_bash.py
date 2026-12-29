@@ -34,6 +34,55 @@ def test_process_result_preserves_public_positional_stdout_count_slot() -> None:
     assert result.stderr_dropped_bytes == 0
 
 
+@pytest.mark.parametrize(
+    ("command", "hint"),
+    [
+        ("rg -n 'one|two' \"$HOME\"", True),
+        ("grep needle file", True),
+        ("grep needle file|other", False),
+        ("grep needle file;false", False),
+        ("rg needle && false", False),
+        ("rg needle\nfalse", False),
+        ("rg 'unterminated", False),
+        ("rg " + "x" * 4096, False),
+        ("npm ls absent", False),
+    ],
+)
+def test_empty_search_notice_is_conservative(command: str, hint: bool) -> None:
+    notice = shell_tools_module._command_exit_notice
+    assert bool(notice(command, 1, "", "")) == hint
+    assert not notice(command, 1, "", "permission denied")
+    assert not notice(command, 1, "output", "")
+    assert not notice(command, 2, "", "")
+    assert not notice(command, 0, "", "")
+
+
+@pytest.mark.process
+@pytest.mark.parametrize(
+    ("command", "code", "hint"),
+    [("grep missing /dev/null", 1, "no matches"), ("printf x | cat; exit 141", 141, "SIGPIPE")],
+)
+def test_command_hint_preserves_exit_and_streams(
+    tmp_path: Path, command: str, code: int, hint: str
+) -> None:
+    result = run_tool(BashTool(), {"command": command}, ToolContext(cwd=tmp_path))
+    assert result.data["exit_code"] == code
+    assert result.data["stderr"] == ""
+    assert result.data["stdout"] == ("x" if code == 141 else "")
+    assert result.text.startswith(f"Command exited with code {code}\n")
+    assert hint in result.text
+
+
+def test_partial_output_with_head_is_not_proof_of_success() -> None:
+    notice = shell_tools_module._command_exit_notice
+    command = "uv run --no-sync wisp --help | head -24; exit ${PIPESTATUS[0]}"
+    assert "broken pipe" in (notice(command, 1, "Usage: wisp", "") or "")
+    assert not notice(command, 0, "Usage: wisp", "")
+    assert not notice(command, 1, "Usage: wisp", "real diagnostic")
+    assert not notice("grep missing file | head", 1, "", "")
+    assert not notice("echo 'one | head'", 1, "example", "")
+
+
 def test_bash_tool_schema_requires_operation_specific_arguments() -> None:
     schema = BashTool.input_schema
 

@@ -116,6 +116,30 @@ def test_measures_run() -> None:
     assert (metrics.retries, metrics.last_error) == (1, "last")
 
 
+def test_shell_exits_are_not_tool_failures_or_repeated_polls() -> None:
+    events: list[WispEvent] = [
+        ToolResultReady(call_id="1", name="bash", output="", is_error=False, exit_code=1),
+        ToolResultReady(call_id="2", name="bash", output="", is_error=False, exit_code=0),
+        ToolResultReady(call_id="3", name="bash", output="exit 1", is_error=False),
+        ToolResultReady(call_id="4", name="other", output="", is_error=False, exit_code=1),
+        ToolResultReady(call_id="5", name="bash", output="", is_error=True, failure_code="timeout"),
+    ]
+    for call in ("start", "poll", "poll-again"):
+        events.append(
+            ToolResultReady(
+                call_id=call,
+                name="bash",
+                output="",
+                is_error=False,
+                process_id="same",
+                exit_code=None if call == "start" else 7,
+            )
+        )
+    metrics = measure(parse_events(_lines(events)))
+    assert metrics.nonzero_exits == 2
+    assert dict(metrics.tool_errors) == {"timeout": 1}
+
+
 def test_counts_completed_model_rounds() -> None:
     calls = tuple(ToolCallSnapshot(call_id=name, name="bash", arguments={}) for name in ("1", "2"))
     events: list[WispEvent] = [

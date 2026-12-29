@@ -114,8 +114,14 @@ async def handle_rpc_update_settings_command(
     """Atomically update safe user-level settings and apply live-reloadable changes."""
 
     lifecycle = RpcCommandLifecycle.for_command(command, write_event=write_event)
-    if running_command is not None or agent.busy or runtime.mcp_connecting:
+    if running_command is not None or agent.busy:
         lifecycle.fail("Settings updates are idle-only; wait for active work to finish")
+        return
+    if runtime.mcp_connecting:
+        lifecycle.fail(
+            "Settings unchanged: MCP servers are connecting. Wait for mcp.status.updated "
+            "before retrying update_settings."
+        )
         return
 
     try:
