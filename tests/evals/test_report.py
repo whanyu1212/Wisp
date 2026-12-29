@@ -96,6 +96,23 @@ def test_differing_tools_warned() -> None:
     assert build_report(rows).warnings == ["a with openai::m: runs offered 2 different tool sets"]
 
 
+def test_nonzero_exits_do_not_treat_missing_legacy_counts_as_zero() -> None:
+    legacy = _row("b", "passed", rep=1)
+    rows = [
+        _row("a", "passed", rep=1) | {"nonzero_exits": 0},
+        _row("a", "failed", rep=2) | {"nonzero_exits": 3},
+        _row("a", "errored", rep=3) | {"nonzero_exits": 20},
+        legacy,
+        _row("b", "passed", rep=2) | {"nonzero_exits": 1},
+    ]
+    report = build_report(rows)
+    first, second = report.task_scores
+    assert first.mean_nonzero_exits == 1.5
+    assert second.mean_nonzero_exits is None
+    assert "Nonzero exits" in render_markdown(report)
+    assert "Nonzero exits" not in render_markdown(build_report([legacy]))
+
+
 def test_round_rates_include_failures() -> None:
     rows = [
         _row("a", "passed", rep=1) | {"model_requests": 3, "tool_rounds": 2},

@@ -95,6 +95,7 @@ class TaskScore:
         pass_k (float | None): pass^k, or None with fewer than k scored runs.
         mean_calls (float | None): Mean tool calls per scored run.
         mean_tool_errors (float | None): Mean failed tool calls per scored run.
+        mean_nonzero_exits (float | None): Mean nonzero command exits, if all runs recorded them.
         mean_input_tokens (float | None): Mean input tokens per scored run, cached
             ones included; see `TokenSplit`.
         mean_cached_tokens (float | None): Mean input tokens read from the cache.
@@ -115,6 +116,7 @@ class TaskScore:
     pass_k: float | None
     mean_calls: float | None
     mean_tool_errors: float | None
+    mean_nonzero_exits: float | None
     mean_input_tokens: float | None
     mean_cached_tokens: float | None
     mean_output_tokens: float | None
@@ -366,18 +368,23 @@ def render_markdown(report: Report) -> str:
     """Render a report as Markdown tables."""
 
     show_rounds = any(score.rounds.recorded for score in report.task_scores)
+    show_exits = any(score.mean_nonzero_exits is not None for score in report.task_scores)
+    exit_header = " Nonzero exits |" if show_exits else ""
+    exit_rule = "---|" if show_exits else ""
     round_headers = ROUND_RATE_COLUMNS if show_rounds else ""
     round_rules = "---|---|" if show_rounds else ""
     lines = [
-        "| Task | Model | Mean calls | Tool errors | Mean input | Cached | Mean output | Passed "
+        f"| Task | Model | Mean calls | Tool errors |{exit_header} Mean input | Cached "
+        "| Mean output | Passed "
         f"| pass^1 | pass^{report.k} | Errored | Timed out | Known USD | Est. USD |{round_headers}",
-        f"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{round_rules}",
+        f"|---|---|---|---|{exit_rule}---|---|---|---|---|---|---|---|---|---|{round_rules}",
     ]
     for score in report.task_scores:
         estimate = "—" if score.estimated_usd is None else f"~{score.estimated_usd:.4f}"
+        exits = f" {_number(score.mean_nonzero_exits, 1)} |" if show_exits else ""
         lines.append(
             f"| {score.task} | {score.model} | {_number(score.mean_calls, 1)} "
-            f"| {_number(score.mean_tool_errors, 1)} | {_number(score.mean_input_tokens)} "
+            f"| {_number(score.mean_tool_errors, 1)} |{exits} {_number(score.mean_input_tokens)} "
             f"| {_number(score.mean_cached_tokens)} | {_number(score.mean_output_tokens)} "
             f"| {score.passed}/{score.scored} | {_percent(score.pass_1)} "
             f"| {_percent(score.pass_k)} | {score.errored} | {score.timed_out} "
@@ -436,6 +443,7 @@ def _score_task(
     estimates = [estimate for run in runs if (estimate := estimated_usd(run, models)) is not None]
     calls = [count_sum(run["tool_calls"]) for run in scored]
     tool_errors = [count_sum(run["tool_errors"]) for run in scored]
+    exits = [_int(run["nonzero_exits"]) for run in scored if run.get("nonzero_exits") is not None]
     return TaskScore(
         task=task,
         model=model,
@@ -447,6 +455,7 @@ def _score_task(
         pass_k=pass_hat_k(passed, len(scored), k),
         mean_calls=fmean(calls) if calls else None,
         mean_tool_errors=fmean(tool_errors) if tool_errors else None,
+        mean_nonzero_exits=fmean(exits) if exits and len(exits) == len(scored) else None,
         mean_input_tokens=fmean(split.input for split in tokens) if tokens else None,
         mean_cached_tokens=fmean(split.cached for split in tokens) if tokens else None,
         mean_output_tokens=fmean(split.output for split in tokens) if tokens else None,

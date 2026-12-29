@@ -268,6 +268,7 @@ class RunRow:
     core_prompt_sha256: str | None = None
     model_requests: int | None = None
     tool_rounds: int | None = None
+    nonzero_exits: int | None = None
 
 
 @dataclass(slots=True)
@@ -884,6 +885,7 @@ def _row(
         turns=measured.turns,
         tool_calls=dict(measured.tool_calls),
         tool_errors=dict(measured.tool_errors),
+        nonzero_exits=measured.nonzero_exits,
         reruns=measured.reruns(),
         used_read_output=measured.tool_calls["read_output"] > 0,
         input_tokens=measured.input_tokens,

@@ -96,6 +96,12 @@ A proxied `mcp_call` counts under the MCP tool it ran, so both exposure modes co
 way; rows also record the exposure, the number of proxied calls, and how many of them were
 rejected for their arguments.
 
+`nonzero_exits` counts observed nonzero `bash` exit statuses independently of tool errors.
+A managed process counts once even if polled again. The report shows the mean per scored run
+only when all scored rows for a task/model recorded it. Missing legacy counts are not zero.
+Use this alongside pass rate and repeated commands: empty searches, negative tests and finding a
+real failing build can all be useful. Do not optimize it by masking failures or skipping checks.
+
 ## Report
 
 Current models pass most tasks, so `report` leads with how much work a run took: per task and

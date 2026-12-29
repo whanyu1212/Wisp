@@ -52,7 +52,11 @@ _BUILTIN_TOOL_PROMPTS = {
             "long-running processes."
         ),
         guidelines=(
-            "Treat nonzero exit codes and timeouts as failures unless documented otherwise.",
+            "Treat nonzero exit codes and timeouts as failures unless documented otherwise. "
+            "A standalone rg or grep exits 1 for no matches; don't repeat the same search.",
+            "Run checks directly when possible. In bash use set -o pipefail before filtering "
+            "check output; for finite output use sed -n '1,40p' instead of head, which can "
+            "break the producer's pipe. Never hide failures with || true.",
         ),
     ),
     "read_output": ToolPromptMetadata(

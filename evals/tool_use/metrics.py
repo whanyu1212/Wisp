@@ -50,6 +50,8 @@ class RunMetrics:
         tool_errors (Counter[str]): Failed tool results, by `failure_code`
             (`unknown` when the result names none).
         commands (list[str]): Every `bash` command started, in order.
+        nonzero_exits (int): Nonzero shell exits observed in tool results, counting
+            a managed process once even when its final result is polled again.
         input_tokens (int): Input tokens over all model responses.
         output_tokens (int): Output tokens over all model responses.
         cache_read_tokens (int): Input tokens served from the provider's cache.
@@ -86,6 +88,7 @@ class RunMetrics:
     tool_calls: Counter[str] = field(default_factory=Counter)
     tool_errors: Counter[str] = field(default_factory=Counter)
     commands: list[str] = field(default_factory=list)
+    nonzero_exits: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
@@ -143,7 +146,15 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
     metrics = RunMetrics()
     # Calls made so far, by the script or subagent call that made them.
     nested_by_parent: Counter[str] = Counter()
+    counted_processes: set[str] = set()
     for event in events:
+        # A command can exit nonzero even when the tool executed correctly. Don't
+        # conflate that with a tool failure or infer status from untrusted stdout.
+        if isinstance(event, ToolResultReady) and event.name == "bash" and event.exit_code:
+            if event.process_id is None or event.process_id not in counted_processes:
+                metrics.nonzero_exits += 1
+                if event.process_id is not None:
+                    counted_processes.add(event.process_id)
         if isinstance(event, AgentStarted):
             metrics.setup = event.setup
         elif isinstance(event, AgentCompleted):
