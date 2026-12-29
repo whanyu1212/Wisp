@@ -3,6 +3,7 @@
 mod action;
 mod activity;
 use activity::ActivityCounts;
+mod diagnostics;
 mod groups;
 mod summary;
 pub(crate) use action::{ActionFamily, ActionMark};
@@ -80,8 +81,10 @@ pub enum CardSection {
     Omission,
     /// A closing note after the detail, such as a shell's exit status.
     Footer,
-    /// The last output line of a collapsed command that failed.
+    /// The primary diagnostic of a collapsed command that failed.
     ErrorPeek,
+    /// Additional retained context, indexed from the primary diagnostic.
+    ErrorContext(usize),
     /// How many more lines that command printed, and how to show them.
     ErrorPeekHint,
 }
@@ -212,6 +215,9 @@ pub enum FoldHint {
     None,
     /// Right shows hidden rows or the full action line.
     Expand,
+    /// Short hints leave room for a command and its exit code.
+    More,
+    ClickMore,
     /// Left folds the row back.
     Collapse,
     /// `Expand`, worded for a terminal where a click also folds rows.
@@ -229,6 +235,8 @@ impl FoldHint {
         match self {
             Self::None => None,
             Self::Expand => Some(" (→ to expand)"),
+            Self::More => Some(" →"),
+            Self::ClickMore => Some(" (click)"),
             Self::Collapse => Some(" (← to collapse)"),
             Self::ClickExpand => Some(" (click to expand)"),
             Self::ClickCollapse => Some(" (click to collapse)"),
@@ -253,13 +261,16 @@ pub enum RowGutter {
     Indent,
     NestedConnector,
     NestedIndent,
+    Disclosure {
+        expanded: bool,
+    },
 }
 
 impl RowGutter {
     fn remaining_width(self, width: usize) -> usize {
         match self {
             Self::None => width,
-            Self::Connector | Self::Indent => result_width(width),
+            Self::Connector | Self::Indent | Self::Disclosure { .. } => result_width(width),
             Self::NestedConnector | Self::NestedIndent => result_width(result_width(width)),
         }
     }
@@ -491,6 +502,8 @@ impl Verbosity {
 
 #[derive(Clone, Debug, Default)]
 pub struct FoldState {
+    /// Keep only the newest retained edit of a live Low turn out of activity groups.
+    active_edit: Option<TranscriptEntryId>,
     verbosity: Verbosity,
     expanded: HashSet<TranscriptEntryId>,
     collapsed: HashSet<TranscriptEntryId>,
@@ -514,12 +527,42 @@ impl FoldState {
     pub fn set_verbosity(&mut self, verbosity: Verbosity) {
         if self.verbosity != verbosity {
             self.verbosity = verbosity;
+            self.active_edit = None;
             self.expanded.clear();
             self.collapsed.clear();
             self.group_overrides.clear();
             self.expanded_output.clear();
             self.bump();
         }
+    }
+
+    pub(crate) fn sync_active_edit(&mut self, active: &[TranscriptEntry]) -> bool {
+        let latest = if self.verbosity == Verbosity::Low {
+            active
+                .iter()
+                .rev()
+                .find(|entry| {
+                    entry
+                        .tool_card()
+                        .is_some_and(|card| card.status == ToolStatus::Done)
+                        && retained_diff(entry).is_some()
+                })
+                .map(|entry| entry.id)
+        } else {
+            None
+        };
+        if self.active_edit == latest {
+            return false;
+        }
+        self.active_edit = latest;
+        self.bump();
+        true
+    }
+
+    fn previews_edit(&self, id: TranscriptEntryId) -> bool {
+        self.active_edit == Some(id)
+            && !self.collapsed.contains(&id)
+            && !self.expanded.contains(&id)
     }
 
     pub fn set_click_hints(&mut self, click_hints: bool) {
@@ -593,7 +636,7 @@ impl FoldState {
         match &entry.kind {
             TranscriptEntryKind::Message => self.is_thought_expanded(entry.id),
             TranscriptEntryKind::Tool(_) | TranscriptEntryKind::Process(_) => {
-                self.is_card_expanded(entry)
+                self.is_card_expanded(entry) || self.previews_edit(entry.id)
             }
         }
     }
@@ -815,90 +858,67 @@ struct CardProjection {
     error_peek: Option<ErrorPeek>,
 }
 
-/// A failed command's output tail, or an invocation error's first diagnostic line,
-/// shown under its collapsed action line.
+/// A bounded selection from a failed card's retained output.
 #[derive(Clone, Debug, PartialEq)]
 struct ErrorPeek {
-    line: String,
-    /// The other lines it printed, which expanding the card shows.
-    hidden_lines: u64,
+    lines: Vec<String>,
+    total_lines: u64,
+    dropped_lines: u64,
 }
 
 impl ErrorPeek {
-    /// The diagnostic for a failed card that printed something.
-    fn of(card: &crate::tool_cards::ToolCardSnapshot) -> Option<Self> {
-        if card.script.is_some() {
-            return Self::of_script(card);
-        }
+    /// Spacing checks run even on cache hits. Only rank and copy diagnostic
+    /// lines when building a card, never just to decide if it has a preview.
+    fn source(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
         if card.status != ToolStatus::Error {
             return None;
         }
-        let output = &card.retained_output;
-        let diagnostic = if output.text.trim().is_empty() {
-            &card.detail
+        let mut text = if card.retained_output.text.trim().is_empty() {
+            card.detail.as_str()
         } else {
-            &output.text
+            card.retained_output.text.as_str()
         };
-        if card.name != "bash" {
-            let text = diagnostic;
-            let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-            return Some(Self {
-                line: line.to_owned(),
-                hidden_lines: text.lines().count().saturating_sub(1) as u64 + output.dropped_lines,
-            });
+        // The action already names the exit code. Strip only its complete envelope.
+        if card.name == "bash"
+            && let Some(rest) = text.strip_prefix("Command exited with code ")
+            && let Some(code) = card.exit_code
+            && let Some(rest) = rest.strip_prefix(&code.to_string())
+        {
+            if rest.is_empty() {
+                return None;
+            }
+            text = rest
+                .strip_prefix('\n')
+                .or_else(|| rest.strip_prefix("\r\n"))
+                .or_else(|| rest.strip_prefix(": "))
+                .unwrap_or(text);
         }
-        // The backend opens a failed command's output with its exit status, which the
-        // action line already names.
-        let text = card
-            .exit_code
-            .and_then(|code| {
-                let status = format!("Command exited with code {code}");
-                let rest = diagnostic.strip_prefix(&status)?;
-                Some(
-                    rest.strip_prefix('\n')
-                        .or_else(|| rest.strip_prefix(": "))
-                        .unwrap_or(rest),
-                )
-            })
-            .unwrap_or(diagnostic);
-        let lines = text.lines().count();
-        let line = text
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())?;
-        Some(Self {
-            line: line.to_owned(),
-            hidden_lines: u64::try_from(lines.saturating_sub(1)).unwrap_or(u64::MAX)
-                + output.dropped_lines,
-        })
+        (!text.trim().is_empty()).then_some(text)
     }
-}
 
-impl ErrorPeek {
-    /// A failed script's cause: the first line of its failure, after the
-    /// `Script failed (kind): ` the marker already says. Its other lines, what it
-    /// printed and the calls it made, show when the card is opened.
-    fn of_script(card: &crate::tool_cards::ToolCardSnapshot) -> Option<Self> {
-        if card.status != ToolStatus::Error {
-            return None;
-        }
-        // A card that failed without output, such as one with conflicting metadata,
-        // has only its own message.
-        let text = if card.retained_output.text.trim().is_empty() {
-            &card.detail
+    fn of(card: &crate::tool_cards::ToolCardSnapshot) -> Option<Self> {
+        let text = Self::source(card)?;
+        let (lines, total) = if card.script.is_some() {
+            // A script's marker already names its failure kind, and its calls
+            // have their own rows when the user expands the card.
+            let first = text.lines().find(|line| !line.trim().is_empty())?;
+            let cause = first
+                .strip_prefix("Script failed (")
+                .and_then(|rest| rest.split_once("): "))
+                .map_or(first, |(_, cause)| cause);
+            (vec![cause.trim()], failure_rows(text).count())
+        } else if card.name == "bash" {
+            (diagnostics::diagnostic_lines(text), text.lines().count())
         } else {
-            &card.retained_output.text
+            (
+                vec![text.trim_start().lines().next()?.trim_end()],
+                text.lines().count(),
+            )
         };
-        let first = text.lines().find(|line| !line.trim().is_empty())?;
-        let cause = first
-            .strip_prefix("Script failed (")
-            .and_then(|rest| rest.split_once("): "))
-            .map_or(first, |(_, cause)| cause);
-        let hidden = failure_rows(text).count().saturating_sub(1);
         Some(Self {
-            line: cause.trim().to_owned(),
-            hidden_lines: u64::try_from(hidden).unwrap_or(u64::MAX),
+            lines: lines.into_iter().map(str::to_owned).collect(),
+            total_lines: total as u64,
+            dropped_lines: card.retained_output.dropped_lines,
         })
     }
 }
@@ -939,6 +959,13 @@ impl CardProjection {
     fn retained_bytes(&self) -> usize {
         self.action
             .len()
+            .saturating_add(
+                self.error_peek
+                    .iter()
+                    .flat_map(|peek| &peek.lines)
+                    .map(String::len)
+                    .sum::<usize>(),
+            )
             .saturating_add(self.detail.len())
             .saturating_add(self.footer.as_ref().map_or(0, String::len))
             .saturating_add(self.metadata.len())
@@ -1994,10 +2021,18 @@ impl TranscriptRowCache {
                 String::new(),
                 0,
             );
-            row.spans = ActivityCounts::collect(transcript, members).spans(width);
+            let (room, trailing) =
+                group_span_trailing(transcript, members, width, ACTION_COLUMNS_BESIDE_HINT);
+            row.spans = ActivityCounts::collect(transcript, members).spans(room);
+            row.trailing = trailing;
             row.tone = TranscriptRowTone::Action(ActionFamily::Summary, ActionMark::Done);
             let used: usize = row.spans.iter().map(|span| span.text.width()).sum();
-            if used + hint.width() <= width {
+            // Keep the whole summary on narrow terminals. The disclosure lives in
+            // the gutter, outside the selectable source text.
+            if used + 2 <= room {
+                row.gutter = RowGutter::Disclosure { expanded };
+            }
+            if used + hint.width() <= row.gutter.remaining_width(room) {
                 row.fold_hint = hint;
             }
             return Some(ProjectedRow { row, next });
@@ -2228,14 +2263,20 @@ impl TranscriptRowCache {
     ) -> Option<Arc<CardProjection>> {
         use crate::diff_card::Preview;
         let click_hints = self.fold.click_hints;
-        // Only Medium diffs change their source rows on resize. Reuse all other
+        // Only inline diffs change their source rows on resize. Reuse all other
         // projections, including the potentially large High and shell previews.
         let diff = match self.fold.verbosity {
             Verbosity::High => Preview::Full,
-            Verbosity::Medium if retained_diff(entry).is_some() => Preview::Inline {
-                width: result_width(width),
-                click_hints,
-            },
+            verbosity
+                if (verbosity == Verbosity::Medium || self.fold.previews_edit(entry.id))
+                    && retained_diff(entry).is_some() =>
+            {
+                Preview::Inline {
+                    width: result_width(width),
+                    click_hints,
+                    brief: verbosity == Verbosity::Low,
+                }
+            }
             _ => Preview::Bounded { click_hints },
         };
         let key = CardKey {
@@ -2314,12 +2355,11 @@ impl TranscriptRowCache {
                 let mut trailing = None;
                 let mut live_timer = false;
                 if absolute_offset == 0 {
-                    // The duration follows the action text, and is the first thing a
-                    // narrow row drops. It is counted before deciding whether the
-                    // action overflows, since the action then has that much less room.
+                    // Reserve trailing metadata before fitting the action and browse hint.
+                    // Inline changes already carry counts in the trailing column.
                     let duration = entry
                         .tool_card()
-                        .filter(|_| !folded_diff)
+                        .filter(|_| diff.is_none() || expanded)
                         .and_then(|card| card.duration_label())
                         .or_else(|| entry.process_card()?.elapsed_label())
                         .map(|duration| {
@@ -2345,7 +2385,9 @@ impl TranscriptRowCache {
                         } else {
                             width
                         };
-                    let hint = if expanded {
+                    let hint = if expanded
+                        || (self.fold.click_hints && self.fold.previews_edit(entry.id))
+                    {
                         self.fold.collapse_hint()
                     } else if (!projection.inline_detail
                         && card_position_after_action(entry, &projection).is_some())
@@ -2354,6 +2396,22 @@ impl TranscriptRowCache {
                         self.fold.expand_hint()
                     } else {
                         FoldHint::None
+                    };
+                    let hint = if !expanded
+                        && entry.tool_card().is_some_and(|card| card.name == "bash")
+                        && hint != FoldHint::None
+                        && self
+                            .action_columns(&projection.action)
+                            .saturating_add(hint.width())
+                            > text_width
+                    {
+                        if self.fold.click_hints {
+                            FoldHint::ClickMore
+                        } else {
+                            FoldHint::More
+                        }
+                    } else {
+                        hint
                     };
                     if hint != FoldHint::None && width >= ACTION_COLUMNS_BESIDE_HINT + hint.width()
                     {
@@ -2543,15 +2601,14 @@ impl TranscriptRowCache {
                 projected.row.gutter = result_gutter(entry, &projection, anchor);
                 Some(projected)
             }
-            CardSection::ErrorPeek | CardSection::ErrorPeekHint => {
+            CardSection::ErrorPeek | CardSection::ErrorContext(_) | CardSection::ErrorPeekHint => {
                 self.build_error_peek_row(transcript, entry, anchor, &projection, section, width)
             }
             CardSection::Detail | CardSection::Metadata => None,
         }
     }
 
-    /// A row of a collapsed failed command's peek: its last output line under a
-    /// connector, then how many more lines it printed and the key that shows them.
+    /// Keep the cause visible in Low and add locations or supporting lines in Medium.
     fn build_error_peek_row(
         &mut self,
         transcript: &Transcript,
@@ -2565,33 +2622,57 @@ impl TranscriptRowCache {
         if self.fold.is_card_expanded(entry) {
             return None;
         }
-        let (text, gutter, tone, next) = if section == CardSection::ErrorPeek {
-            let line = peek
-                .line
-                .graphemes(true)
-                .map(|grapheme| sanitize_grapheme(grapheme, 0))
-                .collect::<String>();
-            let next = if peek.hidden_lines > 0 {
-                Some(card_anchor(entry.id, CardSection::ErrorPeekHint))
-            } else {
-                self.after_entry_body(transcript, entry)
-            };
-            (line, RowGutter::Connector, TranscriptRowTone::Error, next)
+        let count = if self.fold.verbosity == Verbosity::Low {
+            1
         } else {
-            if peek.hidden_lines == 0 {
+            peek.lines.len()
+        };
+        let hidden = peek.total_lines.saturating_sub(count as u64);
+        let (text, gutter, tone, next) = if section == CardSection::ErrorPeekHint {
+            if hidden == 0 && peek.dropped_lines == 0 {
                 return None;
             }
-            let noun = if peek.hidden_lines == 1 {
-                "line"
-            } else {
-                "lines"
+            let mut hint = match hidden {
+                0 => String::new(),
+                1 => "+ 1 more line".to_owned(),
+                n => format!("+ {n} more lines"),
             };
+            if peek.dropped_lines > 0 {
+                if hidden > 0 {
+                    hint.push_str(" · ");
+                }
+                hint.push_str(&format!("{} omitted", peek.dropped_lines));
+            }
             (
-                format!("+ {} more {noun}", peek.hidden_lines),
+                hint,
                 RowGutter::Indent,
                 TranscriptRowTone::Muted,
                 self.after_entry_body(transcript, entry),
             )
+        } else {
+            let index = match section {
+                CardSection::ErrorContext(i) if i > 0 && i < count => i,
+                CardSection::ErrorPeek => 0,
+                _ => return None,
+            };
+            let line = peek
+                .lines
+                .get(index)?
+                .graphemes(true)
+                .map(|grapheme| sanitize_grapheme(grapheme, 0))
+                .collect::<String>();
+            let next = if index + 1 < count {
+                Some(card_anchor(entry.id, CardSection::ErrorContext(index + 1)))
+            } else if hidden > 0 || peek.dropped_lines > 0 {
+                Some(card_anchor(entry.id, CardSection::ErrorPeekHint))
+            } else {
+                self.after_entry_body(transcript, entry)
+            };
+            if index == 0 {
+                (line, RowGutter::Connector, TranscriptRowTone::Error, next)
+            } else {
+                (line, RowGutter::Indent, TranscriptRowTone::Muted, next)
+            }
         };
         let text = self.clip_to_columns(&text, result_width(width));
         let mut row =
@@ -5521,7 +5602,7 @@ fn groups_for_row(
     {
         return None;
     }
-    CardGroups::for_entry(transcript, entry.id, fold.verbosity())
+    CardGroups::for_entry(transcript, entry.id, fold)
 }
 
 /// The first row of a card's `section`.
@@ -5685,7 +5766,7 @@ impl TranscriptViewport {
             return;
         }
         let from = previous.entry_id();
-        let Some(groups) = CardGroups::for_entry(transcript, from, fold.verbosity()) else {
+        let Some(groups) = CardGroups::for_entry(transcript, from, fold) else {
             return;
         };
         // OutputChanged may already have normalized the old start onto a closed
@@ -6456,7 +6537,7 @@ fn normalize_anchor(
             Some(visible_header(&cache.fold, transcript, entry.id))
         }
         RowPosition::Subgroup => {
-            let groups = CardGroups::for_entry(transcript, entry.id, verbosity);
+            let groups = CardGroups::for_entry(transcript, entry.id, &cache.fold);
             groups
                 .as_ref()
                 .and_then(|groups| {
@@ -6612,7 +6693,7 @@ fn normalize_card_anchor(
     width: usize,
     normalization: AnchorNormalization,
 ) -> Option<RowAnchor> {
-    let groups = CardGroups::for_entry(transcript, entry.id, cache.fold.verbosity());
+    let groups = CardGroups::for_entry(transcript, entry.id, &cache.fold);
     let header = RowAnchor {
         entry_id: entry.id,
         position: RowPosition::Header,
@@ -6641,7 +6722,7 @@ fn normalize_card_anchor(
     let projection = cache.card_snapshot(entry, gutter.remaining_width(width))?;
     if matches!(
         position.section,
-        CardSection::ErrorPeek | CardSection::ErrorPeekHint
+        CardSection::ErrorPeek | CardSection::ErrorContext(_) | CardSection::ErrorPeekHint
     ) {
         return Some(if cache.row_at(transcript, anchor, width).is_some() {
             anchor
@@ -6655,7 +6736,7 @@ fn normalize_card_anchor(
     if position.section == CardSection::Detail
         && projection.inline_detail
         && !projection.detail.is_empty()
-        && cache.fold.verbosity() == Verbosity::Medium
+        && cache.fold.verbosity() != Verbosity::High
     {
         // A resize can remove context or entire changes. Old byte offsets may
         // now land inside a different line, even halfway through its gutter.
@@ -7035,11 +7116,12 @@ fn stacks_flush(
         return true;
     }
     let shows_rows = fold.is_card_expanded(entry)
+        || fold.previews_edit(entry.id)
         || image_previews
             .get(&entry.id)
             .is_some_and(|items| !items.is_empty())
         || entry.tool_card().is_some_and(|card| {
-            ErrorPeek::of(card).is_some()
+            ErrorPeek::source(card).is_some()
                 || (verbosity != Verbosity::Low
                     && matches!(
                         &card.structured_detail,
@@ -7232,19 +7314,23 @@ pub(crate) fn card_run(
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
-    card_run_for(transcript, entry_id, Verbosity::Medium)
+    card_run_for(transcript, entry_id, Verbosity::Medium, None)
 }
 
 /// Walk the same visible neighbours in either direction. A tool-only reply can
 /// disappear between attempts, but a visible reply or turn boundary ends a group.
-pub(crate) fn card_run_for(
+fn card_run_for(
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
     verbosity: Verbosity,
+    active_edit: Option<TranscriptEntryId>,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
     // Reserve a successful retry for the preceding failure, even when looking
     // backwards from an Activity group that would otherwise absorb the success.
     let key_at = |entry: &TranscriptEntry| {
+        if Some(entry.id) == active_edit {
+            return None;
+        }
         if verbosity == Verbosity::Low
             && entry
                 .tool_card()
@@ -7293,7 +7379,7 @@ fn collapsed_group_start(
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
 ) -> Option<RowAnchor> {
-    CardGroups::for_entry(transcript, entry_id, fold.verbosity())?.collapsed(fold)
+    CardGroups::for_entry(transcript, entry_id, fold)?.collapsed(fold)
 }
 
 fn visible_header(
@@ -11101,6 +11187,50 @@ mod tests {
     }
 
     #[test]
+    fn failed_command_prioritizes_diagnostics_and_keeps_browse_anchors() {
+        let mut transcript = Transcript::default();
+        transcript.append_prompt("check".into());
+        let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "compile".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command":"cargo check"}),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let output = "Command exited with code 101\nChecking demo\nerror[E0308]: expected u32\u{1b}\n --> src/lib.rs:9:3\u{202e}\nerror: could not compile demo";
+        let mut result = tool_result("compile", output);
+        result.name = "bash".into();
+        result.is_error = true;
+        result.exit_code = Some(101);
+        result.output_has_exit_status = true;
+        transcript.observe_tool_result(result);
+        let mut cache = TranscriptRowCache::default();
+        let rows = card_rows(&transcript, &mut cache, id, 70);
+        assert!(rows[0].plain_text().contains("exit 101"));
+        assert!(rows[1].plain_text().contains("expected u32"));
+        assert_eq!(rows[2].plain_text(), "+ 3 more lines");
+        cache.fold_mut().set_verbosity(Verbosity::Medium);
+        let rows = card_rows(&transcript, &mut cache, id, 70);
+        assert!(rows[2].plain_text().contains("src/lib.rs:9:3"));
+        assert_eq!(rows[3].plain_text(), "+ 2 more lines");
+        assert!(
+            rows.iter()
+                .all(|r| !r.plain_text().contains(['\x1b', '\u{202e}']))
+        );
+        for pair in rows[..4].windows(2) {
+            assert_eq!(
+                cache.previous_anchor(&transcript, pair[1].anchor, 70),
+                Some(pair[0].anchor)
+            );
+        }
+        cache.fold_mut().expand(id);
+        let full = row_text(&card_rows(&transcript, &mut cache, id, 70)).join("\n");
+        assert!(
+            full.contains("could not compile demo") && !full.contains("more lines"),
+            "{full}"
+        );
+    }
+
+    #[test]
     fn failed_command_peeks_last_line() {
         let mut transcript = Transcript::default();
         let prompt = transcript.append_prompt("lint".into());
@@ -13699,6 +13829,41 @@ mod tests {
             "{:?}",
             row_text(&rows)
         );
+    }
+
+    #[test]
+    fn long_live_edit_click_hint_matches_the_fold_action() {
+        let mut transcript = Transcript::default();
+        let args = serde_json::json!({
+            "path":"src/really/long/path/to/changed/file.rs",
+            "edits":[{"oldText":"old\n","newText":"new\n"}]
+        });
+        let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "edit".into(),
+            name: "edit".into(),
+            detail_source: crate::tool_detail::project_tool_detail_source(
+                "edit",
+                args.as_object().unwrap(),
+            ),
+            arguments: args,
+        });
+        let mut result = tool_result("edit", "ok");
+        result.name = "edit".into();
+        transcript.observe_tool_result(result);
+        let mut cache = TranscriptRowCache::default();
+        cache.fold_mut().set_click_hints(true);
+        cache.fold_mut().sync_active_edit(transcript.entries());
+        let rows = card_rows(&transcript, &mut cache, id, 44);
+        assert_eq!(rows[0].fold_hint, FoldHint::ClickCollapse);
+        assert!(
+            cache
+                .fold()
+                .is_entry_expanded(transcript.entry(id).unwrap())
+        );
+        cache.fold_mut().collapse(id);
+        let rows = card_rows(&transcript, &mut cache, id, 44);
+        assert_eq!(rows[0].fold_hint, FoldHint::ClickExpand);
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

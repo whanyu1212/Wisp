@@ -25,9 +25,10 @@ impl CardGroups {
     pub(crate) fn for_entry(
         transcript: &Transcript,
         id: TranscriptEntryId,
-        verbosity: Verbosity,
+        fold: &FoldState,
     ) -> Option<Self> {
-        let (_, members) = card_run_for(transcript, id, verbosity)?;
+        let verbosity = fold.verbosity();
+        let (_, members) = card_run_for(transcript, id, verbosity, fold.active_edit)?;
         let exploration = if verbosity == Verbosity::Low {
             exploration_range(transcript, &members, id)
         } else {
@@ -269,7 +270,7 @@ impl<'a> CardGroup<'a> {
 
 impl FoldState {
     pub(crate) fn reveal_groups(&mut self, transcript: &Transcript, id: TranscriptEntryId) {
-        if let Some(groups) = CardGroups::for_entry(transcript, id, self.verbosity) {
+        if let Some(groups) = CardGroups::for_entry(transcript, id, self) {
             groups.outer().set_open(self, true);
             if let Some(inner) = groups.subgroup() {
                 inner.set_open(self, true);

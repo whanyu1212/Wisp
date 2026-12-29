@@ -45,6 +45,8 @@ pub(crate) enum Preview {
         click_hints: bool,
     },
     Inline {
+        /// Low shows at most three code rows from the active edit.
+        brief: bool,
         width: usize,
         click_hints: bool,
     },
@@ -61,13 +63,18 @@ pub(crate) fn preview(detail: &ToolDetailPresentation, mode: Preview) -> DiffCar
     let rows = match mode {
         Preview::Full => card,
         Preview::Bounded { click_hints } => coherent_preview_rows(&card, changes, click_hints),
-        Preview::Inline { width, click_hints } => compact::select(
+        Preview::Inline {
+            width,
+            click_hints,
+            brief,
+        } => compact::select(
             card,
             detail.additions,
             detail.deletions,
             gutter,
             width,
             click_hints,
+            brief,
         ),
     };
     let emphasis = row_emphasis(&rows);
@@ -531,7 +538,7 @@ mod tests {
             row(Deletion, "old"),
             row(Addition, "new"),
         ];
-        let preview = compact::select(rows.clone(), 2, 2, false, 60, false);
+        let preview = compact::select(rows.clone(), 2, 2, false, 60, false, false);
         assert_eq!(
             preview
                 .iter()
@@ -540,7 +547,7 @@ mod tests {
             ["first", "⋯", "second", "⋯", "old", "new"]
         );
         rows.push(row(Addition, "extra"));
-        let preview = compact::select(rows, 3, 2, false, 60, false);
+        let preview = compact::select(rows, 3, 2, false, 60, false, false);
         assert_eq!(
             &preview[..3],
             &[
@@ -573,6 +580,7 @@ mod tests {
         let inline = preview(
             &detail,
             Preview::Inline {
+                brief: false,
                 width: 80,
                 click_hints: false,
             },
@@ -590,7 +598,7 @@ mod tests {
         rows.extend((0..203).map(|i| row(DetailRowKind::Addition, &format!("new {i}"))));
         let retained =
             select_detail_rows(&rows, DETAIL_EXPANDED_MAX_ROWS, DETAIL_EXPANDED_MAX_BYTES);
-        let preview = compact::select(card_rows(&retained), 203, 197, false, 80, false);
+        let preview = compact::select(card_rows(&retained), 203, 197, false, 80, false, false);
         assert_eq!(
             preview
                 .iter()
@@ -613,7 +621,7 @@ mod tests {
                 &"x".repeat(DETAIL_COLLAPSED_MAX_BYTES),
             ),
         ];
-        let preview = compact::select(rows.into(), 1, 1, false, 10_000, true);
+        let preview = compact::select(rows.into(), 1, 1, false, 10_000, true, false);
         assert_eq!(preview.len(), 1);
         assert_eq!(preview[0].text, "▸ 2 more changed lines · click to review");
     }
@@ -651,6 +659,7 @@ mod tests {
             let inline = preview(
                 &detail,
                 Preview::Inline {
+                    brief: false,
                     width: 80,
                     click_hints: false,
                 },

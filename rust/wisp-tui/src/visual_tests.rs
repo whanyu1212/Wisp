@@ -834,6 +834,57 @@ fn saved_session_share_layout() {
     }
 }
 
+#[tokio::test]
+async fn low_previews_only_the_latest_live_edit_then_restores_grouping() {
+    let mut ui = fixture("default-edits");
+    ui.mouse_enabled = true;
+    ui.state.current_command = Some(reducer::ActiveCommand {
+        id: "edit".into(),
+        command_type: reducer::ActiveCommandType::Prompt,
+    });
+    ui.state.view_status = ViewStatus::Running;
+    let prompt = ui.state.transcript.entries()[0].id;
+    ui.state.run_progress = Some(reducer::RunProgress {
+        prompt,
+        turn: 1,
+        completed_output_tokens: 0,
+        streaming_bytes: 0,
+    });
+    let edit = ui.state.transcript.entries().last().unwrap().id;
+    let (writer, _receiver) = mpsc::channel(4);
+    for width in [80, 40, 150, 80] {
+        let buffer = draw(&mut ui, width, 36);
+        row_containing(&buffer, "▸ Edited 2 files");
+        let text = screen_text(&buffer);
+        assert!(!text.contains(".mermaid svg") && !text.contains("menu.click"));
+        assert!(
+            text.contains("more changed lines") || text.contains("more · Review"),
+            "{text}"
+        );
+        if width >= 80 {
+            row_containing(&buffer, "5 more changed lines");
+            row_containing(&buffer, "await page.goto");
+        }
+    }
+    let note = row_containing(&draw(&mut ui, 100, 36), "click to review");
+    click(&mut ui, &writer, note).await;
+    assert!(ui.detail_view.is_open());
+    row_containing(&draw(&mut ui, 100, 36), "await menu.click()");
+    press(&mut ui, &writer, KeyCode::Esc).await;
+    ui.browse_selected = Some(BrowseTarget::Entry(edit));
+    ui.collapse_selected_fold();
+    let folded = screen_text(&draw(&mut ui, 100, 36));
+    assert!(!folded.contains("await page.goto"));
+    assert!(folded.contains("layouts.spec.ts"));
+    ui.browse_selected = None;
+    ui.state.view_status = ViewStatus::Idle;
+    ui.state.current_command = None;
+    ui.state.run_progress = None;
+    let idle = draw(&mut ui, 100, 36);
+    row_containing(&idle, "▸ Edited 3 files");
+    assert!(!screen_text(&idle).contains("layouts.spec.ts"));
+}
+
 #[test]
 fn low_edits_expand_to_headers_with_paths() {
     let mut ui = fixture("default-edits");

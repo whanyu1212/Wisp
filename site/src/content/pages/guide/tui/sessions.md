@@ -24,12 +24,14 @@ where the file extension is recognized. A compact line-number gutter shows the o
 removal and the new line for an addition or context. When file positions are unavailable,
 `fragment lines` means the numbers are relative to the edit fragment.
 
-At **Medium** verbosity, each preview uses up to six screen rows for code, context, and hunk
-separators. Wrapped lines count toward that limit and keep an indented gutter. Wisp drops
+At **Low** verbosity, the latest successful edit with a retained diff gets up to three screen
+rows of code while the run is active. A newer edit takes its place. Once the run ends, the
+preview folds back into the activity history. **Medium** allows up to six screen rows per
+preview for code, context, and hunk separators. Wrapped lines count toward that limit and keep an indented gutter. Wisp drops
 context first, keeps complete hunks when possible, and shows both sides of a large replacement
 together. If even the first pair cannot fit, the change counts and review link remain visible.
 The link counts hidden changed lines. Click it with mouse support enabled, or press `F6` to
-browse and `Enter` to review the edit. **Low** hides previews by default; **High** shows the
+browse and `Enter` to review the edit. **High** shows the
 full retained diff inline.
 
 Visible diff lines and shell-output tails keep their normal colors up to the omission marker;
@@ -97,6 +99,11 @@ itself, such as `Ran cargo test` or `Started npm run dev`. The activity indicato
 can use shorter labels such as `Rust tests` or `npm test · npm run check`. In Low, a chain of
 commands counts as one action. Formatters that can change files and unrecognized commands count
 as commands. A background process keeps its own status, such as `Background Browser tests · exit 0`.
+
+Durations line up on the right when there is room. For failed shell commands, **Low** shows
+one diagnostic line and **Medium** can include up to two supporting lines. Wisp looks for
+assertions, compiler errors and exceptions in retained output. If it cannot identify a cause,
+it shows the last nonempty line. Expand the command to inspect the output in order.
 
 Expanded shell and process cards show a framed output tail without fading. Click the
 `N earlier lines` row, or select it with `F6`/`Tab` and press `Right` or `Enter`, to show earlier

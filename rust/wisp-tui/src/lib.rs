@@ -4170,7 +4170,7 @@ impl LiveUi {
         CardGroups::for_entry(
             &self.state.transcript,
             entry,
-            self.transcript_row_cache.fold().verbosity(),
+            self.transcript_row_cache.fold(),
         )
     }
 

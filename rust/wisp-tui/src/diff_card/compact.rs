@@ -1,4 +1,4 @@
-//! Medium verbosity spends its budget on the changed source first. The action,
+//! An inline preview spends its budget on the changed source first. The action,
 //! review link and retention warning are always outside that budget.
 
 use super::{HUNK_SEPARATOR, MORE_MARKER, format_row, run_length};
@@ -152,6 +152,7 @@ pub(super) fn select(
     gutter: bool,
     width: usize,
     click_hints: bool,
+    brief: bool,
 ) -> Vec<DetailRow> {
     // Never join a retained tail to the preview's head.
     let gap = rows.iter().position(|r| r.kind == DetailRowKind::Omission);
@@ -162,7 +163,7 @@ pub(super) fn select(
     let budget = Budget {
         width,
         gutter,
-        rows: MAX_ROWS,
+        rows: if brief { 3 } else { MAX_ROWS },
         bytes: DETAIL_COLLAPSED_MAX_BYTES,
     };
     let mut selected = select_code(&rows, budget);
