@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Shell arguments.** Wisp rejects unknown and misplaced fields before approval. Set
+  `timeout` for a foreground run, `lifetime_seconds` for a background job, and
+  `wait_seconds` for a poll. Omit unused options instead of sending null.
+
 - **Tool limits.** Live RPC now reports `resource_limit` for a full command pool or a file
   too large to edit. A full pool identifies jobs by ID and state without repeating commands.
   Wisp suggests how to recover and distinguishes temporary capacity from the file size limit.

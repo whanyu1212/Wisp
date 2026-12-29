@@ -399,6 +399,12 @@ def test_existing_consent_never_widens_to_commands(
         return [event async for event in executor.execute(call)]
 
     events = anyio.run(run)
+    if arguments.get("operation", "run") is None:
+        assert not provider.calls and not executions
+        assert not any(isinstance(e, ToolApprovalRequested | ToolApprovalReviewed) for e in events)
+        assert isinstance(events[-1], ToolExecutionEnded)
+        assert events[-1].failure_code == "invalid_arguments" and events[-1].retryable
+        return
     assert isinstance(events[0], ToolApprovalRequested)
     assert events[0].outside_sandbox == launch
     assert events[0].prompt_reason == (

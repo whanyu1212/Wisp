@@ -117,7 +117,7 @@ async def start(runner: ConfiguredToolExecutor, *, foreground: bool = False) -> 
         arguments={
             "operation": "run" if foreground else "start",
             "command": "python -m pytest -q test_wait.py",
-            "yield_seconds": 0,
+            **({} if foreground else {"yield_seconds": 0}),
         },
     )
     events = [event async for event in runner.execute(call)]
@@ -228,6 +228,14 @@ def test_job_grant_cannot_cross_authority_boundaries(
             if restriction == "extra-command":
                 call.arguments["command"] = "python -m pytest"
             events = [event async for event in executor(other, tool, policy).execute(call)]
+            if restriction == "extra-command":
+                assert not any(
+                    isinstance(e, ToolApprovalRequested | ToolApprovalReviewed) for e in events
+                )
+                assert isinstance(events[-1], ToolExecutionEnded)
+                assert events[-1].failure_code == "invalid_arguments"
+                assert events[-1].retryable
+                return
             request = next(event for event in events if isinstance(event, ToolApprovalRequested))
             assert not request.outside_sandbox
             assert (
