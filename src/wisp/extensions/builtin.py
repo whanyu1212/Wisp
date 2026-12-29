@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from wisp.auth.storage import JsonAuthStore
@@ -124,6 +125,7 @@ def activate(
         )
 
         return OpenAICodexProvider(
+            verbosity=os.environ.get("WISP_CODEX_VERBOSITY") or "medium",
             auth_resolver=auth_resolver,
             retry_policy=retry_policy,
             read_timeout_seconds=(

@@ -13,7 +13,7 @@ from rich.console import Console
 from .types import OutputMode
 
 if TYPE_CHECKING:
-    from wisp.events import UsageCost, WispEvent
+    from wisp.events import TokenUsage, UsageCost, WispEvent
 
 _PRINT_TOOL_GLYPHS = {
     "done": "✓",
@@ -163,6 +163,30 @@ def _format_event_arguments(arguments: dict[str, object]) -> str:
 def _format_event_output(output: str) -> str:
     first_line = next((line.strip() for line in output.splitlines() if line.strip()), "")
     return _truncate_inline(first_line or "(no output)", 240)
+
+
+def _format_cache_usage(provider: str, usage: TokenUsage | None) -> str | None:
+    """Report input reuse per response only when the provider supplies reliable counters.
+
+    Args:
+        provider (str): Provider defining the input accounting convention.
+        usage (TokenUsage | None): Raw counters for one response, if available.
+
+    Returns:
+        str | None: A diagnostic for stderr, or None when the ratio is unknown.
+    """
+    if usage is None or usage.cache_read_input_tokens is None:
+        return None
+    from wisp.coding.costs import billable_usage
+
+    buckets = billable_usage(provider, usage)
+    if buckets is None:
+        return None
+    reads = buckets.cache_read_input_tokens
+    total = buckets.input_tokens + reads + buckets.cache_write_input_tokens
+    if not total:
+        return None
+    return f"cache: {reads:,}/{total:,} input tokens reused ({reads / total:.1%})"
 
 
 def _format_usage_cost(event_cost: UsageCost | None) -> str:

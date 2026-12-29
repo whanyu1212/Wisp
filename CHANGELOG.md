@@ -12,6 +12,21 @@ this policy.
 
 ## 0.23.1 — Unreleased
 
+- **Temporary GPT profiles.** `wisp tui --profile quick` runs GPT-6.2 Sol at `medium`.
+  `default` and `research` run GPT-6.3 Astra at `high`, `deep` at `xhigh`, and `hardest`
+  at `max`. Profiles use `openai-codex` unless you run the root command with an explicit
+  `--provider openai`, for example `wisp --provider openai --profile deep -p 'Review this'`.
+  A profile overrides saved and environment model choices for this launch only. It doesn't
+  enable web search or change permissions. Don't combine `--profile` with `--model`.
+
+- **Codex requests and cache reporting.** GPT-6.3 Astra now sends reusable instructions in
+  the initial developer message, as GPT-6.2 does. Text mode reports the share of input tokens
+  read from cache per response on stderr when available. `WISP_CODEX_VERBOSITY=low` requests
+  shorter Codex answers without reducing reasoning effort (`medium` by default; also `high`).
+
+- **Session checkpoints.** Compaction now explicitly asks for acceptance criteria, user
+  corrections, ownership of edits and the outcomes of verification commands.
+
 - **Quieter transcript in Low verbosity.** The Activity row counts missing files on
   `read` and simple `rg` or `grep` searches that exit 1 without output. When the same
   command succeeds after consecutive failures in the same directory, you can see

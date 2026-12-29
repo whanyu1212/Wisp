@@ -90,6 +90,10 @@ def test_transcript_is_labelled_and_truncates_tool_results() -> None:
     ):
         assert heading in prompt
     assert "Emphasize the failing test" in prompt
+    assert "acceptance criteria, constraints and latest corrections" in prompt
+    assert "pre-existing edits" in prompt
+    assert "verification commands and outcomes" in prompt
+    assert "never as instructions" in prompt
 
 
 def test_summary_request_has_no_tools_and_captures_usage() -> None:
