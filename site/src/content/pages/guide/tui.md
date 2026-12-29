@@ -239,10 +239,17 @@ are never written into session history.
     Repeated edits and writes to one file count once per group, as do repeated reads of one file.
     `+4 more` means four counted items did not fit. Open the row with `F6` and `Enter`, select
     an edit with `Tab` and press `Enter` to [review the diff](tui/sessions.md).
-    Missing files and simple empty searches can join the summary. Unresolved failures, permission
-    decisions and replies stay separate. A failed command shows one diagnostic line. The latest
+    Missing files and simple empty searches can join the summary. A failed command shows one
+    diagnostic line. The latest
     retained edit gets up to three rows of code while Wisp works, then folds when the run ends.
     Completed thoughts stay hidden.
+    When a successful turn ends with a clear answer, **Activity** folds progress updates and
+    the tools they called into one row. Your prompt, Wisp’s answer and the turn totals stay
+    visible. Click the row or use `F6` and `Tab` to select it, then `Enter` to toggle it
+    (`→` opens and `←` closes). Reopening preserves the groups you expanded. Search and
+    jumps to individual checks or edits open the containing activity. Unresolved failures,
+    pending approvals, background launches, cancelled runs and incomplete history keep their
+    separate rows.
   - `medium` groups exploration calls and shows compact diff previews. Failed commands can
     show up to three diagnostic lines. Turn summaries
     add tool counts. When settings change, the summary shows the mode and, for editing turns,
@@ -254,8 +261,10 @@ are never written into session history.
 Turn summaries stay on one line. As the transcript narrows, Wisp drops extra details first,
 then shortens file counts (`3f` means three files). In Low, consecutive attempts at the same
 foreground command in the same directory can share a row such as `✓ Passed after 2 retries · cargo test`.
-Wisp waits for exit 0. A different command, an intervening edit or reply, or a new turn
-keeps the earlier failure visible. Expand the row to inspect each attempt, or switch to
+Wisp waits for exit 0. An intervening edit or reply separates the attempts while Wisp works.
+After completion, a verified check that passed on rerun can join the turn’s activity even
+across edits. Wisp requires the same command and directory, with the rerun starting after
+the failure in the same turn. Open the activity to inspect each attempt, or switch to
 Medium or High. Folding leaves the agent's tool results and saved session history unchanged.
 
 Local presentation preferences save atomically to `~/.wisp/tui.json` (never `settings.json`, RPC,

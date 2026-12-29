@@ -1013,9 +1013,13 @@ pub(crate) fn visible_transcript_rows(
         }
     }
     let tail_budget = visible_lines.saturating_sub(user_rows.len());
-    let grouped = rows
-        .iter()
-        .any(|row| row.kind == TranscriptRowKind::CardGroup || row.group_gutter != RowGutter::None);
+    // Once the disclosure scrolls above the pin, keep using the same row
+    // budget through the answer. Otherwise a single step skips its first lines.
+    let reading_activity = row_cache.has_completed_turn(&state.transcript, user_id);
+    let grouped = reading_activity
+        || rows.iter().any(|row| {
+            row.kind == TranscriptRowKind::CardGroup || row.group_gutter != RowGutter::None
+        });
     let anchored = !viewport.follows_tail() && (grouped || rows.first().is_some_and(|row| {
         let within_output = matches!(row.anchor.position, RowPosition::Card(position)
             if matches!(position.section, crate::transcript_view::CardSection::Omission | crate::transcript_view::CardSection::Detail));
@@ -1956,6 +1960,7 @@ fn selected_browse_rows(
                 source: block.source,
             }),
         BrowseTarget::Entry(_)
+        | BrowseTarget::Turn(_)
         | BrowseTarget::Group(_)
         | BrowseTarget::Subgroup(_)
         | BrowseTarget::Output(_) => rows

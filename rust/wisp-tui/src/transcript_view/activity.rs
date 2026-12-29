@@ -33,7 +33,7 @@ impl Targets {
     }
 }
 
-#[derive(Default, Hash)]
+#[derive(Debug, Default, Hash)]
 pub(super) struct ActivityCounts {
     edits: usize,
     unconfirmed_write: bool,
@@ -64,7 +64,7 @@ impl ActivityCounts {
                 counts.finished += 1;
                 continue;
             };
-            if card.status == ToolStatus::Error {
+            if card.status == ToolStatus::Error && super::groups::routine_miss(card) {
                 if card.name == "read" {
                     counts.missing += 1;
                 } else {

@@ -504,6 +504,18 @@ impl TranscriptEntry {
         &self.searches
     }
 
+    /// A complete reply with retained text, excluding display-only history placeholders.
+    pub fn has_complete_reply_text(&self) -> bool {
+        self.role == TranscriptRole::Assistant
+            && self.state == TranscriptEntryState::Complete
+            && !self.content.trim().is_empty()
+            && (self.history_group.is_none()
+                || (self.content != crate::history::EMPTY_ASSISTANT_MESSAGE
+                    && !self
+                        .content
+                        .ends_with(crate::history::CONTENT_TRUNCATED_MARKER)))
+    }
+
     /// Whether this reply led to a tool call, even one folded into an earlier process card.
     pub fn called_tools(&self) -> bool {
         self.called_tools
@@ -1002,6 +1014,7 @@ impl Transcript {
         }));
         // The entry's last row now leads to the summary row, so cached rows rebuild.
         Self::bump_revision(entry);
+        self.bump_generation();
         self.refresh_run_summaries();
         true
     }
@@ -1042,6 +1055,7 @@ impl Transcript {
         // The entry's last row now leads to or away from the divider, so cached rows
         // rebuild.
         Self::bump_revision(entry);
+        self.bump_generation();
         true
     }
 

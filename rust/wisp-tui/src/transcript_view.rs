@@ -6,6 +6,7 @@ use activity::ActivityCounts;
 mod diagnostics;
 mod groups;
 mod summary;
+mod turns;
 pub(crate) use action::{ActionFamily, ActionMark};
 pub(crate) use groups::{CardGroup, CardGroups};
 
@@ -42,6 +43,8 @@ const OVERSCAN_ROWS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RowPosition {
+    /// Completed activity above the first visible child, independent of its own folds.
+    TurnActivity,
     Header,
     /// Exploration beginning at the same card as its enclosing activity.
     Subgroup,
@@ -114,6 +117,7 @@ pub struct RowAnchor {
 /// messages, their code blocks, and turn change summaries are addressed independently too.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BrowseTarget {
+    Turn(TranscriptEntryId),
     Entry(TranscriptEntryId),
     Group(TranscriptEntryId),
     Subgroup(TranscriptEntryId),
@@ -130,6 +134,7 @@ impl BrowseTarget {
     pub fn entry_id(self) -> TranscriptEntryId {
         match self {
             Self::Entry(id)
+            | Self::Turn(id)
             | Self::Group(id)
             | Self::Subgroup(id)
             | Self::Output(id)
@@ -140,7 +145,9 @@ impl BrowseTarget {
     }
 
     pub fn for_row(row: &TranscriptRow) -> Self {
-        if row.kind == TranscriptRowKind::CardGroup && row.group_gutter != RowGutter::None {
+        if row.anchor.position == RowPosition::TurnActivity {
+            Self::Turn(row.anchor.entry_id)
+        } else if row.kind == TranscriptRowKind::CardGroup && row.group_gutter != RowGutter::None {
             Self::Subgroup(row.anchor.entry_id)
         } else if row.kind == TranscriptRowKind::CardGroup {
             Self::Group(row.anchor.entry_id)
@@ -345,8 +352,7 @@ const ACTION_GAP: &str = " ";
 const PROCESS_LABEL: &str = "Background";
 
 impl TranscriptRow {
-    #[cfg(test)]
-    pub fn plain_text(&self) -> String {
+    pub(crate) fn plain_text(&self) -> String {
         self.spans.iter().map(|span| span.text.as_str()).collect()
     }
 
@@ -1324,6 +1330,7 @@ struct MarkdownCacheEntry {
 
 #[derive(Debug, Default)]
 pub struct TranscriptRowCache {
+    turns: turns::TurnCache,
     rows: HashMap<RowKey, CachedRow>,
     predecessors: HashMap<RowKey, RowAnchor>,
     furthest_content: HashMap<(TranscriptEntryId, u64, bool, usize), RowAnchor>,
@@ -1473,7 +1480,22 @@ impl TranscriptRowCache {
         width: usize,
     ) -> Option<CachedRow> {
         let entry = transcript.entry(anchor.entry_id)?;
+        if matches!(
+            anchor.position,
+            RowPosition::TurnActivity | RowPosition::UserLeadOut
+        ) && let Some(row) = self.turn_row(transcript, anchor, width)
+        {
+            return Some(row);
+        }
         let mut cached = self.layout_row(transcript, entry, anchor, width)?;
+        // Preserve the ordinary spacer in the cache. A completion can add a
+        // speaker and disclosure without changing the prompt's revision.
+        if entry.role == TranscriptRole::User
+            && anchor.position == RowPosition::Spacer
+            && let Some(turn) = self.turn(transcript, entry.id)
+        {
+            cached.next = Some(turn.lead());
+        }
         // A following call can change the emphasis of an entire cached reply. Keep
         // its layout and source anchors intact, including the row the label occupied.
         if cached.row.tone == TranscriptRowTone::Assistant
@@ -3604,7 +3626,17 @@ impl TranscriptRowCache {
     ) -> Option<RowAnchor> {
         let verbosity = self.fold.verbosity();
         let entry = transcript.entry(anchor.entry_id)?;
+        if verbosity == Verbosity::Low
+            && matches!(
+                anchor.position,
+                RowPosition::Header | RowPosition::TurnActivity
+            )
+            && let Some(previous) = self.turn_predecessor(transcript, entry, anchor)
+        {
+            return Some(previous);
+        }
         match anchor.position {
+            RowPosition::TurnActivity => None,
             RowPosition::Subgroup => Some(RowAnchor {
                 entry_id: entry.id,
                 position: RowPosition::Header,
@@ -4018,6 +4050,7 @@ impl TranscriptRowCache {
     /// Rebuilding the whole cache on every page instead re-laid out the viewport at exactly the
     /// moment a paging round trip had already stalled scrolling.
     pub(crate) fn retain_entries(&mut self, transcript: &Transcript) {
+        self.turns.retain_entries(transcript);
         let live = |entry_id| transcript.entry(entry_id).is_some();
         self.rows.retain(|key, cached| {
             live(key.entry_id)
@@ -5743,7 +5776,11 @@ impl TranscriptViewport {
     }
 
     pub(crate) fn reveal_group(&mut self, group: groups::CardGroup<'_>) {
-        self.top = Some(group.anchor);
+        self.reveal_header(group.anchor);
+    }
+
+    pub(crate) fn reveal_header(&mut self, anchor: RowAnchor) {
+        self.top = Some(anchor);
         self.follow_tail = false;
         self.reader_generation = self.reader_generation.wrapping_add(1);
     }
@@ -5805,6 +5842,7 @@ impl TranscriptViewport {
                 block_gap_offset: None,
             });
         }
+        cache.reveal_turn(transcript, entry.id);
         if !matches!(entry.kind, TranscriptEntryKind::Message) {
             cache.fold_mut().reveal_groups(transcript, entry.id);
             cache.fold_mut().expand(anchor.entry_id);
@@ -6055,6 +6093,9 @@ impl TranscriptViewport {
         let Some(top) = top else {
             return Vec::new();
         };
+        if !self.follow_tail && top.position != RowPosition::TurnActivity {
+            cache.reveal_turn(transcript, top.entry_id);
+        }
         let rows = collect_rows(transcript, cache, top, self.width, self.height);
         self.populate_overscan(transcript, cache, top, rows.last().map(|row| row.anchor));
         rows
@@ -6512,6 +6553,12 @@ fn normalize_anchor(
         entry_id: entry.id,
         position: RowPosition::Header,
     });
+    if anchor.position == RowPosition::TurnActivity {
+        return cache
+            .turn(transcript, entry.id)
+            .map(|turn| turn.anchor())
+            .or(lead_row);
+    }
     match (reply_lead_for(entry, verbosity), anchor.position) {
         // A reply that finished with nothing to show draws no rows: resume at the entry
         // after it, or at the end of the one before.
@@ -6631,7 +6678,10 @@ fn normalize_anchor(
         }
         // The lead-out likewise needs its prompt to still be followed by a reply or card; the
         // prompt's own surface padding is the nearest row that exists either way.
-        RowPosition::UserLeadOut if user_lead_out(transcript, entry, verbosity) != Some(anchor) => {
+        RowPosition::UserLeadOut
+            if user_lead_out(transcript, entry, verbosity) != Some(anchor)
+                && cache.turn(transcript, entry.id).is_none() =>
+        {
             Some(
                 match separator_after(&cache.fold, &cache.image_previews, transcript, entry) {
                     Some(spacer) => spacer,
@@ -6832,6 +6882,7 @@ fn row_position_offset(position: RowPosition) -> Option<usize> {
         RowPosition::Markdown(position) => Some(position.output_offset),
         RowPosition::ThoughtContent(offset) => Some(offset),
         RowPosition::Header
+        | RowPosition::TurnActivity
         | RowPosition::Subgroup
         | RowPosition::Evidence(_)
         | RowPosition::ReplyLabel
@@ -13120,6 +13171,231 @@ mod tests {
         result.output_has_exit_status = true;
         transcript.observe_tool_result(result);
         entry
+    }
+
+    #[test]
+    fn completed_turn_folds_between_prompt_and_answer() {
+        for starts_with_tool in [true, false] {
+            let mut transcript = Transcript::default();
+            let mut cache = TranscriptRowCache::default();
+            transcript.append_prompt("Check this".into());
+            if starts_with_tool {
+                finished_read(&mut transcript, "config.toml");
+            }
+            let progress = transcript
+                .complete_message(1, "Tracing callers".into())
+                .unwrap();
+            let read = finished_read(&mut transcript, "lib.rs");
+            let last = finished_read(&mut transcript, "main.rs");
+            transcript.complete_message(2, "Answer".into());
+            assert!(walked_rows(&transcript, &mut cache).contains(&"Tracing callers".into()));
+            assert!(transcript.attach_run_summary(RunTotals::finished(1000, 3)));
+            let (anchors, rows) = walked(&transcript, &mut cache);
+            let turn = anchors
+                .iter()
+                .find(|a| a.position == RowPosition::TurnActivity)
+                .unwrap();
+            assert!(rows.contains(&"Check this".into()) && rows.contains(&"Answer".into()));
+            assert!(!rows.contains(&"Tracing callers".into()));
+            assert!(rows.iter().any(|s| s.starts_with("Activity · Read ")));
+            assert_eq!(rows.last().unwrap(), "1.0s");
+            let mut viewport = TranscriptViewport::default();
+            viewport.set_geometry(&transcript, &mut cache, 32, 8);
+            viewport.reveal_match(
+                &transcript,
+                &mut cache,
+                RowAnchor {
+                    entry_id: progress,
+                    position: RowPosition::Content(0),
+                },
+            );
+            assert_eq!(
+                viewport.visible_rows(&transcript, &mut cache)[0].plain_text(),
+                "Tracing callers"
+            );
+            cache.set_turn_open(turn.entry_id, false);
+            viewport.reveal_match(
+                &transcript,
+                &mut cache,
+                card_anchor(last, CardSection::Detail),
+            );
+            assert!(cache.turn_open(turn.entry_id));
+            assert!(cache.fold().is_group_expanded(read));
+            assert!(walked_rows(&transcript, &mut cache).contains(&"contents".into()));
+            transcript.append_prompt("Next turn".into());
+            cache.set_turn_open(turn.entry_id, false);
+            let rows = walked_rows(&transcript, &mut cache);
+            assert!(rows.contains(&"Answer".into()) && rows.contains(&"Next turn".into()));
+            for verbosity in [Verbosity::Medium, Verbosity::High] {
+                cache.fold_mut().set_verbosity(verbosity);
+                assert!(walked_rows(&transcript, &mut cache).contains(&"Tracing callers".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn completed_turn_keeps_reader_and_explicit_expansion() {
+        for reading in [false, true] {
+            let mut transcript = Transcript::default();
+            transcript.append_prompt("check".into());
+            let progress = transcript.complete_message(1, "Working".into()).unwrap();
+            let first = finished_read(&mut transcript, "lib.rs");
+            finished_read(&mut transcript, "main.rs");
+            let mut cache = TranscriptRowCache::default();
+            let mut viewport = TranscriptViewport::default();
+            viewport.set_geometry(&transcript, &mut cache, 80, 6);
+            if reading {
+                viewport.reveal_entry(first);
+            } else {
+                cache.fold_mut().expand_group(first);
+            }
+            viewport.visible_rows(&transcript, &mut cache);
+            transcript.complete_message(2, "Answer".into());
+            transcript.attach_run_summary(RunTotals::finished(1000, 2));
+            viewport.reduce(TranscriptViewAction::OutputChanged, &transcript, &mut cache);
+            viewport.set_geometry(&transcript, &mut cache, 32, 9);
+            let rows = viewport.visible_rows(&transcript, &mut cache);
+            if reading {
+                assert_eq!(rows[0].anchor.entry_id, first);
+            }
+            assert!(cache.turn_open(progress));
+            assert!(walked_rows(&transcript, &mut cache).contains(&"Working".into()));
+        }
+    }
+
+    #[test]
+    fn completed_turn_requires_clear_success() {
+        for case in [
+            "failed",
+            "cancelled",
+            "ambiguous",
+            "approval",
+            "denied",
+            "background",
+            "running",
+            "failure",
+            "card",
+            "no prompt",
+            "rerun",
+        ] {
+            let mut transcript = Transcript::default();
+            transcript.set_tool_cwd("/project");
+            if case != "no prompt" {
+                transcript.append_prompt("check".into());
+            }
+            if case == "ambiguous" {
+                transcript.complete_message(0, "Earlier answer".into());
+            }
+            transcript.complete_message(1, "Inspecting".into());
+            finished_read(&mut transcript, "a.rs");
+            match case {
+                "background" => {
+                    start_background(&mut transcript, "npm run dev");
+                }
+                "approval" | "denied" | "running" => {
+                    let call = crate::tool_cards::ToolCallInput {
+                        call_id: "test".into(),
+                        name: "bash".into(),
+                        arguments: serde_json::json!({"command":"cargo test"}),
+                        detail_source: crate::tool_detail::ToolDetailSource::None,
+                    };
+                    if case == "running" {
+                        transcript.observe_tool_call(call);
+                    } else {
+                        transcript.observe_approval_requested(call);
+                        if case == "denied" {
+                            transcript.observe_approval_resolved("test", false, None);
+                        }
+                    }
+                }
+                "failure" | "rerun" => {
+                    command_exit(&mut transcript, "a", "cargo test", 101);
+                    transcript.complete_message(2, "Retrying".into());
+                    command_exit(
+                        &mut transcript,
+                        "b",
+                        if case == "failure" {
+                            "cargo test other"
+                        } else {
+                            "cargo test"
+                        },
+                        0,
+                    );
+                }
+                _ => {}
+            }
+            if case != "card" {
+                transcript.complete_message(3, "Answer".into());
+            }
+            let mut totals = RunTotals::finished(1000, 3);
+            if matches!(case, "cancelled" | "failed") {
+                totals.outcome = case.into();
+            }
+            transcript.attach_run_summary(totals);
+            let mut cache = TranscriptRowCache::default();
+            let (anchors, rows) = walked(&transcript, &mut cache);
+            let turn = anchors
+                .iter()
+                .find(|a| a.position == RowPosition::TurnActivity);
+            assert_eq!(turn.is_some(), case == "rerun", "{case} {rows:?}");
+            if let Some(turn) = turn {
+                assert!(
+                    rows.iter()
+                        .any(|s| s.starts_with("1 passed on rerun · Ran 2 commands")),
+                    "{rows:?}"
+                );
+                cache.set_turn_open(turn.entry_id, true);
+                let opened = walked_rows(&transcript, &mut cache);
+                assert!(opened.iter().any(|s| s.contains("exit 101")), "{opened:?}");
+            } else {
+                assert!(rows.contains(&"Inspecting".into()), "{case} {rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn completed_turn_reopens_history_only_with_summary() {
+        use serde_json::json;
+        let mut messages = [
+            json!({"entry_id":"p","role":"user","content":"Question","content_truncated":false,"tool_calls":[]}),
+            json!({"entry_id":"a","role":"assistant","content":"Inspecting","content_truncated":false,
+                "tool_calls":[{"name":"read","call_id":"r","arguments":{"path":"a.rs"},"arguments_truncated":false}]}),
+            json!({"entry_id":"r","role":"tool","tool_name":"read","tool_call_id":"r","content":"body","content_truncated":false,"tool_calls":[],"tool_result":{"status":"done"}}),
+            json!({"entry_id":"b","role":"assistant","content":"Answer","content_truncated":false,"tool_calls":[]}),
+        ];
+        for complete in [false, true] {
+            if complete {
+                messages[3]["run_completed"] =
+                    json!({"outcome":"completed","duration_ms":1200,"tool_calls":1});
+            }
+            let t = crate::history::project_rpc_messages(&messages).unwrap();
+            let (anchors, rows) = walked(&t, &mut TranscriptRowCache::default());
+            assert_eq!(
+                anchors
+                    .iter()
+                    .any(|a| a.position == RowPosition::TurnActivity),
+                complete,
+                "{rows:?}"
+            );
+            assert!(rows.contains(&"Answer".into()));
+        }
+        for (answer, truncated, failed_search) in [
+            ("Answer", false, true),
+            ("", false, false),
+            ("", true, false),
+            ("Partial", true, false),
+        ] {
+            messages[3]["content"] = json!(answer);
+            messages[3]["content_truncated"] = json!(truncated);
+            messages[1]["web_searches"] = if failed_search {
+                json!([{"query":"docs","error":"timeout"}])
+            } else {
+                json!([])
+            };
+            let t = crate::history::project_rpc_messages(&messages).unwrap();
+            let rows = walked_rows(&t, &mut TranscriptRowCache::default());
+            assert!(rows.contains(&"Inspecting".into()), "{rows:?}");
+        }
     }
 
     #[test]

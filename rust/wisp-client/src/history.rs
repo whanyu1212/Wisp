@@ -19,8 +19,8 @@ use crate::transcript::{SharedTranscript, Transcript, TranscriptEntryId};
 pub use wisp_protocol::commands::HISTORY_MESSAGE_LIMIT;
 pub const HISTORY_PAGE_LIMIT: usize = 75;
 const HISTORY_ENTRY_ID_MAX_BYTES: usize = 4 * 1024;
-const CONTENT_TRUNCATED_MARKER: &str = "[content truncated]";
-const EMPTY_ASSISTANT_MESSAGE: &str = "(empty assistant message)";
+pub(crate) const CONTENT_TRUNCATED_MARKER: &str = "[content truncated]";
+pub(crate) const EMPTY_ASSISTANT_MESSAGE: &str = "(empty assistant message)";
 const MISSING_TOOL_RESULT: &str = "No persisted tool result.";
 
 #[derive(Debug, Error)]
