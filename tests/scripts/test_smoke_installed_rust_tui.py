@@ -20,7 +20,7 @@ from scripts import smoke_installed_rust_tui as smoke
 )
 @pytest.mark.parametrize("working_repaints", [0, 2])
 @pytest.mark.parametrize("premature_exit", [False, True])
-@pytest.mark.parametrize(("start_cap", "end_cap"), [("◖", "◗"), ("\ue0b6", "\ue0b4")])
+@pytest.mark.parametrize(("start_cap", "end_cap"), [("◖", "◗"), ("\ue0b6", "\ue0b4"), ("", "")])
 def test_smoke_finishes_when_idle_is_only_incrementally_repainted(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -32,7 +32,7 @@ def test_smoke_finishes_when_idle_is_only_incrementally_repainted(
     start_cap: str,
     end_cap: str,
 ) -> None:
-    """A reply and partial idle hints cannot substitute for the completed repaint."""
+    """A reply and partial composer repaint cannot substitute for the completed frame."""
     (tmp_path / "wisp-tui").write_bytes(b"binary")
     packets: deque[bytes] = deque()
     sent: list[bytes] = []
@@ -52,12 +52,13 @@ def test_smoke_finishes_when_idle_is_only_incrementally_repainted(
         else:
             repaints += 1
             busy = repaints <= working_repaints
-            draft = "Message to steer or follow up…" if busy else "Ask Wisp anything…"
-            hints = "Esc interrupt" if busy else "Ctrl+G\x1b[24;79Hhelp"
+            draft = "Steer Wisp…" if busy else "Ask Wisp anything…"
+            idle_footer = "Ctrl+G\x1b[24;79Hhelp" if start_cap else "Ask"
+            hints = "Esc interrupt" if busy else idle_footer
             # Include a partial frame first: the script must wait for its end.
             complete = frame(
-                f"fake response to: installed wheel smoke\x1b[22;6H{draft}"
-                f"\x1b[24;1H{start_cap}fake{end_cap} /srv/idle  "
+                f"fake response to: installed wheel smoke\x1b[22;4H› {draft}"
+                f"\x1b[24;1H{start_cap}fake{end_cap} /srv/stopping/Escinterrupt  "
                 f"{start_cap}ctx ~42%{end_cap} {hints}".encode()
             )
             packets.extend([complete[:-8], complete[-8:]])

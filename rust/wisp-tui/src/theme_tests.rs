@@ -458,39 +458,33 @@ fn monochrome_diff_bands_show() {
 }
 
 #[test]
-fn plan_border_stays_apart() {
+fn draft_marker_and_padding_follow_terminal_capabilities() {
     use crate::color_depth::ColorDepth;
-    // Plan mode reads from the composer's border alone, so its tint shows apart from the
-    // normal border wherever the theme's warning colour does.
     for theme in theme::themes() {
         for depth in [
             ColorDepth::TrueColor,
             ColorDepth::Ansi256,
             ColorDepth::Ansi16,
         ] {
-            let palette = theme.palette(false).for_depth(depth);
-            let shown = |color| depth.downconvert(color);
-            if shown(palette.warning) == shown(palette.composer_border()) {
-                continue;
+            for no_color in [false, true] {
+                let palette = theme.palette(no_color).for_depth(depth);
+                let plan = palette.draft_marker(palette.warning);
+                if palette.shows_bands() {
+                    assert_eq!(palette.draft_surface().bg, Some(palette.surface));
+                    assert!(
+                        theme::contrast_ratio(plan, palette.surface) >= 4.5,
+                        "{}",
+                        theme.slug
+                    );
+                } else {
+                    assert_eq!(palette.draft_surface(), palette.base());
+                    assert_eq!(plan, palette.warning);
+                }
+                if no_color {
+                    assert!(matches!(plan, Color::Rgb(r, g, b) if r == g && g == b));
+                }
             }
-            assert_ne!(
-                shown(palette.plan_border()),
-                shown(palette.composer_border()),
-                "{} at {depth:?}",
-                theme.slug
-            );
         }
-    }
-    // Without colour the border stays a grey at every depth, so NO_COLOR keeps no hue.
-    for depth in [ColorDepth::TrueColor, ColorDepth::Ansi16] {
-        let border = theme::default_theme()
-            .palette(true)
-            .for_depth(depth)
-            .plan_border();
-        assert!(
-            matches!(border, Color::Rgb(r, g, b) if r == g && g == b),
-            "{border:?} at {depth:?}"
-        );
     }
 }
 

@@ -10,7 +10,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from benchmarks.rust_tui_pty import footer_idle
+from benchmarks.rust_tui_pty import footer_context_ready, footer_idle, quiet_footer
 
 # Shared by the deliberately small inline backends in the PTY tests; use real event
 # models so the Rust projection is checked against Python's complete live wire contract.
@@ -259,8 +259,16 @@ def screen_shows(output: bytes | bytearray, text: str) -> bool:
 
 
 def footer_identity_shows(output: bytes | bytearray, identity: str) -> bool:
-    """Check the model capsule or confirmed Plan mode on the last painted row."""
-    rows = screen_rows(complete_frames(output))
+    """Check the model or confirmed Plan mode on the last painted row."""
+    rows = [row for row in screen_rows(complete_frames(output)) if row.strip()]
+    quiet = quiet_footer(rows)
+    if quiet is not None:
+        model, telemetry = quiet
+        if identity == "plan":
+            return telemetry.endswith(" plan") or telemetry == "plan"
+        if re.match(rf"^{re.escape(identity)}(?: · \S+)? \(last confirmed\)(?: |$)", model):
+            return False
+        return model == identity or model.startswith(f"{identity} ")
     if not rows or "ctx " not in rows[-1]:
         return False
     if identity == "plan":
@@ -297,18 +305,11 @@ def welcome_ready(output: bytes | bytearray) -> bool:
 
     A screen tall enough for the action list shows it in place of the hint line.
     """
-    rendered = rendered_without_spacing(output)
+    rendered = rendered_without_spacing(complete_frames(output))
     return any(
         marker in rendered
         for marker in (b"Browsecommands", b"Typeapromptor/forcommands.", b"/connecttoaddaprovider")
     )
-
-
-_CONTEXT_STATS_READY = re.compile(r"\bctx (?:[▰▱]+ )?~?\d")
-_CONTEXT_PLACEHOLDER = re.compile(r"\bctx ~[…?]")
-_DOCKED_CONTEXT_STATS_READY = re.compile(
-    r"(?:^|[\s│])~?\d+(?:\.\d+)?[KMG]?(?: · \d+%)? context\b.*/context(?=[\s│]|$)"
-)
 
 
 def context_stats_ready(output: bytes | bytearray) -> bool:
@@ -321,13 +322,8 @@ def context_stats_ready(output: bytes | bytearray) -> bool:
     known window), while wider docked side-panel layouts render ``~3K · 30% context ...
     /context`` inside the side panel. Assumes the layout is wide enough to render it.
     """
-    rows = screen_rows(complete_frames(output))
-    footer = next((row for row in reversed(rows) if row.strip()), "")
-    if _CONTEXT_STATS_READY.search(footer) is not None:
-        return True
-    if _CONTEXT_PLACEHOLDER.search(footer) is not None:
-        return False
-    return any(_DOCKED_CONTEXT_STATS_READY.search(row) is not None for row in rows)
+    rows = [row for row in screen_rows(complete_frames(output)) if row.strip()]
+    return footer_context_ready(rows)
 
 
 def complete_logged_commands(path: Path) -> list[dict[str, object]]:

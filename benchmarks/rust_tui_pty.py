@@ -56,11 +56,29 @@ _COMPACT_IDLE = re.compile(
 )
 _WIDE_CONTEXT_PREFIXES = ("◖ctx ", "\ue0b6ctx ")
 _FAKE_MODEL = re.compile(r"^\s*fake(?= \(| · | ?[▶❯›\ue0b0]| {2,})")
+_PLAIN_FAKE_MODEL = re.compile(r"^fake(?: |$)")
 _MODEL_CAPSULE = re.compile(r"^\s*[◖\ue0b6]fake(?: · [^◗\ue0b4]+)?[◗\ue0b4]")
 _IDLE_HINTS = re.compile(
     r"[◖\ue0b6](?:! )?ctx ~?(?:[\d.]+[kKmM%]?|[?…])[◗\ue0b4]\s+"
     r"(?:≥?<?\$[\d.]+\s+)?(?:↑↓ menu │ )?Ctrl\+G help\b"
 )
+_PERMISSION_SCOPE = (
+    r"(?:Ask|Auto \((?:commands|edits)(?:, session)?\)|YOLO(?: \(session\)|/session)?|"
+    r"(?:auto )?(?:cmds|edits)(?:/session)?)"
+)
+_QUIET_SCOPE = re.compile(rf"(?<!⑂)(?:^| )(?:{_PERMISSION_SCOPE}(?: plan)?|plan)$")
+_PLAIN_CONTEXT = re.compile(r"(?<!\S)(?:! )?ctx ~?(?:\d+(?:\.\d+)?[kKmM%]?|[?…])(?= |$)")
+_DOCKED_CONTEXT = re.compile(
+    r"(?:^|[\s│])(?:"
+    r"[] Context +~?\d+(?:\.\d+)?[KMG%]?(?=\s|$)|"
+    r"~?\d+(?:\.\d+)?[KMG]?(?: · \d+%)? context\b.*/context(?=[\s│]|$))"
+)
+_FOOTER_ATTENTION = re.compile(
+    r"(?:^| )(approval|trust|stopping|configuring|working|compacting|✗ error)(?: |$)"
+)
+_ACTIVE_HINT = re.compile(r"(?<!⑂)(?:^| )(Esc(?: interrupt)?|[ny] (?:allow|deny|trust))(?: |$)")
+_WORKSPACE_START = re.compile(r"(?:^| )(?:[⑂\uf418\uf07b] |[/~])")
+_FOOTER_GAP = re.compile(r" {2,}")
 
 
 def parse_history(value: str) -> tuple[int, ...]:
@@ -371,10 +389,67 @@ class PaintedScreen:
         ]
 
 
+def _docked_context_ready(rows: Sequence[str]) -> bool:
+    """Return whether the side panel shows a numeric context reading."""
+    return any(_DOCKED_CONTEXT.search(row) is not None for row in rows)
+
+
+def quiet_footer(rows: Sequence[str]) -> tuple[str, str] | None:
+    """Find the plain footer's identity and telemetry groups on the last screen row."""
+    if not rows:
+        return None
+    row = rows[-1].strip()
+    if row.startswith(("│", "› ", "✦ ", "◖", "\ue0b6")) or _COMPACT_IDLE.match(row):
+        return None
+    context = _PLAIN_CONTEXT.search(row)
+    if context is not None:
+        left = row[: context.start()].rstrip()
+        right = _FOOTER_GAP.split(row[context.start() :], maxsplit=1)[0]
+        if _PLAIN_FAKE_MODEL.match(left) or _QUIET_SCOPE.search(right):
+            return left, right
+        # Backends without a model or permission snapshot can leave only
+        # context on this row. Confirm the idle prompt above the padding.
+        if not left and any(row.lstrip().startswith("› Ask Wisp anything…") for row in rows[-3:-1]):
+            return left, right
+        if left and context.start() - len(left) >= 2:
+            return left, right
+    # A known, docked context reading can replace the entire ctx module. A
+    # subsequent column group belongs to the side panel, beyond the scope.
+    if _docked_context_ready(rows):
+        left, *groups = _FOOTER_GAP.split(row)
+        if groups and (_QUIET_SCOPE.search(groups[0]) or _ACTIVE_HINT.match(groups[0])):
+            return left, groups[0]
+        # A packed footer can leave just one cell between identity and telemetry.
+        packed = _ACTIVE_HINT.search(left) or _QUIET_SCOPE.search(left)
+        if packed:
+            return left[: packed.start()], left[packed.start() :].lstrip()
+        if _PLAIN_FAKE_MODEL.match(left):
+            return left, ""
+    return None
+
+
+def footer_context_ready(rows: Sequence[str]) -> bool:
+    """Return whether the footer or docked panel has a numeric context reading."""
+    if not rows:
+        return False
+    footer = rows[-1]
+    quiet = quiet_footer(rows)
+    if quiet is not None:
+        _, footer = quiet
+        if _PLAIN_CONTEXT.match(footer) is None:
+            return _docked_context_ready(rows)
+    if "ctx " in footer:
+        return _CONTEXT_READING.search(footer) is not None
+    return _docked_context_ready(rows)
+
+
 def welcome_ready(rows: Sequence[str]) -> bool:
     """Check for the connected welcome screen with resolved context and an idle footer."""
 
-    if not footer_idle(rows) or _CONTEXT_READING.search(rows[-1]) is None:
+    if not footer_idle(rows) or not footer_context_ready(rows):
+        return False
+    quiet = quiet_footer(rows)
+    if quiet is not None and _PLAIN_FAKE_MODEL.match(quiet[0]) is None:
         return False
     # Wide footers always show the fake model once connected. Compact layouts may
     # omit it, so they rely on the connected welcome screen and resolved context.
@@ -388,7 +463,7 @@ def welcome_ready(rows: Sequence[str]) -> bool:
         return False
     if any("Connect a provider" in row or "/connect to add a provider" in row for row in rows):
         return False
-    return any(marker in "".join(row.split()) for row in rows for marker in _READY_MARKERS)
+    return any(marker in "".join(row.split()) for row in rows[:-1] for marker in _READY_MARKERS)
 
 
 def footer_idle(rows: Sequence[str]) -> bool:
@@ -407,7 +482,17 @@ def footer_idle(rows: Sequence[str]) -> bool:
         # Status comes before the workspace. A branch can itself be called "stopping".
         prefix = re.split(r"[⑂\uf418\uf07b] ", rows[-1][: idle.start()], maxsplit=1)[0]
         return not re.search(r"(?:^|\s)(stopping|configuring|✗ error)(?:\s|$)", prefix)
-    return _COMPACT_IDLE.match(rows[-1]) is not None
+    if _COMPACT_IDLE.match(rows[-1]) is not None:
+        return True
+    quiet = quiet_footer(rows)
+    if quiet is None:
+        return False
+    identity, telemetry = quiet
+    if len(rows) >= 2 and rows[-2].lstrip().startswith("› Steer Wisp…"):
+        return False
+    workspace = _WORKSPACE_START.search(identity)
+    status = identity[: workspace.start()] if workspace else identity
+    return _FOOTER_ATTENTION.search(status) is None and _ACTIVE_HINT.search(telemetry) is None
 
 
 def history_ready(output: str, history_marker_seen: bool) -> bool:

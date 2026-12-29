@@ -28,7 +28,6 @@ import json
 import math
 import os
 import pty
-import re
 import select
 import struct
 import sys
@@ -58,6 +57,7 @@ from benchmarks.rust_tui_pty import (
     distribution,
     drain_available,
     elapsed_ms,
+    footer_context_ready,
     footer_idle,
     history_ready,
     kill_process_group,
@@ -73,7 +73,6 @@ from benchmarks.support import environment
 
 _PROBE_PROMPT = "WispProbe42"
 _PROBE_REPLY = f"fake response to: {_PROBE_PROMPT}"
-_CONTEXT_READING = re.compile(r"\bctx\s+(?:[▰▱]+\s*)?~?[0-9]")
 _REQUIRED_STAGES = frozenset(
     (
         "python.page_read",
@@ -526,13 +525,13 @@ class _HydrationPaint:
                     return
 
     def _observe_prompt(self, screen: PaintedScreen, now_ns: int) -> None:
-        footer = screen.rows()[-2:]
+        rows = screen.rows()
         if self.submitted_ns is None:
-            self.context_measured = any(_CONTEXT_READING.search(row) for row in footer)
+            self.context_measured = footer_context_ready(rows)
             return
         if self.reply_ns is None and screen.shows(_PROBE_REPLY):
             self.reply_ns = now_ns
-        if self.reply_ns is not None and footer_idle(footer):
+        if self.reply_ns is not None and footer_idle(rows):
             self.reply_idle = True
 
     def submit_if_ready(self, terminal_fd: int, profile_dir: Path | None) -> None:

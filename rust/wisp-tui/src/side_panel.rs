@@ -446,6 +446,25 @@ impl SidePanel {
         (!surface.is_empty()).then_some(surface.x)
     }
 
+    /// The footer can omit a duplicate reading only if its heading is on screen.
+    pub(crate) fn context_visible(&self) -> bool {
+        let painted = self.painted.borrow();
+        let first = self.scroll.get();
+        let visible = first..first + usize::from(painted.area.height);
+        self.mode == PanelMode::LiveWork
+            && !self.output_view.expanded()
+            && !self.timeline_active()
+            && painted.actions.iter().any(|hit| {
+                matches!(
+                    hit.action,
+                    PanelAction::Toggle(Disclosure::Section {
+                        section: Section::Context,
+                        ..
+                    })
+                ) && visible.contains(&hit.line)
+            })
+    }
+
     pub(crate) fn visible(&self) -> bool {
         self.docked() || self.overlay_open()
     }
@@ -3343,16 +3362,31 @@ mod tests {
     }
 
     #[test]
-    fn docked_footer_omits_duplicate_cost() {
-        let rows = screen(&session(), &mut SidePanel::default(), 200);
+    fn docked_footer_omits_only_visible_telemetry() {
+        let mut quiet = session();
+        quiet.context.budget.as_mut().unwrap().observed_tokens = Some(61_400);
+        quiet.context.stats.as_mut().unwrap().context = quiet.context.budget.clone().unwrap();
+        let rows = screen(&quiet, &mut SidePanel::default(), 200);
         let conversation = |row: &str| {
             row.chars()
                 .take(usize::from(200 - auto_width(200)))
                 .collect::<String>()
         };
-        assert!(conversation(&rows[rows.len() - 2]).contains("──╯"));
+        assert!(conversation(&rows[rows.len() - 2]).trim().is_empty());
         assert!(!conversation(rows.last().unwrap()).contains('$'));
-        assert!(conversation(rows.last().unwrap()).contains("ctx"));
+        assert!(rows.iter().any(|row| row.contains("Context")));
+        assert!(!conversation(rows.last().unwrap()).contains("ctx"));
+        let mut panel = SidePanel {
+            mode: PanelMode::Files,
+            ..Default::default()
+        };
+        let files = screen(&quiet, &mut panel, 200);
+        assert!(conversation(files.last().unwrap()).contains("ctx"));
+        let high = screen(&session(), &mut SidePanel::default(), 200);
+        assert!(
+            conversation(high.last().unwrap()).contains("! ctx"),
+            "{high:?}"
+        );
     }
 
     #[test]

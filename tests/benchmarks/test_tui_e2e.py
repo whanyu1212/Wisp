@@ -188,6 +188,28 @@ def test_ready_accepts_compact_footer(footer: str) -> None:
     assert not rust_tui_pty.welcome_ready(["Ask Wisp anything", footer.split("ctx")[0]])
 
 
+@pytest.mark.parametrize("scope", ["", " Ask", " Auto (edits, session)"])
+def test_ready_recognizes_quiet_footer(scope: str) -> None:
+    rows = ["› Ask Wisp anything…", f"fake · high    ctx ~30% ↑↓ menu │ Ctrl+G help{scope}"]
+    assert rust_tui_pty.welcome_ready(rows)
+    assert not rust_tui_pty.welcome_ready([rows[0], rows[1].replace("~30%", "~…")])
+    assert not rust_tui_pty.welcome_ready([rows[0], rows[1].replace("fake · high", "")])
+    assert not rust_tui_pty.welcome_ready([rows[0], f"fake    ctx ~30% Esc interrupt{scope}"])
+
+
+def test_last_reply_settles_with_docked_context() -> None:
+    screen = rust_tui_pty.PaintedScreen()
+    reply = rust_tui_e2e._ReplyProgress()
+    frame = (
+        f"\x1b[6;3Hfake response to: {rust_tui_pty.START_TOKEN} {rust_tui_e2e.FINAL_TOKEN}"
+        "\x1b[10;110H Context   ~30%\x1b[24;1Hfake · high"
+        "\x1b[24;110HTab focus · Ctrl+P hide"
+    )
+    for _ in screen.replay(_frame(frame.encode())):
+        reply.observe(screen.rows(), 10)
+    assert (reply.first_ns, reply.final_ns, reply.settled_ns) == (10, 10, 10)
+
+
 @pytest.mark.process
 def test_post_fork_setup_failure_reaps_the_blocked_child(
     monkeypatch: pytest.MonkeyPatch,
