@@ -170,7 +170,9 @@ def test_bash_withholds_provider_keys(
 
     async def run() -> ToolResult:
         try:
-            arguments = {"operation": operation, "command": command, "yield_seconds": 10}
+            arguments: dict[str, object] = {"operation": operation, "command": command}
+            if operation == "start":
+                arguments["yield_seconds"] = 10
             return await bash.run(arguments, ToolContext(cwd=tmp_path))
         finally:
             await bash.aclose()
@@ -196,7 +198,9 @@ def test_bash_exports_scratch_folder(
     async def run() -> ToolResult:
         try:
             command = _print_environment("WISP_SCRATCH_DIR")
-            arguments = {"operation": operation, "command": command, "yield_seconds": 10}
+            arguments: dict[str, object] = {"operation": operation, "command": command}
+            if operation == "start":
+                arguments["yield_seconds"] = 10
             return await bash.run(arguments, context)
         finally:
             await bash.aclose()

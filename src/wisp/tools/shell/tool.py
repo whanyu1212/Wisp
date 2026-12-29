@@ -7,7 +7,7 @@ import math
 import os
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Final, Literal, cast, overload
 
@@ -70,7 +70,20 @@ _SHORT_POLL_NOTICE = (
 )
 
 BashOperation = Literal["run", "start", "poll", "cancel"]
-_BASH_OPERATIONS: Final = frozenset({"run", "start", "poll", "cancel"})
+_FIELDS: Final[dict[BashOperation, tuple[str, ...]]] = {
+    "run": ("command", "cwd", "timeout"),
+    "start": ("command", "cwd", "lifetime_seconds", "yield_seconds", "until", "notify_on_exit"),
+    "poll": ("process_id", "wait_seconds", "until"),
+    "cancel": ("process_id",),
+}
+
+
+@dataclass(frozen=True)
+class _StartOptions:
+    lifetime: float
+    initial_wait: float
+    until: PollUntil
+    notify: bool
 
 
 class BashTool:
@@ -101,6 +114,7 @@ class BashTool:
     )
     input_schema: ToolInputSchema = {
         "type": "object",
+        "additionalProperties": False,
         "properties": {
             "operation": {
                 "type": "string",
@@ -166,8 +180,8 @@ class BashTool:
                 "enum": ["output", "exit"],
                 "default": "output",
                 "description": (
-                    "When operation=poll returns: 'output' (next output chunk) or 'exit' "
-                    "(wait until completion or wait_seconds elapses)."
+                    "For start and poll, return on 'output' (next chunk) or 'exit' (completion), "
+                    "bounded by yield_seconds or wait_seconds respectively."
                 ),
             },
             "notify_on_exit": {
@@ -275,9 +289,25 @@ class BashTool:
             self._prune_process_grants()
             self._process_grants[process_id] = context.process_authority
 
+    def check_arguments(self, arguments: ToolArguments) -> str | None:
+        """Reject invalid shell proposals before asking for permission."""
+        try:
+            operation = _validate_fields(arguments)
+            if operation == "run":
+                _run_timeout(arguments)
+            elif operation == "start":
+                _start_options(arguments)
+            elif operation == "poll":
+                _poll_wait(arguments)
+                _poll_until(arguments)
+        except ToolArgumentError as exc:
+            return str(exc)
+        return None
+
     async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
         sandbox = context.command_sandbox
         try:
+            operation = _validate_fields(arguments)
             context = command_context(arguments, context)
             authority = context.process_authority
             if authority is not None:
@@ -288,15 +318,16 @@ class BashTool:
                 ):
                     raise ToolError("Automatic process control no longer owns this job.")
             with activate_seatbelt(sandbox):
-                return await self._dispatch(arguments, context)
+                return await self._dispatch(operation, arguments, context)
         finally:
             # No-op once _create_shell_process claimed the ephemeral dir onto the process;
             # guarantees cleanup on any pre-spawn validation, capacity, or launch error.
             if sandbox is not None:
                 sandbox.cleanup()
 
-    async def _dispatch(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
-        operation = _bash_operation(arguments)
+    async def _dispatch(
+        self, operation: BashOperation, arguments: ToolArguments, context: ToolContext
+    ) -> ToolResult:
         if operation == "run":
             return await self._run_to_completion(arguments, context)
         if operation == "start":
@@ -309,12 +340,7 @@ class BashTool:
         self, arguments: ToolArguments, context: ToolContext
     ) -> ToolResult:
         command = _required_string(arguments, "command")
-        timeout = _optional_int(arguments, "timeout", default=_DEFAULT_BASH_TIMEOUT_SECONDS)
-        if timeout is None or not 1 <= timeout <= _MAX_BASH_TIMEOUT_SECONDS:
-            raise ToolArgumentError(
-                f"bash.timeout must be from 1 to {_MAX_BASH_TIMEOUT_SECONDS} seconds; "
-                "use operation=start for longer commands"
-            )
+        timeout = _run_timeout(arguments)
 
         if self._process_supervisor is None:
             # Preserve the direct-construction and monkeypatch seam used by
@@ -429,46 +455,27 @@ class BashTool:
     async def _start(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
         supervisor = self._require_process_supervisor("start")
         command = _required_string(arguments, "command")
-        lifetime_seconds = _optional_number(
-            arguments,
-            "lifetime_seconds",
-            default=_DEFAULT_MANAGED_LIFETIME_SECONDS,
-        )
-        yield_seconds = _optional_number(
-            arguments,
-            "yield_seconds",
-            default=_DEFAULT_MANAGED_YIELD_SECONDS,
-        )
-        if lifetime_seconds is None or not 0 < lifetime_seconds <= _MAX_MANAGED_LIFETIME_SECONDS:
-            raise ToolArgumentError(
-                "bash.lifetime_seconds must be greater than zero and at most "
-                f"{_MAX_MANAGED_LIFETIME_SECONDS}"
-            )
-        if yield_seconds is None or not 0 <= yield_seconds <= _MAX_MANAGED_WAIT_SECONDS:
-            raise ToolArgumentError(
-                f"bash.yield_seconds must be from 0 to {_MAX_MANAGED_WAIT_SECONDS}"
-            )
-        until = _poll_until(arguments)
-        notify_on_exit = _optional_bool(arguments, "notify_on_exit", default=False)
-
+        options = _start_options(arguments)
         process_id = await supervisor.start(
             command,
             cwd=context.cwd,
-            timeout=lifetime_seconds,
+            timeout=options.lifetime,
             max_retained_bytes=context.max_output_bytes,
             max_retained_lines=context.max_output_lines,
             env=_command_environment(context),
-            notify_on_exit=notify_on_exit,
+            notify_on_exit=options.notify,
         )
         self._remember_process(process_id, context)
         try:
-            update = await supervisor.poll(process_id, wait_seconds=yield_seconds, until=until)
+            update = await supervisor.poll(
+                process_id, wait_seconds=options.initial_wait, until=options.until
+            )
         except asyncio.CancelledError:
             with anyio.CancelScope(shield=True):
                 await supervisor.cancel(process_id)
             raise
         result = await _managed_update_result(update, context=context)
-        if not notify_on_exit or update.state != "running":
+        if not options.notify or update.state != "running":
             return result
         notice = _EXIT_NOTICE_PROMISED if supervisor.has_exit_listener else _EXIT_NOTICE_UNAVAILABLE
         return replace(result, text=f"{result.text}\n{notice}")
@@ -476,15 +483,7 @@ class BashTool:
     async def _poll(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
         supervisor = self._require_process_supervisor("poll")
         process_id = _required_string(arguments, "process_id")
-        wait_seconds = _optional_number(
-            arguments,
-            "wait_seconds",
-            default=_DEFAULT_MANAGED_WAIT_SECONDS,
-        )
-        if wait_seconds is None or not 0 <= wait_seconds <= _MAX_MANAGED_WAIT_SECONDS:
-            raise ToolArgumentError(
-                f"bash.wait_seconds must be from 0 to {_MAX_MANAGED_WAIT_SECONDS}"
-            )
+        wait_seconds = _poll_wait(arguments)
         update = await supervisor.poll(
             process_id, wait_seconds=wait_seconds, until=_poll_until(arguments)
         )
@@ -534,15 +533,78 @@ def _poll_until(arguments: ToolArguments) -> PollUntil:
     return value
 
 
-def _bash_operation(arguments: ToolArguments) -> BashOperation:
-    value = arguments.get("operation")
-    if value is None:
-        return "run"
+def _validate_fields(arguments: ToolArguments) -> BashOperation:
+    """Validate the same fields at preflight and direct dispatch, without filesystem access."""
+    value = arguments.get("operation", "run")
     if not isinstance(value, str):
         raise ToolArgumentError("bash.operation must be a string")
-    if value not in _BASH_OPERATIONS:
+    if value not in _FIELDS:
         raise ToolArgumentError("bash.operation must be one of: run, start, poll, cancel")
-    return cast(BashOperation, value)
+    operation = value
+    allowed = _FIELDS[operation]
+    if any(key != "operation" and key not in allowed for key in arguments):
+        # Even an unknown field name can contain sensitive data.
+        raise ToolArgumentError(
+            f"Unexpected argument for bash.operation={operation}. "
+            f"Allowed fields: operation, {', '.join(allowed)}."
+        )
+    for name in allowed:
+        if name in arguments and arguments[name] is None:
+            raise ToolArgumentError(f"bash.{name} cannot be null")
+    required = "command" if operation in ("run", "start") else "process_id"
+    _check_string(arguments, required)
+    if "cwd" in arguments:
+        _check_string(arguments, "cwd")
+    return operation
+
+
+def _check_string(arguments: ToolArguments, key: str) -> None:
+    if "\x00" in _required_string(arguments, key):
+        raise ToolArgumentError(f"bash.{key} cannot contain NUL")
+
+
+def _run_timeout(arguments: ToolArguments) -> int:
+    timeout = _optional_int(arguments, "timeout", default=_DEFAULT_BASH_TIMEOUT_SECONDS)
+    if timeout is None or not 1 <= timeout <= _MAX_BASH_TIMEOUT_SECONDS:
+        raise ToolArgumentError(
+            f"bash.timeout must be from 1 to {_MAX_BASH_TIMEOUT_SECONDS} seconds; "
+            "use operation=start for longer commands"
+        )
+    return timeout
+
+
+def _start_options(arguments: ToolArguments) -> _StartOptions:
+    lifetime_seconds = _optional_number(
+        arguments,
+        "lifetime_seconds",
+        default=_DEFAULT_MANAGED_LIFETIME_SECONDS,
+    )
+    yield_seconds = _optional_number(
+        arguments,
+        "yield_seconds",
+        default=_DEFAULT_MANAGED_YIELD_SECONDS,
+    )
+    if lifetime_seconds is None or not 0 < lifetime_seconds <= _MAX_MANAGED_LIFETIME_SECONDS:
+        raise ToolArgumentError(
+            "bash.lifetime_seconds must be greater than zero and at most "
+            f"{_MAX_MANAGED_LIFETIME_SECONDS}"
+        )
+    if yield_seconds is None or not 0 <= yield_seconds <= _MAX_MANAGED_WAIT_SECONDS:
+        raise ToolArgumentError(f"bash.yield_seconds must be from 0 to {_MAX_MANAGED_WAIT_SECONDS}")
+    until = _poll_until(arguments)
+    notify_on_exit = _optional_bool(arguments, "notify_on_exit", default=False)
+    return _StartOptions(lifetime_seconds, yield_seconds, until, notify_on_exit)
+
+
+def _poll_wait(arguments: ToolArguments) -> float:
+    wait_seconds = _optional_number(
+        arguments,
+        "wait_seconds",
+        default=_DEFAULT_MANAGED_WAIT_SECONDS,
+    )
+    if wait_seconds is None or not 0 <= wait_seconds <= _MAX_MANAGED_WAIT_SECONDS:
+        raise ToolArgumentError(f"bash.wait_seconds must be from 0 to {_MAX_MANAGED_WAIT_SECONDS}")
+    return wait_seconds
 
 
 def _optional_number(
@@ -556,7 +618,10 @@ def _optional_number(
         return default
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ToolArgumentError(f"bash.{name} must be a number")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ToolArgumentError(f"bash.{name} must be finite") from exc
     if not math.isfinite(number):
         raise ToolArgumentError(f"bash.{name} must be finite")
     return number
