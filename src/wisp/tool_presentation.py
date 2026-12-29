@@ -17,6 +17,7 @@ _FAILURE_REASONS: Final[dict[ToolFailureCode, str]] = {
     "not_found": "Path or resource not found",
     "path_outside_workspace": "Path outside workspace",
     "policy_denied": "Blocked by policy",
+    "resource_limit": "Resource limit reached",
     "stale_input": "Stale input",
     "timeout": "Timed out",
     "unknown_tool": "Unknown tool",

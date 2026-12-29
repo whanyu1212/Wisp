@@ -254,8 +254,7 @@ def test_capacity_error_names_held_processes(tmp_path: Path) -> None:
     async def run() -> tuple[list[str], str]:
         supervisor = ProcessSupervisor(max_processes=2)
         try:
-            # Each marker leads its command: the list shortens long commands, and the
-            # interpreter path alone can fill the shortened length on CI.
+            # A capacity error can reach the model. Identify holders without echoing commands.
             held = [
                 await supervisor.start(
                     f"echo job{index} && {python_command('import time; time.sleep(10)')}",
@@ -274,4 +273,29 @@ def test_capacity_error_names_held_processes(tmp_path: Path) -> None:
 
     assert message.startswith("Cannot start command: managed process limit (2) reached.")
     for index, process_id in enumerate(held, start=1):
-        assert f"{process_id} (running): echo job{index} && " in message
+        assert f"{process_id} (running)" in message
+        assert f"echo job{index}" not in message
+
+
+def test_capacity_error_does_not_disclose_previous_session(tmp_path: Path) -> None:
+    async def run() -> None:
+        supervisor = ProcessSupervisor(max_processes=1)
+        try:
+            held = await supervisor.start(
+                python_command("print('private')"), cwd=tmp_path, timeout=5
+            )
+            with anyio.fail_after(5):
+                while supervisor.output_tail(held)[0].state == "running":
+                    await anyio.sleep(0.01)
+            await supervisor.cancel_all()
+            supervisor.unlist_all()
+            with pytest.raises(ToolError, match="managed process limit") as caught:
+                await supervisor.start("echo blocked", cwd=tmp_path, timeout=5)
+            assert held not in str(caught.value)
+            assert "private" not in str(caught.value)
+            assert caught.value.recovery_hint and "poll" not in caught.value.recovery_hint.lower()
+            assert (await supervisor.poll(held)).stdout == "private\n"
+        finally:
+            await supervisor.aclose()
+
+    anyio.run(run)

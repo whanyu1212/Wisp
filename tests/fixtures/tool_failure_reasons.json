@@ -58,6 +58,13 @@
   {
     "is_error": true,
     "exit_code": null,
+    "failure_code": "resource_limit",
+    "process_state": null,
+    "expected": "Resource limit reached"
+  },
+  {
+    "is_error": true,
+    "exit_code": null,
     "failure_code": "stale_input",
     "process_state": null,
     "expected": "Stale input"

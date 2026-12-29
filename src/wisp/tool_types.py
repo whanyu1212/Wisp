@@ -12,6 +12,7 @@ ToolFailureCode = Literal[
     "not_found",
     "path_outside_workspace",
     "policy_denied",
+    "resource_limit",
     "stale_input",
     "timeout",
     "unknown_tool",

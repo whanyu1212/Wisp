@@ -1224,19 +1224,26 @@ class ProcessSupervisor:
         """
 
         held = [
-            f"{managed.process_id} ({managed.state}): {_command_summary(managed.command)}"
+            f"{managed.process_id} ({managed.state})"
             for managed in self._managed.values()
+            if _visible(managed)
         ]
+        if held:
+            hint = "Poll a listed process by process_id until it finishes, then retry."
+        elif self._one_shot:
+            hint = "Wait for a running command to finish before retrying."
+        else:
+            hint = "No jobs are visible here. Check the session or restart Wisp before retrying."
         if self._one_shot:
             held.append(f"{len(self._one_shot)} one-shot command(s) still running")
+        message = f"Cannot start command: managed process limit ({self._max_processes}) reached."
+        if held:
+            message += f" Held by: {'; '.join(held)}"
         return ToolError(
-            f"Cannot start command: managed process limit ({self._max_processes}) reached. "
-            f"Held by: {'; '.join(held)}",
+            message,
+            failure_code="resource_limit",
             retryable=True,
-            recovery_hint=(
-                "Poll a finished process or cancel one you no longer need by its "
-                "process_id, then retry."
-            ),
+            recovery_hint=hint,
         )
 
     async def _terminate_one_shot(

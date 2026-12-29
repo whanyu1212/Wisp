@@ -28,6 +28,7 @@ pub(crate) fn failure_reason(
         Some("not_found") => "Path or resource not found",
         Some("path_outside_workspace") => "Path outside workspace",
         Some("policy_denied") => "Blocked by policy",
+        Some("resource_limit") => "Resource limit reached",
         Some("stale_input") => "Stale input",
         Some("timeout") => "Timed out",
         Some("unknown_tool") => "Unknown tool",
