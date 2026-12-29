@@ -184,6 +184,18 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.24.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.24.0`.
+Each `RpcSkillCatalogEntry` now includes `prerequisites`. Accept `null` as well as an object.
+Keep declared commands (`found`, `missing`) separate from `allowed-tools` hints
+(`hints_found`, `hints_missing`). Neither grants permission to run a command.
+
+A repeated `skill` call can return a reminder instead of the full text. Pass `refresh: true`
+to request the text again. Session entries remain at version 6 and event envelopes at
+version 1. No migration is required. See [skills](../guide/skills.md) and the
+[0.24.0 release checklist](../maintainers/releases/0.24.0-release.md).
+
 ## Wisp 0.23.1 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.23.1`.
