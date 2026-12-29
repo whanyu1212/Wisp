@@ -600,8 +600,13 @@ def _command_exit_notice(command: str, exit_code: int, stdout: str, stderr: str)
         stderr (str): Captured standard error.
 
     Returns:
-        str | None: A fixed hint for a likely broken pipe or empty search.
+        str | None: A fixed hint for a possible launch failure, broken pipe or empty search.
     """
+    if exit_code in (126, 127):
+        return (
+            "[If a command could not start, check its name, PATH, permissions and local "
+            "alternatives before retrying. Programs can also return this code themselves.]"
+        )
     if exit_code not in (1, 141) or stderr or len(command) > 2048:
         return None
     # Avoid attributing the status of another command to grep. Quoted regex alternation

@@ -26,6 +26,10 @@ class SkillTool:
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Name from the available skills index"},
+            "refresh": {
+                "type": "boolean",
+                "description": "Return full text even if unchanged and already in context",
+            },
             "resource": {
                 "type": "string",
                 "description": "Optional relative resource path; omit to load SKILL.md",
@@ -41,6 +45,8 @@ class SkillTool:
         name = arguments.get("name")
         if type(name) is not str or not name:
             raise ToolError("skill.name must be a non-empty string")
+        if type(arguments.get("refresh", False)) is not bool:
+            raise ToolError("skill.refresh must be a boolean")
         raw_resource = arguments.get("resource")
         if raw_resource is not None and type(raw_resource) is not str:
             raise ToolError("skill.resource must be a string")

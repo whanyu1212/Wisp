@@ -269,6 +269,8 @@ class RunRow:
     model_requests: int | None = None
     tool_rounds: int | None = None
     nonzero_exits: int | None = None
+    repeated_failures: int | None = None
+    skill_reuses: int | None = None
 
 
 @dataclass(slots=True)
@@ -886,6 +888,8 @@ def _row(
         tool_calls=dict(measured.tool_calls),
         tool_errors=dict(measured.tool_errors),
         nonzero_exits=measured.nonzero_exits,
+        repeated_failures=measured.repeated_failures,
+        skill_reuses=measured.skill_reuses,
         reruns=measured.reruns(),
         used_read_output=measured.tool_calls["read_output"] > 0,
         input_tokens=measured.input_tokens,

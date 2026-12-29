@@ -124,6 +124,12 @@ names and descriptions to model context. The model can call `skill` with `name` 
 `SKILL.md` instructions, or add a forward-slash `resource` path to read a supporting file inside the
 same skill directory.
 
+When the model requests the same skill and resource again, Wisp rereads it and checks the last
+64 messages of the active conversation. If an earlier complete result matches the rendered text
+exactly, Wisp returns a short reminder instead of another copy. Changed or truncated results are
+not shortened. The model can pass `refresh: true` to request the text again within the usual
+output limits. Explicit `/skill:name` invocations always expand normally.
+
 Loaded content is delimited and labeled as subordinate task guidance; it cannot override Wisp's core
 policy, the user's request, or runtime controls. Enable the tool with `--allow-read-tools`,
 `--allow-tool skill`, or `--all-tools`, following the same exposure rules as other tools. Print mode

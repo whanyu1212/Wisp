@@ -17,8 +17,8 @@ COMMAND_GUIDANCE_NOTICE = (
 )
 _HEADER = f"""[WISP AGENT SKILLS]
 {SKILL_GUIDANCE_NOTICE}
-Call the skill tool with a listed name when the task matches its description. Use resource only for
-relative supporting files."""
+Use the skill tool for matching tasks. Reuse complete instructions already in context unless they
+may have changed or the user asks to reload. Use resource only for relative supporting files."""
 _OMITTED = "[additional skills omitted]"
 
 

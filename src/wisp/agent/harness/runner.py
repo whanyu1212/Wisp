@@ -116,6 +116,10 @@ class AgentHarness:
         """Return a detached transcript snapshot, including nested message data."""
         return tuple(detached_message(message) for message in self._messages)
 
+    def recent_messages(self, limit: int) -> tuple[Message, ...]:
+        """Detach only the requested tail of the current transcript, including replacements."""
+        return tuple(detached_message(row) for row in self._messages[-limit:]) if limit > 0 else ()
+
     @property
     def is_running(self) -> bool:
         """Return whether a prompt or continuation is active."""
