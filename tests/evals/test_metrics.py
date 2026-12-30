@@ -396,6 +396,7 @@ class _ReadTool:
     [
         ("x = ascii('a')", "type: unresolved-reference"),
         ("raise ValueError('stop here')", "runtime: ValueError"),
+        ("import json\njson.loads('not JSON')", "runtime: JSONDecodeError"),
         # A tool call that fails inside a helper under `gather` raises in the script.
         (
             "import asyncio\n"
@@ -405,7 +406,7 @@ class _ReadTool:
             "runtime: RuntimeError",
         ),
     ],
-    ids=["type", "runtime", "failed-call"],
+    ids=["type", "runtime", "json", "failed-call"],
 )
 def test_real_script_failure_named(tmp_path: Path, code: str, reason: str) -> None:
     """The reason is read from the text codemode writes, so a real run supplies it."""

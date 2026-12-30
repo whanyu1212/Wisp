@@ -12,7 +12,7 @@ would have exposed, so the proxy can reach nothing a direct call could not.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -302,21 +302,21 @@ class McpDescribeTool:
             "Input schema: "
             + json.dumps(entry.tool.input_schema, ensure_ascii=False, separators=(",", ":")),
         ]
-        output_schema = getattr(entry.tool, "output_schema", None)
-        receives = None
-        if isinstance(output_schema, dict):
+        declared = getattr(entry.tool, "output_schema", None)
+        output_schema = dict(declared) if isinstance(declared, Mapping) else None
+        if output_schema is not None:
             lines.append(
                 "Output schema: "
                 + json.dumps(output_schema, ensure_ascii=False, separators=(",", ":"))
             )
-            if not callable_by_name(entry.tool):
-                receives = "A codemode script calls this tool via mcp_call and receives text."
-            else:
-                receives = script_receives(entry.name, output_schema)
-            if receives:
-                lines.append(receives)
+        receives = script_receives(
+            entry.name,
+            output_schema,
+            via_mcp_call=not callable_by_name(entry.tool),
+        )
+        lines.append(receives)
         result = _bounded("\n".join(lines), context)
-        if result.truncated and receives:
+        if result.truncated:
             # Keep the return contract visible when schemas exhaust the output budget.
             lines.insert(1, lines.pop())
             return _bounded("\n".join(lines), context)

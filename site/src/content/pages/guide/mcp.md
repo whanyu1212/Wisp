@@ -334,8 +334,13 @@ for the return shape. For example, when `data` is a dictionary with a required
 tool returns an unwrapped list, use `data[:3]`. Use `str(data)[:200]` for a short
 text preview of a dictionary.
 
-The `mcp_call` wrapper returns text. Only parse text with `json.loads` when the tool
-documents JSON output. These two inventory calls return JSON text.
+Start with `tool_describe(name=...)`. A null `output_schema` means the script
+receives text. There are no child paths under that schema. If a large schema was
+omitted, follow its `schema_path` in `omitted_fields` instead.
+
+The `mcp_call` wrapper also returns text. Only parse text with `json.loads` when the tool
+documents JSON output. Catch `ValueError` to keep working with the original text if
+decoding fails. These two inventory calls return JSON text.
 
 ```python
 import asyncio

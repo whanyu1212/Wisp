@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 import anyio
 import pytest
@@ -28,7 +30,7 @@ class _Tool:
     summary: str
     server_name: str = "inventory"
     safety: ToolSafety = "read"
-    output_schema: dict[str, object] | None = None
+    output_schema: Mapping[str, object] | None = None
     input_schema: ToolInputSchema = field(
         default_factory=lambda: {
             "type": "object",
@@ -316,3 +318,30 @@ def test_array_preview_is_scoped_to_named_scripts(tmp_path: Path, proxy: bool) -
         assert ('data["workflow_runs"][:3]' in text) == (not proxy)
         if proxy:
             assert "mcp_call" in text and "text" in text
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+def test_text_only_discovery_agrees_before_invocation(tmp_path: Path, proxy: bool) -> None:
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    tool = _Tool("list-issues" if proxy else "list_issues", "List issues.")
+    mcp = McpDescribeTool(McpCatalog.from_tools([tool]))
+    entry = DiscoveryEntry(tool, "mcp:inventory", invocation="mcp_call" if proxy else "function")
+    reader = ToolDescribeTool(ToolCatalog((entry,)))
+    args = {"name": tool.name}
+    ctx = ToolContext(cwd=tmp_path)
+    direct = anyio.run(mcp.run, args, ctx).text
+    detail = json.loads(anyio.run(reader.run, args, ctx).text)
+    assert detail["result_type"] == "text" and detail["output_schema"] is None
+    for text in (direct, detail["script_receives"]):
+        assert "no output schema" in text and "json.loads" in text
+        assert ("mcp_call" in text) == proxy
+
+
+def test_describe_preserves_read_only_output_schema(tmp_path: Path) -> None:
+    schema = MappingProxyType({"type": "object", "properties": {"count": {"type": "integer"}}})
+    tool = _Tool("list_orders", "List orders.", output_schema=schema)
+    reader = McpDescribeTool(McpCatalog.from_tools([tool]))
+    text = anyio.run(reader.run, {"name": tool.name}, ToolContext(cwd=tmp_path)).text
+    assert "receives a dict: count" in text
+    assert "no output schema" not in text

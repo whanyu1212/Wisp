@@ -297,6 +297,11 @@ def _reached_limit(error: str, limits: ScriptLimits) -> str | None:
 def _runtime_error_message(error: str) -> str:
     """Attach actionable sandbox hints to known Monty runtime divergences."""
 
+    if error.startswith("json.JSONDecodeError:"):
+        return (
+            f"{error} Check the text format and completeness before json.loads. "
+            "Use try/except ValueError to keep the original text when parsing fails."
+        )
     if "TypeError: 'list' object is not an iterator" in error:
         return (
             f"{error} (In codemode, generator expressions evaluate as lists rather than "
