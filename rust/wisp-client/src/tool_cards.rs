@@ -1096,6 +1096,7 @@ impl ToolCardSnapshot {
     pub fn action_kind(&self) -> ActionKind {
         if let Some(script) = &self.script {
             return match script.host {
+                crate::script_card::NestedHost::Verification => ActionKind::Check,
                 crate::script_card::NestedHost::Script => ActionKind::Script,
                 crate::script_card::NestedHost::Subagent => ActionKind::Delegation,
             };
@@ -2063,7 +2064,7 @@ fn known_tool(name: &str) -> bool {
     )
 }
 
-/// The script card for a codemode or `spawn_agent` call; None for any other tool.
+/// The parent card for a tool that owns nested calls.
 fn script_of_call(input: &ToolCallInput) -> Option<Box<crate::script_card::ScriptCard>> {
     crate::script_card::ScriptCard::for_call(&input.name, &input.arguments).map(Box::new)
 }

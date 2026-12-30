@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal, cast
+from uuid import uuid4
 
 import anyio
 from pydantic import ValidationError
@@ -87,7 +88,7 @@ from wisp.tools.shell.seatbelt import (
     prepare_seatbelt,
     sandbox_development_command,
 )
-from wisp.tools.shell.tool import BashTool
+from wisp.tools.shell.tool import BashTool, VerificationPlan, verification_plan
 from wisp.tools.shell.working_directory import command_context
 from wisp.tools.subagent import SPAWN_AGENT
 from wisp.tools.summary import summarize_tool_result
@@ -673,6 +674,13 @@ class ConfiguredToolExecutor:
             outcome = checked
         else:
             tool, arguments, target = checked.tool, checked.arguments, checked.target
+            if type(tool) is BashTool and target is None and arguments.get("operation") == "verify":
+                # The plan has no execution authority. Each command goes through the
+                # same checks, approval channel and cancellation as a script child.
+                yield self._prepare_tool(
+                    tool_call, tool, arguments, plan=verification_plan(arguments)
+                )
+                return
             if self._approval_policy.requires_approval(tool) and not self._approval_policy.approves(
                 tool
             ):
@@ -1130,15 +1138,23 @@ class ConfiguredToolExecutor:
     ) -> NestedCallResult:
         """Record a child around its policy checks, approval and execution."""
 
+        outcome = await self._record_nested(tool_call, result_limits, origin=origin)
+        return _nested_result(outcome, result_limits)
+
+    async def _record_nested(
+        self,
+        tool_call: ToolCall,
+        result_limits: ResultLimits | None,
+        *,
+        origin: Literal["codemode", "subagent", "verification"],
+        completed: Callable[[_ToolRunOutcome], None] | None = None,
+    ) -> _ToolRunOutcome:
+        """Preserve the full outcome until the parent has interpreted the exit status."""
         log = _SCRIPT_CALLS.get()
         if log is not None and log.closed:
-            return _nested_result(
-                _failure_outcome(log.ended_first, failure_code="policy_denied"), result_limits
-            )
+            return _failure_outcome(log.ended_first, failure_code="policy_denied")
         if log is None:
-            return _nested_result(
-                await self._nested_outcome(tool_call, result_limits, origin=origin), result_limits
-            )
+            return await self._nested_outcome(tool_call, result_limits, origin=origin)
         target = self.resolve_target(tool_call)
         arguments = _recorded_arguments(tool_call.arguments)
         started_at = utc_now()
@@ -1146,16 +1162,21 @@ class ConfiguredToolExecutor:
 
         def recorded(outcome: _ToolRunOutcome) -> NestedToolCall:
             summary = None if outcome.is_error else outcome.summary
+            error = outcome.output[:NESTED_CALL_TEXT_MAX_CHARS] if outcome.is_error else None
+            if origin == "verification" and outcome.exit_code is not None:
+                summary = _step_status(outcome)
+                if outcome.exit_code:
+                    error = summary
             return NestedToolCall(
                 call_id=tool_call.call_id,
                 name=tool_call.name,
                 target=target,
                 arguments=arguments,
-                is_error=outcome.is_error,
+                is_error=error is not None,
                 auto_approved=outcome.auto_approved,
                 approval_note=outcome.approval_note,
                 failure_code=outcome.failure_code,
-                error=outcome.output[:NESTED_CALL_TEXT_MAX_CHARS] if outcome.is_error else None,
+                error=error,
                 summary=summary[:NESTED_CALL_TEXT_MAX_CHARS] if summary is not None else None,
                 started_at=started_at,
                 duration_ms=round((time.monotonic() - started) * 1000),
@@ -1179,19 +1200,22 @@ class ConfiguredToolExecutor:
             # Recorded without waiting: nothing may be published once the script ended.
             log.record(index, recorded(ended_first))
             raise
+        # Publishing can be interrupted by the plan deadline after the command exited.
+        if completed is not None:
+            completed(outcome)
         call = recorded(outcome)
         if log.record(index, call):
             await self._publish_nested(
                 log, ToolNestedCallEnded(parent_call_id=log.parent_call_id, call=call)
             )
-        return _nested_result(outcome, result_limits)
+        return outcome
 
     async def _nested_outcome(
         self,
         tool_call: ToolCall,
         result_limits: ResultLimits | None,
         *,
-        origin: Literal["codemode", "subagent"],
+        origin: Literal["codemode", "subagent", "verification"],
     ) -> _ToolRunOutcome:
         """Check and run one nested call, or explain why it may not run."""
 
@@ -1207,6 +1231,12 @@ class ConfiguredToolExecutor:
         if isinstance(checked, _ToolRunOutcome):
             return replace(checked, is_error=True)
         tool, arguments, target = checked.tool, checked.arguments, checked.target
+        if origin == "verification" and type(tool) is not BashTool:
+            return _failure_outcome(
+                "Verification requires the built-in bash tool.", failure_code="policy_denied"
+            )
+        if type(tool) is BashTool and arguments.get("operation") == "verify":
+            return _failure_outcome("Call bash.verify directly.", failure_code="policy_denied")
         if origin == "subagent" and tool.safety != "read":
             # Checked on the tool that runs, so no route, such as `mcp_call` naming a
             # command tool, reaches more than a read-only tool even under `--yes`.
@@ -1283,7 +1313,7 @@ class ConfiguredToolExecutor:
             ):
                 context = replace(context, atomic_writes_only=True)
             log = _SCRIPT_CALLS.get()
-            if origin == "codemode":
+            if origin != "subagent":
                 # The parent's progress forwarder owns sequencing and delivery. Nested
                 # foreground commands cannot be moved through an invisible child id;
                 # explicit managed starts remain owned by the shared supervisor.
@@ -1309,7 +1339,7 @@ class ConfiguredToolExecutor:
                     return _failure_outcome(_REVOKED_COMMAND_REVIEW, failure_code="approval_denied")
                 if log is not None and log.closed:
                     return _failure_outcome(log.ended_first, failure_code="policy_denied")
-                if origin == "codemode" and tool.safety != "read" and log is not None:
+                if origin != "subagent" and tool.safety != "read" and log is not None:
                     outcome = await self._run_codemode_mutation(
                         tool, arguments, tool_call.call_id, name, context, log
                     )
@@ -1504,6 +1534,73 @@ class ConfiguredToolExecutor:
             self._registry, dict(cast(Mapping[str, object], tool_arguments)), target=name
         )
 
+    async def _run_verification(self, plan: VerificationPlan) -> _ToolRunOutcome:
+        """Run independent foreground checks under a shared deadline, including approval."""
+        results: list[_ToolRunOutcome] = []
+        with anyio.move_on_after(plan.timeout) as deadline:
+            for step in plan.steps:
+                await anyio.lowlevel.checkpoint()
+                child = ToolCall(call_id=f"verify-{uuid4().hex}", name="bash", arguments=step)
+                result = await self._record_nested(
+                    child, None, origin="verification", completed=results.append
+                )
+                if result.is_error or (
+                    plan.stop_on_failure
+                    and (result.exit_code or result.summary == ShellOutcome.PIPELINE)
+                ):
+                    break
+        error = next((r for r in results if r.is_error), None)
+        if deadline.cancel_called and error is None:
+            error = _failure_outcome("Verification deadline exceeded.", failure_code="timeout")
+        if not results:
+            return error or _failure_outcome(
+                "Verification did not run.", failure_code="internal_error"
+            )
+        return self._verification_result(results, error)
+
+    def _verification_result(
+        self, results: list[_ToolRunOutcome], error: _ToolRunOutcome | None
+    ) -> _ToolRunOutcome:
+        """Keep the first failed exit even if a later step is denied or times out."""
+        failed = next((r for r in results if r.exit_code), None)
+        warning = next((r for r in results if r.summary == ShellOutcome.PIPELINE), None)
+        primary = failed or warning
+        # Like a direct command's exit line, these (at most eight) fixed statuses
+        # survive even a zero-line body budget. Never include untrusted output here.
+        statuses = " | ".join(f"{i}. {_step_status(item)}" for i, item in enumerate(results, 1))
+        if error is not None and error is not results[-1]:
+            statuses += " | timeout"
+        # Leave space for a later failure even if the first command is verbose.
+        remaining_bytes = max(
+            0, self._context.max_output_bytes - len(statuses.encode()) - 5 * len(results)
+        )
+        remaining_lines = max(0, self._context.max_output_lines - 1 - len(results))
+        previews = [
+            truncate_text(
+                item.output,
+                max_bytes=remaining_bytes // len(results),
+                max_lines=remaining_lines // len(results),
+            )
+            for item in results
+        ]
+        body = "".join(f"\n[{i}] {preview.text}" for i, preview in enumerate(previews, 1))
+        output = truncate_text(
+            body,
+            max_bytes=max(0, self._context.max_output_bytes - len(statuses.encode())),
+            max_lines=max(0, self._context.max_output_lines - 1),
+        )
+        return _ToolRunOutcome(
+            output=statuses + output.text,
+            exit_code=failed.exit_code if failed else (None if error else 0),
+            summary=primary.summary if primary else None,
+            is_error=error is not None,
+            failure_code=error.failure_code if error else None,
+            denial_feedback=error.denial_feedback if error else False,
+            truncated=output.truncated
+            or any(x.truncated for x in results)
+            or any(x.truncated for x in previews),
+        )
+
     def _prepare_tool(
         self,
         tool_call: ToolCall,
@@ -1515,6 +1612,7 @@ class ConfiguredToolExecutor:
         sandbox: SeatbeltLaunch | None = None,
         process_authority: ProcessAuthority | None = None,
         generation: int | None = None,
+        plan: VerificationPlan | None = None,
     ) -> PreparedToolExecution:
         async def run() -> ToolExecutionEnded:
             try:
@@ -1526,7 +1624,7 @@ class ConfiguredToolExecutor:
                         _failure_outcome(_REVOKED_COMMAND_REVIEW, failure_code="approval_denied"),
                         target=target,
                     )
-                if tool_call.name not in _NESTED_CALL_HOSTS:
+                if plan is None and tool_call.name not in _NESTED_CALL_HOSTS:
                     outcome = await self._run_tool(
                         tool,
                         arguments,
@@ -1545,16 +1643,21 @@ class ConfiguredToolExecutor:
                 log = _ScriptCallLog(
                     tool_call.call_id,
                     ended_first=(
-                        _SUBAGENT_ENDED_FIRST
+                        "Verification stopped before this step completed."
+                        if plan is not None
+                        else _SUBAGENT_ENDED_FIRST
                         if tool_call.name == SPAWN_AGENT
                         else _SCRIPT_ENDED_FIRST
                     ),
                 )
                 token = _SCRIPT_CALLS.set(log)
                 try:
-                    outcome = await self._run_tool(
-                        tool, arguments, call_id=tool_call.call_id, tool_name=tool_call.name
-                    )
+                    if plan is not None:
+                        outcome = await self._run_verification(plan)
+                    else:
+                        outcome = await self._run_tool(
+                            tool, arguments, call_id=tool_call.call_id, tool_name=tool_call.name
+                        )
                 finally:
                     # Closed before anything reads it, on every path: a cancelled call
                     # that stops only later can neither change the result nor publish
@@ -1562,7 +1665,7 @@ class ConfiguredToolExecutor:
                     log.close()
                     _SCRIPT_CALLS.reset(token)
                     await log.finish_children()
-                    if tool_call.name == CODEMODE:
+                    if tool_call.name == CODEMODE or plan is not None:
                         self._unsaved_nested_calls[tool_call.call_id] = _NestedCallAudit(
                             calls=log.calls(), omitted=log.omitted
                         )
@@ -1581,7 +1684,7 @@ class ConfiguredToolExecutor:
 
         # Scheduling follows the tool that runs: a proxied call is as parallel-safe
         # as its target, never as the proxy.
-        parallel_safe = self._is_parallel_safe_call(
+        parallel_safe = plan is None and self._is_parallel_safe_call(
             tool, arguments, target or tool_call.name, nested=False
         )
         return PreparedToolExecution(
@@ -2289,6 +2392,12 @@ def _copy_bounded_int(
     value = source.get(key)
     if type(value) is int and minimum <= value <= maximum:
         target[key] = value
+
+
+def _step_status(outcome: _ToolRunOutcome) -> str:
+    if outcome.is_error:
+        return outcome.failure_code or "error"
+    return f"exit {outcome.exit_code}" + (f" · {outcome.summary}" if outcome.summary else "")
 
 
 def _failure_outcome(

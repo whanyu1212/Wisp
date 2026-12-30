@@ -11451,11 +11451,13 @@ mod tests {
         use crate::script_card::{ScriptCall, ScriptCallState};
         use crate::tool_cards::ToolStatus;
 
-        for (approved, user_decision, reason) in [
-            (true, true, None),
-            (false, true, Some("denied")),
-            (false, false, Some("cancelled")),
-            (false, false, Some("approval timed out")),
+        for (host, approved, user_decision, reason) in [
+            ("bash", true, true, None),
+            ("bash", false, true, Some("denied")),
+            ("codemode", true, true, None),
+            ("codemode", false, true, Some("denied")),
+            ("codemode", false, false, Some("cancelled")),
+            ("codemode", false, false, Some("approval timed out")),
         ] {
             let mut state = UiState::new("fake".into(), None, None);
             state.current_command = Some(ActiveCommand {
@@ -11465,8 +11467,12 @@ mod tests {
             let mut ids = DeterministicIds::default();
             let parent = state.transcript.observe_tool_call(ToolCallInput {
                 call_id: bounded_identity("script"),
-                name: "codemode".into(),
-                arguments: serde_json::json!({"code": "tools.read(path='file')"}),
+                name: host.into(),
+                arguments: if host == "bash" {
+                    serde_json::json!({"operation":"verify"})
+                } else {
+                    serde_json::json!({"code": "tools.read(path='file')"})
+                },
                 detail_source: crate::tool_detail::ToolDetailSource::None,
             });
             reduce(
