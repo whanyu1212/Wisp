@@ -25,6 +25,7 @@ from tests.support.paths import TESTS_DIR
 from wisp.images import MAX_IMAGE_BYTES
 from wisp.mcp.config import McpServerConfig
 from wisp.mcp.tool import (
+    McpTool,
     McpToolDefinitionError,
     adapt_mcp_tool,
     mcp_tool_name,
@@ -588,3 +589,105 @@ def _provider_safe(name: str) -> bool:
 
 def _test_cwd() -> Path:
     return TESTS_DIR
+
+
+@pytest.mark.parametrize(
+    ("message", "arguments", "expected"),
+    [
+        (
+            "$.status: Unsupported operator $nin for StatusBlockFilter. "
+            "Expected StatusBlockFilter:\ntype EqualValueOperators<T> = { $is?: T; $not?: T };",
+            {"filter": {"status": {"$nin": ["private-value"]}}},
+            "$is and $not",
+        ),
+        (
+            "Invalid selection:\n- 'Issue' has no field 'parent'. "
+            "Available fields: id, title, parentIssue",
+            {"select": {"parent": True}},
+            "parentIssue",
+        ),
+        (
+            "Unsupported filter field $.id. Filterable fields: createdAt, status",
+            {"filter": {"id": "private-value"}},
+            "by ID",
+        ),
+        (
+            "Unsupported filter field $.owner. Filterable fields: status",
+            {"filter": {"owner": "private-value"}},
+            "filter.owner",
+        ),
+    ],
+)
+def test_mcp_validation_guidance_survives_only_in_this_context(
+    tmp_path: Path, message: str, arguments: dict[str, object], expected: str
+) -> None:
+    from wisp.mcp.discovery import McpCatalog, McpDescribeTool
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    client = ScriptedMcpClient(
+        CallToolResult(isError=True, content=[TextContent(type="text", text=message)])
+    )
+
+    def adapt() -> McpTool:
+        return adapt_mcp_tool(server=_server(), tool=_definition("ListIssues"), client=client)
+
+    tool = adapt()
+    context = ToolContext(cwd=tmp_path)
+    with pytest.raises(ToolError) as exc:
+        anyio.run(lambda: tool.run(arguments, context))
+    assert exc.value.failure_code == "invalid_arguments"
+    assert not exc.value.retryable
+    assert str(exc.value) == message
+    assert expected in (exc.value.recovery_hint or "")
+    assert "private-value" not in (exc.value.recovery_hint or "")
+
+    def describe(target: McpTool, current: ToolContext) -> str:
+        reader = McpDescribeTool(McpCatalog.from_tools([target]))
+        return anyio.run(lambda: reader.run({"name": target.name}, current)).text
+
+    assert expected in describe(tool, context)
+    assert expected not in describe(tool, ToolContext(cwd=tmp_path))
+    assert expected not in describe(adapt(), context)
+    reader = ToolDescribeTool(ToolCatalog((DiscoveryEntry(tool, "mcp:docs"),)))
+    assert expected in anyio.run(lambda: reader.run({"name": tool.name}, context)).text
+    assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Access denied",
+        "$.status: Unsupported operator $nin for StatusBlockFilter.",
+        "Unsupported filter field $.id. Filterable fields: name",
+        "Invalid selection:\n- 'Issue' has no field 'parent'. Available fields: id",
+    ],
+)
+def test_unmatched_mcp_errors_remain_unclassified(tmp_path: Path, message: str) -> None:
+    client = ScriptedMcpClient(
+        CallToolResult(isError=True, content=[TextContent(type="text", text=message)])
+    )
+    tool = adapt_mcp_tool(server=_server(), tool=_definition(), client=client)
+    with pytest.raises(ToolError) as exc:
+        anyio.run(
+            lambda: tool.run(
+                {"filter": {"status": {"$is": "secret"}}, "select": {"title": True}},
+                ToolContext(cwd=tmp_path),
+            )
+        )
+    assert exc.value.failure_code is None
+    assert exc.value.recovery_hint is None
+
+
+def test_repeated_mcp_hint_refreshes_recency(tmp_path: Path) -> None:
+    client = ScriptedMcpClient()
+    tool = adapt_mcp_tool(server=_server(), tool=_definition(), client=client)
+    context = ToolContext(cwd=tmp_path)
+    for field in ("a", "b", "c", "a", "d"):
+        message = f"Unsupported filter field $.{field}. Filterable fields: status"
+        client.result = CallToolResult(
+            isError=True, content=[TextContent(type="text", text=message)]
+        )
+        with pytest.raises(ToolError):
+            anyio.run(tool.run, {"filter": {field: True}}, context)
+    notes = context.mcp_schema_memory.for_tool(tool)
+    assert [note.split()[0] for note in notes] == ["filter.d", "filter.a", "filter.c"]

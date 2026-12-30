@@ -18,6 +18,7 @@ from mcp.types import Tool as McpToolDefinition
 
 from wisp.images import MAX_IMAGE_BYTES, ImageRejectedError, inspect_image
 from wisp.mcp.config import McpServerConfig
+from wisp.mcp.validation import validation_hint
 from wisp.tool_types import ToolSafety
 from wisp.tools.base import ToolArguments, ToolInputSchema
 from wisp.tools.context import ToolContext
@@ -113,6 +114,9 @@ class McpTool:
         except UnicodeEncodeError:
             raise ToolError(_INVALID_TEXT_CONTENT) from None
         if result.is_error:
+            if hint := validation_hint(bounded.text, arguments):
+                context.mcp_schema_memory.remember(self, hint)
+                raise ToolError(bounded.text, failure_code="invalid_arguments", recovery_hint=hint)
             raise ToolError(bounded.text or "MCP tool reported an error")
         return ToolResult(
             text=bounded.text,

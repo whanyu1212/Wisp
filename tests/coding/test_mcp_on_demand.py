@@ -529,3 +529,59 @@ def test_registered_tool_named_like_discovery_keeps_its_safety(tmp_path: Path) -
 
     assert session._tool_is_unsafe(MCP_CALL) is True  # noqa: SLF001
     assert session._tool_is_unsafe(MCP_SEARCH) is False  # noqa: SLF001
+
+
+def test_argument_hints_follow_only_the_active_session(tmp_path: Path) -> None:
+    from mcp.types import CallToolResult, TextContent
+
+    from tests.mcp.test_tool import ScriptedMcpClient, _definition, _server
+    from wisp.mcp.tool import adapt_mcp_tool
+
+    error = "Unsupported filter field $.id. Filterable fields: status"
+    client = ScriptedMcpClient(
+        CallToolResult(isError=True, content=[TextContent(type="text", text=error)])
+    )
+    tool = adapt_mcp_tool(server=_server(), tool=_definition("ListIssues"), client=client)
+    registry = ToolRegistry()
+    registry.register(tool)
+    describe = _call(MCP_DESCRIBE, name=tool.name)
+    provider = ScriptedProvider(
+        [
+            _call(MCP_CALL, name=tool.name, arguments={"filter": {"id": "example"}}),
+            _done(),
+            describe,
+            _done(),
+            _call(MCP_DESCRIBE, name=tool.name),
+            _done(),
+        ]
+    )
+    store = JsonlSessionStore(tmp_path / "sessions")
+    agent = CodingSession(
+        provider=provider,
+        sessions=store,
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path),
+        tool_policy=ToolPolicy.allow_all_tools(),
+        tool_approval_policy=ToolApprovalPolicy.approve_all(),
+        mcp_tool_exposure="on_demand",
+        codemode=False,
+    )
+
+    async def scenario() -> None:
+        session = store.create()
+        failed = [
+            e
+            async for e in agent.run("query", session=session)
+            if isinstance(e, ToolExecutionEnded)
+        ]
+        assert failed[0].failure_code == "invalid_arguments"
+        assert not failed[0].retryable
+        assert "by ID" in (failed[0].recovery_hint or "")
+        assert "Recovery:" in failed[0].output
+        same = _results([e async for e in agent.run("describe", session=session)])
+        other = _results([e async for e in agent.run("describe", session=store.create())])
+        assert "by ID" in same[0].output
+        assert "by ID" not in other[0].output
+        assert len(client.calls) == 1
+
+    anyio.run(scenario)

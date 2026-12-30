@@ -328,7 +328,11 @@ class ToolDescribeTool:
             )
         payload.update(
             description=entry.tool.description,
-            guidelines=[*schema_guidance(entry.tool, self._catalog.entries), *entry.guidelines],
+            guidelines=[
+                *schema_guidance(entry.tool, self._catalog.entries),
+                *context.mcp_schema_memory.for_tool(entry.tool),
+                *entry.guidelines,
+            ],
             **schemas,
             script_receives=receives,
             result_type=returns.kind if returns is not None else "text",

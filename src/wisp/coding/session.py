@@ -159,6 +159,7 @@ from wisp.mcp.discovery import (
     catalog_guidance,
     discovery_tools,
 )
+from wisp.mcp.validation import McpSchemaMemory
 from wisp.messages import (
     CompactionRecord,
     Message,
@@ -867,6 +868,7 @@ class CodingSession:
 
         if self._operation_active:
             raise RuntimeError("CodingSession is busy")
+        self._mcp_schema_memory = McpSchemaMemory()
         self.tool_registry = tool_registry
         self.tools = self._allowed_tool_specs(tool_registry)
 
@@ -1318,6 +1320,7 @@ class CodingSession:
         self.effort = configuration.effort
         self.models = configuration.models
         self._cost_estimator = CostEstimator(configuration.models)
+        self._mcp_schema_memory = McpSchemaMemory()
         self.tool_context = configuration.tool_context
         self.skill_catalog = configuration.skill_catalog
         self.trusted = configuration.trusted
@@ -1668,8 +1671,11 @@ class CodingSession:
                 abandon_on_cancel=True,
             )
             saved_session_tool = ReadSavedSessionTool(source)
+        if session.session_id != self._last_session_id:
+            self._mcp_schema_memory = McpSchemaMemory()
         operation_context = replace(
             operation_context,
+            mcp_schema_memory=self._mcp_schema_memory,
             process_owner=self._process_owners.setdefault(session.session_id, object()),
         )
         user_message = await self._prepare_user_message(
@@ -3023,7 +3029,9 @@ class CodingSession:
         """
 
         subagent_context = replace(
-            context, seen_files=SeenFiles() if context.seen_files is not None else None
+            context,
+            mcp_schema_memory=McpSchemaMemory(),
+            seen_files=SeenFiles() if context.seen_files is not None else None,
         )
         subagent_executor = executor.with_context(subagent_context)
         tool_executor = NestedCallToolExecutor(

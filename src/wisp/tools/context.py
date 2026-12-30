@@ -14,6 +14,7 @@ from wisp.config.settings import (
     user_settings_path,
 )
 from wisp.mcp.credentials import mcp_auth_path
+from wisp.mcp.validation import McpSchemaMemory
 from wisp.tools.seen_files import SeenFiles
 from wisp.trust.permissions import permissions_directory
 from wisp.trust.scope import is_broad_root
@@ -68,6 +69,9 @@ class ToolContext:
     # Whether a coding session sets ``scratch_root`` to the running session's own
     # folder at the start of each run. Contexts built from config turn it on.
     session_scratch: bool = False
+    mcp_schema_memory: McpSchemaMemory = field(
+        default_factory=McpSchemaMemory, kw_only=True, repr=False, compare=False
+    )
     max_output_bytes: int = 50_000
     max_output_lines: int = 2_000
     allow_outside_cwd: bool = False
