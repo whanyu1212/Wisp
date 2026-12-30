@@ -160,14 +160,24 @@ class McpCatalog:
         return tuple(entry for _score, _position, entry in sorted(scored)[:limit])
 
 
-def catalog_guidance(catalog: McpCatalog) -> str:
-    """One line telling the model which MCP servers it can search, or "" for none."""
+def catalog_guidance(catalog: McpCatalog, *, unified: bool = False) -> str:
+    """Name only the readers offered in this run.
+
+    Args:
+        catalog (McpCatalog): Servers and tools selected for on-demand exposure.
+        unified (bool): Whether Code Mode supplies the visible discovery tools.
+
+    Returns:
+        str: Server counts and discovery guidance, empty for an empty catalog.
+    """
 
     if not catalog:
         return ""
     servers = ", ".join(
         f"{server} ({count} tool{'s' if count != 1 else ''})" for server, count in catalog.servers()
     )
+    if unified:
+        return f"MCP servers available via tool_search and tool_describe: {servers}."
     return f"MCP servers, found with {MCP_SEARCH} and run with {MCP_CALL}: {servers}."
 
 
@@ -328,7 +338,7 @@ class McpCallTool:
 
     name = MCP_CALL
     description = (
-        "Run an MCP tool found with mcp_search, by its name, with its arguments. "
+        "Run a discovered MCP tool directly with its exact name and arguments object. "
         "It goes through the same approval as calling the tool directly."
     )
     input_schema: ToolInputSchema = {

@@ -147,10 +147,10 @@ with no pre-selected default. Changes apply once the current prompt finishes.
 
 ## Finding MCP tools on demand
 
-When a run's eligible MCP catalog is large, Wisp replaces the individual definitions with three
-compact tools: `mcp_search` (query by keywords), `mcp_describe` (full schema for one tool), and
-`mcp_call` (invoke by name). The system prompt still names each server and tool count so the model
-knows what is available.
+For large catalogs, use `tool_search` and `tool_describe` to find both built-in and MCP tools.
+Use `mcp_call` for a direct on-demand MCP call. Inside a script, follow the result's
+`invocation` and `callable_name`. If unified discovery is unavailable, Wisp offers
+`mcp_search` and `mcp_describe` for MCP tools. The prompt lists each server and tool count.
 
 Search recognizes both `ListIssues` and `list issues`. Include the server name to
 distinguish similar tools. When a tool references a connected schema reader on the
@@ -193,7 +193,7 @@ Control exposure with user-only `mcp_tool_exposure` in `~/.wisp/settings.json` o
 |---|---|
 | `"auto"` (default) | On demand at ≥ 2,000 estimated tokens of eligible definitions; direct below that |
 | `"direct"` | Every definition on every request |
-| `"on_demand"` | Always via `mcp_search`, `mcp_describe`, and `mcp_call` |
+| `"on_demand"` | Always discover MCP tools by name using the available search and describe pair |
 
 `mcp_call` resolves the target tool before policy checks, so tool selection, plan mode, approvals,
 and session grants apply to the underlying tool exactly as in direct mode.
@@ -283,7 +283,8 @@ and presentation via `/codemode` in the TUI, user-only settings (`codemode`,
 
 Keyword searches with `tool_search` can include `details` for the first three matches
 on each page. These include the input and output schemas, script return type and
-usage guidance. Reuse them when present. Wisp omits details larger than 1 KiB or
+usage guidance. Read `required_args` and `optional_args` for declared parameter names.
+An empty list means none. For null or omitted lists, inspect the raw input schema. Wisp omits details larger than 1 KiB or
 those that would displace a result. An empty query lists summaries only. Use
 `tool_describe` for missing details. Once you know the fields, chain dependent
 reads in one script and return only what you need.

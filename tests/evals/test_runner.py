@@ -451,11 +451,14 @@ _UNAVAILABLE = "MCP server billing is unavailable: startup or tool discovery tim
         ("on_demand", ("read", *_DISCOVERY), (_UNAVAILABLE,), "MCP server billing is unavailable"),
         ("auto", ("read", *_BILLING_TOOLS), (), None),
         ("auto", ("read", *_DISCOVERY), (), None),
+        ("auto", ("tool_search", "tool_describe", "mcp_call", "codemode"), (), None),
+        ("on_demand", ("tool_search", "tool_describe", "mcp_call", "codemode"), (), None),
+        ("on_demand", ("tool_search", "tool_describe", "codemode"), (), "not offered"),
         ("auto", ("read", _BILLING_TOOLS[0]), (), "not offered 1 MCP tools"),
     ],
     ids=[
         "direct-ok", "direct-missing", "on-demand-ok", "on-demand-missing", "server-failed",
-        "auto-direct", "auto-on-demand", "auto-missing",
+        "auto-direct", "auto-on-demand", "auto-unified", "unified", "no-proxy", "auto-missing",
     ],
 )  # fmt: skip
 def test_mcp_setup_problem(

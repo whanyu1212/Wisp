@@ -775,22 +775,16 @@ def _mcp_setup_problem(
     if failed:
         return failed[0]
     offered = set(metrics.setup.tool_names) if metrics.setup is not None else set()
-    expected: tuple[str, ...]
+    unified = ("tool_search", "tool_describe", "codemode")
     # Availability can fall back to direct tools even when only mode was requested.
     if presentation == "codemode_only" and "codemode" in offered:
-        expected = ("tool_search", "tool_describe", "codemode")
+        expected: tuple[str, ...] = unified
+    elif exposure == "direct" or (exposure == "auto" and "mcp_call" not in offered):
+        expected = mcp_tool_names(task)
+    elif offered.issuperset(unified):
+        expected = (*unified, "mcp_call")
     else:
-        match exposure:
-            case "direct":
-                expected = mcp_tool_names(task)
-            case "on_demand":
-                expected = DISCOVERY_TOOL_NAMES
-            case "auto":
-                expected = (
-                    DISCOVERY_TOOL_NAMES
-                    if offered.issuperset(DISCOVERY_TOOL_NAMES)
-                    else mcp_tool_names(task)
-                )
+        expected = DISCOVERY_TOOL_NAMES
     missing = [name for name in expected if name not in offered]
     if missing:
         return f"run was not offered {len(missing)} MCP tools, such as {missing[0]}"

@@ -33,9 +33,10 @@ cannot add a server or change how its tools are offered.
 - `wisp.mcp.tool` adapts each remote tool to the local `Tool` protocol as
   `mcp__<server>__<tool>`. Its safety is `command` unless the server's `tool_safety` mapping
   declares otherwise, so remote tools need approval by default.
-- `mcp_tool_exposure` is `auto` (the default), `direct`, or `on_demand`. On demand, the model gets
-  `mcp_search`, `mcp_describe`, and `mcp_call` from `wisp.mcp.discovery` instead of every MCP
-  schema. The executor resolves `mcp_call` to its target before any check, so the target's own
+- `mcp_tool_exposure` is `auto` (the default), `direct`, or `on_demand`. On demand, Code Mode
+  offers `tool_search` and `tool_describe` for built-ins and MCP tools. Without unified discovery,
+  MCP uses `mcp_search` and `mcp_describe`. Direct on-demand calls use `mcp_call`.
+  The executor resolves `mcp_call` to its target before any check, so the target's own
   policy, plan-mode rule, approval, and execution metadata apply as for a direct call, and the
   catalog holds only tools direct mode would have offered that run.
 - The agent never edits MCP settings itself. The proposal tools in `wisp.tools.mcp_servers` set
