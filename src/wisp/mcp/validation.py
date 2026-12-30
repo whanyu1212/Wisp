@@ -99,16 +99,31 @@ def validation_hint(message: str, arguments: Mapping[str, object]) -> str | None
     if isinstance(filters, Mapping):
         if hint := _filter_hint(message, filters):
             return hint
-    selection = arguments.get("select")
-    if isinstance(selection, Mapping) and (match := _SELECTION.match(message)):
+    if match := _SELECTION.match(message):
         entity, field, available = match.groups()
-        if field in selection:
-            hint = f"Unsupported select.{field}."
-            qualified = field + entity
-            if qualified in (item.strip() for item in available.split(",")):
-                hint += f" The server lists {qualified}."
-            return f"{hint} {_RECHECK}"
+        return _selection_hint(arguments, entity, field, available)
     return None
+
+
+def _selection_hint(
+    arguments: Mapping[str, object], entity: str, field: str, available: str
+) -> str | None:
+    """Only diagnose a field actually requested for the rejected entity."""
+    selection = arguments.get("select")
+    path = "select"
+    if "selectByType" in arguments:
+        by_type = arguments["selectByType"]
+        if not isinstance(by_type, Mapping):
+            return None
+        selection = by_type.get(entity)
+        path = f"selectByType.{entity}"
+    if not isinstance(selection, Mapping) or field not in selection:
+        return None
+    hint = f"Unsupported {path}.{field}."
+    candidate = "issueStates" if (entity, field) == ("Team", "states") else field + entity
+    if candidate in (item.strip() for item in available.split(",")):
+        hint += f" The server lists {candidate}."
+    return f"{hint} {_RECHECK}"
 
 
 def _filter_hint(message: str, filters: Mapping[str, object]) -> str | None:
@@ -129,40 +144,58 @@ def _filter_hint(message: str, filters: Mapping[str, object]) -> str | None:
     return None
 
 
-def _issue_hint(result: object) -> str | None:
-    """Recognize known schema fragments and retain only fixed guidance."""
+def _entity_hint(result: object, name: str) -> str | None:
+    """Retain only fixed guidance from recognized declarations."""
     entities = result.get("entityTypes") if isinstance(result, dict) else None
     if not isinstance(entities, list) or len(entities) > 32:
         return None
     for entity in entities:
-        if not isinstance(entity, dict) or entity.get("name") != "Issue":
+        if not isinstance(entity, dict) or entity.get("name") != name:
             continue
         definition = entity.get("definition")
         if (
             not isinstance(definition, str)
             or len(definition) > 65536
-            or not definition.startswith("type Issue = {")
+            or not definition.startswith(f"type {name} = {{")
         ):
             return None
         lines = definition.splitlines()
-        hints = []
-        if any(line.startswith('    parentIssue: Entity<Issue, "ref">;') for line in lines):
-            hints.append(f"Use a nested select for select.parentIssue, e.g. {_PARENT_SELECTION}.")
-        if "type EqualValueOperators<T> = { $is?: T; $not?: T };" in lines:
-            filter_hints = []
-            for field in ("status", "statusType"):
-                alias = field[0].upper() + field[1:] + "BlockFilter"
-                if any(
-                    line.startswith(f"    {field}: ") and line.endswith(f"// Filter: {alias}")
-                    for line in lines
-                ) and any(
-                    line.startswith(f"type {alias} = EqualValueOperators<") for line in lines
-                ):
-                    filter_hints.append(f"filter.{field} supports $is and $not.")
-            if filter_hints:
-                hints.extend([*filter_hints, _EQUALITY_GUIDE])
-        return " ".join(hints) or None
+        if name == "Issue":
+            return _issue_hint(lines)
+        if name == "Team":
+            return _team_hint(lines)
     return None
+
+
+def _team_hint(lines: list[str]) -> str | None:
+    # Definitions can append other types with similarly named fields.
+    try:
+        end = lines.index("};")
+        start = lines.index("  properties: {", 1, end) + 1
+        stop = lines.index("  };", start, end)
+    except ValueError:
+        return None
+    if '    issueStates: EntityList<WorkflowState, "list">;' in lines[start:stop]:
+        return "Use selectByType.Team.issueStates for the team's workflow states."
+    return None
+
+
+def _issue_hint(lines: list[str]) -> str | None:
+    hints = []
+    if any(line.startswith('    parentIssue: Entity<Issue, "ref">;') for line in lines):
+        hints.append(f"Use a nested select for select.parentIssue, e.g. {_PARENT_SELECTION}.")
+    if "type EqualValueOperators<T> = { $is?: T; $not?: T };" in lines:
+        filter_hints = []
+        for field in ("status", "statusType"):
+            alias = field[0].upper() + field[1:] + "BlockFilter"
+            if any(
+                line.startswith(f"    {field}: ") and line.endswith(f"// Filter: {alias}")
+                for line in lines
+            ) and any(line.startswith(f"type {alias} = EqualValueOperators<") for line in lines):
+                filter_hints.append(f"filter.{field} supports $is and $not.")
+        if filter_hints:
+            hints.extend([*filter_hints, _EQUALITY_GUIDE])
+    return " ".join(hints) or None
 
 
 class McpSchemaMemory:
@@ -170,12 +203,12 @@ class McpSchemaMemory:
 
     def __init__(self) -> None:
         self._notes: deque[tuple[object, str]] = deque(maxlen=32)
-        self._issues: deque[tuple[object, str]] = deque(maxlen=16)
+        self._entities: deque[tuple[object, str, str]] = deque(maxlen=32)
 
     def observe_entities(
         self, reader: object, arguments: Mapping[str, object], result: object
     ) -> None:
-        """Refresh advisory Issue guidance on an explicit, successful schema read.
+        """Refresh advisory entity guidance on an explicit, successful schema read.
 
         Args:
             reader (object): Registered schema reader.
@@ -183,25 +216,38 @@ class McpSchemaMemory:
             result (object): Untrusted structured response.
         """
         types = arguments.get("types")
-        if not isinstance(types, list) or len(types) > 32 or "Issue" not in types:
+        if not isinstance(types, list) or len(types) > 32:
             return
-        for index, (tool, _) in enumerate(self._issues):
-            if tool is reader:
-                del self._issues[index]
-                break
-        if hint := _issue_hint(result):
-            self._issues.append((reader, hint))
+        for name in ("Issue", "Team"):
+            if name not in types:
+                continue
+            for index, (tool, entity, _) in enumerate(self._entities):
+                if tool is reader and entity == name:
+                    del self._entities[index]
+                    break
+            if hint := _entity_hint(result, name):
+                self._entities.append((reader, name, hint))
 
-    def issue_hint(self, reader: object, target: object) -> str | None:
-        """Return schema advice for a visible reader and its sibling list tool."""
+    def entity_hint(self, reader: object, target: object) -> str | None:
+        """Return only advice applicable to this reader's visible sibling."""
         source = getattr(reader, "schema_source", None)
-        if (
-            source is None
-            or source is not getattr(target, "schema_source", None)
-            or getattr(target, "remote_name", None) != "ListIssues"
-        ):
+        if source is None or source is not getattr(target, "schema_source", None):
             return None
-        return next((hint for tool, hint in self._issues if tool is reader), None)
+        remote = getattr(target, "remote_name", None)
+        if remote == "ListIssues":
+            name = "Issue"
+        elif remote == "RetrieveEntities":
+            schema = getattr(target, "input_schema", None)
+            props = schema.get("properties") if isinstance(schema, Mapping) else None
+            if not isinstance(props, Mapping) or "selectByType" not in props:
+                return None
+            name = "Team"
+        else:
+            return None
+        return next(
+            (hint for tool, entity, hint in self._entities if tool is reader and entity == name),
+            None,
+        )
 
     def remember(self, tool: object, hint: str) -> None:
         """Record a validated constraint, never the original request or response."""
