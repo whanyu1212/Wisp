@@ -61,7 +61,10 @@ def test_empty_search_notice_is_conservative(command: str, hint: bool) -> None:
 @pytest.mark.process
 @pytest.mark.parametrize(
     ("command", "code", "hint"),
-    [("grep missing /dev/null", 1, "no matches"), ("printf x | cat; exit 141", 141, "SIGPIPE")],
+    [
+        ("grep missing /dev/null", 1, "no matches"),
+        ("sh -c 'printf x; exit 141' | cat; exit ${PIPESTATUS[0]}", 141, "SIGPIPE"),
+    ],
 )
 def test_command_hint_preserves_exit_and_streams(
     tmp_path: Path, command: str, code: int, hint: str
