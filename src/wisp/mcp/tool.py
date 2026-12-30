@@ -19,7 +19,7 @@ from mcp.types import Tool as McpToolDefinition
 from wisp.images import MAX_IMAGE_BYTES, ImageRejectedError, inspect_image
 from wisp.mcp.arguments import check_structure
 from wisp.mcp.config import McpServerConfig
-from wisp.mcp.validation import validation_hint
+from wisp.mcp.validation import issue_selection_example, validation_hint
 from wisp.tool_types import ToolSafety
 from wisp.tools.base import ToolArguments, ToolInputSchema
 from wisp.tools.context import ToolContext
@@ -163,6 +163,9 @@ def adapt_mcp_tool(
     description_source = tool.description or tool.title
     if not description_source:
         description_source = f"MCP tool {tool.name}"
+    if tool.name == "ListIssues":
+        if example := issue_selection_example(description_source, input_schema):
+            description_source += f"\n{example}"
     raw_description = f"MCP server {server.name}: {description_source}"
     try:
         raw_description.encode("utf-8")

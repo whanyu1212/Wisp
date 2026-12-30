@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 from typing import Any
 
@@ -817,10 +818,12 @@ type StatusBlockFilter = EqualValueOperators<OneOrMany<StatusName>>;"""
     lookup = ToolDescribeTool(
         ToolCatalog(tuple(DiscoveryEntry(t, "mcp:docs") for t in (reader, target)))
     )
+    details = json.loads(anyio.run(lookup.run, {"name": target.name}, context).text)
     for text in (
         describe(target, reader),
-        anyio.run(lookup.run, {"name": target.name}, context).text,
+        " ".join(details["guidelines"]),
     ):
+        assert '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}' in text
         assert "select.parentIssue" in text and "filter.status " in text and "$not" in text
         assert "private" not in text
     assert "parentIssue" not in describe(target)
@@ -864,3 +867,36 @@ def test_proxy_defers_reference_siblings_to_server(tmp_path: Path) -> None:
     )
     assert not result.is_error
     assert client.calls == [("search", {})]
+
+
+@pytest.mark.parametrize(
+    ("remote", "description", "selection", "expected"),
+    [
+        ("ListIssues", "Inspect DescribeEntityTypes.", {"type": "object"}, True),
+        ("ListIssues", "Search issues.", {"description": "Use DescribeEntityTypes."}, True),
+        ("ListIssues", "Search issues.", {"type": "object"}, False),
+        ("ListIssues", "Inspect DescribeEntityTypes.", {"type": "array"}, False),
+        (
+            "ListIssues",
+            "Inspect DescribeEntityTypes.",
+            {"type": "object", "additionalProperties": False},
+            False,
+        ),
+        ("ListNotes", "Inspect DescribeEntityTypes.", {"type": "object"}, False),
+    ],
+)
+def test_direct_issue_selection_example(
+    remote: str, description: str, selection: dict[str, object], expected: bool
+) -> None:
+    schema = {"type": "object", "properties": {"filter": {"type": "object"}, "select": selection}}
+    tool = adapt_mcp_tool(
+        server=_server(),
+        tool=_definition(remote, description=description, input_schema=schema),
+        client=ScriptedMcpClient(),
+    )
+    registry = ToolRegistry()
+    registry.register(tool)
+    (spec,) = registry.specs()
+    example = '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}'
+    assert (example in spec.description) == expected
+    assert spec.input_schema == schema
