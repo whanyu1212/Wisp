@@ -40,7 +40,7 @@ class ExitHint(StrEnum):
         "For finite checks, capture output directly instead of piping to head. "
         "This does not establish that the producer succeeded.]"
     )
-    EMPTY = "[Standalone rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
+    EMPTY = "[The final rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
     PATH = "[A path may be missing. Verify the working directory and file name before retrying.]"
     MASKED_PATH = (
         "[A missing path was reported. Exit 0 may hide a problem in an earlier step. "
@@ -156,22 +156,46 @@ def _starts_check(words: list[str]) -> bool:
     return words[0] in {"pytest", "ruff", "mypy"}
 
 
+def _status_words(command: str) -> list[str]:
+    """Keep separators outside quoted arguments and skip unsupported shell syntax."""
+    # Opaque quoted arguments cannot turn into operators or a command name.
+    command = re.sub(r"""(?:'[^'\n]*'|"[^"\\\n]*")""", "ARG", command.strip())
+    if any(c in command for c in "'\"\\"):
+        return []
+    return _chain_words(command.replace("\n", ";"))
+
+
 def _pipeline_or_search(command: str, exit_code: int, stdout: str) -> ExitHint | None:
-    # Avoid attributing the status of another command to grep. Quoted regex alternation
-    # is common, so tokenize rather than treating every pipe in the input as a pipeline.
-    if any(c in command for c in "\n`()"):
+    words = _status_words(command)
+    if words[-1:] == [";"]:
+        words.pop()
+    producer = words[-3:] == [";", "exit", "${PIPESTATUS[0]}"]
+    if producer or words[-3:] == [";", "exit", "$?"]:
+        words = words[:-3]
+    if any(token in words for token in ("&&", "||", "&", "|&", ";;", "!", "trap")):
         return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
+    # The streams can contain output from every step. Only an unconditional
+    # final command can explain the status without evaluating shell control flow.
+    start = max((i + 1 for i, word in enumerate(words) if word == ";"), default=0)
+    pipefail = words[:start] == ["set", "-o", "pipefail", ";"]
+    if not pipefail and any(word in {"exit", "exec", "set", "return"} for word in words[:start]):
         return None
-    # Some producers report an early close as exit 1 instead of dying with SIGPIPE.
-    if "|" in words and (exit_code == 141 or (stdout and ("|", "head") in pairwise(words))):
+    last = words[start:]
+    if len(last) < 2 or any("<" in word or ">" in word for word in last):
+        return None
+    if "|" not in last:
+        if exit_code == 1 and last[0] in {"rg", "grep"} and (start or not stdout):
+            return ExitHint.EMPTY
+        return None
+    if not (producer or pipefail) or (start and not pipefail):
+        return None
+    return _pipeline_hint(last, exit_code, stdout)
+
+
+def _pipeline_hint(words: list[str], exit_code: int, stdout: str) -> ExitHint | None:
+    # Only use stdout as evidence when earlier steps cannot have contributed.
+    if words.count("|") != 1:
+        return None
+    if exit_code == 141 or (stdout and ("|", "head") in pairwise(words)):
         return ExitHint.PIPE
-    if exit_code != 1 or stdout or len(words) < 2 or words[0] not in {"rg", "grep"}:
-        return None
-    if any(word and not word.strip(lexer.punctuation_chars) for word in words):
-        return None
-    return ExitHint.EMPTY
+    return None

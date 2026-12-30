@@ -21,7 +21,7 @@ pytestmark = pytest.mark.process
     [
         ("grep needle /dev/null", 1, "no matches"),
         ("wisp_missing_command_example", 127, "PATH"),
-        ("printf x | cat; exit 141", 141, "SIGPIPE"),
+        ("sh -c 'printf x; exit 141' | cat; exit ${PIPESTATUS[0]}", 141, "SIGPIPE"),
         ("cat missing.txt", 1, "working directory"),
         ("if ; then", 2, "syntax"),
     ],
@@ -154,3 +154,55 @@ def test_wrapper_exit_is_only_a_possible_timeout(command: str) -> None:
 )
 def test_unrelated_status_is_not_a_timeout(command: str) -> None:
     assert command_exit_hint(command, 124, "", "") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf one | head -1; grep absent /dev/null",
+        "sed -n '1,4p' a; rg 'a|b' b | head; rg -n 'c|d' c",
+        "printf one | head -1\ngrep absent /dev/null",
+        "printf one; grep -E '(x|y)' notes; exit $?",
+    ],
+)
+def test_final_search_after_earlier_output(command: str) -> None:
+    hint = command_exit_hint(command, 1, "one", "")
+    assert hint and "no matches" in hint and "SIGPIPE" not in hint
+
+
+@pytest.mark.parametrize(
+    ("command", "status"),
+    [
+        ("printf x | head; false", 1),
+        ("printf x | head; exit 141", 141),
+        ("printf x | head && rg absent", 1),
+        ("printf x | head || false", 1),
+        ("printf x | head; exit ${PIPESTATUS[1]}", 1),
+        ("printf x | head", 1),
+        ("set -o pipefail; printf x | head | false", 1),
+        ("printf '|' head; false", 1),
+        ("echo ';' grep absent", 1),
+        ("false && grep absent", 1),
+        ("exit 1; grep absent", 1),
+        ("set -e; false; grep absent", 1),
+        ("printf x; grep absent 2>/dev/null", 1),
+    ],
+)
+def test_ambiguous_status_does_not_blame_pipeline_or_search(command: str, status: int) -> None:
+    assert command_exit_hint(command, status, "x", "") is None
+
+
+def test_possible_pipe_requires_evidence_of_producer_status() -> None:
+    for command in ("set -o pipefail; producer | head", "producer | head; exit ${PIPESTATUS[0]}"):
+        hint = command_exit_hint(command, 1, "partial", "")
+        assert hint and "SIGPIPE" in hint
+
+
+def test_prior_banner_cannot_establish_broken_pipe() -> None:
+    command = "printf banner; grep absent /dev/null | head; exit ${PIPESTATUS[0]}"
+    assert command_exit_hint(command, 1, "banner", "") is None
+
+
+def test_literal_regex_backslashes_do_not_hide_search_status() -> None:
+    hint = command_exit_hint(r"rg '\bneedle\b' src", 1, "", "")
+    assert hint and "no matches" in hint

@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Shell exit attribution.** A search after an earlier pipeline can now explain
+  exit 1 for no matches. Broken-pipe guidance requires evidence that the pipeline
+  supplied the status.
+
 - **Protected files.** Direct requests for protected paths now report a non-retryable
   `policy_denied` result with guidance to use a non-sensitive example. Searches still
   omit protected entries.
