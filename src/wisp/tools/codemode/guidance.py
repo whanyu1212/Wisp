@@ -1,0 +1,30 @@
+"""Extended script guidance shared by discovery and the inline fallback."""
+
+SCRIPT_GUIDE = """Calls are statically type-checked before running. Call by name with keyword
+arguments. Use the exact callable name directly, no tool import is needed.
+
+Concurrency
+Use `import asyncio` and `await asyncio.gather(...)` for independent reads. A failed
+call ends the group. Use `await gather_settled(...)` to keep outcomes in order with
+RuntimeError for failed calls. Reads and shell polls can overlap. Mutations serialize.
+
+Results
+The result prefix shown in the codemode description returns a dict with ok, value,
+error, failure_code, retryable, recovery_hint, incomplete and exit_code. Inspect
+exit_code separately for commands. Slice list fields inside dicts. For a preview
+use str(data)[:200]. Catch ValueError to keep the original text if JSON decoding fails.
+
+State
+Values are copied strict JSON. Use await delete(key) to remove a key. Keys must be
+nonempty strings up to 128 UTF-8 bytes. Limits are 128 keys, 32 nested containers,
+64 KiB per value and 256 KiB total in compact UTF-8 JSON. Invalid keys and JSON
+still raise with try_store. Failure, timeout and cancellation discard staged writes.
+Saved state survives compaction and resuming the same branch after restart. Try
+await load(key) before refetching retained data unless fresh data is required.
+
+Python subset
+Modules json, re, collections, itertools and math are not pre-imported. Use direct
+attribute access and comprehensions. Avoid map, filter, getattr, hasattr, vars and dir.
+Generator expressions produce lists. Use next(iter(matches), None) for the first
+item or a default. To help type inference, annotate heterogeneous containers,
+e.g. rows: list[dict[str, object]] = []."""

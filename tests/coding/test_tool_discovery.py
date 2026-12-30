@@ -157,6 +157,54 @@ def test_existing_name_is_preserved(tmp_path: Path) -> None:
     assert "tool_describe" not in offered
 
 
+@pytest.mark.parametrize("presentation", ["direct_and_codemode", "codemode_only"])
+def test_compact_instructions_offer_advanced_help(
+    tmp_path: Path, presentation: CodemodePresentation
+) -> None:
+    tools = _Tools()
+    provider = ScriptedProvider(
+        [
+            _call("tool_describe", name="codemode"),
+            _script("guide = await tool_describe(name='codemode')\nprint(guide['guide'])"),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode=True,
+        codemode_presentation=presentation,
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("check script help")]
+
+    direct, script = _results(anyio.run(run))
+    brief = next(t.description for t in provider.calls[0].tools if t.name == "codemode")
+    assert len(brief.encode()) < 2400
+    for term in (
+        "tool_describe(name='codemode')",
+        "approval",
+        "try_store",
+        "64 KiB",
+        "small IDs",
+        "exit_code",
+        "not rolled back",
+        "await ",
+        "required_args",
+    ):
+        assert term in brief
+    assert "annotate heterogeneous" not in brief
+    assert not direct.is_error and not script.is_error
+    guide = json.loads(direct.output)["guide"]
+    assert guide in script.output
+    for term in ("gather_settled", "failure_code", "annotate heterogeneous", "256 KiB"):
+        assert term in guide
+    assert tools.query.calls == [] and tools.drop.calls == []
+
+
 def test_discovery_returns_script_data(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [

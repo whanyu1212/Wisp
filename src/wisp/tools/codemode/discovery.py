@@ -14,6 +14,8 @@ from typing import Literal
 
 from wisp.tool_types import ToolSafety
 from wisp.tools.base import Tool, ToolArguments, ToolInputSchema
+from wisp.tools.codemode.calls import CODEMODE
+from wisp.tools.codemode.guidance import SCRIPT_GUIDE
 from wisp.tools.codemode.result_types import result_type, script_receives
 from wisp.tools.context import ToolContext
 from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
@@ -391,8 +393,7 @@ class ToolDescribeTool:
         "required": ["name"],
         "additionalProperties": False,
     }
-    # Describe has two shapes (whole tool and schema page). An open object keeps
-    # codemode's generated return annotation honest for both.
+    # An open result covers a tool description, a schema page or the script guide.
     output_schema: ToolInputSchema = {"type": "object", "additionalProperties": True}
 
     def __init__(self, catalog: ToolCatalog) -> None:
@@ -404,6 +405,12 @@ class ToolDescribeTool:
         if not isinstance(name, str):
             raise ToolArgumentError("tool_describe.name must be a string")
         entry = self._catalog.get(name)
+        if name == CODEMODE and entry is None:
+            if len(arguments) != 1:
+                raise ToolArgumentError(
+                    "For the script guide use tool_describe(name='codemode') alone"
+                )
+            return _result({"name": CODEMODE, "guide": SCRIPT_GUIDE}, _budget(context))
         if entry is None:
             raise ToolError(
                 "No tool with that exact name is available in this run",
