@@ -270,6 +270,13 @@ and presentation via `/codemode` in the TUI, user-only settings (`codemode`,
   alongside codemode; `codemode_only` hides direct schemas and exposes `codemode`, `tool_search`,
   and `tool_describe` (falling back to direct tools whenever codemode is unavailable).
 
+Keyword searches with `tool_search` can include `details` for the first three matches
+on each page. These include the input and output schemas, script return type and
+usage guidance. Reuse them when present. Wisp omits details larger than 1 KiB or
+those that would displace a result. An empty query lists summaries only. Use
+`tool_describe` for missing details. Once you know the fields, chain dependent
+reads in one script and return only what you need.
+
 ### Classify MCP tools accurately
 
 Inspect a server's contract before marking a remote tool `"read"` in `tool_safety`—that skips

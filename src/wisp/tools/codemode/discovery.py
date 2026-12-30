@@ -26,6 +26,8 @@ DEFAULT_SEARCH_RESULTS = 8
 MAX_SEARCH_RESULTS = 20
 MAX_DISCOVERY_BYTES = 16_384
 _MAX_SUMMARY_CHARS = 240
+_MAX_DETAILED_MATCHES = 3
+_MAX_MATCH_DETAIL_BYTES = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,11 +94,11 @@ def _metadata(entry: DiscoveryEntry) -> dict[str, object]:
     }
 
 
-def _json(value: object) -> str:
+def _json(value: object, *, allow_nan: bool = True) -> str:
     # JSON permits these Unicode line separators literally, but the surrounding
     # tool-output line budget counts them as line breaks.
     return (
-        json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=allow_nan)
         .replace("\u0085", "\\u0085")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
@@ -137,14 +139,83 @@ def _integer(arguments: ToolArguments, name: str, default: int, *, minimum: int)
     return value
 
 
+def _schemas(entry: DiscoveryEntry) -> dict[str, object]:
+    declared_output: object = getattr(entry.tool, "output_schema", None)
+    output_schema = dict(declared_output) if isinstance(declared_output, Mapping) else None
+    return {
+        "input_schema": dict(entry.tool.input_schema),
+        "output_schema": output_schema,
+    }
+
+
+def _details(
+    entry: DiscoveryEntry, catalog: ToolCatalog, context: ToolContext, schemas: dict[str, object]
+) -> dict[str, object]:
+    """Share the same input, return and usage guidance between both readers."""
+    output_schema = schemas["output_schema"]
+    script_schema = (
+        output_schema
+        if entry.invocation == "function" and isinstance(output_schema, dict)
+        else None
+    )
+    returns = result_type(entry.name, script_schema, taken=frozenset())
+    receives = script_receives(entry.name, script_schema) or (
+        "A codemode script calling it by name receives its text."
+    )
+    if entry.invocation == "mcp_call":
+        receives = (
+            "A codemode script calling mcp_call(name=the exact tool name, arguments={...}) "
+            "receives the wrapper's text, even when the target declares an output schema."
+        )
+    return dict(
+        description=entry.tool.description,
+        guidelines=[
+            *schema_guidance(entry.tool, catalog.entries, context.mcp_schema_memory),
+            *context.mcp_schema_memory.for_tool(entry.tool),
+            *entry.guidelines,
+        ],
+        **schemas,
+        script_receives=receives,
+        result_type=returns.kind if returns is not None else "text",
+    )
+
+
+def _add_details(
+    page: tuple[DiscoveryEntry, ...],
+    catalog: ToolCatalog,
+    context: ToolContext,
+    summaries: list[dict[str, object]],
+    payload: dict[str, object],
+    budget: int,
+) -> None:
+    """Spend only space left after pagination, never displacing a search result."""
+    for entry, record in zip(page[:_MAX_DETAILED_MATCHES], summaries, strict=False):
+        try:
+            schemas = _schemas(entry)
+            if _size(schemas) > _MAX_MATCH_DETAIL_BYTES:
+                continue
+            details = _details(entry, catalog, context, schemas)
+            # Script results cross a strict JSON boundary, including number values.
+            if len(_json(details, allow_nan=False).encode("utf-8")) > _MAX_MATCH_DETAIL_BYTES:
+                continue
+        except (TypeError, ValueError, RecursionError):
+            # An extension may supply a nested Mapping that JSON cannot encode.
+            # A failed optional preview must not cost the page its summaries.
+            continue
+        record["details"] = details
+        if _size(payload) > budget:
+            del record["details"]
+
+
 class ToolSearchTool:
-    """Find callable tools without loading their schemas into the prompt."""
+    """Find callable tools with optional details for small keyword matches."""
 
     name = TOOL_SEARCH
     description = (
         "Search all tools callable from codemode by name, namespace or description. "
-        "An empty query enumerates tools. Results are paged summaries without schemas; "
-        "use tool_describe for the exact input and return contract. Call invocation=function "
+        "An empty query lists summaries. A keyword search can include details with complete "
+        "schemas, script_receives and guidelines. Reuse them directly. Use tool_describe "
+        "for missing details. Call invocation=function "
         "tools by callable_name; for invocation=mcp_call use "
         "mcp_call(name=the exact tool name, arguments={...})."
     )
@@ -204,7 +275,8 @@ class ToolSearchTool:
             "total_matches": len(matches),
             "next_offset": None,
         }
-        for entry in matches[offset : offset + limit]:
+        page = matches[offset : offset + limit]
+        for entry in page:
             summary = tool_summary(entry.tool.description)
             record = _metadata(entry)
             record["summary"] = summary[:_MAX_SUMMARY_CHARS]
@@ -231,6 +303,8 @@ class ToolSearchTool:
                 "increase max_output_bytes",
                 failure_code="invalid_result",
             )
+        if query.strip():
+            _add_details(page, self._catalog, context, summaries, payload, budget)
         return _result(payload, budget, truncated=payload["next_offset"] is not None)
 
 
@@ -302,12 +376,7 @@ class ToolDescribeTool:
         offset = _integer(arguments, "offset", 0, minimum=0)
         limit = _integer(arguments, "limit", DEFAULT_SEARCH_RESULTS, minimum=1)
         budget = _budget(context)
-        declared_output: object = getattr(entry.tool, "output_schema", None)
-        output_schema = dict(declared_output) if isinstance(declared_output, Mapping) else None
-        schemas: dict[str, object] = {
-            "input_schema": dict(entry.tool.input_schema),
-            "output_schema": output_schema,
-        }
+        schemas = _schemas(entry)
         if "schema_path" in arguments:
             path = arguments["schema_path"]
             if not isinstance(path, str):
@@ -316,27 +385,7 @@ class ToolDescribeTool:
         if "offset" in arguments or "limit" in arguments:
             raise ToolArgumentError("Describe offset and limit require schema_path")
         payload = _metadata(entry)
-        script_schema = output_schema if entry.invocation == "function" else None
-        returns = result_type(entry.name, script_schema, taken=frozenset())
-        receives = script_receives(entry.name, script_schema) or (
-            "A codemode script calling it by name receives its text."
-        )
-        if entry.invocation == "mcp_call":
-            receives = (
-                "A codemode script calling mcp_call(name=the exact tool name, arguments={...}) "
-                "receives the wrapper's text, even when the target declares an output schema."
-            )
-        payload.update(
-            description=entry.tool.description,
-            guidelines=[
-                *schema_guidance(entry.tool, self._catalog.entries, context.mcp_schema_memory),
-                *context.mcp_schema_memory.for_tool(entry.tool),
-                *entry.guidelines,
-            ],
-            **schemas,
-            script_receives=receives,
-            result_type=returns.kind if returns is not None else "text",
-        )
+        payload.update(_details(entry, self._catalog, context, schemas))
         omitted: dict[str, object] = {}
         payload["omitted_fields"] = omitted
         for field_name in (

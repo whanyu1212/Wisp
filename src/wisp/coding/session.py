@@ -3992,9 +3992,10 @@ class CodingSession:
             PromptPart(
                 "system_prompt",
                 "codemode presentation",
-                "Tool presentation is codemode-only. Discover tools with tool_search and "
-                "tool_describe, including each tool's guidelines, then call them inside "
-                "codemode scripts. Direct tool calls and subagent delegation are not offered. "
+                "Tool presentation is codemode-only. Reuse known tools and tool_search details, "
+                "including each tool's guidelines. Use tool_describe for missing details. "
+                "Call tools inside codemode scripts. Direct tool calls and subagent "
+                "delegation are not offered. "
                 "Tools that cannot be scripted are unavailable in this presentation. "
                 "Scripts return text or structured data, not images."
                 if codemode_only
