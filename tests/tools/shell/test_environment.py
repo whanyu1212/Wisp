@@ -6,7 +6,7 @@ import anyio
 import pytest
 
 from wisp.tools.context import ToolContext
-from wisp.tools.shell.diagnostics import command_exit_hint, has_setup_failure
+from wisp.tools.shell.diagnostics import SETUP_HINTS, command_exit_hint
 from wisp.tools.shell.tool import BashTool
 
 
@@ -77,5 +77,5 @@ def test_setup_advice_reaches_managed_results(tmp_path: Path) -> None:
 def test_final_diagnostic_outranks_previous_log(command: str, stderr: str, advice: str) -> None:
     stdout = "ModuleNotFoundError: No module named 'sample'"
     hint = command_exit_hint(command, 1, stdout, stderr)
-    assert not has_setup_failure(command, 1, stdout, stderr)
+    assert hint not in SETUP_HINTS
     assert hint and advice in hint and "interpreter" not in hint

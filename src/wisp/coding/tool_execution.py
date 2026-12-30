@@ -79,7 +79,7 @@ from wisp.tools.policy import ToolPolicy
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.search.tools import FindTool, GrepTool, LsTool
-from wisp.tools.shell.diagnostics import has_setup_failure
+from wisp.tools.shell.diagnostics import REMOTE_HINTS, SETUP_HINTS, command_exit_hint
 from wisp.tools.shell.external_reads import ExternalCommandRead, external_command_read
 from wisp.tools.shell.seatbelt import (
     ProcessAuthority,
@@ -1633,9 +1633,10 @@ class ConfiguredToolExecutor:
             if (
                 not isinstance(command, str)
                 or not outcome.exit_code
-                or not has_setup_failure(
+                or command_exit_hint(
                     command, outcome.exit_code, outcome.stdout or "", outcome.stderr or ""
                 )
+                not in SETUP_HINTS | REMOTE_HINTS
             ):
                 return outcome
         elif type(tool) not in (ReadTool, GrepTool, FindTool, LsTool, EditTool) or (
