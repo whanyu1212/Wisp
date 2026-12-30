@@ -7,6 +7,8 @@ import shlex
 from enum import StrEnum
 from itertools import pairwise
 
+from wisp.tools.shell.verification import CheckDiagnostic, verification_failure
+
 TIMEOUT_RECOVERY = (
     "The result is inconclusive. Inspect partial output (read_output for a saved output_id) "
     "and any side effects before repeating work. For safe long checks, if available, "
@@ -72,6 +74,16 @@ class ExitHint(StrEnum):
         "before reporting success. Wisp captures output without a pipeline.]"
     )
     SYNTAX = "[Check shell syntax, quoting and the selected shell before retrying.]"
+
+
+def command_diagnostic(
+    command: str, exit_code: int, stdout: str, stderr: str, *, incomplete: bool = False
+) -> ExitHint | CheckDiagnostic | None:
+    """Prefer known shell and setup explanations over optional check details."""
+    hint = command_exit_hint(command, exit_code, stdout, stderr, incomplete=incomplete)
+    if hint or exit_code in (0, 124, 137, 141, 143) or len(command) > 2048:
+        return hint
+    return verification_failure(_status_words(command), stdout, stderr)
 
 
 def command_exit_hint(
