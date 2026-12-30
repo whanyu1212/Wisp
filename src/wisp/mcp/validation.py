@@ -56,11 +56,76 @@ def _filter_hint(message: str, filters: Mapping[str, object]) -> str | None:
     return None
 
 
+def _issue_hint(result: object) -> str | None:
+    """Recognize known schema fragments and retain only fixed guidance."""
+    entities = result.get("entityTypes") if isinstance(result, dict) else None
+    if not isinstance(entities, list) or len(entities) > 32:
+        return None
+    for entity in entities:
+        if not isinstance(entity, dict) or entity.get("name") != "Issue":
+            continue
+        definition = entity.get("definition")
+        if (
+            not isinstance(definition, str)
+            or len(definition) > 65536
+            or not definition.startswith("type Issue = {")
+        ):
+            return None
+        lines = definition.splitlines()
+        hints = []
+        if any(line.startswith('    parentIssue: Entity<Issue, "ref">;') for line in lines):
+            hints.append("Select parent IDs via select.parentIssue with a nested ID selection.")
+        if "type EqualValueOperators<T> = { $is?: T; $not?: T };" in lines:
+            for field in ("status", "statusType"):
+                alias = field[0].upper() + field[1:] + "BlockFilter"
+                if any(
+                    line.startswith(f"    {field}: ") and line.endswith(f"// Filter: {alias}")
+                    for line in lines
+                ) and any(
+                    line.startswith(f"type {alias} = EqualValueOperators<") for line in lines
+                ):
+                    hints.append(f"filter.{field} supports $is and $not.")
+        return " ".join(hints) or None
+    return None
+
+
 class McpSchemaMemory:
     """Keep bounded schema hints for the active conversation and tool instance."""
 
     def __init__(self) -> None:
         self._notes: deque[tuple[object, str]] = deque(maxlen=32)
+        self._issues: deque[tuple[object, str]] = deque(maxlen=16)
+
+    def observe_entities(
+        self, reader: object, arguments: Mapping[str, object], result: object
+    ) -> None:
+        """Refresh advisory Issue guidance on an explicit, successful schema read.
+
+        Args:
+            reader (object): Registered schema reader.
+            arguments (Mapping[str, object]): Requested entity types.
+            result (object): Untrusted structured response.
+        """
+        types = arguments.get("types")
+        if not isinstance(types, list) or len(types) > 32 or "Issue" not in types:
+            return
+        for index, (tool, _) in enumerate(self._issues):
+            if tool is reader:
+                del self._issues[index]
+                break
+        if hint := _issue_hint(result):
+            self._issues.append((reader, hint))
+
+    def issue_hint(self, reader: object, target: object) -> str | None:
+        """Return schema advice for a visible reader and its sibling list tool."""
+        source = getattr(reader, "schema_source", None)
+        if (
+            source is None
+            or source is not getattr(target, "schema_source", None)
+            or getattr(target, "remote_name", None) != "ListIssues"
+        ):
+            return None
+        return next((hint for tool, hint in self._issues if tool is reader), None)
 
     def remember(self, tool: object, hint: str) -> None:
         """Record a validated constraint, never the original request or response."""

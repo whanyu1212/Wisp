@@ -16,8 +16,15 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from wisp.mcp.arguments import check_structure
 from wisp.tool_types import ToolSafety
-from wisp.tools.base import Tool, ToolArguments, ToolInputSchema, ToolPromptMetadata
+from wisp.tools.base import (
+    ArgumentCheckedTool,
+    Tool,
+    ToolArguments,
+    ToolInputSchema,
+    ToolPromptMetadata,
+)
 from wisp.tools.codemode.result_types import script_receives
 from wisp.tools.context import ToolContext
 from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
@@ -181,10 +188,8 @@ def resolve_target(catalog: McpCatalog | None, arguments: ToolArguments) -> str 
 def check_proxied_arguments(entry: CatalogEntry, arguments: object) -> str | None:
     """Check proxied arguments against the target's schema, before approval.
 
-    Only that the arguments are an object with every required top-level property.
-    Types are left to the server, as for a direct call: many servers accept a
-    numeric string for a number, so judging types here would refuse calls direct
-    mode lets through. The server still validates fully.
+    The executor checks adapted tools after resolving the proxy. Use the same
+    structural checks here for catalog tools without their own argument checker.
 
     Returns:
         str | None: A model-facing problem, or None when the call may proceed.
@@ -192,12 +197,9 @@ def check_proxied_arguments(entry: CatalogEntry, arguments: object) -> str | Non
 
     if not isinstance(arguments, dict):
         return f"{MCP_CALL}.arguments must be an object of {entry.name}'s parameters"
-    required = entry.tool.input_schema.get("required")
-    if isinstance(required, list):
-        missing = [name for name in required if isinstance(name, str) and name not in arguments]
-        if missing:
-            return f"{entry.name} needs {', '.join(missing)}"
-    return None
+    if isinstance(entry.tool, ArgumentCheckedTool):
+        return None
+    return check_structure(entry.tool.input_schema, arguments)
 
 
 class McpSearchTool:
@@ -293,7 +295,7 @@ class McpDescribeTool:
         lines = [
             f"{entry.name} (server {entry.server}"
             f"{', disconnected' if not entry.connected else ''})",
-            *schema_guidance(entry.tool, self._catalog.entries),
+            *schema_guidance(entry.tool, self._catalog.entries, context.mcp_schema_memory),
             *context.mcp_schema_memory.for_tool(entry.tool),
             entry.tool.description,
             "Input schema: "

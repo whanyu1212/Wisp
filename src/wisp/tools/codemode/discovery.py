@@ -329,7 +329,7 @@ class ToolDescribeTool:
         payload.update(
             description=entry.tool.description,
             guidelines=[
-                *schema_guidance(entry.tool, self._catalog.entries),
+                *schema_guidance(entry.tool, self._catalog.entries, context.mcp_schema_memory),
                 *context.mcp_schema_memory.for_tool(entry.tool),
                 *entry.guidelines,
             ],

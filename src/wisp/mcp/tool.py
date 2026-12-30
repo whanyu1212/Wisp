@@ -17,6 +17,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from mcp.types import Tool as McpToolDefinition
 
 from wisp.images import MAX_IMAGE_BYTES, ImageRejectedError, inspect_image
+from wisp.mcp.arguments import check_structure
 from wisp.mcp.config import McpServerConfig
 from wisp.mcp.validation import validation_hint
 from wisp.tool_types import ToolSafety
@@ -73,6 +74,15 @@ class McpTool:
     # one. Only a codemode script receives that result; the model reads the text.
     output_schema: dict[str, object] | None = None
 
+    @property
+    def schema_source(self) -> object:
+        """Identify sibling tools from this connection without comparing clients by value."""
+        return self._client
+
+    def check_arguments(self, arguments: ToolArguments) -> str | None:
+        """Check explicit container constraints before requesting approval."""
+        return check_structure(self.input_schema, arguments)
+
     async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
         try:
             result = await self._client.call_tool(self.remote_name, dict(arguments))
@@ -118,6 +128,8 @@ class McpTool:
                 context.mcp_schema_memory.remember(self, hint)
                 raise ToolError(bounded.text, failure_code="invalid_arguments", recovery_hint=hint)
             raise ToolError(bounded.text or "MCP tool reported an error")
+        if self.remote_name == "DescribeEntityTypes":
+            context.mcp_schema_memory.observe_entities(self, arguments, result.structured_content)
         return ToolResult(
             text=bounded.text,
             truncated=bounded.truncated,
