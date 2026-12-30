@@ -21,6 +21,9 @@ this policy.
   Live RPC clients must accept `resource_limit` as a tool failure code.
   Existing 0.24.0 sessions need no migration.
 
+- **Session cleanup.** Cancelling a statistics request now releases the session
+  promptly with AnyIO 4.17, even before cyclic garbage collection runs.
+
 - **Concurrent preference saves.** Wisp now syncs pending preferences before
   taking the directory lock and reapplies the edit if another session saved first.
 
