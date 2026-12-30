@@ -107,6 +107,10 @@ def test_bash_tool_schema_requires_operation_specific_arguments() -> None:
             "properties": {"operation": {"enum": ["cancel"]}},
             "required": ["operation", "process_id"],
         },
+        {
+            "properties": {"operation": {"enum": ["verify"]}},
+            "required": ["operation", "steps"],
+        },
     ]
 
 

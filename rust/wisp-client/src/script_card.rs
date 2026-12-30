@@ -9,7 +9,7 @@
 //!
 //! A `spawn_agent` call's card is the same card: its subagents' tool calls arrive
 //! and are recorded exactly as a script's are, and its tasks stand where the
-//! script would. [`NestedHost`] says which of the two a card is.
+//! script would. [`NestedHost`] says which tool owns the calls. Verification keeps one parent for all checks.
 
 use serde_json::Value;
 
@@ -18,7 +18,8 @@ pub(crate) const CODEMODE: &str = "codemode";
 /// The tool name subagent calls carry.
 pub const SPAWN_AGENT: &str = "spawn_agent";
 /// How a call is recorded when its script or subagent ended before the call finished.
-const ENDED_FIRST: [&str; 2] = [
+const ENDED_FIRST: [&str; 3] = [
+    "Verification stopped before this step completed.",
     "The script ended before this call finished",
     "The subagent ended before this call finished",
 ];
@@ -34,11 +35,12 @@ const CALL_TEXT_MAX_CHARS: usize = 240;
 /// Tools the tally names before it stops.
 const TALLY_TOOLS: usize = 3;
 
-/// What made a card's calls: a codemode script, or a subagent.
+/// What made a card's calls: a codemode script, a subagent or a verification sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NestedHost {
     Script,
     Subagent,
+    Verification,
 }
 
 impl NestedHost {
@@ -47,6 +49,7 @@ impl NestedHost {
         match self {
             Self::Script => "script ended first",
             Self::Subagent => "subagent ended first",
+            Self::Verification => "verification stopped",
         }
     }
 }
@@ -138,6 +141,15 @@ impl ScriptCard {
     /// for a tool that makes no calls of its own.
     pub fn for_call(name: &str, arguments: &Value) -> Option<Self> {
         match name {
+            "bash" if arguments.get("operation").and_then(Value::as_str) == Some("verify") => {
+                Some(Self {
+                    host: NestedHost::Verification,
+                    title: None,
+                    code: String::new(),
+                    calls: Vec::new(),
+                    omitted: 0,
+                })
+            }
             CODEMODE => Some(Self::from_arguments(arguments)),
             SPAWN_AGENT => Some(Self::from_task(arguments)),
             _ => None,
@@ -208,6 +220,10 @@ impl ScriptCard {
     pub fn action_verb(&self, status: crate::tool_cards::ToolStatus) -> String {
         use crate::tool_cards::ToolStatus::*;
         let verb = match (self.host, status) {
+            (NestedHost::Verification, Requested | Running) => "Running checks",
+            (NestedHost::Verification, Done) => "Ran checks",
+            (NestedHost::Verification, Error) => "Checks failed",
+            (NestedHost::Verification, _) => "Verify",
             (NestedHost::Script, Requested | Running) => "Running codemode",
             (NestedHost::Script, Done) => "Ran codemode",
             (NestedHost::Script, Error) => "Codemode failed",

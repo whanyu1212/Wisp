@@ -12,6 +12,11 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Verification steps.** Use bash `operation=verify` with one to eight independent
+  `steps` containing a command and optional timeout. Each step runs in a fresh shell
+  under normal approvals. The shared timeout includes approvals. Nonzero exits stop
+  the sequence unless `stop_on_failure=false`. Denials and tool errors always stop it.
+
 - **Shell outcomes.** Print mode and terminal cards distinguish empty searches,
   setup problems, transport interruptions and failed checks while preserving exit codes.
   Tool evaluations also count successful reruns of identical foreground commands.

@@ -158,6 +158,7 @@ impl ScriptDetailView {
             {
                 self.script_lines = match script.host {
                     NestedHost::Script => script_lines(&script.code),
+                    NestedHost::Verification => Vec::new(),
                     NestedHost::Subagent => task_lines(&script.code),
                 };
             }

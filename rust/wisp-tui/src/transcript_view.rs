@@ -4208,6 +4208,7 @@ fn script_projection(card: &crate::tool_cards::ToolCardSnapshot) -> CardProjecti
     let mut detail_syntax = Vec::new();
     let mut detail_gutters = Vec::new();
     match script.host {
+        crate::script_card::NestedHost::Verification => {}
         crate::script_card::NestedHost::Script => push_script_preview(
             &mut detail,
             &mut detail_syntax,
@@ -4235,6 +4236,7 @@ fn script_projection(card: &crate::tool_cards::ToolCardSnapshot) -> CardProjecti
             let returned = script_returned(&card.retained_output.text);
             for (index, line) in returned.iter().take(SCRIPT_RETURN_LINES).enumerate() {
                 let label = match (index, script.host) {
+                    (0, crate::script_card::NestedHost::Verification) => "Results  ",
                     (0, crate::script_card::NestedHost::Script) => "Returned ",
                     (0, crate::script_card::NestedHost::Subagent) => "Reported ",
                     _ => "         ",

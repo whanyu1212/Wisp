@@ -63,9 +63,10 @@ _SHORT_POLL_NOTICE = (
     "repeating short polls.]"
 )
 
-BashOperation = Literal["run", "start", "poll", "cancel"]
+BashOperation = Literal["run", "start", "poll", "cancel", "verify"]
 _FIELDS: Final[dict[BashOperation, tuple[str, ...]]] = {
     "run": ("command", "cwd", "timeout"),
+    "verify": ("steps", "stop_on_failure", "cwd", "timeout"),
     "start": ("command", "cwd", "lifetime_seconds", "yield_seconds", "until", "notify_on_exit"),
     "poll": ("process_id", "wait_seconds", "until"),
     "cancel": ("process_id",),
@@ -93,6 +94,9 @@ class BashTool:
         "one absolute path and no flags; keep cwd in the workspace. "
         "For automatic offline Python tests use uv run --no-sync pytest or python -m pytest; "
         "avoid environment assignments and shell redirects (output is captured already). "
+        "Use operation=verify for 1-8 independent checks in sequence. Each step has its "
+        "own shell, approval, command, optional timeout and result. The total timeout "
+        "includes approvals. Stops at first nonzero exit unless stop_on_failure=false. "
         "Use operation=start to launch a resumable command, operation=poll to read incremental "
         "output by process_id, and operation=cancel to terminate it. "
         "A poll with wait_seconds returns at the next output; pass until=exit to wait for the "
@@ -115,12 +119,41 @@ class BashTool:
         "properties": {
             "operation": {
                 "type": "string",
-                "enum": ["run", "start", "poll", "cancel"],
+                "enum": ["run", "start", "poll", "cancel", "verify"],
                 "default": "run",
                 "description": (
                     "Lifecycle action: run (blocking), start (background), poll (read/wait), "
-                    "or cancel."
+                    "cancel, or verify (sequential checks)."
                 ),
+            },
+            "steps": {
+                "description": "Independent commands to verify sequentially in fresh shells.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Foreground command for this step.",
+                        },
+                        "timeout": {
+                            "description": "Step limit in seconds within the overall deadline.",
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": _MAX_BASH_TIMEOUT_SECONDS,
+                        },
+                    },
+                    "required": ["command"],
+                },
+            },
+            "stop_on_failure": {
+                "type": "boolean",
+                "default": True,
+                "description": "Stop on a nonzero exit. Tool errors always stop verification.",
             },
             "command": {
                 "type": "string",
@@ -130,14 +163,14 @@ class BashTool:
             },
             "cwd": {
                 "type": "string",
-                "description": "Run/start cwd within workspace, relative to session cwd.",
+                "description": "Run/start/verify cwd within workspace, relative to session cwd.",
             },
             "timeout": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": _MAX_BASH_TIMEOUT_SECONDS,
                 "default": 30,
-                "description": "Maximum seconds to wait for operation=run before timing out.",
+                "description": "Seconds for run or all steps, including approvals.",
             },
             "process_id": {
                 "type": "string",
@@ -206,6 +239,10 @@ class BashTool:
             {
                 "properties": {"operation": {"enum": ["cancel"]}},
                 "required": ["operation", "process_id"],
+            },
+            {
+                "properties": {"operation": {"enum": ["verify"]}},
+                "required": ["operation", "steps"],
             },
         ],
     }
@@ -290,7 +327,9 @@ class BashTool:
         """Reject invalid shell proposals before asking for permission."""
         try:
             operation = _validate_fields(arguments)
-            if operation == "run":
+            if operation == "verify":
+                verification_plan(arguments)
+            elif operation == "run":
                 _run_timeout(arguments)
             elif operation == "start":
                 _start_options(arguments)
@@ -331,6 +370,10 @@ class BashTool:
             return await self._start(arguments, context)
         if operation == "poll":
             return await self._poll(arguments, context)
+        if operation == "verify":
+            raise ToolArgumentError(
+                "Verification requires the session's per-step approval channel."
+            )
         return await self._cancel(arguments, context)
 
     async def _run_to_completion(
@@ -548,7 +591,7 @@ def _validate_fields(arguments: ToolArguments) -> BashOperation:
     if not isinstance(value, str):
         raise ToolArgumentError("bash.operation must be a string")
     if value not in _FIELDS:
-        raise ToolArgumentError("bash.operation must be one of: run, start, poll, cancel")
+        raise ToolArgumentError("bash.operation must be one of: run, start, poll, cancel, verify")
     operation = value
     allowed = _FIELDS[operation]
     if any(key != "operation" and key not in allowed for key in arguments):
@@ -560,11 +603,43 @@ def _validate_fields(arguments: ToolArguments) -> BashOperation:
     for name in allowed:
         if name in arguments and arguments[name] is None:
             raise ToolArgumentError(f"bash.{name} cannot be null")
-    required = "command" if operation in ("run", "start") else "process_id"
-    _check_string(arguments, required)
+    if operation != "verify":
+        required = "command" if operation in ("run", "start") else "process_id"
+        _check_string(arguments, required)
     if "cwd" in arguments:
         _check_string(arguments, "cwd")
     return operation
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationPlan:
+    """Validated, detached foreground arguments, in execution order."""
+
+    steps: tuple[dict[str, object], ...]
+    timeout: int
+    stop_on_failure: bool
+
+
+def verification_plan(arguments: ToolArguments) -> VerificationPlan:
+    """Validate every step before any command can request approval or run."""
+    steps = arguments.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
+        raise ToolArgumentError("bash.verify requires 1 to 8 steps")
+    stop = arguments.get("stop_on_failure", True)
+    if type(stop) is not bool:
+        raise ToolArgumentError("bash.stop_on_failure must be boolean")
+    total = _run_timeout(arguments)
+    children: list[dict[str, object]] = []
+    for index, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or set(step) - {"command", "timeout"}:
+            raise ToolArgumentError(f"Step {index} needs a command and optional timeout only")
+        child: dict[str, object] = {"operation": "run", "timeout": total, **step}
+        if "cwd" in arguments:
+            child["cwd"] = arguments["cwd"]
+        _validate_fields(child)
+        child["timeout"] = min(total, _run_timeout(child))
+        children.append(child)
+    return VerificationPlan(tuple(children), total, stop)
 
 
 def _check_string(arguments: ToolArguments, key: str) -> None:
