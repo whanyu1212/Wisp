@@ -14,6 +14,7 @@ use crate::syntax::{
     SyntaxHighlight, highlight_fence,
 };
 
+mod math;
 mod table_layout;
 pub(crate) use table_layout::layout_document;
 
@@ -98,6 +99,7 @@ pub struct MarkdownBlock {
     pub source: Range<usize>,
     pub spans: Vec<TranscriptSpan>,
     has_table: bool,
+    stacked_fraction: Option<String>,
     tables: Vec<MarkdownTable>,
     /// Span ranges of tables already laid out to a width, which keep that width.
     table_spans: Vec<Range<usize>>,
@@ -135,6 +137,7 @@ impl MarkdownBlock {
             .iter()
             .map(|span| span.text.len())
             .sum::<usize>()
+            .saturating_add(self.stacked_fraction.as_ref().map_or(0, String::len))
             .saturating_add(
                 self.spans
                     .len()
@@ -183,8 +186,10 @@ impl MarkdownBlock {
 }
 
 impl MarkdownDocument {
-    pub(crate) fn has_tables(&self) -> bool {
-        self.blocks.iter().any(|block| block.has_table)
+    pub(crate) fn has_width_dependent_layout(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.has_table || block.stacked_fraction.is_some())
     }
     #[cfg(test)]
     pub fn plain_text(&self) -> String {
@@ -453,6 +458,7 @@ fn literal_block(source: &str, base_offset: usize) -> MarkdownBlock {
     MarkdownBlock {
         source: base_offset..(base_offset + source.len()),
         has_table: false,
+        stacked_fraction: None,
         tables: Vec::new(),
         table_spans: Vec::new(),
         spans: if source.is_empty() {
@@ -481,6 +487,7 @@ fn truncation_block(source_offset: usize) -> Arc<MarkdownBlock> {
     Arc::new(MarkdownBlock {
         source: source_offset..source_offset,
         has_table: false,
+        stacked_fraction: None,
         tables: Vec::new(),
         table_spans: Vec::new(),
         spans: vec![TranscriptSpan {
@@ -1050,6 +1057,7 @@ struct BlockRenderer {
     paragraph_inline: bool,
     truncated: bool,
     table: Option<TableState>,
+    stacked_fraction: Option<String>,
     tables: Vec<MarkdownTable>,
 }
 
@@ -1279,6 +1287,28 @@ impl BlockRenderer {
                     index = end_index + 1;
                     continue;
                 }
+            }
+            if self.style.block != BlockStyle::Code
+                && self.table.is_none()
+                && self.link.is_none()
+                && math::prose(event, self.quote_depth > 0)
+            {
+                let count = events[index..]
+                    .iter()
+                    .take_while(|(event, _)| math::prose(event, self.quote_depth > 0))
+                    .count();
+                let standalone = index == 1
+                    && index + count + 1 == events.len()
+                    && matches!(events[0].0, Event::Start(Tag::Paragraph));
+                self.stacked_fraction = math::render(
+                    &mut self,
+                    &events[index..index + count],
+                    base,
+                    source,
+                    standalone,
+                );
+                index += count;
+                continue;
             }
             self.render_event(event, range, base);
             index += 1;
@@ -1725,6 +1755,7 @@ fn render_block(
             .iter()
             .any(|(event, _)| matches!(event, Event::Start(Tag::Table(_)))),
         spans: rendered.spans,
+        stacked_fraction: rendered.stacked_fraction,
         tables: rendered.tables,
         table_spans: Vec::new(),
         syntax_source_bytes: syntax_budget
@@ -1781,6 +1812,41 @@ mod tests {
                 .iter()
                 .flat_map(|block| &block.spans)
                 .any(|span| span.style.inline == InlineStyle::Code)
+        );
+    }
+
+    #[test]
+    fn display_fraction_fits_the_pane_and_keeps_source_offsets() {
+        let source = r"\[
+\text{Independent building damage share} =
+\frac{\text{Unit building damage away from hero}}
+{\text{All building damage by hero and units}}
+\]";
+        let mut state = IncrementalMarkdownState::default();
+        for (end, _) in source.char_indices().skip(1) {
+            state.build(&source[..end], 0, 0, false);
+        }
+        let document = state.build(source, 0, 0, true).document;
+        let wide = layout_document(&document, 90, None);
+        let text = wide.plain_text();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(
+            text.contains("Independent building damage share = ──"),
+            "{text}"
+        );
+        assert!(text.contains("Unit building damage away from hero"));
+        assert!(text.contains("All building damage by hero and units"));
+        assert_eq!(wide.blocks[0].spans[0].affinity.source_end, source.len());
+        let narrow = layout_document(&document, 30, None).plain_text();
+        assert!(narrow.contains(") / ("), "{narrow}");
+        let literal = source
+            .replace(r"\[", "[")
+            .replace(r"\]", "]")
+            .replace('\n', "\\\n");
+        let restored = IncrementalMarkdownState::default().build(&literal, 0, 0, true);
+        assert_eq!(
+            layout_document(&restored.document, 90, None).plain_text(),
+            text
         );
     }
 
@@ -2431,6 +2497,7 @@ mod tests {
             Arc::new(MarkdownBlock {
                 source: start..start + 1,
                 has_table: false,
+                stacked_fraction: None,
                 tables: Vec::new(),
                 table_spans: Vec::new(),
                 spans: (0..fragments)

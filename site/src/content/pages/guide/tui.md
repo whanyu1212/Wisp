@@ -38,6 +38,10 @@ When you ask Wisp to make a change, the workspace keeps the turn readable end to
   `100`-column reading measure while code blocks and tables use the full transcript width, with
   clickable OSC 8 file paths and `http`/`https` links. A `▎` marks your prompt and `✦ Wisp` introduces the reply.
   A thin line connects the work in progress to its live status and clears when the run ends.
+- **Terminal math:** Assistant prose supports `\(…\)`, `\[…\]`, `$…$` and `$$…$$` for common
+  fractions, roots, Greek letters, sums and simple super/subscripts. A standalone display fraction
+  stacks when it fits and uses a slash in narrow panes. Unsupported commands stay literal.
+  Code is left alone and `Alt+Y` copies the original Markdown. No TeX installation is needed.
 - **Calm stream pacing:** Providers deliver tokens in uneven bursts, so Wisp reveals text at a
   steady word pace and holds back unfinished inline Markdown markers (like `**bold**`, `` `code` ``,
   table rows, or code fences) until complete. That prevents jitter and raw syntax flashes, then
