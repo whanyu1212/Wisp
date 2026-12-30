@@ -11,9 +11,14 @@ each call as its own task, which would otherwise outlive the script.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
+import site
+import sysconfig
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import anyio
@@ -63,6 +68,57 @@ class ScriptRun:
     error: str | None = None
 
 
+def _scripts_directory(origin: str) -> Path | None:
+    """Match the client to its installation before importing any Python code."""
+
+    schemes = [sysconfig.get_default_scheme()]
+    if site.ENABLE_USER_SITE:
+        schemes.append(sysconfig.get_preferred_scheme("user"))
+    for scheme in schemes:
+        for name in ("platlib", "purelib"):
+            library = Path(sysconfig.get_path(name, scheme=scheme))
+            if Path(origin) == library / "pydantic_monty" / "__init__.py":
+                return Path(sysconfig.get_path("scripts", scheme=scheme))
+    return None
+
+
+def worker_path() -> Path | None:
+    """Check the client and worker without executing a script or searching PATH.
+
+    Returns:
+        Path | None: The absolute override or matching installation's executable.
+    """
+    try:
+        spec = importlib.util.find_spec("pydantic_monty")
+        if spec is None or not spec.origin:
+            return None
+        scripts = _scripts_directory(spec.origin)
+        if scripts is None:
+            return None
+        override = os.environ.get("MONTY_BIN")
+        worker = (
+            Path(override) if override else scripts / ("monty.exe" if os.name == "nt" else "monty")
+        )
+        if not (worker.is_absolute() and worker.is_file() and os.access(worker, os.X_OK)):
+            return None
+
+        import pydantic_monty as client
+
+        # A partial client must not displace direct tools in codemode-only sessions.
+        required = (
+            client.AsyncMonty,
+            client.CollectString,
+            client.MontyError,
+            client.MontyRuntimeError,
+            client.MontySyntaxError,
+            client.MontyTypingError,
+            client.ResourceLimits,
+        )
+    except (ImportError, OSError, AttributeError, ValueError, SyntaxError):
+        return None
+    return worker if all(map(callable, required)) else None
+
+
 async def run_script(
     code: str,
     *,
@@ -95,22 +151,22 @@ async def run_script(
             killed first.
     """
 
-    try:
-        from pydantic_monty import (
-            AsyncMonty,
-            CollectString,
-            MontyError,
-            MontyRuntimeError,
-            MontySyntaxError,
-            MontyTypingError,
-            ResourceLimits,
-        )
-    except ImportError:
+    worker = worker_path()
+    if worker is None:
         return ScriptRun(
             printed="",
             failure="unavailable",
-            error="codemode needs the `codemode` extra: install wisp-ai[codemode].",
+            error="Monty worker unavailable. Check MONTY_BIN and run wisp mcp check-codemode.",
         )
+    from pydantic_monty import (
+        AsyncMonty,
+        CollectString,
+        MontyError,
+        MontyRuntimeError,
+        MontySyntaxError,
+        MontyTypingError,
+        ResourceLimits,
+    )
 
     calls = _ScriptCalls()
     printed = CollectString(max_bytes=limits.max_printed_bytes)
@@ -121,7 +177,7 @@ async def run_script(
     )
     try:
         with anyio.fail_after(limits.wall_seconds):
-            async with AsyncMonty() as pool:
+            async with AsyncMonty(binary_path=worker) as pool:
                 async with pool.checkout(
                     limits=resource_limits, type_check=True, type_check_stubs=stubs
                 ) as session:

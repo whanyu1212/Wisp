@@ -44,6 +44,8 @@ dependencies = [
     "pygments>=2.20.0",
     "pyyaml>=6.0.2",
     "pydantic>=2.13.4",
+    # The native release targets with matching Monty client and runtime wheels.
+    "pydantic-monty>=1.5,<2; implementation_name == 'cpython' and python_version < '3.16' and ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64'))",
     "regex>=2026.7.19",
     "rich>=15.0.0",
     "typer>=0.26.8",
@@ -52,7 +54,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The experimental `codemode` tool runs model-written scripts in monty's sandbox.
+# Keep explicit installs working on other platforms and across upgrades.
 codemode = ["pydantic-monty>=1.5,<2"]
 
 [project.urls]

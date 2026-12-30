@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import itertools
 import json
 import logging
@@ -224,6 +223,7 @@ from wisp.tools.codemode.discovery import (
 from wisp.tools.codemode.discovery import (
     discovery_tools as codemode_discovery_tools,
 )
+from wisp.tools.codemode.sandbox import worker_path
 from wisp.tools.codemode.tool import CODEMODE_PROMPT, CodemodeTool, callable_by_name
 from wisp.tools.command_review import CommandReviewer
 from wisp.tools.context import ToolContext
@@ -557,9 +557,9 @@ class _HarnessLoopState:
 
 
 def codemode_available() -> bool:
-    """Report whether the `codemode` extra, which runs the scripts, is installed."""
+    """Check the client and worker without starting a process on the session path."""
 
-    return importlib.util.find_spec("pydantic_monty") is not None
+    return worker_path() is not None
 
 
 def _with_unsaved_tool_details(
@@ -2568,8 +2568,8 @@ class CodingSession:
         and MCP exposure, without starting one.
 
         Returns:
-            bool: Whether the tool would be offered. False when the `codemode` extra
-            is not installed, whatever the setting.
+            bool: Whether the tool would be offered. False when the runtime
+            is unavailable, whatever the setting.
         """
 
         if not codemode_available():
@@ -2656,7 +2656,9 @@ class CodingSession:
             # Offering a tool that can only fail would cost the model a turn. Only an
             # explicit choice warns; the automatic one quietly does without.
             if not automatic:
-                _logger.warning("codemode is on, but the codemode extra is not installed")
+                _logger.warning(
+                    "codemode is on, but the runtime is unavailable. Run wisp mcp check-codemode."
+                )
             return None
         registered = set(registry.names())
         allowed = policy if policy is not None else self.tool_policy

@@ -533,6 +533,14 @@ def test_check_codemode_failed_worker_hides_details(monkeypatch: MonkeyPatch) ->
     assert SECRET not in result.output
 
 
+def test_check_codemode_missing_worker(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("MONTY_BIN", str(tmp_path / SECRET))
+    result = _run(["check-codemode"])
+    assert result.exit_code == 1
+    assert "MONTY_BIN" in result.output
+    assert SECRET not in result.output
+
+
 def test_check_codemode_missing_extra(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "pydantic_monty", None)
     result = _run(["check-codemode"])

@@ -1103,7 +1103,7 @@ fn codemode_notes(state: &UiState) -> Vec<(String, bool)> {
     if let Some(snapshot) = snapshot {
         if !snapshot.available {
             notes.push((
-                "Needs the codemode extra: pip install 'wisp-ai[codemode]'".to_owned(),
+                "Runtime unavailable. Run wisp mcp check-codemode".to_owned(),
                 true,
             ));
         } else {
@@ -1247,7 +1247,7 @@ mod tests {
         }));
         let rendered = draw(&mut view, &state, 72, codemode_panel_height(&state));
         assert!(rendered.contains("current"));
-        assert!(rendered.contains("pip install 'wisp-ai[codemode]'"));
+        assert!(rendered.contains("wisp mcp check-codemode"));
         // Without the extra no script runs, so what one could call is not the news.
         assert!(!rendered.contains("Scripts can call"));
         assert!(rendered.contains("WISP_CODEMODE sets never when Wisp starts."));

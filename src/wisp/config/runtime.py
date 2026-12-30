@@ -78,7 +78,7 @@ class WispConfig(BaseModel):
     # stops while the session is idle: True or False when set, None to leave it to
     # the frontend, which waking is on for in the CLI and TUI and off in-process.
     wake_on_process_exit: bool | None = None
-    # The experimental codemode tool, which needs the `codemode` extra: True or False
+    # The experimental codemode tool, which needs a working Monty runtime: True or False
     # when set, None to offer it when a script may call one of the run's MCP tools.
     codemode: bool | None = None
     codemode_presentation: Literal["direct_and_codemode", "codemode_only"] = "direct_and_codemode"

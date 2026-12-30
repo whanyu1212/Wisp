@@ -182,8 +182,8 @@ above zero.
 Choose with `1`–`3`, or highlight with `↑`/`↓` and press `Enter`. The choice applies from the
 next prompt and is saved as the user `codemode` setting in `~/.wisp/settings.json`, so it
 survives restarts; wait for the current operation to finish before changing it. `WISP_CODEMODE`
-still decides the setting when Wisp starts, and the panel says so when it is set. Without the
-`codemode` extra installed, the panel says the extra is needed, and no run offers the tool. The
+still decides the setting when Wisp starts, and the panel says so when it is set. If the runtime is
+unavailable, the panel points to `wisp mcp check-codemode` and no run offers the tool. The
 side panel names codemode as on or off for the next prompt, except while the automatic setting
 leaves it off.
 

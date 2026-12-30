@@ -534,7 +534,7 @@ class CodemodeState(BaseModel):
     setting: CodemodeSetting
     presentation: CodemodePresentation = "direct_and_codemode"
     effective_presentation: CodemodePresentation = "direct_and_codemode"
-    # Whether the `codemode` extra is installed; without it no run offers the tool.
+    # Whether the Monty client and worker are available for this process.
     available: bool
     # Whether a run started now would offer the tool, given its tools and MCP exposure.
     offered: bool

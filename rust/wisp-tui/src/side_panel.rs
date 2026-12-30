@@ -2258,7 +2258,7 @@ fn codemode_line(state: &UiState, width: usize, palette: Palette) -> Option<Line
         }
     } else if !snapshot.available && snapshot.setting == CodemodeSetting::Always {
         (
-            format!("codemode {setting} · needs wisp-ai[codemode]"),
+            format!("codemode {setting} · runtime unavailable"),
             palette.warning,
         )
     } else if snapshot.offered {
@@ -3578,7 +3578,7 @@ mod tests {
                 CodemodeSetting::Always,
                 false,
                 false,
-                Some("codemode always · needs wisp-ai[codemode]"),
+                Some("codemode always · runtime unavailable"),
             ),
         ];
         for (setting, available, offered, expected) in cases {
