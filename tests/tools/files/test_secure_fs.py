@@ -195,7 +195,10 @@ def test_write_link_to_protected_hides_target(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="Access to protected path denied: link.txt") as raised:
         run_tool(WriteTool(), {"path": "link.txt", "content": "x"}, context)
 
-    assert raised.value.recovery_hint is None
+    assert raised.value.failure_code == "policy_denied"
+    assert raised.value.retryable is False
+    assert raised.value.recovery_hint
+    assert "secret.key" not in str(raised.value) + raised.value.recovery_hint
     assert (tmp_path / "secret.key").read_text(encoding="utf-8") == "key\n"
 
 

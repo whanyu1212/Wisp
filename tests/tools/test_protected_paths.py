@@ -11,6 +11,7 @@ from tests.tools.support import run_tool
 from wisp.config.settings import DEFAULT_PROTECTED_PATHS
 from wisp.tools.builtin import FindTool, GrepTool, LsTool, ReadTool
 from wisp.tools.context import ToolContext
+from wisp.tools.files.operations import EditTool, WriteTool
 from wisp.tools.files.paths import is_protected_path
 from wisp.tools.files.secure_fs import secure_tool_path
 from wisp.tools.result import ToolError
@@ -131,6 +132,13 @@ def test_secure_tool_path_allows_ordinary_file(tmp_path: Path) -> None:
     ("tool", "arguments"),
     [
         pytest.param(ReadTool(), {"path": ".env"}, id="read"),
+        pytest.param(LsTool(), {"path": ".env"}, id="ls"),
+        pytest.param(WriteTool(), {"path": ".env", "content": "replacement"}, id="write"),
+        pytest.param(
+            EditTool(),
+            {"path": ".env", "edits": [{"oldText": "key", "newText": "changed"}]},
+            id="edit",
+        ),
         pytest.param(FindTool(), {"pattern": "*", "path": ".env"}, id="find"),
         pytest.param(GrepTool(), {"pattern": "sk-secret", "path": ".env"}, id="grep"),
     ],
@@ -139,8 +147,13 @@ def test_tool_pointed_at_protected_file_is_denied(
     tmp_path: Path, tool: object, arguments: dict[str, object]
 ) -> None:
     (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-secret\n", encoding="utf-8")
-    with pytest.raises(ToolError, match="protected path"):
+    before = (tmp_path / ".env").read_bytes()
+    with pytest.raises(ToolError, match="protected path") as denied:
         run_tool(tool, arguments, _context(tmp_path))
+    assert denied.value.failure_code == "policy_denied"
+    assert denied.value.retryable is False
+    assert denied.value.recovery_hint and "another tool" in denied.value.recovery_hint
+    assert (tmp_path / ".env").read_bytes() == before
 
 
 def test_read_tool_allows_ordinary_file(tmp_path: Path) -> None:

@@ -187,6 +187,22 @@ def test_shell_recovery_keeps_status_and_avoids_a_guessed_path(tmp_path: Path) -
     assert _outcome(events) == "completed"
 
 
+def test_protected_read_reports_policy_and_allows_example(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("private fixture")
+    (tmp_path / ".env.example").write_text("public example")
+    steps = [
+        _call("read", path=".env"),
+        _call("read", path=".env.example"),
+        _answer("Used the example."),
+    ]
+    events = anyio.run(lambda: _run(tmp_path, steps, tools=["read"], settings={}))
+    denied, example = _results(events)
+    assert denied.is_error and denied.failure_code == "policy_denied"
+    assert not denied.retryable and denied.recovery_hint
+    assert denied.recovery_hint in denied.output and "private fixture" not in denied.output
+    assert not example.is_error and "public example" in example.output
+
+
 def test_failed_edit_recovers(tmp_path: Path) -> None:
     handlers = tmp_path / "handlers.py"
     handlers.write_text(

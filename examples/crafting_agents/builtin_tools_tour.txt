@@ -56,7 +56,8 @@ A tiny project for touring Wisp's built-in tools.
 
 # ANCHOR: read-protected
 > read {"path": ".env"}
-error: Access to protected path denied: .env
+error (policy_denied): Access to protected path denied: .env
+hint: Use a non-sensitive example or ask for non-sensitive configuration details. Do not retry this path through another tool.
 # ANCHOR_END: read-protected
 
 # ANCHOR: bash-fail
