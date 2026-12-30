@@ -565,7 +565,16 @@ class ConfiguredToolExecutor:
         return self._nested_executor(context, self._mcp_catalog)
 
     def for_script_proxy(self, catalog: McpCatalog) -> ConfiguredToolExecutor:
-        """Bind a script-only proxy without exposing it to the provider or subagents."""
+        """Bind a script-only proxy without exposing it to the provider or subagents.
+
+        Args:
+            catalog (McpCatalog): Only permitted MCP tools in the current run
+                whose names or parameters cannot be expressed as Python identifiers.
+
+        Returns:
+            ConfiguredToolExecutor: A child executor sharing the caller's tool
+            policy, approval policy and nested-call scheduling limits.
+        """
 
         return self._nested_executor(self._context, catalog)
 
