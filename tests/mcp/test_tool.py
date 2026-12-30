@@ -784,11 +784,13 @@ def test_issue_reader_guidance_is_scoped_and_advisory(tmp_path: Path) -> None:
   properties: {
     parentIssue: Entity<Issue, "ref">;
     status: string; // Filter: StatusBlockFilter
+    statusType: string; // Filter: StatusTypeBlockFilter
     private_data: string;
   };
 };
 type EqualValueOperators<T> = { $is?: T; $not?: T };
-type StatusBlockFilter = EqualValueOperators<OneOrMany<StatusName>>;"""
+type StatusBlockFilter = EqualValueOperators<OneOrMany<StatusName>>;
+type StatusTypeBlockFilter = EqualValueOperators<OneOrMany<StatusType>>;"""
     result = CallToolResult(
         content=[TextContent(type="text", text="private-data")],
         structuredContent={"entityTypes": [{"name": "Issue", "definition": definition}]},
@@ -825,6 +827,7 @@ type StatusBlockFilter = EqualValueOperators<OneOrMany<StatusName>>;"""
     ):
         assert '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}' in text
         assert "select.parentIssue" in text and "filter.status " in text and "$not" in text
+        assert "filter.statusType " in text and "$not to exclude" in text
         assert "private" not in text
     assert "parentIssue" not in describe(target)
     assert "parentIssue" not in describe(listing(ScriptedMcpClient()), reader)
@@ -899,6 +902,8 @@ def test_direct_issue_selection_example(
     (spec,) = registry.specs()
     example = '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}'
     assert (example in spec.description) == expected
+    if not expected and selection == {"type": "object"}:
+        assert "$not" not in spec.description
     assert spec.input_schema == schema
 
 
@@ -913,5 +918,66 @@ def test_long_issue_description_keeps_whole_example(padding: str) -> None:
         server=_server(), tool=definition, client=ScriptedMcpClient()
     ).description
     assert len(description.encode()) <= 4096 and len(description.splitlines()) <= 40
+    assert '{"filter":{"statusType":{"$not":"completed"}}}' in description
     assert "[truncated]" in description
     assert description.endswith('{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}.')
+
+
+def test_issue_filter_example_precedes_schema_read_with_referenced_select(tmp_path: Path) -> None:
+    from wisp.mcp.discovery import McpCatalog, McpDescribeTool
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "select": {"description": "See DescribeEntityTypes.", "$ref": "#/$defs/Selection"},
+            "filter": {
+                "type": "object",
+                "propertyNames": {"type": "string"},
+                "additionalProperties": {},
+            },
+        },
+        "$defs": {"Selection": {"type": "object"}},
+    }
+    client = ScriptedMcpClient()
+    listing = adapt_mcp_tool(
+        server=_server(), tool=_definition("ListIssues", input_schema=schema), client=client
+    )
+    context = ToolContext(cwd=tmp_path)
+    name = {"name": listing.name}
+    direct = ToolRegistry()
+    direct.register(listing)
+    mcp = McpDescribeTool(McpCatalog.from_tools([listing]))
+    unified = ToolDescribeTool(ToolCatalog((DiscoveryEntry(listing, "mcp:docs"),)))
+    for text in (
+        direct.specs()[0].description,
+        anyio.run(mcp.run, name, context).text,
+        json.loads(anyio.run(unified.run, name, context).text)["description"],
+    ):
+        assert "If Issue" in text and "$is to match" in text and "$not to exclude" in text
+        assert '{"filter":{"statusType":{"$not":"completed"}}}' in text
+        assert "parentIssue" not in text
+    assert not client.calls and listing.input_schema == schema
+    assert listing.check_arguments({"filter": {"statusType": {"$neq": "started"}}}) is None
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"type": "array"},
+        {"additionalProperties": False},
+        {"additionalProperties": {"type": "string"}},
+        {"properties": {"statusType": {"type": "string"}}},
+        {"$ref": "#/other"},
+        {"propertyNames": {"pattern": "^name$"}},
+        {"oneOf": [{"type": "string"}]},
+    ],
+)
+def test_issue_filter_omits_example_for_constrained_schemas(rule: dict[str, object]) -> None:
+    definition = _definition(
+        "ListIssues",
+        description="See DescribeEntityTypes.",
+        input_schema={"properties": {"filter": rule, "select": {}}},
+    )
+    tool = adapt_mcp_tool(server=_server(), tool=definition, client=ScriptedMcpClient())
+    assert "$not" not in tool.description and "parentIssue" in tool.description

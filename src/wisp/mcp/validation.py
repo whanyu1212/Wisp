@@ -13,38 +13,79 @@ _SELECTION = re.compile(
 )
 _FILTER = re.compile(rf"^Unsupported filter field \$\.({_NAME})\. Filterable fields:")
 _PARENT_SELECTION = '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}'
+_EQUALITY_GUIDE = "Use $is to match and $not to exclude."
 _RECHECK = "Check all selected fields and filter operators against the entity schema."
 
 
-def issue_selection_example(description: str, schema: Mapping[str, object]) -> str | None:
-    """Give direct callers a conditional example for open Issue selections.
+def _open_filter(rule: Mapping[str, object]) -> bool:
+    """Recognize a free-form filter map, including string-keyed MCP records."""
+    if rule.keys() - {
+        "type",
+        "title",
+        "description",
+        "propertyNames",
+        "additionalProperties",
+    }:
+        return False
+    return (
+        rule.get("type", "object") == "object"
+        and rule.get("propertyNames", {}) in ({}, {"type": "string"})
+        and (
+            rule.get("additionalProperties", True) is True or rule.get("additionalProperties") == {}
+        )
+    )
 
-    Args:
-        description (str): Description of the ListIssues tool.
-        schema (Mapping[str, object]): Server-declared input schema.
 
-    Returns:
-        str | None: A fixed example when the tool references entity discovery.
-    """
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or "filter" not in properties:
-        return None
-    selection = properties.get("select")
+def _open_selection(selection: object) -> bool:
     if not isinstance(selection, dict) or selection.get("type", "object") != "object":
-        return None
-    if selection.get("additionalProperties") is False or selection.keys() & {
+        return False
+    return selection.get("additionalProperties") is not False and not selection.keys() & {
         "properties",
         "oneOf",
         "anyOf",
         "allOf",
         "$ref",
         "patternProperties",
-    }:
+    }
+
+
+def issue_examples(description: str, schema: Mapping[str, object]) -> str | None:
+    """Give callers conditional examples before their first Issue schema read.
+
+    Args:
+        description (str): Description of the ListIssues tool.
+        schema (Mapping[str, object]): Server-declared input schema.
+
+    Returns:
+        str | None: Fixed guidance for open inputs that reference entity discovery.
+    """
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or "filter" not in properties:
         return None
-    for text in (description, selection.get("description")):
-        if isinstance(text, str) and re.search(r"\bDescribeEntityTypes\b", text):
-            return f"If Issue declares parentIssue, select both IDs with {_PARENT_SELECTION}."
-    return None
+    selection = properties.get("select")
+    filters = properties["filter"]
+
+    def references_reader(text: object) -> bool:
+        return isinstance(text, str) and re.search(r"\bDescribeEntityTypes\b", text) is not None
+
+    referenced = references_reader(description) or (
+        isinstance(selection, dict) and references_reader(selection.get("description"))
+    )
+    # A selection can be a reference even when the filter is open.
+    examples = []
+    if (
+        isinstance(filters, dict)
+        and _open_filter(filters)
+        and (referenced or references_reader(filters.get("description")))
+    ):
+        examples.append(
+            "If Issue.statusType uses EqualValueOperators, check its allowed values. "
+            f"{_EQUALITY_GUIDE} If completed is supported, exclude it with "
+            '{"filter":{"statusType":{"$not":"completed"}}}.'
+        )
+    if referenced and _open_selection(selection):
+        examples.append(f"If Issue declares parentIssue, select both IDs with {_PARENT_SELECTION}.")
+    return " ".join(examples) or None
 
 
 def validation_hint(message: str, arguments: Mapping[str, object]) -> str | None:
@@ -77,7 +118,7 @@ def _filter_hint(message: str, filters: Mapping[str, object]) -> str | None:
         if isinstance(expression, Mapping) and operator in expression:
             hint = f"Unsupported {operator} on filter.{field}."
             if "{ $is?: T; $not?: T }" in message:
-                hint += " The reported equality operators are $is and $not."
+                hint += f" The reported equality operators are $is and $not. {_EQUALITY_GUIDE}"
             return f"{hint} {_RECHECK}"
     if match := _FILTER.match(message):
         field = match[1]
@@ -108,6 +149,7 @@ def _issue_hint(result: object) -> str | None:
         if any(line.startswith('    parentIssue: Entity<Issue, "ref">;') for line in lines):
             hints.append(f"Use a nested select for select.parentIssue, e.g. {_PARENT_SELECTION}.")
         if "type EqualValueOperators<T> = { $is?: T; $not?: T };" in lines:
+            filter_hints = []
             for field in ("status", "statusType"):
                 alias = field[0].upper() + field[1:] + "BlockFilter"
                 if any(
@@ -116,7 +158,9 @@ def _issue_hint(result: object) -> str | None:
                 ) and any(
                     line.startswith(f"type {alias} = EqualValueOperators<") for line in lines
                 ):
-                    hints.append(f"filter.{field} supports $is and $not.")
+                    filter_hints.append(f"filter.{field} supports $is and $not.")
+            if filter_hints:
+                hints.extend([*filter_hints, _EQUALITY_GUIDE])
         return " ".join(hints) or None
     return None
 
