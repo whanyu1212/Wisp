@@ -315,8 +315,14 @@ apply to both styles.
 
 Inside a script, callable tools are async keyword-argument functions (use `mcp_call(name=..., arguments=...)`
 for non-Python identifiers or parameter names, and `await gather_settled(...)` to collect partial
-outcomes without aborting on one tool error). MCP tools that declare an output schema return typed
-dicts validated before execution:
+outcomes without aborting on one tool error). Check `script_receives` in `tool_describe`
+for the return shape. For example, when `data` is a dictionary with a required
+`workflow_runs` list, preview three runs with `data["workflow_runs"][:3]`. If the
+tool returns an unwrapped list, use `data[:3]`. Use `str(data)[:200]` for a short
+text preview of a dictionary.
+
+The `mcp_call` wrapper returns text. Only parse text with `json.loads` when the tool
+documents JSON output. These two inventory calls return JSON text.
 
 ```python
 import asyncio

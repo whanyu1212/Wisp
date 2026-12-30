@@ -177,3 +177,29 @@ def test_odd_required_and_long_names_tolerated() -> None:
     assert returns is not None
     assert "'a': int," in returns.declarations[0]
     assert returns.summary == "a dict: a"
+
+
+@pytest.mark.parametrize(
+    ("key", "kind", "required"),
+    [
+        ("optional", "array", False),
+        ("rows", ["array", "null"], True),
+        ("value", "object", True),
+        ("rows`; print(1)", "array", True),
+        ("x" * 41, "array", True),
+    ],
+)
+def test_array_preview_skips_unsafe_or_uncertain_keys(
+    key: str, kind: object, required: bool
+) -> None:
+    from wisp.tools.codemode.result_types import script_receives
+
+    schema = {"properties": {key: {"type": kind}}, "required": [key] if required else []}
+    guidance = script_receives("t", schema)
+    assert guidance and "data[" not in guidance
+
+
+def test_array_preview_defers_wrapped_references() -> None:
+    schema = _wrapped({"type": "array", "$ref": "#/definitions/value"})
+    returns = result_type("t", schema, taken=frozenset())
+    assert returns is not None and not returns.preview

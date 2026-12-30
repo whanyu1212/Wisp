@@ -26,6 +26,7 @@ from wisp.tools.base import (
     ToolPromptMetadata,
 )
 from wisp.tools.codemode.result_types import script_receives
+from wisp.tools.codemode.tool import callable_by_name
 from wisp.tools.context import ToolContext
 from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
 from wisp.tools.result import ToolError, ToolResult
@@ -302,15 +303,24 @@ class McpDescribeTool:
             + json.dumps(entry.tool.input_schema, ensure_ascii=False, separators=(",", ":")),
         ]
         output_schema = getattr(entry.tool, "output_schema", None)
+        receives = None
         if isinstance(output_schema, dict):
             lines.append(
                 "Output schema: "
                 + json.dumps(output_schema, ensure_ascii=False, separators=(",", ":"))
             )
-            if (receives := script_receives(entry.name, output_schema)) is not None:
+            if not callable_by_name(entry.tool):
+                receives = "A codemode script calls this tool via mcp_call and receives text."
+            else:
+                receives = script_receives(entry.name, output_schema)
+            if receives:
                 lines.append(receives)
-        text = "\n".join(lines)
-        return _bounded(text, context)
+        result = _bounded("\n".join(lines), context)
+        if result.truncated and receives:
+            # Keep the return contract visible when schemas exhaust the output budget.
+            lines.insert(1, lines.pop())
+            return _bounded("\n".join(lines), context)
+        return result
 
 
 class McpCallTool:

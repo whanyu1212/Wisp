@@ -49,12 +49,14 @@ class ResultType:
         annotation (str): The return type the stub declares.
         declarations (tuple[str, ...]): The `TypedDict` declarations it needs.
         summary (str): A short description for the codemode tool's description.
+        preview (str): Optional Python example for a list or required list field.
     """
 
     kind: ResultKind
     annotation: str
     declarations: tuple[str, ...]
     summary: str
+    preview: str = ""
 
 
 def result_type(
@@ -90,6 +92,9 @@ def result_type(
             annotation=annotation,
             declarations=tuple(builder.declarations),
             summary=_short(annotation),
+            preview="data[:3]"
+            if wrapped.get("type") == "array" and "$ref" not in wrapped and "$ref" not in schema
+            else "",
         )
     annotation = builder.annotation({**schema, "type": "object"}, depth=0)
     fields = [
@@ -104,7 +109,28 @@ def result_type(
         annotation=annotation,
         declarations=tuple(builder.declarations),
         summary=f"a dict: {listed}{more}" if fields else "a dict",
+        preview=_array_preview(schema, fields[:_MAX_LISTED_FIELDS]),
     )
+
+
+def _array_preview(schema: Mapping[str, object], fields: list[str]) -> str:
+    """Show one safe literal key only when the result guarantees an array."""
+    required = schema.get("required")
+    if not isinstance(required, list) or "$ref" in schema:
+        return ""
+    properties = _properties(schema)
+    for key in fields:
+        rule = properties[key]
+        if (
+            key.isascii()
+            and key.isidentifier()
+            and key in required
+            and isinstance(rule, Mapping)
+            and rule.get("type") == "array"
+            and "$ref" not in rule
+        ):
+            return f'data["{key}"][:3]'
+    return ""
 
 
 def script_receives(tool_name: str, schema: Mapping[str, object] | None) -> str | None:
@@ -119,11 +145,16 @@ def script_receives(tool_name: str, schema: Mapping[str, object] | None) -> str 
     returns = result_type(tool_name, schema, taken=frozenset())
     if returns is None:
         return "A codemode script calling it by name receives its text."
+    example = (
+        f"For a result named `data`, preview items with `{returns.preview}`. "
+        if returns.preview
+        else ""
+    )
     if returns.kind == "unwrapped":
-        return (
+        return example + (
             f"A codemode script calling it by name receives the `result` value: {returns.summary}."
         )
-    return f"A codemode script calling it by name receives {returns.summary}, not text."
+    return example + f"A codemode script calling it by name receives {returns.summary}, not text."
 
 
 def _wrapped_value(schema: Mapping[str, object]) -> Mapping[str, object] | None:

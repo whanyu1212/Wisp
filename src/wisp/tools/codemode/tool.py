@@ -610,7 +610,8 @@ def _description(
         "Each available tool is an async function with the tool's own name and "
         "parameters, called directly with keyword arguments only; no tool import is needed "
         "and there is no `tools` module. Return values follow the tool's described "
-        "contract: text or typed structured data. Prefer the named callable when "
+        "contract: text or typed structured data. Slice list fields inside dicts. For a short "
+        "text preview of a dict use `str(data)[:200]`. Prefer the named callable when "
         "available; `mcp_call` returns text, which is not necessarily JSON. Text results "
         f"are limited to {_kib(SCRIPT_RESULT_LIMITS.max_bytes)}, more than a direct call "
         "returns. A failed call raises RuntimeError; catch it to carry on. Text that is "
@@ -674,6 +675,7 @@ def _description(
             "using a field they lack fails its type check:",
             *(
                 f"- {signature.name}: {signature.result.summary}"
+                + (f" (preview `{signature.result.preview}`)" if signature.result.preview else "")
                 for signature in structured
                 if signature.result is not None
             ),
