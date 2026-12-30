@@ -205,6 +205,8 @@ def _details(
     return dict(
         required_args=required,
         optional_args=optional,
+        script_receives=receives,
+        result_type=returns.kind if returns is not None else "text",
         description=entry.tool.description,
         guidelines=[
             *schema_guidance(entry.tool, catalog.entries, context.mcp_schema_memory),
@@ -212,8 +214,6 @@ def _details(
             *entry.guidelines,
         ],
         **schemas,
-        script_receives=receives,
-        result_type=returns.kind if returns is not None else "text",
     )
 
 
@@ -229,19 +229,45 @@ def _add_details(
     for entry, record in zip(page[:_MAX_DETAILED_MATCHES], summaries, strict=False):
         try:
             schemas = _schemas(entry)
-            if _size(schemas) > _MAX_MATCH_DETAIL_BYTES:
-                continue
-            details = _details(entry, catalog, context, schemas)
-            # Script results cross a strict JSON boundary, including number values.
-            if len(_json(details, allow_nan=False).encode("utf-8")) > _MAX_MATCH_DETAIL_BYTES:
-                continue
+            if _size(schemas) <= _MAX_MATCH_DETAIL_BYTES:
+                details = _details(entry, catalog, context, schemas)
+                if _add_preview(record, "details", details, payload, budget):
+                    continue
+            # A large input schema need not hide how to read the returned value.
+            output = schemas["output_schema"]
+            if isinstance(output, dict) and _size(output) <= MAX_DISCOVERY_BYTES:
+                hint = script_receives(
+                    entry.name, output, via_mcp_call=entry.invocation == "mcp_call"
+                )
+                _add_preview(record, "script_receives", hint, payload, budget)
         except (TypeError, ValueError, RecursionError):
             # An extension may supply a nested Mapping that JSON cannot encode.
             # A failed optional preview must not cost the page its summaries.
             continue
-        record["details"] = details
-        if _size(payload) > budget:
-            del record["details"]
+
+
+def _add_preview(
+    record: dict[str, object], key: str, value: object, payload: dict[str, object], budget: int
+) -> bool:
+    """Add optional search guidance only if both the match and the page fit.
+
+    Args:
+        record (dict[str, object]): Match included in the response.
+        key (str): Optional field name.
+        value (object): Full details or a compact result hint.
+        payload (dict[str, object]): Already paginated search response.
+        budget (int): Maximum UTF-8 bytes in the response.
+
+    Returns:
+        bool: Whether the field fit without displacing a match.
+    """
+    if len(_json(value, allow_nan=False).encode("utf-8")) > _MAX_MATCH_DETAIL_BYTES:
+        return False
+    record[key] = value
+    if _size(payload) > budget:
+        del record[key]
+        return False
+    return True
 
 
 class ToolSearchTool:
@@ -251,7 +277,8 @@ class ToolSearchTool:
     description = (
         "Search all tools callable from codemode by name, namespace or description. "
         "An empty query lists summaries. A keyword search can include details with complete "
-        "schemas, script_receives and guidelines. Reuse them directly. Use tool_describe "
+        "schemas, script_receives and guidelines. Large matches can show script_receives "
+        "alone. Reuse details directly. Use tool_describe "
         "for missing details. Copy the exact name to describe a match. Use callable_name "
         "and invocation to call it."
     )
