@@ -111,6 +111,9 @@ CODEMODE_PROMPT = ToolPromptMetadata(
         "Use codemode when a task needs many tool calls, or calls that depend on "
         "earlier results: one script replaces many turns, and only what it prints "
         "and returns reaches you, so filter large results inside the script.",
+        "Reuse known schemas and results. Use one discovery catalog and group independent "
+        "lookups. Chain dependent reads in one script when the fields are known. Print "
+        "the final answer or the specific missing fields instead of inspecting one key per turn.",
     ),
 )
 
@@ -660,8 +663,9 @@ def _description(
     if unified_discovery:
         lines[-1:] = [
             "Use tool_search(query=...) for the unified catalog of built-in and MCP "
-            "functions, or an empty query to list them. tool_describe(name=...) gives "
-            "input/result schemas, return semantics, guidance and confirmation requirements. "
+            "functions, or an empty query to list them. Use a match's details directly "
+            "when present. For missing details, tool_describe(name=...) gives input/result "
+            "schemas, return semantics, guidance and confirmation requirements. "
             "Tools with structured results return typed data instead of text. "
             "Both are callable here too. Discovery grants no execution permission. "
             "Use its callable_name with keyword arguments. For invocation=mcp_call, "

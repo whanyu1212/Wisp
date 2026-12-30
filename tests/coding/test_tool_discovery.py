@@ -467,3 +467,33 @@ def test_subagent_discovery_follows_context(tmp_path: Path, context: str) -> Non
     assert ("tool_search" in child_tools) is (context == "fork")
     if context == "fork":
         assert provider.calls[1].tools == provider.calls[0].tools
+
+
+def test_search_to_call_without_describe(tmp_path: Path) -> None:
+    tools = _Tools()
+    provider = ScriptedProvider(
+        [
+            _call("tool_search", query="lookup"),
+            _script("await lookup(table='current')"),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode=True,
+        codemode_presentation="codemode_only",
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("look up the current table")]
+
+    search, called = _results(anyio.run(run))
+    hit = json.loads(search.output)["tools"][0]
+    assert hit["details"]["input_schema"]["required"] == ["table"]
+    assert hit["details"]["result_type"] == "text"
+    assert not called.is_error and tools.lookup.calls == [{"table": "current"}]
+    prompt = " ".join(m.content for m in provider.calls[0].messages)
+    assert "reuse" in prompt.lower() and "details" in prompt

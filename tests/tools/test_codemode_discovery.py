@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -391,3 +392,73 @@ def test_large_search_pages_fit(tmp_path: Path) -> None:
         assert payload["next_offset"] > offset
         offset = payload["next_offset"]
     assert names == [f"tool_{index}" for index in range(200)]
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+def test_compact_search_details_match_describe(tmp_path: Path, proxy: bool) -> None:
+    tool = CatalogTool(
+        "get-items" if proxy else "get_items",
+        output_schema={
+            "type": "object",
+            "properties": {"items": {"type": "array"}},
+            "required": ["items"],
+        },
+    )
+    entry = DiscoveryEntry(
+        tool,
+        "mcp:docs",
+        ("Use scoped reads.",),
+        True,
+        invocation="mcp_call" if proxy else "function",
+    )
+    ctx = _context(tmp_path)
+    ctx.mcp_schema_memory.remember(tool, "Review the selection.")
+    search, describe = discovery_tools(ToolCatalog((entry,)))
+    hit = _payload(search, {"query": "items"}, ctx)["tools"][0]
+    detail = _payload(describe, {"name": tool.name}, ctx)
+    assert hit["requires_confirmation"] is True
+    for key in (
+        "input_schema",
+        "output_schema",
+        "script_receives",
+        "result_type",
+        "guidelines",
+        "description",
+    ):
+        assert hit["details"][key] == detail[key]
+    assert hit["details"]["guidelines"] == ["Review the selection.", "Use scoped reads."]
+    assert hit["details"]["result_type"] == ("text" if proxy else "dict")
+    assert "details" not in _payload(search, {"query": ""}, ctx)["tools"][0]
+
+
+def test_search_details_preserve_page_and_skip_large_schemas(tmp_path: Path) -> None:
+    entries = tuple(DiscoveryEntry(CatalogTool(f"read_{i}"), "builtin") for i in range(6))
+    search = ToolSearchTool(ToolCatalog(entries))
+    wide = _payload(search, {"query": "read"}, _context(tmp_path))
+    assert ["details" in hit for hit in wide["tools"]] == [True] * 3 + [False] * 3
+    narrow = _context(tmp_path, 700)
+    targeted = _payload(search, {"query": "read"}, narrow)
+    assert targeted == _payload(search, {"query": ""}, narrow)
+    assert targeted["next_offset"] == len(targeted["tools"])
+    entries[0].tool.input_schema = {"description": "界" * 1000}
+    wide = _payload(search, {"query": "read"}, _context(tmp_path))
+    assert "details" not in wide["tools"][0]
+    assert "details" in wide["tools"][1]
+
+
+@pytest.mark.parametrize("value", [MappingProxyType({}), float("inf"), float("nan")])
+def test_unserializable_search_details_do_not_hide_other_results(
+    tmp_path: Path, value: object
+) -> None:
+    schema = {"type": "object", "properties": {"total": {"type": "number", "default": value}}}
+    search = ToolSearchTool(
+        ToolCatalog(
+            (
+                DiscoveryEntry(CatalogTool("read_one", output_schema=schema), "builtin"),
+                DiscoveryEntry(CatalogTool("read_two"), "builtin"),
+            )
+        )
+    )
+    first, second = _payload(search, {"query": "read"}, _context(tmp_path))["tools"]
+    assert first["name"] == "read_one" and "details" not in first
+    assert second["name"] == "read_two" and second["details"]["result_type"] == "text"
