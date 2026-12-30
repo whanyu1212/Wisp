@@ -16,7 +16,7 @@ from wisp.tools.common import _optional_bool, _optional_int, _required_string
 from wisp.tools.context import SCRATCH_ENVIRONMENT_VARIABLE, ToolContext
 from wisp.tools.output_store import SavedOutput, SavedStream, SaveStatus, saved_output_notice
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
-from wisp.tools.shell.diagnostics import ExitHint, command_diagnostic
+from wisp.tools.shell.diagnostics import ExitHint, command_diagnostic, shell_outcome
 from wisp.tools.shell.process import _format_process_output_preview, _run_shell
 from wisp.tools.shell.seatbelt import ProcessAuthority, activate_seatbelt
 from wisp.tools.shell.supervisor import PollUntil, ProcessSupervisor, ProcessUpdate
@@ -392,22 +392,14 @@ class BashTool:
             input_truncated=result.stderr_truncated,
         )
         stopped_notice = _BACKGROUND_STOPPED_NOTICE if result.background_stopped else None
-        result_notice = (
-            _join_notices(
-                _render_hint(
-                    command_diagnostic(
-                        command,
-                        result.exit_code,
-                        result.stdout,
-                        result.stderr,
-                        incomplete=result.stdout_truncated or result.stderr_truncated,
-                    ),
-                    context,
-                ),
-                stopped_notice,
-            )
-            or None
+        diagnostic = command_diagnostic(
+            command,
+            result.exit_code,
+            result.stdout,
+            result.stderr,
+            incomplete=result.stdout_truncated or result.stderr_truncated,
         )
+        result_notice = _join_notices(_render_hint(diagnostic, context), stopped_notice) or None
 
         def format_output(notice: str | None) -> TruncatedText:
             # Format from the captured streams rather than the per-stream bounded copies
@@ -460,6 +452,8 @@ class BashTool:
             "stdout_dropped_bytes": stdout_dropped_bytes,
             "stderr_dropped_bytes": stderr_dropped_bytes,
         }
+        if label := shell_outcome(diagnostic, result.exit_code):
+            data["shell_outcome"] = label
         data.update(_saved_output_ids(saved_streams))
         return ToolResult(
             text=output.text,
@@ -749,6 +743,8 @@ async def _managed_update_result(update: ProcessUpdate, *, context: ToolContext)
     }
     if update.exit_code is not None:
         data["exit_code"] = update.exit_code
+        if label := shell_outcome(update.exit_hint, update.exit_code):
+            data["shell_outcome"] = label
     if update.started_at is not None:
         data["process_started_at"] = update.started_at
     if update.ended_at is not None:

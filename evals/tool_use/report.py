@@ -123,6 +123,11 @@ class TaskScore:
     mean_shell_exits: float | None
     mean_shell_timeouts: float | None
     mean_nonzero_exits: float | None
+    mean_empty_searches: float | None
+    mean_environment_exits: float | None
+    mean_transport_exits: float | None
+    mean_verification_exits: float | None
+    mean_successful_reruns: float | None
     mean_repeated_failures: float | None
     mean_skill_reuses: float | None
     mean_input_tokens: float | None
@@ -380,6 +385,11 @@ def render_markdown(report: Report) -> str:
         "Shell exits": [score.mean_shell_exits for score in report.task_scores],
         "Shell timeouts": [score.mean_shell_timeouts for score in report.task_scores],
         "Nonzero exits": [score.mean_nonzero_exits for score in report.task_scores],
+        "Empty searches": [score.mean_empty_searches for score in report.task_scores],
+        "Environment exits": [score.mean_environment_exits for score in report.task_scores],
+        "Transport exits": [score.mean_transport_exits for score in report.task_scores],
+        "Verification exits": [score.mean_verification_exits for score in report.task_scores],
+        "Successful reruns": [score.mean_successful_reruns for score in report.task_scores],
         "Repeated failures": [score.mean_repeated_failures for score in report.task_scores],
         "Skill reuses": [score.mean_skill_reuses for score in report.task_scores],
     }
@@ -478,6 +488,11 @@ def _score_task(
         mean_shell_exits=recorded_mean("shell_exits"),
         mean_shell_timeouts=recorded_mean("shell_timeouts"),
         mean_nonzero_exits=recorded_mean("nonzero_exits"),
+        mean_empty_searches=recorded_mean("empty_searches"),
+        mean_environment_exits=recorded_mean("environment_exits"),
+        mean_transport_exits=recorded_mean("transport_exits"),
+        mean_verification_exits=recorded_mean("verification_exits"),
+        mean_successful_reruns=recorded_mean("successful_reruns"),
         mean_repeated_failures=recorded_mean("repeated_failures"),
         mean_skill_reuses=recorded_mean("skill_reuses"),
         mean_input_tokens=fmean(split.input for split in tokens) if tokens else None,

@@ -244,6 +244,34 @@ pub struct ToolResultInput {
 }
 
 impl ToolResultInput {
+    /// Only the fixed backend vocabulary can decorate a shell exit. Never parse output.
+    pub(crate) fn shell_note(&self) -> Option<&'static str> {
+        if self.name != "bash"
+            || self.is_error
+            || self.failure_code.is_some()
+            || matches!(
+                self.process_state.as_deref(),
+                Some("timed_out" | "cancelled" | "running")
+            )
+        {
+            return None;
+        }
+        match (self.summary.as_deref()?, self.exit_code?) {
+            ("Check pipeline", 0) => Some("check pipeline"),
+            (_, 0) => None,
+            ("No matches", 1) => Some("no matches"),
+            ("Environment", _) => Some("environment"),
+            ("Transport", _) => Some("transport"),
+            ("Rate limit", _) => Some("rate limit"),
+            ("Verification", _) => Some("verification"),
+            ("Broken pipe?", _) => Some("broken pipe?"),
+            ("Missing path?", _) => Some("missing path?"),
+            ("Possible timeout", _) => Some("possible timeout"),
+            ("Shell syntax", _) => Some("shell syntax"),
+            _ => None,
+        }
+    }
+
     fn managed_outcome(&self) -> Option<crate::transcript::CheckOutcome> {
         use crate::transcript::CheckOutcome;
         let state = self.process_state.as_deref()?;
@@ -360,6 +388,7 @@ pub struct ToolCardSnapshot {
     failure_reason: Option<String>,
     /// A reported nonzero shell exit establishes that the command actually ran.
     command_exited_nonzero: bool,
+    shell_note: Option<&'static str>,
     pub retryable: bool,
     pub detail_source: ToolDetailSource,
     pub structured_detail: DetailAvailability,
@@ -471,6 +500,7 @@ impl ToolCardSnapshot {
             failure_code: None,
             failure_reason: None,
             command_exited_nonzero: false,
+            shell_note: None,
             retryable: false,
             detail_source: input.detail_source.clone(),
             structured_detail: DetailAvailability::None,
@@ -491,6 +521,14 @@ impl ToolCardSnapshot {
         }
     }
 
+    pub fn masked_exit(&self) -> bool {
+        self.shell_note == Some("check pipeline")
+    }
+
+    pub fn empty_search(&self) -> bool {
+        self.shell_note == Some("no matches")
+    }
+
     /// Only a recognized command with a confirmed zero exit can pass.
     pub fn check_outcome(&self) -> Option<crate::transcript::CheckOutcome> {
         use crate::transcript::CheckOutcome;
@@ -502,6 +540,9 @@ impl ToolCardSnapshot {
             )
         {
             return None;
+        }
+        if self.shell_note.is_some() && self.shell_note != Some("verification") {
+            return Some(CheckOutcome::Inconclusive);
         }
         Some(match self.status {
             ToolStatus::Requested | ToolStatus::Running => CheckOutcome::Running,
@@ -695,6 +736,12 @@ impl ToolCardSnapshot {
             input.failure_code.as_deref(),
             input.process_state.as_deref(),
         );
+        if self.name == input.name {
+            self.shell_note = input.shell_note();
+            if let (Some(note), Some(exit)) = (self.shell_note, input.exit_code) {
+                self.failure_reason = Some(format!("{note} · exit {exit}"));
+            }
+        }
         self.duration_ms = input
             .duration_ms
             .map(|milliseconds| u32::try_from(milliseconds).unwrap_or(u32::MAX));
@@ -1133,6 +1180,7 @@ impl ToolCardSnapshot {
             ToolStatus::AwaitingApproval => Some("awaiting approval"),
             ToolStatus::Denied => Some("denied"),
             ToolStatus::Cancelled => Some("cancelled"),
+            ToolStatus::Done if self.shell_note.is_some() => self.failure_reason.as_deref(),
             ToolStatus::Error => self.failure_reason.as_deref(),
             ToolStatus::Requested | ToolStatus::Running | ToolStatus::Done => None,
         }
@@ -1244,6 +1292,7 @@ pub struct ProcessCardSnapshot {
     pub exit_code: Option<i32>,
     /// How long the finished process ran, from its start to its exit.
     pub elapsed_ms: Option<u64>,
+    pub(crate) shell_note: Option<&'static str>,
     last_stream_label: Option<&'static str>,
     last_sequence: Option<u64>,
     approval_sequence: Option<u64>,
@@ -1265,6 +1314,7 @@ impl ProcessCardSnapshot {
             backend_dropped_bytes: 0,
             exit_code: None,
             elapsed_ms: None,
+            shell_note: None,
             last_stream_label: None,
             last_sequence: None,
             approval_sequence: None,
@@ -1427,6 +1477,9 @@ impl ProcessCardSnapshot {
         let stale = self.display_state.terminal() && !next_state.terminal();
         if update_display_state && !stale {
             self.display_state = next_state;
+            if let Some(note) = result.shell_note() {
+                self.shell_note = Some(note);
+            }
             self.exit_code = result
                 .exit_code
                 .and_then(|code| i32::try_from(code).ok())
@@ -1505,6 +1558,11 @@ impl ProcessCardSnapshot {
         self.launch_kind = newer.launch_kind.or(self.launch_kind);
         self.launch_sequence = newer.launch_sequence.or(self.launch_sequence);
         self.display_state = newer.display_state;
+        self.shell_note = newer.shell_note.or_else(|| {
+            (self.exit_code == newer.exit_code)
+                .then_some(self.shell_note)
+                .flatten()
+        });
         self.exit_code = newer.exit_code;
         self.elapsed_ms = newer.elapsed_ms;
         self.poll_count = self.poll_count.saturating_add(newer.poll_count);
@@ -1572,10 +1630,23 @@ impl ProcessCardSnapshot {
         self.elapsed_ms.map(format_duration)
     }
 
+    pub fn masked_exit(&self) -> bool {
+        self.shell_note == Some("check pipeline") && self.exit_code == Some(0)
+    }
+
+    pub fn empty_search(&self) -> bool {
+        self.shell_note == Some("no matches") && self.exit_code == Some(1)
+    }
+
     /// The state the action line spells out beyond what its marker says. Plain
     /// running and terminal outcomes are spelled out so process rows scan as tasks.
     pub fn status_note(&self) -> Option<&'static str> {
         match self.display_state {
+            ProcessDisplayState::Completed | ProcessDisplayState::Failed
+                if self.shell_note.is_some() =>
+            {
+                self.shell_note
+            }
             ProcessDisplayState::Running => Some("running"),
             ProcessDisplayState::Completed if self.exit_code == Some(0) => Some("exit 0"),
             ProcessDisplayState::Completed => Some("completed"),
@@ -3970,6 +4041,27 @@ mod tests {
         assert_eq!(card.display_state, ProcessDisplayState::Failed);
         assert!(card.display_state.terminal());
         assert_eq!(card.exit_code, Some(2));
+    }
+
+    #[test]
+    fn managed_notes_survive_a_repeat_poll() {
+        let mut card = ProcessCardSnapshot::new("process-1".into());
+        card.begin(ProcessOperation::Poll, 0);
+        let mut input = result("output");
+        input.name = "bash".into();
+        input.exit_code = Some(1);
+        input.process_id = Some("process-1".into());
+        input.process_state = Some("completed".into());
+        input.summary = Some("Environment".into());
+        card.observe(ProcessOperation::Poll, &input, 0);
+        assert_eq!(card.status_note(), Some("environment"));
+        input.summary = None;
+        card.observe(ProcessOperation::Poll, &input, 1);
+        assert_eq!(card.status_note(), Some("environment"));
+        assert_eq!(card.exit_code, Some(1));
+        let mut older = ProcessCardSnapshot::new("process-1".into());
+        older.merge_historical_newer(&card);
+        assert_eq!(older.status_note(), Some("environment"));
     }
 
     #[test]

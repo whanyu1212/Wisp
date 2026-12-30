@@ -55,6 +55,9 @@ impl From<ToolStatus> for ActionMark {
 
 impl ActionMark {
     pub(super) fn for_card(card: &ToolCardSnapshot) -> Self {
+        if card.empty_search() {
+            return Self::Done;
+        }
         // A successful tool result alone needn't contain an observed command exit.
         if card.check_outcome() == Some(crate::transcript::CheckOutcome::Passed)
             && ActionFamily::from(card.action_kind()) == ActionFamily::Verification

@@ -136,6 +136,11 @@ impl Transcript {
         attempt.process = Some(row.id);
         attempt.duration_ms = process.elapsed_ms;
         attempt.outcome = match process.display_state {
+            State::Completed | State::Failed
+                if process.shell_note.is_some() && process.shell_note != Some("verification") =>
+            {
+                CheckOutcome::Inconclusive
+            }
             State::Completed if process.exit_code == Some(0) => CheckOutcome::Passed,
             State::Completed if process.exit_code.is_some() => CheckOutcome::Failed,
             State::Failed => CheckOutcome::Failed,

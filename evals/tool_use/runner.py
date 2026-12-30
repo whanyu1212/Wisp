@@ -271,6 +271,11 @@ class RunRow:
     shell_exits: int | None = None
     shell_timeouts: int | None = None
     nonzero_exits: int | None = None
+    empty_searches: int | None = None
+    environment_exits: int | None = None
+    transport_exits: int | None = None
+    verification_exits: int | None = None
+    successful_reruns: int | None = None
     repeated_failures: int | None = None
     skill_reuses: int | None = None
 
@@ -892,6 +897,11 @@ def _row(
         shell_exits=measured.shell_exits,
         shell_timeouts=measured.shell_timeouts,
         nonzero_exits=measured.nonzero_exits,
+        empty_searches=measured.empty_searches,
+        environment_exits=measured.environment_exits,
+        transport_exits=measured.transport_exits,
+        verification_exits=measured.verification_exits,
+        successful_reruns=measured.successful_reruns,
         repeated_failures=measured.repeated_failures,
         skill_reuses=measured.skill_reuses,
         reruns=measured.reruns(),

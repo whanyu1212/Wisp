@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Shell outcomes.** Print mode and terminal cards distinguish empty searches,
+  setup problems, transport interruptions and failed checks while preserving exit codes.
+  Tool evaluations also count successful reruns of identical foreground commands.
+
 - **Interrupted remote commands.** Wisp distinguishes possible transport failures and
   rate limits from failing checks. An interrupted GitHub watcher suggests a bounded
   status read. Wisp never automatically replays shell commands.

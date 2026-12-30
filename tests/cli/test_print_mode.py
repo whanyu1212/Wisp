@@ -868,3 +868,23 @@ def test_print_rejects_auto_command_read_dir() -> None:
 
     assert result.exit_code == 1, result.output
     assert "--auto-command-read-dir applies only to TUI and RPC" in result.output
+
+
+def test_print_outcome_uses_known_summaries_and_preserves_exit() -> None:
+    for summary, code, label in [
+        ("No matches", 1, "• tool bash [No matches · exit 1]"),
+        ("No matches", 2, "✗ tool bash [Command exited 2]"),
+        ("Environment", 1, "✗ tool bash [Environment · exit 1]"),
+        ("Transport", 1, "✗ tool bash [Transport · exit 1]"),
+        ("Verification", 101, "✗ tool bash [Verification · exit 101]"),
+        ("Unknown", 1, "✗ tool bash [Command exited 1]"),
+    ]:
+        result = ToolResultReady(
+            call_id="shell",
+            name="bash",
+            output="No matches",
+            is_error=False,
+            exit_code=code,
+            summary=summary,
+        )
+        assert _print_event_line(result) == label + ": No matches"

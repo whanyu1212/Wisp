@@ -335,3 +335,10 @@ def test_failed_calls_not_recorded() -> None:
     row.update(scripts=1, failed_scripts=1, nested_calls=3)
 
     assert "| not recorded |" in render_markdown(build_report([row]))
+
+
+def test_shell_rerun_report_keeps_legacy_gaps() -> None:
+    rows = [_row("a", "passed", rep=1) | {"successful_reruns": 1}, _row("b", "passed", rep=1)]
+    report = build_report(rows)
+    assert [score.mean_successful_reruns for score in report.task_scores] == [1, None]
+    assert "Successful reruns" in render_markdown(report)

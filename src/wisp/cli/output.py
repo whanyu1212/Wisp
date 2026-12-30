@@ -89,6 +89,7 @@ def _print_event_line(event: WispEvent) -> str | None:
         WarningEvent,
     )
     from wisp.tool_presentation import tool_failure_reason, tool_result_status
+    from wisp.tools.shell.diagnostics import ShellOutcome, result_outcome
 
     if isinstance(event, CompactionStarted) and event.reason == "threshold":
         return "Context threshold reached; compacting automatically..."
@@ -143,6 +144,10 @@ def _print_event_line(event: WispEvent) -> str | None:
             failure_code=event.failure_code,
             process_state=event.process_state,
         )
+        if outcome := result_outcome(event):
+            if outcome in (ShellOutcome.EMPTY, ShellOutcome.PIPELINE):
+                glyph = "•"
+            failure_reason = f"{outcome} · exit {event.exit_code}"
         label = f" [{failure_reason}]" if failure_reason is not None else ""
         return f"{glyph} tool {event.name}{label}: {_format_event_output(event.output)}"
     if isinstance(event, SessionSaved):

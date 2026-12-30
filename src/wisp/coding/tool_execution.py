@@ -79,7 +79,7 @@ from wisp.tools.policy import ToolPolicy
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.search.tools import FindTool, GrepTool, LsTool
-from wisp.tools.shell.diagnostics import REMOTE_HINTS, SETUP_HINTS, command_exit_hint
+from wisp.tools.shell.diagnostics import REMOTE_HINTS, SETUP_HINTS, ShellOutcome, command_exit_hint
 from wisp.tools.shell.external_reads import ExternalCommandRead, external_command_read
 from wisp.tools.shell.seatbelt import (
     ProcessAuthority,
@@ -151,6 +151,7 @@ _PROCESS_STATES: frozenset[ManagedProcessState] = frozenset(
 _RESULT_DATA_KEYS = {
     "bash": (
         "exit_code",
+        "shell_outcome",
         "output_has_exit_status",
         "process_id",
         "process_state",
@@ -1717,6 +1718,7 @@ class ConfiguredToolExecutor:
 
         try:
             snapshot = _normalize_tool_result(raw_snapshot, tool_name=tool_name, context=context)
+            label = raw_snapshot.data.get("shell_outcome") if type(tool) is BashTool else None
             outcome = _ToolRunOutcome(
                 output=snapshot.text,
                 structured=snapshot.structured,
@@ -1728,7 +1730,9 @@ class ConfiguredToolExecutor:
                 before_text=_promote_before_text(tool_name, snapshot.data),
                 created=_promote_created(tool_name, snapshot.data),
                 edit_locations=_promote_edit_locations(tool_name, snapshot.data),
-                summary=summarize_tool_result(
+                summary=label.value
+                if type(label) is ShellOutcome
+                else summarize_tool_result(
                     tool_name,
                     snapshot.data,
                     truncated=_promote_truncated(snapshot.truncated),

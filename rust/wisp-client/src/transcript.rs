@@ -3695,6 +3695,23 @@ mod tests {
     }
 
     #[test]
+    fn masked_exit_cannot_verify_a_check() {
+        let mut transcript = Transcript::default();
+        let id = transcript.observe_tool_call(call(
+            "masked",
+            "bash",
+            serde_json::json!({"command":"pytest"}),
+        ));
+        let mut result = check_result("masked", Some(0));
+        result.summary = Some("Check pipeline".into());
+        transcript.observe_tool_result(result);
+        assert_eq!(
+            transcript.checks_through(id).checks[0].outcome,
+            CheckOutcome::Inconclusive
+        );
+    }
+
+    #[test]
     fn checks_recover_only_after_matching_exit() {
         let mut transcript = Transcript::default();
         transcript.set_tool_cwd("/repo");
