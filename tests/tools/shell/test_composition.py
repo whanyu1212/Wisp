@@ -79,3 +79,71 @@ def test_path_warning_with_quoted_pattern_and_multiple_lookups() -> None:
     )
     assert hint and "earlier step" in hint
     assert command_exit_hint(command, 0, "done", "example: No such file or directory") is None
+
+
+_EDIT = "python3 - <<'PY'\nassert old in text\np.write_text(text)\nPY\n"
+
+
+@pytest.mark.parametrize("operation", ["run", "start"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        "cargo fmt --all && cargo test",
+        "cargo fmt\ncargo test",
+        "set -o pipefail; timeout 180 cargo test -q",
+        "uv run --no-sync pytest",
+    ],
+)
+def test_edit_requires_success_before_checks(operation: str, check: str) -> None:
+    problem = BashTool().check_arguments({"operation": operation, "command": _EDIT + check})
+    assert problem and "operation=verify" in problem
+    assert "old in text" not in problem
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -e\n" + _EDIT + "cargo test",
+        _EDIT + "rc=$?; test $rc -eq 0 && cargo test",
+        _EDIT.replace("<<'PY'", "<<'PY' && cargo test"),
+        _EDIT.replace("p.write_text(text)", "print(text)") + "cargo test",
+        _EDIT + "echo status",
+        _EDIT + "cargo testing",
+    ],
+)
+def test_keep_explicit_status_handling_and_unrelated_scripts(command: str) -> None:
+    assert BashTool().check_arguments({"command": command}) is None
+
+
+def test_python_error_hints_require_matching_command_and_traceback() -> None:
+    trace = 'Traceback (most recent call last):\n  File "<stdin>", line 1\n'
+    error = trace + "AssertionError: private"
+    hint = command_exit_hint(_EDIT + "cargo test", 101, "", error)
+    assert hint and "edit" in hint and "private" not in hint
+    assert command_exit_hint("cargo test", 101, "", error) is None
+    native = (
+        trace + "TypeError: module, class, method, function, traceback, frame, "
+        "or code object was expected, got builtin_function_or_method"
+    )
+    source = "python3 -c 'import inspect; inspect.getsource(len)'"
+    hint = command_exit_hint(source, 1, "", native)
+    assert hint and "getdoc" in hint and "signature" in hint
+    assert command_exit_hint(source, 1, "", native[len(trace) :]) is None
+    assert command_exit_hint("echo inspect", 1, "", native) is None
+    assert command_exit_hint(source, 0, "", native) is None
+
+
+@pytest.mark.process
+def test_standalone_edit_failure_reports_partial_write_risk(tmp_path: Path) -> None:
+    async def run() -> None:
+        shell = BashTool()
+        try:
+            command = _EDIT.replace("assert old in text", "assert False")
+            result = await shell.run({"command": command}, ToolContext(cwd=tmp_path))
+            assert result.data["exit_code"] == 1
+            assert "partial writes" in result.text
+            assert "AssertionError" in str(result.data["stderr"])
+        finally:
+            await shell.aclose()
+
+    asyncio.run(run())

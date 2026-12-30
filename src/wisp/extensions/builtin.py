@@ -65,6 +65,8 @@ _BUILTIN_TOOL_PROMPTS = {
             "lint changed files, run focused tests, then run the required suite. For Rust, "
             "narrow by package and test filter first. Use operation=verify for independent "
             "foreground checks that fit the deadline.",
+            "Keep edits separate from checks. Before inspect.getsource, check for native "
+            "callables and prefer their docstring or signature.",
             "Run checks directly when possible. In bash use set -o pipefail before filtering "
             "check output; for finite output use sed -n '1,40p' instead of head, which can "
             "break the producer's pipe. Never hide failures with || true.",

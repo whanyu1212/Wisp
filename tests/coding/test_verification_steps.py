@@ -204,3 +204,10 @@ def test_live_progress_belongs_to_parent_across_steps(tmp_path: Path) -> None:
     assert progress[-1].stdout_tail == "start" and progress[-1].stderr_tail == "working"
     assert (progress[-1].stdout_bytes, progress[-1].stderr_bytes) == (5, 7)
     assert result.failure_code == "timeout"
+
+
+def test_bad_edit_chain_in_late_step_never_starts_plan(tmp_path: Path) -> None:
+    command = "python3 - <<'PY'\nassert False\np.write_text(text)\nPY\npytest --version"
+    result, events = anyio.run(_run, tmp_path, _call("touch first", command), _FirstOnly())
+    assert result.failure_code == "invalid_arguments"
+    assert not events and not list(tmp_path.iterdir())
