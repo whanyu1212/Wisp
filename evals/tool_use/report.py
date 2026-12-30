@@ -123,6 +123,7 @@ class TaskScore:
     mean_shell_exits: float | None
     mean_shell_timeouts: float | None
     mean_nonzero_exits: float | None
+    mean_unclassified_exits: float | None
     mean_empty_searches: float | None
     mean_environment_exits: float | None
     mean_transport_exits: float | None
@@ -385,6 +386,7 @@ def render_markdown(report: Report) -> str:
         "Shell exits": [score.mean_shell_exits for score in report.task_scores],
         "Shell timeouts": [score.mean_shell_timeouts for score in report.task_scores],
         "Nonzero exits": [score.mean_nonzero_exits for score in report.task_scores],
+        "Unclassified exits": [s.mean_unclassified_exits for s in report.task_scores],
         "Empty searches": [score.mean_empty_searches for score in report.task_scores],
         "Environment exits": [score.mean_environment_exits for score in report.task_scores],
         "Transport exits": [score.mean_transport_exits for score in report.task_scores],
@@ -488,6 +490,7 @@ def _score_task(
         mean_shell_exits=recorded_mean("shell_exits"),
         mean_shell_timeouts=recorded_mean("shell_timeouts"),
         mean_nonzero_exits=recorded_mean("nonzero_exits"),
+        mean_unclassified_exits=recorded_mean("unclassified_exits"),
         mean_empty_searches=recorded_mean("empty_searches"),
         mean_environment_exits=recorded_mean("environment_exits"),
         mean_transport_exits=recorded_mean("transport_exits"),

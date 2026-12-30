@@ -58,6 +58,7 @@ class RunMetrics:
         shell_timeouts (int): Confirmed shell deadlines from tool results, including managed jobs.
         nonzero_exits (int): Nonzero shell exits observed in tool results, counting
             a managed process once even when its final result is polled again.
+        unclassified_exits (int): Nonzero exits without a recognized backend summary.
         repeated_failures (int): Matching failed calls since the last user or context reset.
         skill_reuses (int): Direct skill results shortened because full text was in context.
         input_tokens (int): Input tokens over all model responses.
@@ -99,6 +100,7 @@ class RunMetrics:
     shell_exits: int = 0
     shell_timeouts: int = 0
     nonzero_exits: int = 0
+    unclassified_exits: int = 0
     empty_searches: int = 0
     environment_exits: int = 0
     transport_exits: int = 0
@@ -196,6 +198,7 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
                 metrics.shell_exits += 1
                 metrics.nonzero_exits += event.exit_code != 0
                 outcome = result_outcome(event)
+                metrics.unclassified_exits += event.exit_code != 0 and outcome is None
                 metrics.empty_searches += outcome is ShellOutcome.EMPTY
                 metrics.environment_exits += outcome is ShellOutcome.SETUP
                 metrics.transport_exits += outcome in (ShellOutcome.REMOTE, ShellOutcome.LIMIT)

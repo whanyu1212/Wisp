@@ -462,6 +462,7 @@ def test_shell_outcomes_distinguish_recovery_from_empty_search_and_polling() -> 
         )
     metrics = measure(parse_events(_lines(events)))
     assert metrics.shell_exits == 10 and metrics.nonzero_exits == 5
+    assert metrics.unclassified_exits == 1
     assert (
         metrics.empty_searches,
         metrics.environment_exits,

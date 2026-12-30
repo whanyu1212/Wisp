@@ -264,6 +264,8 @@ impl ToolResultInput {
             ("Transport", _) => Some("transport"),
             ("Rate limit", _) => Some("rate limit"),
             ("Verification", _) => Some("verification"),
+            ("RPC busy", _) => Some("rpc busy"),
+            ("Native callable", _) => Some("native callable"),
             ("Broken pipe?", _) => Some("broken pipe?"),
             ("Missing path?", _) => Some("missing path?"),
             ("Possible timeout", _) => Some("possible timeout"),

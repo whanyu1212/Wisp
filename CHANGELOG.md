@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Shell reliability scorecard.** Tool evaluations count unclassified nonzero
+  results. Checked pipelines can surface Ruff, pytest, Cargo and GitHub check
+  evidence. Terminal cards label RPC busy and native callable diagnostics.
+
 - **RPC startup.** Dedicated Python clients can await MCP startup with
   `wisp.rpc.readiness.wait_for_mcp_startup` before requesting idle-only changes.
   The CI quality job now checks discovery fixtures alongside the generated schemas.
