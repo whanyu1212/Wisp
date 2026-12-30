@@ -37,6 +37,20 @@ class ExitHint(StrEnum):
         "[If a command could not start, check its name, PATH, permissions and local "
         "alternatives before retrying. Programs can also return this code themselves.]"
     )
+    STATUS_READ = (
+        "[Possible GitHub connection failure. Remote check status is unknown. "
+        "If authorized, after backoff make at most one separate read-only status query "
+        "(gh run view or gh pr checks) within the original deadline. "
+        "Do not replay the pipeline or restart the job.]"
+    )
+    REMOTE = (
+        "[Possible transport failure. The remote operation may have taken effect. "
+        "Verify remote state with an authorized read before considering any retry.]"
+    )
+    RATE_LIMIT = (
+        "[Possible rate limit. Respect Retry-After or the reset time and the original "
+        "deadline. Verify remote state before retrying. Do not loop or replay writes.]"
+    )
     IMPORT = (
         "[Possible incompatible Python import. Check the failing tool's interpreter, "
         "package version and lockfile before changing dependencies.]"
@@ -91,7 +105,10 @@ def command_exit_hint(
 ) -> ExitHint | None:
     """Select a hint without changing command status, streams, or execution."""
     if exit_code == 0:
-        return _composition_hint(command, stderr)
+        composition = _composition_hint(command, stderr)
+        if composition or len(command) > 2048 or "|" not in command:
+            return composition
+        return _remote_hint(command, stdout, stderr, masked=True)
     if (
         "<<" in command
         and "$(" in command
@@ -109,12 +126,14 @@ def command_exit_hint(
     if exit_code in (1, 141) and not stderr and not incomplete and len(command) <= 2048:
         if status := _pipeline_or_search(command, exit_code, stdout):
             return status
+    if exit_code not in (124, 137, 141, 143) and len(command) <= 2048:
+        if remote := _remote_hint(command, stdout, stderr):
+            return remote
     return _environment_hint(stdout, stderr)
 
 
-def has_setup_failure(command: str, code: int, stdout: str, stderr: str) -> bool:
-    """Only a selected setup hint qualifies for repeated dependency feedback."""
-    return command_exit_hint(command, code, stdout, stderr) in {
+SETUP_HINTS = frozenset(
+    {
         ExitHint.LAUNCH,
         ExitHint.IMPORT,
         ExitHint.MODULE,
@@ -122,6 +141,64 @@ def has_setup_failure(command: str, code: int, stdout: str, stderr: str) -> bool
         ExitHint.BROWSER,
         ExitHint.CACHE,
     }
+)
+REMOTE_HINTS = frozenset({ExitHint.STATUS_READ, ExitHint.REMOTE, ExitHint.RATE_LIMIT})
+
+_REMOTE_COMMAND = re.compile(
+    r"^(?:set -e?o pipefail;[ \t]*)?(?:g?timeout [0-9]+[smhd]?[ \t]+)?"
+    r"(?P<client>gh|git(?= (?:clone|fetch|pull|push|ls-remote)\b)|curl)[ \t]+"
+)
+_GITHUB_STATUS = re.compile(
+    r"(?:run (?:watch|view)|pr (?:view|checks))"
+    r"(?:[ \t]+[a-zA-Z0-9_./:=,-]+)*"
+    r"(?:[ \t]+2>&1)?"
+    r'(?: *\| *tee +(?:[a-zA-Z0-9_./-]+|"\$[A-Za-z_]\w*/[a-zA-Z0-9_./-]+"))?'
+    r"(?: *\| *tail +-?[0-9]+)?"
+)
+_RATE_LIMIT = re.compile(
+    r"^(?:HTTP 429(?=:|$)|(?:gh: |GraphQL: |HTTP 403: )?(?:API rate limit exceeded|"
+    r"You have exceeded a secondary rate limit))",
+    re.M | re.I,
+)
+_TRANSPORT = re.compile(
+    r"^(?:HTTP (?:502|503|504)(?=:|$)|curl: \((?:7|28|52|56)\) |"
+    r"(?:(?:Get|Post|Put|Patch|Delete) \"https?://|"
+    r"fatal: unable to access |error connecting to )[^\n]{0,1024}"
+    r"(?:timed out|i/o timeout|connection reset by peer|TLS handshake timeout|"
+    r"temporary failure in name resolution|connection refused))",
+    re.I | re.M,
+)
+
+
+def _remote_hint(
+    command: str, stdout: str, stderr: str, *, masked: bool = False
+) -> ExitHint | None:
+    """Recognize evidence for advice only. Never authorize or replay shell text."""
+    command = command.strip()
+    match = _REMOTE_COMMAND.match(command)
+    if not match:
+        return None
+    if match["client"] == "gh" and re.search(r"(?:^|\s)--log(?:-failed)?(?:\s|=|$)", command):
+        stdout = ""
+    args = command[match.end() :]
+    status = match["client"] == "gh" and _GITHUB_STATUS.fullmatch(args)
+    if masked and not (status and args.startswith("run watch ")):
+        return None
+    # A job name in a tab-separated check row is not an HTTP response.
+    prefix = "failed to get run: "
+    output = "\n".join(
+        line.removeprefix(prefix)
+        for stream in (stderr, stdout)
+        for line in stream[-8192:].splitlines()
+        if "\t" not in line and (not masked or line.startswith(prefix))
+    )
+    if _RATE_LIMIT.search(output):
+        return ExitHint.RATE_LIMIT
+    if not _TRANSPORT.search(output):
+        return None
+    if status:
+        return ExitHint.STATUS_READ
+    return ExitHint.REMOTE
 
 
 def _environment_hint(stdout: str, stderr: str) -> ExitHint | None:

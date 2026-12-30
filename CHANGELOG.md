@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Interrupted remote commands.** Wisp distinguishes possible transport failures and
+  rate limits from failing checks. An interrupted GitHub watcher suggests a bounded
+  status read. Wisp never automatically replays shell commands.
+
 - **Verification failures.** Direct pytest, Cargo, Ruff, mypy and Playwright commands
   can include a bounded diagnostic from the captured output. Raw streams, saved output
   and exit statuses remain available.

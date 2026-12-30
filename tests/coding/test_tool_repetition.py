@@ -251,3 +251,36 @@ def test_missing_or_replaced_context_is_not_failure_memory() -> None:
     assert (
         previous_result(_skill("two"), (Message(role="user", content=SKILL_REUSE_NOTICE),)) is None
     )
+
+
+@pytest.mark.process
+def test_transient_advice_never_replays_a_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\necho once >> invocations\necho 'HTTP 503: Service Unavailable' >&2\nexit 1\n"
+    )
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    calls = [
+        ToolCall(call_id=str(i), name="bash", arguments={"command": "gh run watch 12"})
+        for i in range(2)
+    ]
+    provider = ScriptedProvider(
+        [*(tool_call_stream(call) for call in calls), completed_stream("done")]
+    )
+
+    async def run() -> None:
+        events = [
+            e
+            async for e in _session(tmp_path, provider).run("watch")
+            if isinstance(e, ToolExecutionEnded)
+        ]
+        assert [e.exit_code for e in events] == [1, 1]
+        assert [e.stderr for e in events] == ["HTTP 503: Service Unavailable\n"] * 2
+        assert "read-only" in events[0].output
+        assert REPEAT_NOTICE in events[1].output
+        assert (tmp_path / "invocations").read_text().splitlines() == ["once", "once"]
+
+    anyio.run(run)
