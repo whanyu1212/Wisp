@@ -297,7 +297,8 @@ def test_child_progress_accumulates_bytes(
 
 
 @pytest.mark.process
-def test_bash_cancel_releases_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("function", ["bash", "result__bash"])
+def test_bash_cancel_releases_process(tmp_path: Path, function: str) -> None:
     async def run() -> None:
         supervisor = ProcessSupervisor(max_processes=1)
         pid_path = tmp_path / "pid"
@@ -315,7 +316,7 @@ def test_bash_cancel_releases_process(tmp_path: Path) -> None:
 
                 async with anyio.create_task_group() as group:
                     group.start_soon(cancel)
-                    await _execute(executor, "script", f"await bash(command={command!r})")
+                    await _execute(executor, "script", f"await {function}(command={command!r})")
             pid = int(pid_path.read_text())
             with pytest.raises(ProcessLookupError):
                 os.kill(pid, 0)
@@ -368,3 +369,12 @@ def test_managed_process_survives_script(tmp_path: Path, stop: str) -> None:
             await supervisor.aclose()
 
     anyio.run(run)
+
+
+def test_result_variant_reports_shell_status(tmp_path: Path) -> None:
+    executor = _executor(ToolContext(cwd=tmp_path), [BashTool()])
+    ended = anyio.run(
+        _execute, executor, "script", "r=await result__bash(command='exit 7')\nr['exit_code']"
+    )
+    assert not ended.is_error and ended.output.startswith("7\n")
+    assert [call.name for call in ended.nested_calls] == ["bash"]

@@ -299,6 +299,17 @@ Scripts can run, start, poll and cancel Bash commands. For sequential checks in 
 separate calls and inspect each exit before continuing. Only direct Bash calls support
 `operation=verify` with `steps` and `stop_on_failure`.
 
+To inspect a child failure without parsing an exception, prefix the callable name
+with `result__` and pass the same keyword arguments. For example,
+`r = await result__read(path="README.md")` returns a dictionary. Check `r["ok"]`
+before using `value`. For partial text check `incomplete`. For Bash, also check
+`exit_code` because a nonzero exit can be a successful tool invocation. Errors
+include `error`, `failure_code`, `retryable` and `recovery_hint`. A missing code
+or hint is `None`. Correct invalid arguments before retrying. Wisp never retries
+a child automatically. The Code Mode description gives the active prefix if
+a registered tool already uses `result__`. Approvals, cancellation and call limits
+apply to both styles.
+
 Inside a script, callable tools are async keyword-argument functions (use `mcp_call(name=..., arguments=...)`
 for non-Python identifiers or parameter names, and `await gather_settled(...)` to collect partial
 outcomes without aborting on one tool error). MCP tools that declare an output schema return typed
