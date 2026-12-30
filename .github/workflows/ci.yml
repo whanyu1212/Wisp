@@ -85,6 +85,9 @@ jobs:
       - name: Check live RPC schemas
         run: uv run python -m wisp.rpc.protocol_schema --check
 
+      - name: Check live RPC fixtures
+        run: timeout 90s uv run pytest tests/rpc/test_protocol_schema.py tests/rpc/test_event_decoding_conformance.py
+
       - name: Type-check
         run: uv run mypy
 

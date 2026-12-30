@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **RPC startup.** Dedicated Python clients can await MCP startup with
+  `wisp.rpc.readiness.wait_for_mcp_startup` before requesting idle-only changes.
+  The CI quality job now checks discovery fixtures alongside the generated schemas.
+
 - **Dependency probes.** Wisp recognizes an empty top-level npm lookup and
   missing child executables. A Playwright summary without a launch error now
   points to the full log and leaves the cause open. Exit codes stay intact.

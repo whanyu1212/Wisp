@@ -37,12 +37,24 @@ Start from each layer's entry module under `src/wisp/`:
 providers know messages, and the agent knows providers. Import from defining modules rather than
 restoring removed shims such as `wisp.agent.prompt` or `wisp.agent.messages`.
 
+## Settings scripts
+
+On a dedicated RPC connection, finish the handshake and call
+`await wisp.rpc.readiness.wait_for_mcp_startup(send, receive)` before any other commands.
+Send and flush the typed request, and return decoded events from the reader. With JSONL, use
+`get_mcp_status`, await its matching `rpc.mcp` and successful `rpc.command.finished`, and retain
+any `mcp.status.updated` received during the request. If still connecting, wait for that update
+under a deadline. Avoid fixed sleeps. Read settings and await completion before submitting a
+change. The host can still be busy. Never replay a write on timeout without checking its effect.
+
 ## Events and persistence
 
 `wisp.events` defines the typed event contract. Events carry no per-event version, and backend and
 frontend must be the same release. Provider streams and tool executors have strict terminal-event
 ordering. After any event, command, or handshake model change, regenerate `schemas/live-rpc/` and
-run `uv run python -m wisp.rpc.protocol_schema --check`. After an event-model change, also regenerate
+run `uv run python -m wisp.rpc.protocol_schema --check`. Before broad checks, run
+`uv run pytest tests/rpc/test_protocol_schema.py tests/rpc/test_event_decoding_conformance.py`
+to catch stale discovery and decoding fixtures. After an event-model change, also regenerate
 `tests/fixtures/event_decoding_conformance.json` and check Python/Rust decoding conformance. Inspect
 both transport and persistence paths and test serialization through `model_dump_json()` and
 `wisp_event_from_json()`.

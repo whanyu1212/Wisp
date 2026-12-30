@@ -24,6 +24,11 @@ TIMEOUT_RECOVERY = (
 class ExitHint(StrEnum):
     """Only static text can cross from the supervisor to the model as a hint."""
 
+    SETTINGS_BUSY = (
+        "[Settings require an idle host. Finish active work. On a fresh connection use "
+        "get_mcp_status and wait for mcp.status.updated if connecting. Check current "
+        "settings before resubmitting a change.]"
+    )
     EDIT_ASSERTION = (
         "[A Python edit assertion failed. Inspect the diff for partial writes and re-read "
         "the target before editing again. Run checks only after a successful edit.]"
@@ -199,6 +204,21 @@ def command_exit_hint(
         and "unexpected EOF while looking for matching" in stderr
     ):
         return ExitHint.HEREDOC
+    if (
+        exit_code == 1
+        and len(command) <= 2048
+        # The host exits normally after a rejected command. Only advise on a
+        # failed client pipeline that checked the response, never on EOF alone.
+        and "rpc.handshake.request" in command
+        and "update_settings" in command
+        and "wisp --mode rpc |" in command
+        and any(
+            "Settings updates are idle-only" in part[-4096:]
+            or "Settings unchanged: MCP servers are connecting" in part[-4096:]
+            for part in (stdout, stderr)
+        )
+    ):
+        return ExitHint.SETTINGS_BUSY
     trace = stderr[-16384:]
     if exit_code not in (124, 137, 141, 143) and "Traceback (most recent call last):" in trace:
         if (
