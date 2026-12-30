@@ -35,6 +35,27 @@ class ExitHint(StrEnum):
         "[If a command could not start, check its name, PATH, permissions and local "
         "alternatives before retrying. Programs can also return this code themselves.]"
     )
+    IMPORT = (
+        "[Possible incompatible Python import. Check the failing tool's interpreter, "
+        "package version and lockfile before changing dependencies.]"
+    )
+    MODULE = (
+        "[Python module unavailable. Check the selected interpreter and project environment "
+        "before installing anything.]"
+    )
+    NODE = (
+        "[Node could not resolve a dependency. Check the working directory, local packages, "
+        "imports and lockfile before installing anything.]"
+    )
+    BROWSER = (
+        "[Playwright browser unavailable. Check the required revision and "
+        "PLAYWRIGHT_BROWSERS_PATH in this environment. A scratch install may have expired. "
+        "Get authorization before downloading.]"
+    )
+    CACHE = (
+        "[An offline cache may lack a required build dependency. Check the build requirements "
+        "and cache. Do not enable network access or install packages without authorization.]"
+    )
     PIPE = (
         "[A downstream reader may have closed early (broken pipe or SIGPIPE). "
         "For finite checks, capture output directly instead of piping to head. "
@@ -73,9 +94,41 @@ def command_exit_hint(
         return ExitHint.SYNTAX
     if "No such file or directory" in stderr:
         return ExitHint.PATH
-    if exit_code not in (1, 141) or stderr or incomplete or len(command) > 2048:
-        return None
-    return _pipeline_or_search(command, exit_code, stdout)
+    if exit_code in (1, 141) and not stderr and not incomplete and len(command) <= 2048:
+        if status := _pipeline_or_search(command, exit_code, stdout):
+            return status
+    return _environment_hint(stdout, stderr)
+
+
+def has_setup_failure(command: str, code: int, stdout: str, stderr: str) -> bool:
+    """Only a selected setup hint qualifies for repeated dependency feedback."""
+    return command_exit_hint(command, code, stdout, stderr) in {
+        ExitHint.LAUNCH,
+        ExitHint.IMPORT,
+        ExitHint.MODULE,
+        ExitHint.NODE,
+        ExitHint.BROWSER,
+        ExitHint.CACHE,
+    }
+
+
+def _environment_hint(stdout: str, stderr: str) -> ExitHint | None:
+    """Recognize bounded setup evidence, including diagnostics redirected into stdout."""
+    for stream in (stderr, stdout):
+        tail = stream[-16384:]
+        if "browserType.launch: Executable doesn't exist" in tail:
+            return ExitHint.BROWSER
+        if "not found in the cache" in tail and (
+            "build-system.requires" in tail or "network is disabled" in tail
+        ):
+            return ExitHint.CACHE
+        if "ImportError: cannot import name " in tail:
+            return ExitHint.IMPORT
+        if "ModuleNotFoundError: No module named " in tail:
+            return ExitHint.MODULE
+        if "Error: Cannot find module " in tail or "Error [ERR_MODULE_NOT_FOUND]:" in tail:
+            return ExitHint.NODE
+    return None
 
 
 def _chain_words(command: str) -> list[str]:

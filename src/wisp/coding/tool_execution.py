@@ -79,6 +79,7 @@ from wisp.tools.policy import ToolPolicy
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.search.tools import FindTool, GrepTool, LsTool
+from wisp.tools.shell.diagnostics import has_setup_failure
 from wisp.tools.shell.external_reads import ExternalCommandRead, external_command_read
 from wisp.tools.shell.seatbelt import (
     ProcessAuthority,
@@ -1628,7 +1629,14 @@ class ConfiguredToolExecutor:
             return outcome
 
         if type(tool) is BashTool:
-            if outcome.exit_code not in (126, 127):
+            command = call.arguments.get("command")
+            if (
+                not isinstance(command, str)
+                or not outcome.exit_code
+                or not has_setup_failure(
+                    command, outcome.exit_code, outcome.stdout or "", outcome.stderr or ""
+                )
+            ):
                 return outcome
         elif type(tool) not in (ReadTool, GrepTool, FindTool, LsTool, EditTool) or (
             outcome.failure_code

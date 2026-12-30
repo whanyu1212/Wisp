@@ -193,6 +193,42 @@ def test_shell_retry_preserves_exit_streams_and_actual_execution(tmp_path: Path,
     anyio.run(run)
 
 
+@pytest.mark.process
+def test_environment_feedback_requires_fresh_matching_evidence(tmp_path: Path) -> None:
+    command = (
+        "if test -f ready; then echo ok; "
+        "else echo 'ModuleNotFoundError: No module named example' >&2; exit 1; fi"
+    )
+    commands = [
+        command,
+        command,
+        "touch config",
+        command,
+        "touch ready",
+        command,
+        "rm ready",
+        command,
+    ]
+    calls = [
+        ToolCall(call_id=str(i), name="bash", arguments={"command": cmd})
+        for i, cmd in enumerate(commands)
+    ]
+    provider = ScriptedProvider(
+        [*(tool_call_stream(call) for call in calls), completed_stream("done")]
+    )
+
+    async def run() -> None:
+        events = [
+            e
+            async for e in _session(tmp_path, provider).run("check")
+            if isinstance(e, ToolExecutionEnded)
+        ]
+        assert [e.exit_code for e in events] == [1, 1, 0, 1, 0, 0, 0, 1]
+        assert [i for i, e in enumerate(events) if REPEAT_NOTICE in e.output] == [1]
+
+    anyio.run(run)
+
+
 def test_missing_or_replaced_context_is_not_failure_memory() -> None:
     call = ToolCall(call_id="new", name="read", arguments={"path": "a"})
     original = Message(
