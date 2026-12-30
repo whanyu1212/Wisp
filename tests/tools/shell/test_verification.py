@@ -56,6 +56,7 @@ def test_failure_summary_preserves_raw_output(
         ),
         (
             "cargo test",
+            "test unit::test_x ... FAILED\n"
             "thread 'unit::test_x' panicked at src/lib.rs:9:3:\nprivate"
             "\ntest result: FAILED. 8 passed; 1 failed;",
             "cargo · 1 failed · 8 passed · src/lib.rs:9:3 · panic in unit::test_x",
@@ -139,3 +140,29 @@ def test_browser_failure_requires_evidence_for_this_test() -> None:
     result = command_diagnostic("npx playwright test", 1, output, "")
     assert isinstance(result, CheckDiagnostic)
     assert result.summary() == "Playwright · a.ts:1:1 · mobile · test failure"
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_expected_panic_is_not_a_failure_location(split: bool) -> None:
+    panics = (
+        "thread 'a_expected' panicked at src/a.rs:1:2:\n"
+        "thread 'z_actual' panicked at src/z.rs:3:4:\n"
+    )
+    results = "test a_expected ... ok\ntest z_actual ... FAILED\n"
+    diagnostic = command_diagnostic(
+        "cargo test -- --no-capture",
+        101,
+        results if split else results + panics,
+        panics if split else "",
+    )
+    assert isinstance(diagnostic, CheckDiagnostic)
+    assert diagnostic.summary() == (
+        "cargo · z_actual" if split else "cargo · src/z.rs:3:4 · panic in z_actual"
+    )
+
+
+def test_unconfirmed_panic_is_not_a_failure_location() -> None:
+    assert (
+        command_diagnostic("cargo test", 101, "", "thread 'expected' panicked at src/a.rs:1:2:")
+        is None
+    )

@@ -115,12 +115,16 @@ def _counts(tool: str, output: str) -> str:
 
 
 def _cargo(output: str) -> CheckDiagnostic | None:
-    if panic := _CARGO_PANIC.search(output):
-        return CheckDiagnostic("cargo", panic[2], f"panic in {panic[1]}", _counts("cargo", output))
     if error := _RUST_ERROR.search(output):
         if location := _RUST_LOCATION.search(output, error.end()):
             return CheckDiagnostic("cargo", location[1], error[1] or "compiler error")
     if failed := re.search(r"^test ([a-zA-Z0-9_:.-]{1,120}) \.\.\. FAILED$", output, re.M):
+        # With --no-capture even passing should_panic tests print panic locations.
+        matching = [m for m in _CARGO_PANIC.finditer(output) if m[1] == failed[1]]
+        if len(matching) == 1:
+            return CheckDiagnostic(
+                "cargo", matching[0][2], f"panic in {failed[1]}", _counts("cargo", output)
+            )
         return CheckDiagnostic("cargo", failed[1], counts=_counts("cargo", output))
     return None
 
