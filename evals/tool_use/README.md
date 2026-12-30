@@ -152,6 +152,11 @@ unclassified exit still counts toward the total. Repeated polls count once.
 A label can identify just the failing stage. It does not prove a root cause or a
 recovery. Empty searches include complete, empty top-level npm probes. A verification
 plan contributes its single aggregate exit, with individual steps in the nested audit.
+The first failed step supplies the label. If it has no specific diagnosis and the
+plan completed without a tool error, `Verification` identifies the operation only.
+An offline uv cache miss or a native Python extension load error counts as an
+environment failure. A complete, silent `rg` or `grep` search under `pipefail`
+with a single print-only `sed -n '1,Np'` preview can count as an empty search.
 Old rows lacking this field stay unscored. Compare like-for-like workloads and inspect
 the unknown cases alongside pass rate. Run the sanitized replay and negative controls
 with `uv run pytest tests/tools/shell/test_reliability_corpus.py`.

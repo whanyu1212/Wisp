@@ -126,3 +126,62 @@ def test_browser_tail_identifies_stage_only() -> None:
     assert command_exit_hint("cat saved.log; false", 1, rows, "") is None
     direct = "Error: browserType.launch: Executable doesn't exist"
     assert command_exit_hint(command, 1, rows, direct) in SETUP_HINTS
+
+
+_UV_LOCK = (
+    "Because example==1 needs to be downloaded from a registry and only\n"
+    "hint: Packages were unavailable because the network was disabled."
+)
+_UV_SYNC = (
+    "  × Failed to download `example==1`\n"
+    "  ╰─▶ Network connectivity is disabled, but the\n"
+    "      requested data wasn't found in the cache for:\n      `private`"
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "stderr", "advice"),
+    [
+        ("uv lock --offline --python 3.11", _UV_LOCK, "offline"),
+        (
+            'UV_PROJECT_ENVIRONMENT="$WISP_SCRATCH_DIR/env" UV_PYTHON=3.11 '
+            "uv sync --locked --offline && uv pip check",
+            _UV_SYNC,
+            "offline",
+        ),
+        ("pytest", "E   ImportError: dlopen(/private/module.so, 0x0002): tried: ...", "native"),
+    ],
+)
+def test_setup_failures(command: str, stderr: str, advice: str) -> None:
+    hint = command_exit_hint(command, 1, "", stderr)
+    assert hint and hint in SETUP_HINTS and advice in hint
+    assert "private" not in hint
+    assert command_exit_hint(command, 0, "", stderr) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "stderr"),
+    [
+        ("cat log", _UV_LOCK),
+        ("uv lock --offline", "No solution found when resolving dependencies"),
+        ("uv lock --offline", _UV_LOCK.splitlines()[-1]),
+        ("uv sync --offline", "Failed to download package"),
+        ("uv sync", _UV_SYNC),
+        ("uv lock --offline; false", _UV_LOCK),
+        ("uv lock --offline && cat old.log", _UV_LOCK),
+        ("uv lock --offline", _UV_LOCK + "x" * 17000),
+        ("pytest", "ImportError: dlopen"),
+        ("cat saved.log; pytest", "E   ImportError: dlopen(/private/module.so, 0x0002):"),
+        ("cat saved.log; false", "ImportError: dlopen(/private/module.so, 0x0002):"),
+    ],
+)
+def test_setup_requires_evidence(command: str, stderr: str) -> None:
+    assert command_exit_hint(command, 1, "", stderr) is None
+
+
+def test_native_import_requires_a_matching_runner_and_error_stream() -> None:
+    error = "E   ImportError: dlopen(/private/module.so, 0x0002):"
+    command = '"$WISP_SCRATCH_DIR/dev/bin/python" -m pytest -q'
+    assert command_exit_hint(command, 4, "", error) in SETUP_HINTS
+    assert command_exit_hint(command, 4, error, "") is None
+    assert command_exit_hint(command, 124, "", error) is None

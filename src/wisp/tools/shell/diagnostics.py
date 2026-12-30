@@ -113,8 +113,12 @@ class ExitHint(StrEnum):
         "PLAYWRIGHT_BROWSERS_PATH in this environment. A scratch install may have expired. "
         "Get authorization before downloading.]"
     )
+    NATIVE_IMPORT = (
+        "[A native Python extension failed to load. Check the interpreter, platform "
+        "and installed wheel compatibility before changing dependencies.]"
+    )
     CACHE = (
-        "[An offline cache may lack a required build dependency. Check the build requirements "
+        "[An offline cache may lack a required package. Check the dependency requirements "
         "and cache. Do not enable network access or install packages without authorization.]"
     )
     PIPE = (
@@ -122,7 +126,7 @@ class ExitHint(StrEnum):
         "For finite checks, capture output directly instead of piping to head. "
         "This does not establish that the producer succeeded.]"
     )
-    EMPTY = "[The final rg or grep normally exits 1 for no matches. Check the pattern and scope.]"
+    EMPTY = "[The rg or grep search normally exits 1 for no matches. Check the pattern and scope.]"
     PATH = "[A path may be missing. Verify the working directory and file name before retrying.]"
     MASKED_PATH = (
         "[A missing path was reported. Exit 0 may hide a problem in an earlier step. "
@@ -198,6 +202,14 @@ def command_diagnostic(
     return verification_failure(_check_words(check), stdout, stderr)
 
 
+# Keep only the runner name from a quoted scratch virtualenv. Match at the
+# command position before _status_words replaces all quoted arguments.
+_SCRATCH_RUNNER = re.compile(
+    r'^(?P<prefix>set -o pipefail; +)?"\$WISP_SCRATCH_DIR/[A-Za-z0-9_-]{1,64}/bin/'
+    r'(?P<runner>python3?|pytest|mypy|ruff)"(?= |$)'
+)
+
+
 def _check_words(command: str) -> list[str]:
     """Unwrap status sums only when each term was saved from a preceding check."""
     before, separator, total = command.rpartition("; exit $((")
@@ -206,7 +218,7 @@ def _check_words(command: str) -> list[str]:
     if "$(" in (before if separator else command) or "`" in command:
         return []
     if not separator:
-        return _status_words(command)
+        return _status_words(_SCRATCH_RUNNER.sub(r"\g<prefix>\g<runner>", command))
     if not total.endswith("))"):
         return []
     names = total[:-2].split("+")
@@ -372,7 +384,7 @@ def command_exit_hint(
             and _EMPTY_TREE.fullmatch(stdout)
         ):
             return ExitHint.EMPTY_PACKAGE
-    if setup := _environment_hint(stdout, stderr):
+    if setup := _environment_hint(command, exit_code, stdout, stderr):
         return setup
     if (
         exit_code == 1
@@ -393,6 +405,7 @@ SETUP_HINTS = frozenset(
         ExitHint.NODE,
         ExitHint.BROWSER,
         ExitHint.CACHE,
+        ExitHint.NATIVE_IMPORT,
     }
 )
 REMOTE_HINTS = frozenset({ExitHint.STATUS_READ, ExitHint.REMOTE, ExitHint.RATE_LIMIT})
@@ -523,8 +536,67 @@ def _remote_hint(
     return ExitHint.REMOTE
 
 
-def _environment_hint(stdout: str, stderr: str) -> ExitHint | None:
-    """Recognize bounded setup evidence, including diagnostics redirected into stdout."""
+def _offline_uv_failure(command: str, stderr: str) -> bool:
+    """Require both an offline invocation and uv's explicit registry or cache evidence.
+
+    Args:
+        command (str): Bounded shell input.
+        stderr (str): Captured error stream.
+
+    Returns:
+        bool: Whether uv reported an unavailable package in offline mode.
+    """
+    if "--offline" not in command or "$(" in command or "`" in command:
+        return False
+    words = " ".join(_status_words(command))
+    # A sync may be followed by read-only package checks on success.
+    match = re.fullmatch(
+        r"(?:UV_[A-Z_]+=[A-Za-z0-9_./-]+ )*uv (lock|sync) ([A-Za-z0-9_.= -]+)"
+        r"( && uv pip check(?: --python ARG)?(?: && ARG --version)?)?",
+        words,
+    )
+    if not match or "--offline" not in match[2].split():
+        return False
+    tail = " ".join(stderr[-16384:].split())
+    if match[1] == "lock":
+        return (
+            not match[3]
+            and "needs to be downloaded from a registry" in tail
+            and "Packages were unavailable because the network was disabled." in tail
+        )
+    return (
+        "Failed to download" in tail
+        and (
+            "Network connectivity is disabled, but the "
+            "requested data wasn't found in the cache for:"
+        )
+        in tail
+    )
+
+
+def _environment_hint(command: str, code: int, stdout: str, stderr: str) -> ExitHint | None:
+    """Recognize bounded setup evidence, including diagnostics redirected into stdout.
+
+    Args:
+        command (str): Original shell invocation.
+        code (int): Nonzero process exit.
+        stdout (str): Captured standard output.
+        stderr (str): Captured error stream.
+
+    Returns:
+        ExitHint | None: Fixed setup guidance if a diagnostic is recognized.
+    """
+    if len(command) <= 2048:
+        if code == 1 and _offline_uv_failure(command, stderr):
+            return ExitHint.CACHE
+        if code in (1, 2, 4) and re.search(
+            r"^(?:E +)?ImportError: dlopen\([^\n]{1,1024}\.so, 0x[0-9a-fA-F]+\):",
+            stderr[-16384:],
+            re.M,
+        ):
+            words = _check_words(command)
+            if re.fullmatch(r"(?:python3? -m )?pytest(?: [^|;&<>]+)?", " ".join(words)):
+                return ExitHint.NATIVE_IMPORT
     for stream in (stderr, stdout):
         tail = stream[-16384:]
         if "browserType.launch: Executable doesn't exist" in tail:
@@ -653,6 +725,20 @@ def _pipeline_or_search(command: str, exit_code: int, stdout: str) -> ExitHint |
         return None
     if not (producer or pipefail) or (start and not pipefail):
         return None
+    # A print-only preview reads the entire stream. Do not generalize to
+    # arbitrary sed programs, additional inputs, or a failed upstream producer.
+    if (
+        exit_code == 1
+        and not stdout
+        and pipefail
+        and last[0] in {"rg", "grep"}
+        and last.count("|") == 1
+        and last[-4:] == ["|", "sed", "-n", "ARG"]
+        and "$(" not in command
+        and "`" not in command
+        and re.search(r"\| *sed +-n +'1,[1-9][0-9]{0,5}p' *$", command)
+    ):
+        return ExitHint.EMPTY
     return _pipeline_hint(last, exit_code, stdout)
 
 

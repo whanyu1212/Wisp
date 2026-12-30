@@ -135,9 +135,11 @@ def test_shell_exits_are_not_tool_failures_or_repeated_polls() -> None:
                 is_error=False,
                 process_id="same",
                 exit_code=None if call == "start" else 7,
+                summary="Verification" if call == "poll" else None,
             )
         )
     metrics = measure(parse_events(_lines(events)))
+    assert metrics.verification_exits == 1 and metrics.unclassified_exits == 1
     assert metrics.shell_exits == 3
     assert metrics.shell_timeouts == 1
     assert metrics.nonzero_exits == 2
