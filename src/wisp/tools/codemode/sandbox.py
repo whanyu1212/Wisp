@@ -204,7 +204,7 @@ async def run_script(
     except MontySyntaxError as exc:
         return ScriptRun(printed="", failure="syntax", error=str(exc))
     except MontyTypingError as exc:
-        return ScriptRun(printed="", failure="type", error=exc.display())
+        return ScriptRun(printed="", failure="type", error=_type_error_message(exc.display()))
     except MontyError as exc:
         reached = _reached_limit(str(exc), limits)
         if reached is not None:
@@ -294,6 +294,42 @@ def _reached_limit(error: str, limits: ScriptLimits) -> str | None:
     return None
 
 
+_BUILTIN_HINTS = {
+    "map": "Use a comprehension, e.g. [str(x) for x in items].",
+    "filter": "Use a comprehension with a condition, e.g. [x for x in items if x].",
+    "getattr": 'Use direct attribute access or, for a dict, row.get("id").',
+    "hasattr": 'For a dict, test membership with "id" in row.',
+    "vars": "Use documented fields directly. For a dict, inspect list(row.keys()).",
+    "dir": "Use documented fields directly. For a dict, inspect list(row.keys()).",
+}
+
+
+def _type_error_message(error: str) -> str:
+    """Offer a checked alternative for the leading diagnostic, ignoring source excerpts.
+
+    Args:
+        error (str): Monty's rendered type diagnostics.
+
+    Returns:
+        str: The diagnostics with a hint after the first line when recognized.
+    """
+    first, separator, remaining = error.partition("\n")
+    prefix = "error[unresolved-reference]: Name `"
+    suffix = "` used when not defined"
+    if first.startswith(prefix) and first.endswith(suffix):
+        hint = _BUILTIN_HINTS.get(first.removeprefix(prefix).removesuffix(suffix))
+    elif first.startswith("error[unresolved-import]: Cannot resolve imported module "):
+        hint = (
+            "Check the module name. Only a subset of the standard library is available. "
+            "Use exposed tools for external access."
+        )
+    else:
+        return error
+    if not hint:
+        return error
+    return f"{first}\nCodemode hint: {hint}{separator}{remaining}"
+
+
 def _runtime_error_message(error: str) -> str:
     """Attach actionable sandbox hints to known Monty runtime divergences."""
 
@@ -304,8 +340,9 @@ def _runtime_error_message(error: str) -> str:
         )
     if "TypeError: 'list' object is not an iterator" in error:
         return (
-            f"{error} (In codemode, generator expressions evaluate as lists rather than "
-            "iterators; use [x for ...][0] or next(iter([...])) instead of next(x for ...).)"
+            f"{error} In codemode, generator expressions evaluate as lists. "
+            "Use next(iter(matches), None) for a possibly empty list, "
+            "or [x for ...][0] when a match is guaranteed."
         )
     return error
 

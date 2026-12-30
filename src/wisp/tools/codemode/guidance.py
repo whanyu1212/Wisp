@@ -24,7 +24,8 @@ await load(key) before refetching retained data unless fresh data is required.
 
 Python subset
 Modules json, re, collections, itertools and math are not pre-imported. Use direct
-attribute access and comprehensions. Avoid map, filter, getattr, hasattr, vars and dir.
+attribute access for objects. For dicts use row.get("id"). Avoid getattr, hasattr, vars and dir.
+Use comprehensions like [str(x) for x in items if x] in place of map and filter.
 Generator expressions produce lists. Use next(iter(matches), None) for the first
 item or a default. To help type inference, annotate heterogeneous containers,
 e.g. rows: list[dict[str, object]] = []."""

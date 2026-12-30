@@ -2021,6 +2021,61 @@ def test_bash_polls_run_concurrently_in_codemode(tmp_path: Path) -> None:
     assert "two" in result.output
 
 
+@pytest.mark.parametrize(
+    ("invalid", "example", "expected"),
+    [
+        ("list(map(str, items))", "[str(x) for x in items]", ["0", "2"]),
+        ("list(filter(None, items))", "[x for x in items if x]", [2]),
+        ("getattr(row, 'id')", 'row.get("id")', 3),
+        ("hasattr(row, 'id')", '"id" in row', True),
+        ("vars(row)", "list(row.keys())", ["id"]),
+        ("dir(row)", "list(row.keys())", ["id"]),
+    ],
+)
+def test_monty_recovery_examples_run_in_the_checked_worker(
+    invalid: str, example: str, expected: object
+) -> None:
+    setup = "items = [0, 2]\nrow = {'id': 3}\n"
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), setup + invalid)
+    message = str(failure.value)
+    assert "error[unresolved-reference]" in message
+    assert "main.py:3:" in message
+    assert example in message
+    assert json.loads(_run_tool(_tool(), setup + example).text.splitlines()[0]) == expected
+
+
+def test_monty_import_recovery_keeps_the_module_and_explains_the_boundary() -> None:
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), "import requests")
+    message = str(failure.value)
+    assert "error[unresolved-import]" in message and "requests" in message
+    assert "exposed tools" in message
+
+
+def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() -> None:
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), "typo('map', 'filter', 'getattr')")
+    message = str(failure.value)
+    assert "typo" in message
+    assert "Codemode hint" not in message
+
+
+def test_monty_guide_examples_run_in_the_checked_worker() -> None:
+    code = """import asyncio
+import collections
+import itertools
+import json
+import math
+import re
+rows: list[dict[str, object]] = []
+rows.append({"id": 2, "name": "Wisp"})
+matches = [row for row in rows if row.get("id") == 3]
+[next(iter(matches), None), json.loads("42"), math.ceil(1.2), re.findall("a", "cat")]
+"""
+    assert json.loads(_run_tool(_tool(), code).text.splitlines()[0]) == [None, 42, 2, ["a"]]
+
+
 def test_generator_expression_with_next_gives_actionable_hint(tmp_path: Path) -> None:
     """`next(x for ...)` returns the Monty list hint while list indexing and `iter` succeed."""
 
@@ -2034,6 +2089,7 @@ def test_generator_expression_with_next_gives_actionable_hint(tmp_path: Path) ->
     assert "Script failed (runtime)" in bad.output
     assert "generator expressions evaluate as lists" in bad.output
     assert "[x for ...][0]" in bad.output
+    assert "next(iter(matches), None)" in bad.output
 
     good_events, _ = _run(
         tmp_path,
