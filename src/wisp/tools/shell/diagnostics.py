@@ -24,6 +24,14 @@ TIMEOUT_RECOVERY = (
 class ExitHint(StrEnum):
     """Only static text can cross from the supervisor to the model as a hint."""
 
+    EDIT_ASSERTION = (
+        "[A Python edit assertion failed. Inspect the diff for partial writes and re-read "
+        "the target before editing again. Run checks only after a successful edit.]"
+    )
+    NATIVE_SOURCE = (
+        "[Python source may be unavailable for this native callable. Try inspect.getdoc "
+        "or inspect.signature, handling TypeError and ValueError.]"
+    )
     WRAPPER = (
         "[The command may have timed out. Exit 124 alone is not proof. Inspect partial output "
         "and side effects, then check the wrapper and Wisp deadlines before any retry.]"
@@ -94,6 +102,42 @@ class ExitHint(StrEnum):
     SYNTAX = "[Check shell syntax, quoting and the selected shell before retrying.]"
 
 
+_PYTHON_STDIN = re.compile(r"""python3?[ \t]+-[ \t]+<<[ \t]*(['"]?)(\w{1,32})\1[ \t]*""")
+_FOLLOWING_CHECK = re.compile(
+    r"^(?:set -o pipefail;[ \t]*)?(?:g?timeout [0-9]+[smhd]?[ \t]+)?"
+    r"(?:uv run (?:--no-sync )?)?"
+    r"(?:cargo (?:fmt|test|check|clippy|build)|pytest|ruff|mypy)(?:[ \t\n;&|]|$)"
+)
+
+
+def unguarded_edit_check(command: str) -> bool:
+    """Match a standalone Python edit followed immediately by an unconditional check.
+
+    This is a narrow usability guard, not a shell parser. Leave scripts with
+    explicit control flow or status handling alone.
+    """
+    following = _after_python_edit(command)
+    return following is not None and bool(_FOLLOWING_CHECK.match(following))
+
+
+def _after_python_edit(command: str) -> str | None:
+    """Return the commands after an edit, including an empty string for a standalone edit."""
+    if len(command) > 65536 or not command.startswith("python"):
+        return None
+    header, _, rest = command.partition("\n")
+    match = _PYTHON_STDIN.fullmatch(header)
+    if not match:
+        return None
+    script, delimiter, following = (rest + "\n").partition(f"\n{match[2]}\n")
+    if (
+        delimiter
+        and re.search(r"^[ \t]*assert\b", script, re.M)
+        and re.search(r"^[ \t]*\w+\.write_(?:text|bytes)\(", script, re.M)
+    ):
+        return following.strip()
+    return None
+
+
 def command_diagnostic(
     command: str, exit_code: int, stdout: str, stderr: str, *, incomplete: bool = False
 ) -> ExitHint | CheckDiagnostic | None:
@@ -119,6 +163,17 @@ def command_exit_hint(
         and "unexpected EOF while looking for matching" in stderr
     ):
         return ExitHint.HEREDOC
+    trace = stderr[-16384:]
+    if exit_code not in (124, 137, 141, 143) and "Traceback (most recent call last):" in trace:
+        if (
+            re.search(r"^AssertionError(?:$|:)", trace, re.M)
+            and _after_python_edit(command) is not None
+        ):
+            return ExitHint.EDIT_ASSERTION
+        if "inspect.getsource(" in command[:2048] and re.search(
+            r"^TypeError: [^\n]{0,180}expected, got builtin_function_or_method$", trace, re.M
+        ):
+            return ExitHint.NATIVE_SOURCE
     if exit_code == 124 and _has_deadline_wrapper(command):
         return ExitHint.WRAPPER
     if exit_code in (126, 127):
@@ -199,6 +254,7 @@ def shell_outcome(hint: ExitHint | CheckDiagnostic | None, code: int) -> ShellOu
     if hint in REMOTE_HINTS:
         return ShellOutcome.LIMIT if hint is ExitHint.RATE_LIMIT else ShellOutcome.REMOTE
     return {
+        ExitHint.EDIT_ASSERTION: ShellOutcome.CHECK,
         ExitHint.EMPTY: ShellOutcome.EMPTY,
         ExitHint.PIPE: ShellOutcome.PIPE,
         ExitHint.PATH: ShellOutcome.PATH,

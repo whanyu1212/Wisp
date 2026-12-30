@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Python edit safety.** Bash preflight flags unguarded checks directly after a
+  Python heredoc with an assertion and file write. Native source lookup errors
+  suggest inspecting the signature or documentation.
+
 - **Focused checks.** Shell guidance prioritizes formatting and lint on changed files
   before focused tests and the required suite. Failed Ruff checks and Rust tests
   now include a targeted next step.

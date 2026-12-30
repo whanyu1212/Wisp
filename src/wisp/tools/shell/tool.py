@@ -16,7 +16,12 @@ from wisp.tools.common import _optional_bool, _optional_int, _required_string
 from wisp.tools.context import SCRATCH_ENVIRONMENT_VARIABLE, ToolContext
 from wisp.tools.output_store import SavedOutput, SavedStream, SaveStatus, saved_output_notice
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
-from wisp.tools.shell.diagnostics import ExitHint, command_diagnostic, shell_outcome
+from wisp.tools.shell.diagnostics import (
+    ExitHint,
+    command_diagnostic,
+    shell_outcome,
+    unguarded_edit_check,
+)
 from wisp.tools.shell.process import _format_process_output_preview, _run_shell
 from wisp.tools.shell.seatbelt import ProcessAuthority, activate_seatbelt
 from wisp.tools.shell.supervisor import PollUntil, ProcessSupervisor, ProcessUpdate
@@ -606,6 +611,11 @@ def _validate_fields(arguments: ToolArguments) -> BashOperation:
     if operation != "verify":
         required = "command" if operation in ("run", "start") else "process_id"
         _check_string(arguments, required)
+        if required == "command" and unguarded_edit_check(_required_string(arguments, required)):
+            raise ToolArgumentError(
+                "A failed Python edit would still run the following check. Use separate calls "
+                "or operation=verify with stop_on_failure=true, or explicitly guard the exit."
+            )
     if "cwd" in arguments:
         _check_string(arguments, "cwd")
     return operation
