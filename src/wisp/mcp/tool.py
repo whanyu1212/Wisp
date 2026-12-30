@@ -163,19 +163,24 @@ def adapt_mcp_tool(
     description_source = tool.description or tool.title
     if not description_source:
         description_source = f"MCP tool {tool.name}"
+    suffix = ""
     if tool.name == "ListIssues":
         if example := issue_selection_example(description_source, input_schema):
-            description_source += f"\n{example}"
+            suffix = f"\n{example}"
     raw_description = f"MCP server {server.name}: {description_source}"
     try:
         raw_description.encode("utf-8")
     except UnicodeEncodeError:
         raise _definition_error(server.name, tool.name) from None
-    description = truncate_text(
-        raw_description,
-        max_bytes=_MAX_DESCRIPTION_BYTES,
-        max_lines=_MAX_DESCRIPTION_LINES,
-    ).text
+    # Keep the example whole. Truncation may add a marker on its own line.
+    description = (
+        truncate_text(
+            raw_description,
+            max_bytes=_MAX_DESCRIPTION_BYTES - len(suffix.encode("utf-8")),
+            max_lines=_MAX_DESCRIPTION_LINES - (2 if suffix else 0),
+        ).text
+        + suffix
+    )
     safety = dict(server.tool_safety).get(tool.name, "command")
     return McpTool(
         name=mcp_tool_name(server.name, tool.name),

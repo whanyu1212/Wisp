@@ -900,3 +900,18 @@ def test_direct_issue_selection_example(
     example = '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}'
     assert (example in spec.description) == expected
     assert spec.input_schema == schema
+
+
+@pytest.mark.parametrize("padding", ["界" * 2048, "field\n" * 50])
+def test_long_issue_description_keeps_whole_example(padding: str) -> None:
+    definition = _definition(
+        "ListIssues",
+        description="Use DescribeEntityTypes.\n" + padding,
+        input_schema={"properties": {"filter": {}, "select": {"type": "object"}}},
+    )
+    description = adapt_mcp_tool(
+        server=_server(), tool=definition, client=ScriptedMcpClient()
+    ).description
+    assert len(description.encode()) <= 4096 and len(description.splitlines()) <= 40
+    assert "[truncated]" in description
+    assert description.endswith('{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}.')
