@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from click.utils import strip_ansi
 
 from tests.support.cli import *
 from wisp import __version__
@@ -28,6 +29,16 @@ from wisp.messages import CompactionRecord
 from wisp.providers.base import ContextOverflowError
 from wisp.sessions.entries import CompactionSessionEntry
 from wisp.sessions.replay import HISTORICAL_CONTEXT_SUMMARY_LABEL
+
+
+@pytest.fixture(params=[False, True], ids=["plain", "forced-color"])
+def print_color(request: pytest.FixtureRequest, monkeypatch: MonkeyPatch) -> bool:
+    """Exercise Rich's terminal detection independently of the host shell."""
+    forced = bool(request.param)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR" if forced else "FORCE_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR" if forced else "NO_COLOR", "1")
+    return forced
 
 
 def _trigger_budget() -> ContextBudget:
@@ -230,6 +241,7 @@ def test_print_mode_does_not_duplicate_rendered_overflow_recovery_failure(
     assert result.stderr.count("Context overflow recovery failed: summary failed") == 1
 
 
+@pytest.mark.usefixtures("print_color")
 def test_print_mode_reports_completed_request_cost_on_stderr(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -270,7 +282,7 @@ def test_print_mode_reports_completed_request_cost_on_stderr(
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "answer\n"
-    assert "cost $0.042" in result.stderr
+    assert "cost $0.042" in strip_ansi(result.stderr)
 
 
 def test_print_mode_outputs_response_and_writes_session(tmp_path: Path) -> None:
@@ -323,6 +335,7 @@ def test_print_mode_outputs_completion_only_response(
     assert "session saved:" in result.stderr
 
 
+@pytest.mark.usefixtures("print_color")
 def test_print_mode_drains_failed_agent_lifecycle_before_exit(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -343,7 +356,7 @@ def test_print_mode_drains_failed_agent_lifecycle_before_exit(
     )
 
     assert result.exit_code == 1, result.output
-    assert result.stderr.count("error: provider failed") == 1
+    assert strip_ansi(result.stderr).count("error: provider failed") == 1
     assert emitted_event_types[-3:] == [
         "error",
         "turn.completed",
@@ -579,6 +592,7 @@ def test_print_mode_reports_missing_resume_session(tmp_path: Path) -> None:
     assert "Session not found: missing" in result.output
 
 
+@pytest.mark.usefixtures("print_color")
 def test_print_mode_renders_denied_tool_events_to_stderr(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -594,17 +608,18 @@ def test_print_mode_renders_denied_tool_events_to_stderr(
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "done\n"
-    assert '→ tool danger {"path": "file.txt"}' in result.stderr
-    assert "? approval required for danger (mutating)" in result.stderr
-    assert "! denied danger: Tool danger requires approval before execution" in result.stderr
+    stderr = strip_ansi(result.stderr)
+    assert '→ tool danger {"path": "file.txt"}' in stderr
+    assert "? approval required for danger (mutating)" in stderr
+    assert "! denied danger: Tool danger requires approval before execution" in stderr
     assert (
-        "✗ tool danger [Approval denied]: Tool danger requires approval before execution"
-        in result.stderr
+        "✗ tool danger [Approval denied]: Tool danger requires approval before execution" in stderr
     )
-    assert "session saved:" in result.stderr
-    assert "changed file.txt" not in result.stderr
+    assert "session saved:" in stderr
+    assert "changed file.txt" not in stderr
 
 
+@pytest.mark.usefixtures("print_color")
 def test_print_mode_skips_approval_events_for_preapproved_tools(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -628,11 +643,12 @@ def test_print_mode_skips_approval_events_for_preapproved_tools(
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "done\n"
-    assert '→ tool danger {"path": "file.txt"}' in result.stderr
-    assert "approval required" not in result.stderr
-    assert "approved danger" not in result.stderr
-    assert "✓ tool danger: changed file.txt" in result.stderr
-    assert "session saved:" in result.stderr
+    stderr = strip_ansi(result.stderr)
+    assert '→ tool danger {"path": "file.txt"}' in stderr
+    assert "approval required" not in stderr
+    assert "approved danger" not in stderr
+    assert "✓ tool danger: changed file.txt" in stderr
+    assert "session saved:" in stderr
 
 
 def test_print_event_line_uses_shared_tool_result_status() -> None:
@@ -669,6 +685,7 @@ def test_print_event_line_uses_shared_tool_result_status() -> None:
     )
 
 
+@pytest.mark.usefixtures("print_color")
 def test_print_mode_enforces_explicit_tool_iteration_cap(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -693,10 +710,10 @@ def test_print_mode_enforces_explicit_tool_iteration_cap(
     )
 
     assert result.exit_code == 1, result.output
-    assert "error: Maximum tool iterations exceeded: 0" in result.stderr
+    assert "error: Maximum tool iterations exceeded: 0" in strip_ansi(result.stderr)
 
 
-def test_print_mode_rejects_negative_tool_iteration_cap(tmp_path: Path) -> None:
+def test_print_mode_rejects_negative_tool_iteration_cap(print_color: bool, tmp_path: Path) -> None:
     runner = CliRunner()
 
     result = runner.invoke(
@@ -706,7 +723,8 @@ def test_print_mode_rejects_negative_tool_iteration_cap(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 1, result.output
-    assert "error: --max-tool-iterations must be non-negative" in result.stderr
+    assert ("\x1b[" in result.stderr) is print_color
+    assert "error: --max-tool-iterations must be non-negative" in strip_ansi(result.stderr)
 
 
 def test_print_mode_keeps_event_separator_out_of_stdout(
