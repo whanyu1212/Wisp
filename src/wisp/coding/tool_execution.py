@@ -1534,10 +1534,15 @@ class ConfiguredToolExecutor:
             self._registry, dict(cast(Mapping[str, object], tool_arguments)), target=name
         )
 
-    async def _run_verification(self, plan: VerificationPlan) -> _ToolRunOutcome:
+    async def _run_verification(
+        self, plan: VerificationPlan, log: _ScriptCallLog
+    ) -> _ToolRunOutcome:
         """Run independent foreground checks under a shared deadline, including approval."""
         results: list[_ToolRunOutcome] = []
-        with anyio.move_on_after(plan.timeout) as deadline:
+
+        async def run_steps(progress: ToolProgress | None = None) -> None:
+            if progress is not None:
+                log.progress = _ScriptProgress(progress)
             for step in plan.steps:
                 await anyio.lowlevel.checkpoint()
                 child = ToolCall(call_id=f"verify-{uuid4().hex}", name="bash", arguments=step)
@@ -1549,6 +1554,14 @@ class ConfiguredToolExecutor:
                     and (result.exit_code or result.summary == ShellOutcome.PIPELINE)
                 ):
                     break
+
+        with anyio.move_on_after(plan.timeout) as deadline:
+            if self._progress_sink is None:
+                await run_steps()
+            else:
+                await run_with_progress(
+                    self._progress_sink, call_id=log.parent_call_id, name="bash", run=run_steps
+                )
         error = next((r for r in results if r.is_error), None)
         if deadline.cancel_called and error is None:
             error = _failure_outcome("Verification deadline exceeded.", failure_code="timeout")
@@ -1653,7 +1666,7 @@ class ConfiguredToolExecutor:
                 token = _SCRIPT_CALLS.set(log)
                 try:
                     if plan is not None:
-                        outcome = await self._run_verification(plan)
+                        outcome = await self._run_verification(plan, log)
                     else:
                         outcome = await self._run_tool(
                             tool, arguments, call_id=tool_call.call_id, tool_name=tool_call.name

@@ -127,6 +127,7 @@ class BashTool:
                 ),
             },
             "steps": {
+                "description": "Independent commands to verify sequentially in fresh shells.",
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 8,
@@ -134,8 +135,13 @@ class BashTool:
                     "type": "object",
                     "additionalProperties": False,
                     "properties": {
-                        "command": {"type": "string", "minLength": 1},
+                        "command": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Foreground command for this step.",
+                        },
                         "timeout": {
+                            "description": "Step limit in seconds within the overall deadline.",
                             "type": "integer",
                             "minimum": 1,
                             "maximum": _MAX_BASH_TIMEOUT_SECONDS,
@@ -144,7 +150,11 @@ class BashTool:
                     "required": ["command"],
                 },
             },
-            "stop_on_failure": {"type": "boolean", "default": True},
+            "stop_on_failure": {
+                "type": "boolean",
+                "default": True,
+                "description": "Stop on a nonzero exit. Tool errors always stop verification.",
+            },
             "command": {
                 "type": "string",
                 "description": (

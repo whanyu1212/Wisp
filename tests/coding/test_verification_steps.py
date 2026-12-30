@@ -7,13 +7,20 @@ import anyio
 import pytest
 
 from wisp.coding.tool_execution import ConfiguredToolExecutor
-from wisp.events import ToolApprovalRequested, ToolExecutionEnded, ToolNestedCallEnded, WispEvent
+from wisp.events import (
+    ToolApprovalRequested,
+    ToolExecutionEnded,
+    ToolExecutionProgress,
+    ToolNestedCallEnded,
+    WispEvent,
+)
 from wisp.providers.events import ToolCall
 from wisp.runtime.registry import ToolRegistry
 from wisp.tools.approval import ToolApprovalDecision, ToolApprovalPolicy
 from wisp.tools.base import Tool
 from wisp.tools.context import ToolContext
 from wisp.tools.policy import ToolPolicy
+from wisp.tools.shell.supervisor import ProcessSupervisor
 from wisp.tools.shell.tool import BashTool
 
 pytestmark = pytest.mark.process
@@ -47,7 +54,7 @@ async def _run(
             await anyio.sleep_forever()
 
     registry = ToolRegistry()
-    shell = BashTool()
+    shell = BashTool(ProcessSupervisor(max_processes=1))
     registry.register(shell)
     executor = ConfiguredToolExecutor(
         registry=registry,
@@ -187,3 +194,13 @@ def test_later_timeout_keeps_completed_failure(tmp_path: Path, stall: bool) -> N
 def test_status_metadata_survives_one_byte_budget(tmp_path: Path) -> None:
     result, _ = anyio.run(lambda: _run(tmp_path, _call("true", "exit 7"), budget=1))
     assert "exit 7" in result.output and result.truncated
+
+
+def test_live_progress_belongs_to_parent_across_steps(tmp_path: Path) -> None:
+    call = _call("true", "printf start; printf working >&2; sleep 30", timeout=2)
+    result, events = anyio.run(_run, tmp_path, call)
+    progress = [e for e in events if isinstance(e, ToolExecutionProgress)]
+    assert progress and all(e.call_id == call.call_id and e.name == "bash" for e in progress)
+    assert progress[-1].stdout_tail == "start" and progress[-1].stderr_tail == "working"
+    assert (progress[-1].stdout_bytes, progress[-1].stderr_bytes) == (5, 7)
+    assert result.failure_code == "timeout"
