@@ -248,6 +248,10 @@ class RunRow:
     proxied_calls: int = 0
     proxied_errors: int = 0
     proxied_argument_errors: int = 0
+    mcp_attempts: int = 0
+    mcp_errors: int = 0
+    mcp_argument_errors: int = 0
+    mcp_repeated_argument_errors: int = 0
     codemode: Codemode = "off"
     codemode_presentation: CodemodePresentation = "direct_and_codemode"
     scripts: int = 0
@@ -925,6 +929,10 @@ def _row(
         proxied_calls=measured.proxied_calls,
         proxied_errors=measured.proxied_errors,
         proxied_argument_errors=measured.proxied_argument_errors,
+        mcp_attempts=measured.mcp_attempts,
+        mcp_errors=measured.mcp_errors,
+        mcp_argument_errors=measured.mcp_argument_errors,
+        mcp_repeated_argument_errors=measured.mcp_repeated_argument_errors,
         codemode=context.codemode,
         codemode_presentation=context.codemode_presentation,
         scripts=measured.scripts,

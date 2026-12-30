@@ -194,6 +194,16 @@ class ScriptUse:
 
 
 @dataclass(slots=True)
+class McpUse:
+    """Observed results across direct, proxied and nested tools."""
+
+    attempts: int = 0
+    errors: int = 0
+    argument_errors: int = 0
+    repeats: int = 0
+
+
+@dataclass(slots=True)
 class Report:
     """Everything the report prints."""
 
@@ -203,6 +213,7 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     # Per model, for on-demand MCP runs: proxied calls and how many of them failed.
     proxied: dict[str, tuple[int, int]] = field(default_factory=dict)
+    mcp: dict[str, McpUse] = field(default_factory=dict)
     # Per model, for runs that offered codemode and used it.
     scripts: dict[str, ScriptUse] = field(default_factory=dict)
 
@@ -357,6 +368,12 @@ def build_report(
     report.warnings.extend(_cache_write_warnings(rows))
     for row in rows:
         model = f"{row['provider']}::{row['model']}"
+        if attempts := _int(row.get("mcp_attempts", 0)):
+            mcp = report.mcp.setdefault(model, McpUse())
+            mcp.attempts += attempts
+            mcp.errors += _int(row.get("mcp_errors", 0))
+            mcp.argument_errors += _int(row.get("mcp_argument_errors", 0))
+            mcp.repeats += _int(row.get("mcp_repeated_argument_errors", 0))
         calls = _int(row.get("proxied_calls", 0))
         if calls:
             seen_calls, seen_errors = report.proxied.get(model, (0, 0))
@@ -441,6 +458,17 @@ def render_markdown(report: Report) -> str:
         )
     if show_rounds:
         lines += ["", ROUND_RATE_LEGEND]
+    if report.mcp:
+        lines += [
+            "",
+            "| Model | MCP attempts | Failed | Argument errors | Repeated argument errors |",
+            "|---|---|---|---|---|",
+        ]
+        for label, mcp in sorted(report.mcp.items()):
+            lines.append(
+                f"| {label} | {mcp.attempts} | {mcp.errors} | "
+                f"{mcp.argument_errors} | {mcp.repeats} |"
+            )
     if report.proxied:
         lines += ["", "| Model | Proxied MCP calls | Failed |", "|---|---|---|"]
         for label, (calls, errors) in sorted(report.proxied.items()):

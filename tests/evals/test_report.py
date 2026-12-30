@@ -353,3 +353,17 @@ def test_unknown_exit_scorecard_preserves_missing_observations() -> None:
     report = build_report(rows)
     assert [s.mean_unclassified_exits for s in report.task_scores] == [1, None]
     assert "Unclassified exits" in render_markdown(report)
+
+
+def test_mcp_scorecard_counts_only_instrumented_rows() -> None:
+    rows = [_row("a", "passed", rep=1), _row("a", "failed", rep=2), _row("b", "passed", rep=1)]
+    rows[0].update(
+        mcp_attempts=5, mcp_errors=3, mcp_argument_errors=3, mcp_repeated_argument_errors=0
+    )
+    rows[1].update(
+        mcp_attempts=2, mcp_errors=2, mcp_argument_errors=1, mcp_repeated_argument_errors=1
+    )
+    rows[2].update(proxied_calls=12, proxied_errors=4)
+    table = render_markdown(build_report(rows))
+    assert "| openai::m | 7 | 5 | 4 | 1 |" in table
+    assert "Repeated argument errors" not in render_markdown(build_report(rows[2:]))

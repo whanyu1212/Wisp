@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
@@ -19,6 +20,7 @@ from wisp.events import (
     CompactionCompleted,
     ErrorEvent,
     MessageCompleted,
+    NestedToolCall,
     ProviderRetrying,
     RunSetup,
     TokenUsage,
@@ -470,3 +472,138 @@ def test_shell_outcomes_distinguish_recovery_from_empty_search_and_polling() -> 
         metrics.verification_exits,
         metrics.successful_reruns,
     ) == (1, 1, 1, 1, 1)
+
+
+def test_mcp_argument_repeats_across_proxy_direct_and_nested_calls() -> None:
+    target = "mcp__tracker__ListIssues"
+    operator = "$.status: Unsupported operator $nin for StatusBlockFilter."
+    selection = "Invalid selection:\n- 'Issue' has no field 'parent'. Available fields: parentIssue"
+    invalid_filter = {"filter": {"status": {"$nin": ["Done"]}}, "select": {"parent": True}}
+    corrected_filter = {"filter": {"status": {"$not": ["Done"]}}, "select": {"parent": True}}
+    events: list[WispEvent] = []
+
+    def add(
+        call_id: str, arguments: dict[str, object], error: str, *, proxied: bool = False
+    ) -> None:
+        name = "mcp_call" if proxied else target
+        args = {"name": target, "arguments": arguments} if proxied else arguments
+        resolved = target if proxied else None
+        events.extend(
+            [
+                ToolExecutionStarted(call_id=call_id, name=name, target=resolved, arguments=args),
+                ToolResultReady(
+                    call_id=call_id,
+                    name=name,
+                    target=resolved,
+                    output=error,
+                    is_error=bool(error),
+                    failure_code="invalid_arguments" if error else None,
+                ),
+            ]
+        )
+
+    add("one", invalid_filter, operator, proxied=True)
+    add("two", corrected_filter, selection)
+    add("three", {"filter": {"status": {"$not": ["Done"]}}, "select": {"parentIssue": True}}, "")
+    add(
+        "four",
+        {"filter": {"id": "fixture"}},
+        "Unsupported filter field $.id. Filterable fields: status",
+    )
+    metrics = measure(parse_events(_lines(events)))
+    assert (
+        metrics.mcp_attempts,
+        metrics.mcp_errors,
+        metrics.mcp_argument_errors,
+        metrics.mcp_repeated_argument_errors,
+    ) == (4, 3, 3, 0)
+
+    child = NestedToolCall(
+        call_id="child",
+        name=target,
+        arguments=dict(reversed(list(invalid_filter.items()))),
+        is_error=True,
+        failure_code="invalid_arguments",
+        error=operator,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        duration_ms=1,
+    )
+    ended = ToolExecutionEnded(
+        call_id="script", name="codemode", output="", is_error=False, nested_calls=(child,)
+    )
+    events.extend(
+        [
+            ToolNestedCallStarted(parent_call_id="script", call_id="child", name=target),
+            ended,
+            ToolResultReady.from_execution_ended(ended),
+        ]
+    )
+    events.append(AgentStarted(session_id="next", setup=_SETUP))
+    add("five", invalid_filter, operator)
+    metrics = measure(parse_events(_lines(events)))
+    assert (
+        metrics.mcp_attempts,
+        metrics.mcp_errors,
+        metrics.mcp_argument_errors,
+        metrics.mcp_repeated_argument_errors,
+    ) == (6, 5, 5, 1)
+
+
+def test_mcp_repeats_require_evidence_and_the_same_target() -> None:
+    events: list[WispEvent] = []
+    for i, name in enumerate(
+        ("mcp__a__read", "mcp__b__read", "mcp__a__read", "mcp__a__read", "mcp__a__read")
+    ):
+        events.append(ToolExecutionStarted(call_id=str(i), name=name, arguments={"page": 1}))
+        events.append(
+            ToolResultReady(
+                call_id=str(i),
+                name=name,
+                is_error=i != 2,
+                output="bad arguments",
+                failure_code="invalid_arguments" if i != 2 else None,
+            )
+        )
+    events.append(
+        ToolResultReady(
+            call_id="missing",
+            name="mcp__b__read",
+            is_error=True,
+            output="bad arguments",
+            failure_code="invalid_arguments",
+        )
+    )
+    metrics = measure(parse_events(_lines(events)))
+    assert metrics.mcp_repeated_argument_errors == 1
+    assert metrics.mcp_attempts == 6
+
+
+def test_unresolved_missing_and_denied_mcp_calls_are_not_repeats() -> None:
+    events: list[WispEvent] = []
+    for index in range(2):
+        call_id = str(index)
+        events.extend(
+            [
+                ToolExecutionStarted(
+                    call_id=call_id, name="mcp_call", arguments={"name": "missing", "arguments": {}}
+                ),
+                ToolResultReady(
+                    call_id=call_id,
+                    name="mcp_call",
+                    output="",
+                    is_error=True,
+                    failure_code="invalid_arguments",
+                ),
+                ToolResultReady(
+                    call_id="denied" + call_id,
+                    name="mcp__a__edit",
+                    output="",
+                    is_error=True,
+                    failure_code="approval_denied",
+                ),
+            ]
+        )
+    metrics = measure(parse_events(_lines(events)))
+    assert metrics.mcp_attempts == metrics.mcp_errors == 4
+    assert metrics.mcp_argument_errors == 2
+    assert metrics.mcp_repeated_argument_errors == 0
