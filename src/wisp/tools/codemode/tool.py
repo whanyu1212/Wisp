@@ -133,9 +133,28 @@ class _Signature:
     """One callable tool as a script sees it."""
 
     name: str
-    declaration: str
+    parameters: str
     # How its structured result is typed, or None when it returns text.
     result: ResultType | None = None
+
+    def declarations(self, prefix: str) -> tuple[str, str]:
+        """Type-check both call styles against identical keyword parameters."""
+        annotation = self.result.annotation if self.result is not None else "str"
+        return (
+            f"async def {self.name}({self.parameters}) -> {annotation}: ...",
+            f"async def {prefix}{self.name}({self.parameters}) -> dict[str, Any]: ...",
+        )
+
+
+def _result_prefix(names: frozenset[str]) -> str:
+    """Choose a prefix that cannot shadow an existing callable."""
+    occupied = {name.partition("__")[0] for name in names}
+    prefix = "result"
+    index = 2
+    while prefix in occupied:
+        prefix = f"result{index}"
+        index += 1
+    return prefix + "__"
 
 
 @dataclass(slots=True)
@@ -274,6 +293,8 @@ class CodemodeTool:
         self.discovery_tools = tuple(discovery_tools)
         tools = (*tools, *self.discovery_tools)
         taken = _HELPER_NAMES | frozenset(tool.name for tool in (*tools, *discoverable))
+        self._prefix = _result_prefix(taken)
+        taken = taken | frozenset(self._prefix + name for name in taken)
         listed = tuple(
             signature for tool in tools if (signature := _signature(tool, taken)) is not None
         )
@@ -291,7 +312,11 @@ class CodemodeTool:
         self._state = state if state is not None else ScriptState()
         self._output_store = output_store
         self.description = _description(
-            listed, self._limits, discoverable=bool(found), unified_discovery=bool(discovery_tools)
+            listed,
+            self._limits,
+            result_prefix=self._prefix,
+            discoverable=bool(found),
+            unified_discovery=bool(discovery_tools),
         )
         declarations = [
             declaration
@@ -299,12 +324,9 @@ class CodemodeTool:
             if signature.result is not None
             for declaration in signature.result.declarations
         ]
-        self._stubs = (
-            STUB_IMPORTS
-            + _STATE_STUBS
-            + "\n".join((*declarations, *(signature.declaration for signature in self._signatures)))
-            + "\n"
-        )
+        for signature in self._signatures:
+            declarations.extend(signature.declarations(self._prefix))
+        self._stubs = STUB_IMPORTS + _STATE_STUBS + "\n".join(declarations) + "\n"
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -327,6 +349,10 @@ class CodemodeTool:
                 code,
                 functions={
                     **{name: self._function(name, log) for name in self.tool_names},
+                    **{
+                        self._prefix + name: self._function(name, log, envelope=True)
+                        for name in self.tool_names
+                    },
                     "store": transaction.store,
                     "load": transaction.load,
                     "delete": transaction.delete,
@@ -367,7 +393,7 @@ class CodemodeTool:
         finally:
             transaction.close()
 
-    def _function(self, name: str, log: _CallLog) -> ScriptFunction:
+    def _function(self, name: str, log: _CallLog, *, envelope: bool = False) -> ScriptFunction:
         call = self._call
         returns = self._results.get(name)
 
@@ -376,22 +402,27 @@ class CodemodeTool:
                 raise TypeError(f"Call {name} with keyword arguments, such as {name}(path=...).")
             log.by_tool[name] += 1
             result = await call(name, kwargs)
-            if result.is_error:
+            value, problem = _call_value(result, returns, log)
+            if problem is not None:
                 log.failed += 1
                 if result.denial_feedback:
                     log.denials.append(result.text)
-                raise RuntimeError(f"{name} failed: {result.text}")
-            if returns is not None:
-                value, problem = _structured(result, returns)
-                if problem is not None:
-                    log.failed += 1
-                    raise RuntimeError(f"{name} failed: {problem}")
-                return value
-            if not result.incomplete:
-                return result.text
-            log.incomplete += 1
-            separator = "" if not result.text or result.text.endswith("\n") else "\n"
-            return f"{result.text}{separator}{INCOMPLETE_MARKER}"
+            if envelope:
+                return {
+                    "ok": problem is None,
+                    "value": value,
+                    "error": problem,
+                    "failure_code": result.failure_code
+                    if result.is_error
+                    else ("invalid_result" if problem is not None else None),
+                    "retryable": result.retryable,
+                    "recovery_hint": result.recovery_hint,
+                    "incomplete": result.incomplete and returns is None,
+                    "exit_code": result.exit_code,
+                }
+            if problem is not None:
+                raise RuntimeError(f"{name} failed: {problem}")
+            return value
 
         return call_tool
 
@@ -495,12 +526,26 @@ def _signature(tool: ScriptableTool, taken: frozenset[str]) -> _Signature | None
     returns = result_type(
         tool.name, output_schema if isinstance(output_schema, Mapping) else None, taken=taken
     )
-    annotation = returns.annotation if returns is not None else "str"
     return _Signature(
         name=tool.name,
-        declaration=f"async def {tool.name}({listed}) -> {annotation}: ...",
+        parameters=listed,
         result=returns,
     )
+
+
+def _call_value(
+    result: NestedCallResult, returns: ResultType | None, log: _CallLog
+) -> tuple[object, str | None]:
+    """Convert a child outcome once for both exceptions and result dictionaries."""
+    if result.is_error:
+        return None, result.text
+    if returns is not None:
+        return _structured(result, returns)
+    if not result.incomplete:
+        return result.text, None
+    log.incomplete += 1
+    separator = "" if not result.text or result.text.endswith("\n") else "\n"
+    return f"{result.text}{separator}{INCOMPLETE_MARKER}", None
 
 
 def _structured(result: NestedCallResult, returns: ResultType) -> tuple[object, str | None]:
@@ -540,6 +585,7 @@ def _description(
     signatures: Sequence[_Signature],
     limits: ScriptLimits,
     *,
+    result_prefix: str,
     discoverable: bool = False,
     unified_discovery: bool = False,
 ) -> str:
@@ -573,6 +619,10 @@ def _description(
         "`import asyncio`: one failed call ends it and loses the other results. "
         "`await gather_settled(...)` takes the same calls and returns every outcome in "
         "order, a failed call's RuntimeError in place of its result.",
+        f"To handle tool errors as data, prefix any callable name with `{result_prefix}` "
+        f"(`await {result_prefix}NAME(...)`, same keywords). Returns a dict with ok, value, "
+        "error, failure_code, retryable, recovery_hint, incomplete and exit_code. "
+        "Check shell exit_code separately. Never retry unchanged invalid arguments.",
         "Read-only calls and `bash(operation='poll', ...)` run concurrently under "
         "`asyncio.gather(...)`; mutating and other command calls serialize.",
         "",

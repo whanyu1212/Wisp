@@ -2115,6 +2115,10 @@ def _nested_result(
         incomplete=outcome.truncated and not outcome.is_error,
         value=value,
         value_error=value_error,
+        failure_code=outcome.failure_code,
+        retryable=outcome.retryable,
+        recovery_hint=outcome.recovery_hint,
+        exit_code=outcome.exit_code,
     )
 
 

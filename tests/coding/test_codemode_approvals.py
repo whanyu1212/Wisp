@@ -83,13 +83,15 @@ def _policy() -> _ReadApprovalPolicy:
     return _ReadApprovalPolicy(ToolApprovalPolicy.approve_tool_names({"codemode"}))
 
 
-@pytest.mark.parametrize("ending", ["short", "large", "failure"])
+@pytest.mark.parametrize("ending", ["short", "large", "failure", "result"])
 def test_caught_denial_preserves_feedback(tmp_path: Path, ending: str) -> None:
     tools = _Tools()
     policy = _policy()
     reason = "User denied this call: Ask before querying private tables."
     code = 'try:\n    await lookup(table="a")\nexcept RuntimeError as err:\n    print("skipped")'
-    if ending == "large":
+    if ending == "result":
+        code = 'await result__lookup(table="a")\nprint("skipped")'
+    elif ending == "large":
         code += '\n    print("x" * 2000)\n    print(str(err))'
     elif ending == "failure":
         code += '\n    raise ValueError("x" * 2000 + str(err))'

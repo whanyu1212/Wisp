@@ -1014,6 +1014,11 @@ _GATHER = "import asyncio\nawait asyncio.gather(*[query(table='a') for _ in rang
             ScriptLimits(max_calls=3),
             r"\(limit\): The script made more than 3 tool calls",
         ),
+        (
+            "for i in range(5):\n    await result__query(table='a')",
+            ScriptLimits(max_calls=3),
+            r"\(limit\): The script made more than 3 tool calls",
+        ),
         (_GATHER.format(5000), ScriptLimits(max_calls=3), r"\(limit\): .* more than 3 tool calls"),
         # The call limit is not an error a script can catch, so the helper that
         # hands failed calls back as values does not hand this one back.
@@ -1042,6 +1047,7 @@ _GATHER = "import asyncio\nawait asyncio.gather(*[query(table='a') for _ in rang
     ids=[
         "compute",
         "calls",
+        "result-calls",
         "gather",
         "settled",
         "memory",
@@ -2056,3 +2062,78 @@ def test_bash_output_keeps_first_stdout_line_separate_for_scripts(tmp_path: Path
     result = _result(anyio.run(run))
     assert not result.is_error
     assert result.output.startswith("2\n")
+
+
+def test_result_variants_preserve_typed_calls_and_failures(tmp_path: Path) -> None:
+    class Query(_McpTool):
+        async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
+            self.calls.append(dict(arguments))
+            if arguments["table"] == "bad":
+                raise ToolError(
+                    "No such table",
+                    failure_code="invalid_arguments",
+                    recovery_hint="Use inventory.",
+                )
+            return ToolResult(text="fallback", structured={"count": 7})
+
+    query = Query(
+        "mcp__db__query",
+        output_schema={"type": "object", "properties": {"count": {"type": "integer"}}},
+    )
+    code = """bad=await result__mcp__db__query(table="bad")
+good=await result__mcp__db__query(table="inventory")
+[bad["ok"],bad["failure_code"],bad["retryable"],bad["recovery_hint"],good["ok"],good["value"]["count"]]"""
+    events, _ = _run(tmp_path, _Tools(query=query), [_script(code)], exposure="on_demand")
+    result = _result(events)
+    assert result.output.startswith(
+        '[false, "invalid_arguments", false, "Use inventory.", true, 7]'
+    )
+    assert query.calls == [{"table": "bad"}, {"table": "inventory"}]
+    assert [c.name for c in _ended(events).nested_calls] == [query.name, query.name]
+    assert "1 failed" in result.output
+
+
+def test_result_variant_preserves_proxy_denial(tmp_path: Path) -> None:
+    tools = _Tools()
+    code = """r=await result__mcp_call(name="mcp__db__drop", arguments={"table":"users"})
+[r["ok"],r["failure_code"],r["value"]]"""
+    events, _ = _run(tmp_path, tools, [_script(code)], exposure="on_demand")
+    assert _result(events).output.startswith('[false, "approval_denied", null]')
+    assert not tools.drop.calls
+    assert _ended(events).nested_calls[0].target == tools.drop.name
+
+
+def test_result_variant_validates_before_any_side_effect() -> None:
+    calls = []
+
+    async def run(name: str, arguments: object) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ran")
+
+    with pytest.raises(ToolError, match="type"):
+        _run_tool(_tool(run), "await query(table='a')\nawait result__query(table=123)")
+    assert not calls
+
+
+def test_result_variant_preserves_custom_name() -> None:
+    tool = _tool(tools=[_Tool("query"), _Tool("result__query")])
+    assert "result2__" in tool.description
+    result = _run_tool(
+        tool, "[await result__query(table='one'), (await result2__query(table='two'))['value']]"
+    )
+    assert json.loads(result.text.splitlines()[0]) == [
+        "result__query:{'table': 'one'}",
+        "query:{'table': 'two'}",
+    ]
+
+
+def test_result_variant_incomplete_and_missing_structure() -> None:
+    async def partial(name: str, arguments: object) -> NestedCallResult:
+        return NestedCallResult(text="prefix", incomplete=True)
+
+    tool = _tool(partial, tools=[_Tool("query"), _Tool("typed", output_schema={"type": "object"})])
+    result = _run_tool(tool, "[await result__query(table='a'),await result__typed(table='a')]")
+    text, missing = json.loads(result.text.splitlines()[0])
+    assert text["incomplete"] and text["value"].endswith(INCOMPLETE_MARKER)
+    assert not missing["ok"] and missing["failure_code"] == "invalid_result"
+    assert "no structured result" in missing["error"]
