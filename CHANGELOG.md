@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Focused checks.** Shell guidance prioritizes formatting and lint on changed files
+  before focused tests and the required suite. Failed Ruff checks and Rust tests
+  now include a targeted next step.
+
 - **Verification steps.** Use bash `operation=verify` with one to eight independent
   `steps` containing a command and optional timeout. Each step runs in a fresh shell
   under normal approvals. The shared timeout includes approvals. Nonzero exits stop

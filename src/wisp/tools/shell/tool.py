@@ -747,7 +747,8 @@ def _saved_notice(saved: str, hint: str | None, context: ToolContext) -> str:
 
 def _render_hint(hint: ExitHint | CheckDiagnostic | None, context: ToolContext) -> str | None:
     if isinstance(hint, CheckDiagnostic):
-        return f"[{hint.summary()}]"
+        advice = hint.recovery()
+        return f"[{hint.summary()}]" + (f" [{advice}]" if advice else "")
     if hint is not ExitHint.HEREDOC:
         return hint
     where = (

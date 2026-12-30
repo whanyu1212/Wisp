@@ -37,6 +37,17 @@ class CheckDiagnostic:
         fields = self.tool, self.counts, self.location, self.reason
         return " · ".join(field for field in fields if field)
 
+    def recovery(self) -> str:
+        """Suggest a focused next check without turning output into shell arguments."""
+        if self.tool == "ruff":
+            if self.reason == "E501":
+                return "Inspect and wrap the long line manually. Formatting alone may leave it."
+            if self.reason == "formatting":
+                return "Format only your own edits if authorized, then lint changed files."
+        if self.tool == "cargo" and (self.reason.startswith("panic in ") or not self.reason):
+            return "Narrow by package and test filter. Confirm the test ran before the full suite."
+        return ""
+
 
 def _check_commands(words: list[str]) -> list[str]:
     """Only recognize chains consisting entirely of checks and known wrappers."""

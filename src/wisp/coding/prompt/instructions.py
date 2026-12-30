@@ -100,8 +100,9 @@ do not have, say so rather than guessing."""
 
 AUTO_COMMANDS_GUIDANCE = """In Auto commands, prefer equivalent sandboxed checks. Honor exact user
 or project commands, flags, targets and working directories. For uv, add `--no-sync` only if the
-environment is already synced. For checks you would join with `&&`, use separate bash calls when
-they need no shared shell state. Wait for exit code 0 before requesting the next check.
+environment is already synced. For checks needing no shared shell state, prefer
+bash operation=verify with stop_on_failure=true or separate calls. When using separate calls,
+wait for exit code 0 before requesting the next check.
 Never retry outside the sandbox on your own."""
 
 USER_SHELL_MODE_GUIDANCE = """User shell mode (`!`): in the Wisp TUI, the user can run a local

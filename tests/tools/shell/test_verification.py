@@ -166,3 +166,22 @@ def test_unconfirmed_panic_is_not_a_failure_location() -> None:
         command_diagnostic("cargo test", 101, "", "thread 'expected' panicked at src/a.rs:1:2:")
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "advice"),
+    [
+        ("ruff check", "src/x.py:7:101: E501 private", "wrap"),
+        ("ruff format --check", "Would reformat: src/x.py", "changed files"),
+        ("cargo test", "test visual_tests::test_x ... FAILED", "test filter"),
+        ("cargo check", "error: compiler error\n --> src/x.rs:1:2", ""),
+    ],
+)
+def test_recovery_depends_on_evidence(command: str, output: str, advice: str) -> None:
+    result = command_diagnostic(command, 1, output, "")
+    assert isinstance(result, CheckDiagnostic)
+    if advice:
+        assert advice in result.recovery()
+    else:
+        assert not result.recovery()
+    assert "private" not in result.recovery()

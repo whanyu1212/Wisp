@@ -61,6 +61,10 @@ _BUILTIN_TOOL_PROMPTS = {
             "directory, dependency or environment change, verify required executables, "
             "the interpreter, offline cache or browser revision as needed. Use lightweight "
             "read-only checks. Do not install missing dependencies without authorization.",
+            "Unless the project specifies otherwise, format only your edits when authorized, "
+            "lint changed files, run focused tests, then run the required suite. For Rust, "
+            "narrow by package and test filter first. Use operation=verify for independent "
+            "foreground checks that fit the deadline.",
             "Run checks directly when possible. In bash use set -o pipefail before filtering "
             "check output; for finite output use sed -n '1,40p' instead of head, which can "
             "break the producer's pipe. Never hide failures with || true.",
