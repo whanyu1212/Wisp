@@ -365,13 +365,23 @@ def _failed_script(
             "type: unresolved-reference",
         ),
         ("Script failed (runtime): KeyError: '/Users/me/results/x'", None, "runtime: KeyError"),
+        (
+            "Script failed (runtime): ValueError: State must be at most 262144 JSON bytes",
+            None,
+            "runtime: state_quota",
+        ),
+        (
+            "Script failed (runtime): ValueError: State must contain at most 128 keys",
+            None,
+            "runtime: state_quota",
+        ),
         ("Script failed (limit): The script made more than 200 tool calls.", None, "limit"),
         # A message that only looks like an exception adds nothing to another kind.
         ("Script failed (timeout): Note: it did not finish.", None, "timeout"),
         ("code must be a string", "invalid_arguments", "invalid_arguments"),
         ("codemode is unavailable", None, "unknown"),
     ],
-    ids=["type", "runtime", "limit", "timeout", "refused", "unclassified"],
+    ids=["type", "runtime", "total", "keys", "limit", "timeout", "refused", "unclassified"],
 )
 def test_script_failure_named(
     output: str, failure_code: ToolFailureCode | None, reason: str
@@ -398,6 +408,7 @@ class _ReadTool:
     [
         ("x = ascii('a')", "type: unresolved-reference"),
         ("raise ValueError('stop here')", "runtime: ValueError"),
+        ("await store('page', 'x' * 65536)", "runtime: state_quota"),
         ("import json\njson.loads('not JSON')", "runtime: JSONDecodeError"),
         # A tool call that fails inside a helper under `gather` raises in the script.
         (
@@ -408,7 +419,7 @@ class _ReadTool:
             "runtime: RuntimeError",
         ),
     ],
-    ids=["type", "runtime", "json", "failed-call"],
+    ids=["type", "runtime", "state", "json", "failed-call"],
 )
 def test_real_script_failure_named(tmp_path: Path, code: str, reason: str) -> None:
     """The reason is read from the text codemode writes, so a real run supplies it."""
