@@ -14,10 +14,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-struct TestHome(PathBuf);
+pub(super) struct TestHome(PathBuf);
 
 impl TestHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let path = std::env::temp_dir().join(format!(
@@ -32,7 +32,7 @@ impl TestHome {
             }
         }
     }
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         self.0.join(".wisp/tui.json")
     }
     fn store(&self) -> ThemePreferences {

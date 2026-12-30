@@ -12,10 +12,12 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
+const MAX_SAVE_ATTEMPTS: usize = 8;
 const MAX_PREFERENCE_BYTES: usize = 64 * 1024;
 const SIDE_PANEL_WIDTH_KEY: &str = "side_panel_width";
 const SIDE_PANEL_SECTIONS_KEY: &str = "side_panel_sections";
@@ -155,13 +157,17 @@ impl ThemePreferences {
     /// Unowned values stay raw so Python-sized integers and decimal precision
     /// survive without passing through serde_json::Value's numeric representation.
     fn read_document(&self) -> io::Result<Document> {
+        Ok(serde_json::from_str(&self.read_snapshot()?).unwrap_or_default())
+    }
+
+    fn read_snapshot(&self) -> io::Result<String> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK)
             .open(&self.path)
         {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
             Err(error) => return Err(error),
         };
         if !file.metadata()?.is_file() {
@@ -173,9 +179,7 @@ impl ThemePreferences {
         if bytes.len() > MAX_PREFERENCE_BYTES {
             return Err(io::Error::other("theme preferences exceed the read limit"));
         }
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| io::Error::other("theme preferences are not UTF-8"))?;
-        Ok(serde_json::from_str(text).unwrap_or_default())
+        String::from_utf8(bytes).map_err(|_| io::Error::other("theme preferences are not UTF-8"))
     }
 
     pub fn save(&self, selection: ThemeSelection) -> io::Result<()> {
@@ -228,37 +232,44 @@ impl ThemePreferences {
         })
     }
 
-    fn update(&self, edit: impl FnOnce(&mut Document) -> io::Result<()>) -> io::Result<()> {
+    /// Apply a repeatable edit to the most recent preferences.
+    fn update(&self, edit: impl Fn(&mut Document) -> io::Result<()>) -> io::Result<()> {
         let parent = self
             .path
             .parent()
             .ok_or_else(|| io::Error::other("missing preference directory"))?;
         fs::create_dir_all(parent)?;
-        // The directory stays put across the atomic rename of tui.json.
-        let _guard = lock_preferences(File::open(parent)?)?;
-        let mut document = self.read_document()?;
-        edit(&mut document)?;
-        let mut bytes = serde_json::to_vec_pretty(&document)?;
-        bytes.push(b'\n');
-        if bytes.len() > MAX_PREFERENCE_BYTES {
-            return Err(io::Error::other("theme preferences exceed the write limit"));
+        // A slow disk sync must not consume another session's lock timeout.
+        // All writers replace the file atomically, so compare the snapshot under
+        // the stable directory lock before publishing the staged replacement.
+        let mut lock_wait = Duration::from_millis(250);
+        for _ in 0..MAX_SAVE_ATTEMPTS {
+            let snapshot = self.read_snapshot()?;
+            let mut document = serde_json::from_str(&snapshot).unwrap_or_default();
+            edit(&mut document)?;
+            let staged = StagedPreference::prepare(parent, &document)?;
+            let _guard = lock_preferences(File::open(parent)?, &mut lock_wait)?;
+            if self.read_snapshot()? == snapshot {
+                return fs::rename(&staged.path, &self.path);
+            }
         }
-        let mut staged = StagedPreference::create(parent.to_path_buf())?;
-        staged.file.write_all(&bytes)?;
-        staged.file.sync_all()?;
-        fs::rename(&staged.path, &self.path)?;
-        Ok(())
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "theme preferences changed repeatedly during save",
+        ))
     }
 }
 
 /// Briefly retry a concurrent save, but don't let a suspended writer freeze input.
-fn lock_preferences(mut directory: File) -> io::Result<Flock<File>> {
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_millis(250);
+fn lock_preferences(mut directory: File, remaining: &mut Duration) -> io::Result<Flock<File>> {
+    let start = Instant::now();
     loop {
         match Flock::lock(directory, FlockArg::LockExclusiveNonblock) {
-            Ok(guard) => return Ok(guard),
-            Err((file, nix::errno::Errno::EAGAIN)) if Instant::now() < deadline => {
+            Ok(guard) => {
+                *remaining = remaining.saturating_sub(start.elapsed());
+                return Ok(guard);
+            }
+            Err((file, nix::errno::Errno::EAGAIN)) if start.elapsed() < *remaining => {
                 directory = file;
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -273,7 +284,19 @@ struct StagedPreference {
 }
 
 impl StagedPreference {
-    fn create(parent: PathBuf) -> io::Result<Self> {
+    fn prepare(parent: &Path, document: &Document) -> io::Result<Self> {
+        let mut bytes = serde_json::to_vec_pretty(document)?;
+        bytes.push(b'\n');
+        if bytes.len() > MAX_PREFERENCE_BYTES {
+            return Err(io::Error::other("theme preferences exceed the write limit"));
+        }
+        let mut staged = Self::create(parent)?;
+        staged.file.write_all(&bytes)?;
+        staged.file.sync_all()?;
+        Ok(staged)
+    }
+
+    fn create(parent: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..16 {
             let path = parent.join(format!(
@@ -300,5 +323,75 @@ impl Drop for StagedPreference {
     fn drop(&mut self) {
         // Only our create_new-owned sibling is removed, never the existing document.
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme_tests::TestHome;
+    use std::cell::Cell;
+
+    #[test]
+    fn held_directory_lock_prevents_replacement_and_cleans_up() {
+        let home = TestHome::new();
+        let store = ThemePreferences::at(home.path());
+        store.save_side_panel_width(Some(58)).unwrap();
+        let path = home.path();
+        let parent = path.parent().unwrap();
+        let _guard =
+            Flock::lock(File::open(parent).unwrap(), FlockArg::LockExclusiveNonblock).unwrap();
+
+        let error = store.save_side_panel_width(Some(60)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(store.load_side_panel_width(), Some(58));
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn repeated_conflicts_preserve_the_latest_save_and_remove_staged_files() {
+        let home = TestHome::new();
+        let store = ThemePreferences::at(home.path());
+        let other = ThemePreferences::at(home.path());
+        let width = Cell::new(58);
+        let error = store
+            .update(|document| {
+                document.insert("theme".into(), to_raw_value("pending")?);
+                width.set(width.get() + 1);
+                other.save_side_panel_width(Some(width.get()))
+            })
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(store.load_side_panel_width(), Some(width.get()));
+        assert!(!store.read_document().unwrap().contains_key("theme"));
+        assert_eq!(
+            fs::read_dir(home.path().parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
+
+    #[test]
+    fn save_reapplies_edit_when_another_session_commits_during_preparation() {
+        let home = TestHome::new();
+        let store = ThemePreferences::at(home.path());
+        let other = ThemePreferences::at(home.path());
+        let first = Cell::new(true);
+        store
+            .update(|document| {
+                document.insert(SIDE_PANEL_WIDTH_KEY.into(), to_raw_value(&58)?);
+                if first.replace(false) {
+                    other.save_side_panel_section("context", true)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.load_side_panel_width(), Some(58));
+        assert_eq!(store.load_side_panel_sections().get("context"), Some(&true));
+        assert_eq!(
+            fs::read_dir(home.path().parent().unwrap()).unwrap().count(),
+            1
+        );
     }
 }
