@@ -368,6 +368,16 @@ def test_malformed_arguments_fail(
     assert error.value.failure_code == "invalid_arguments"
 
 
+def test_script_guide_obeys_budget_and_takes_only_name(tmp_path: Path) -> None:
+    describe = ToolDescribeTool(ToolCatalog())
+    args = {"name": "codemode"}
+    with pytest.raises(ToolError, match="budget"):
+        run_tool(describe, args, _context(tmp_path, 64))
+    for extra in ({"offset": 1}, {"schema_path": "/input_schema"}, {"limit": 3}):
+        with pytest.raises(ToolError, match="name='codemode'"):
+            run_tool(describe, {**args, **extra}, _context(tmp_path))
+
+
 def test_unknown_name_is_clear(tmp_path: Path) -> None:
     with pytest.raises(ToolError) as error:
         run_tool(ToolDescribeTool(ToolCatalog()), {"name": "missing"}, _context(tmp_path))

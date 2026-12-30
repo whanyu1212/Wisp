@@ -24,6 +24,7 @@ from wisp.tools.codemode.calls import (
     NestedCallResult,
     NestedToolCaller,
 )
+from wisp.tools.codemode.guidance import SCRIPT_GUIDE
 from wisp.tools.codemode.output import save_output, with_footer
 from wisp.tools.codemode.result_types import STUB_IMPORTS, ResultType, result_type
 from wisp.tools.codemode.sandbox import ScriptFunction, ScriptLimits, ScriptRun, run_script
@@ -111,12 +112,10 @@ _logger = logging.getLogger(__name__)
 CODEMODE_PROMPT = ToolPromptMetadata(
     prompt_snippet="codemode: run a Python script that calls the permitted tools.",
     guidelines=(
-        "Use codemode when a task needs many tool calls, or calls that depend on "
-        "earlier results: one script replaces many turns, and only what it prints "
-        "and returns reaches you, so filter large results inside the script.",
-        "Reuse known schemas and results. Use one discovery catalog and group independent "
-        "lookups. Chain dependent reads in one script when the fields are known. Print "
-        "the final answer or the specific missing fields instead of inspecting one key per turn.",
+        "Use direct tools for simple lookups when offered. Use codemode to filter large "
+        "results locally and group independent lookups. Reuse known schemas and results. "
+        "Once the fields are known, finish dependent reads in one script. Return the answer "
+        "or the specific missing fields instead of previewing each step.",
     ),
 )
 
@@ -604,88 +603,45 @@ def _description(
     With ``discoverable``, MCP tools found on demand are callable too, unlisted.
     """
 
-    if unified_discovery:
-        # Exact names and schemas are available on demand; do not repeat a large
-        # catalog or server-controlled names in every model request.
-        signatures = ()
     lines = [
-        "Run a Python script that calls other tools, and return what it prints and its "
-        "last expression. Use it to make many calls at once, to chain calls on earlier "
-        "answers, or to keep large results out of the conversation by filtering them in "
-        "the script.",
-        "",
-        "Each available tool is an async function with the tool's own name and "
-        "parameters, called directly with keyword arguments only; no tool import is needed "
-        "and there is no `tools` module. Return values follow the tool's described "
-        "contract: text or typed structured data. Slice list fields inside dicts. For a short "
-        "text preview of a dict use `str(data)[:200]`. Prefer the named callable when "
-        "available; `mcp_call` returns text, which is not necessarily JSON. "
-        "Only use json.loads for documented JSON. "
-        "Catch ValueError to keep the original string if decoding fails. Text results "
-        f"are limited to {_kib(SCRIPT_RESULT_LIMITS.max_bytes)}, more than a direct call "
-        "returns. A failed call raises RuntimeError; catch it to carry on. Text that is "
-        f"only part of the answer ends with the line `{INCOMPLETE_MARKER}`. Run "
-        "independent calls at once with `await asyncio.gather(...)` after "
-        "`import asyncio`: one failed call ends it and loses the other results. "
-        "`await gather_settled(...)` takes the same calls and returns every outcome in "
-        "order, a failed call's RuntimeError in place of its result.",
-        f"To handle tool errors as data, prefix any callable name with `{result_prefix}` "
-        f"(`await {result_prefix}NAME(...)`, same keywords). Returns a dict with ok, value, "
-        "error, failure_code, retryable, recovery_hint, incomplete and exit_code. "
-        "Check shell exit_code separately. Never retry unchanged invalid arguments.",
-        "Read-only calls and `bash(operation='poll', ...)` run concurrently under "
-        "`asyncio.gather(...)`; mutating and other command calls serialize.",
-        "",
-        "The script runs in a sandbox with a subset of Python: no files, network, "
-        "classes with inheritance or third-party packages. Some builtins are missing: "
-        "map(), filter(), ascii(), format(), getattr(), hasattr(), setattr(), callable(), "
-        "dir() and vars(); use comprehensions, f-strings and plain attribute access. "
-        "Generator expressions evaluate as lists (not iterators), so `next(x for ...)` "
-        "raises TypeError; use `[x for ...][0]` or `next(iter([...]))` instead. "
-        "Stdlib modules json, re, collections, itertools and math can be imported (they are "
-        "not pre-imported; write e.g. 'import json'). The entire script is statically "
-        "type-checked before running; annotate heterogeneous containers (e.g. "
-        "'rows: list[dict[str, object]] = []') so later appends do not fail type inference.",
-        "",
-        "Keep full results in local variables. Filter before returning or saving. "
-        "Use `await store(key, value)` only for small IDs, counts or short summaries, "
-        "never pages or unbounded text. A tool result can exceed the 64 KiB per-value "
-        "state limit. For optional writes, `await try_store(key, value)` returns False "
-        "on size or key-count overflow without changing state. Reduce the local result "
-        "instead of refetching. Invalid keys or JSON still raise. "
-        "Use `await load(key)` (KeyError if missing) "
-        "and `await delete(key)` (whether it existed). Values are copied strict JSON. "
-        "Writes commit together only when the script succeeds; failure, timeout or "
-        "cancellation discards them. External effects (file writes, commands and MCP "
-        "actions) are NOT rolled back. Inspect completed calls before retrying; never "
-        "blindly rerun a failed script with mutations. Each child follows normal "
-        "permissions and approvals; approving codemode does not approve its children. "
-        "State lasts across scripts in this session; in persisted sessions it survives "
-        "compaction and resuming the same branch after restart. Try `await load(key)` "
-        "before refetching retained data unless fresh data is required; refetch if the "
-        "key is missing. "
-        "Quotas: 128 keys; non-empty keys up to 128 UTF-8 bytes; values up to 64 KiB "
-        "canonical UTF-8 JSON, 256 KiB total, and 32 nested containers.",
-        f"Limits: {limits.max_calls} tool calls, {limits.wall_seconds:g} seconds and "
+        "Run type-checked sandbox Python. Output is what you print and the last expression. "
+        "Use for large results, batches or dependent reads. Call async functions by exact "
+        "name with keyword arguments only. No tools module, files, network or third-party "
+        "packages. Prefer comprehensions and f-strings. Import json, re or asyncio as needed.",
+        "Tools return text or typed structured data. Use the named function when available. "
+        "`mcp_call` returns text, which is not necessarily JSON. Only use json.loads for "
+        f"documented JSON. Text up to {_kib(SCRIPT_RESULT_LIMITS.max_bytes)}. "
+        f"`{INCOMPLETE_MARKER}` means partial.",
+        "A failed tool raises RuntimeError. To inspect errors use "
+        f"`await {result_prefix}NAME(...)` with the same arguments. Check ok, value, error, "
+        "recovery_hint and shell exit_code. Never retry unchanged invalid arguments.",
+        "Keep full results in local variables. Filter before printing. Save only small IDs, "
+        "counts or short summaries with `await store(key, value)` (64 KiB JSON per value). "
+        "Do not store pages or unbounded text. "
+        "For optional state `await try_store(key, value)` returns False on capacity overflow. "
+        "Reduce locally. Reuse with `await load(key)` (KeyError if missing).",
+        "State commits only on script success. Each child requires normal permissions and "
+        "approval. External effects are not rolled back. Check completed calls before retrying.",
+        "Group independent reads with `await gather_settled(...)` to keep successes and "
+        "RuntimeError values in order.",
+        f"Limits: {limits.max_calls} external calls, {limits.wall_seconds:g} seconds and "
         f"{_kib(limits.max_printed_bytes)} combined printed/final output per script.",
-        "",
-        "Callable tools:",
-        *_grouped_names(signature.name for signature in signatures),
     ]
     if unified_discovery:
-        lines[-1:] = [
-            "Use tool_search(query=...) for the unified catalog of built-in and MCP "
-            "functions, or an empty query to list them. Use a match's details directly "
-            "when present. Start with tool_describe(name=...) for missing input/result "
-            "schemas, return semantics, guidance and confirmation requirements. "
-            "Check script_receives before parsing. Follow schema_path from omitted_fields "
-            "for omitted schemas. A null "
-            "output_schema means text with no schema children. "
-            "Tools with structured results return typed data instead of text. "
-            "Both are callable here too. Discovery grants no execution permission. "
-            "Use its callable_name with keyword arguments. For invocation=mcp_call, "
-            "use mcp_call(name=the discovered name, arguments={...}); this returns text."
-        ]
+        lines.extend(
+            [
+                "Use tool_search(query=...) for unknown names. Reuse match details or call "
+                "tool_describe(name=...) for missing details. Both also work in scripts. "
+                "Check required_args and script_receives. Follow schema_path for omitted schemas. "
+                "For invocation=mcp_call use mcp_call(name=..., arguments={...}).",
+                "Example: hits = await tool_search(query='issues')\n"
+                "[t['name'] for t in hits['tools']]",
+                "For concurrency, error fields, state and Python limitations see "
+                "tool_describe(name='codemode').",
+            ]
+        )
+        return "\n".join(lines)
+    lines.extend([SCRIPT_GUIDE, "Callable tools:", *_grouped_names(s.name for s in signatures)])
     structured = [signature for signature in signatures if signature.result is not None]
     if structured:
         lines += [
