@@ -224,20 +224,19 @@ def test_automatic_with_mcp_tools(
 
 
 @pytest.mark.parametrize(
-    ("query", "allowed"),
+    ("query", "allowed", "offered"),
     [
         # Only built-in read tools: the evals found no gain there.
-        (None, None),
-        # Sent directly, an MCP tool a script cannot call by name does not count.
-        (_McpTool("mcp__db__query-rows"), None),
-        (_McpTool("mcp__db__query", input_schema={"properties": {"from": {}}}), None),
-        # Nor does one the policy keeps from the run.
-        (_McpTool("mcp__db__query"), {"lookup"}),
+        (None, None, False),
+        # The script proxy makes both kinds of non-Python names reachable.
+        (_McpTool("mcp__db__query-rows"), None, True),
+        (_McpTool("mcp__db__query", input_schema={"properties": {"from": {}}}), None, True),
+        (_McpTool("mcp__db__query"), {"lookup"}, False),
     ],
     ids=["builtins-only", "uncallable-name", "uncallable-parameter", "policy-removed"],
 )
 def test_automatic_needs_callable_mcp(
-    tmp_path: Path, query: _Tool | None, allowed: set[str] | None
+    tmp_path: Path, query: _Tool | None, allowed: set[str] | None, offered: bool
 ) -> None:
     """Unset, the built-in read tools alone do not offer codemode; set, they do."""
 
@@ -255,7 +254,7 @@ def test_automatic_needs_callable_mcp(
         **({} if allowed is None else {"tool_policy": ToolPolicy.allow_tool_names(allowed)}),
     )
 
-    assert session.codemode_offered() is False
+    assert session.codemode_offered() is offered
     session.codemode = True
     assert session.codemode_offered() is True
 
@@ -503,14 +502,9 @@ def test_counts_scriptable_mcp_tools(
     assert session.scriptable_mcp_tools() == counts
 
 
-@pytest.mark.parametrize(("exposure", "scriptable"), [("direct", 2), ("on_demand", 3)])
-def test_direct_counts_callable_names(
-    tmp_path: Path, exposure: McpToolExposure, scriptable: int
-) -> None:
-    """Sent directly, a script reaches a tool only by a name Python accepts.
-
-    Found on demand, `mcp_call` reaches the read-only tool of server `docs-site` too.
-    """
+@pytest.mark.parametrize("exposure", ["direct", "auto", "on_demand"])
+def test_direct_counts_callable_names(tmp_path: Path, exposure: McpToolExposure) -> None:
+    """Every exposure counts the script proxy for the hyphenated server."""
 
     registry = _Tools().registry()
     registry.register(_McpTool("mcp__docs-site__search"))
@@ -522,7 +516,7 @@ def test_direct_counts_callable_names(
         mcp_tool_exposure=exposure,
     )
 
-    assert session.scriptable_mcp_tools() == (scriptable, 3)
+    assert session.scriptable_mcp_tools() == (3, 3)
 
 
 def test_policy_limits_counted_tools(tmp_path: Path) -> None:

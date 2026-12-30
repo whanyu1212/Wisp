@@ -153,6 +153,8 @@ from wisp.mcp.config import (
 from wisp.mcp.discovery import (
     DISCOVERY_PROMPT,
     DISCOVERY_TOOL_NAMES,
+    MCP_CALL,
+    McpCallTool,
     McpCatalog,
     McpCatalogTool,
     catalog_guidance,
@@ -2583,8 +2585,7 @@ class CodingSession:
 
         The tools are worked out as a run would work them out, after mode, policy
         and MCP exposure, without starting one. Sent directly, the tool must be
-        callable by its name; found on demand, `mcp_call` reaches one
-        whose name Python does not accept.
+        callable by name or through a script-only `mcp_call` fallback.
 
         Returns:
             tuple[int, int]: The MCP tools a script may call, then every MCP tool
@@ -2601,9 +2602,9 @@ class CodingSession:
             for spec in tools
             if spec.name in registered and self.tool_policy.allows(registry.get(spec.name))
         ).entries
-        _, found_on_demand = self._apply_mcp_exposure(tools, registry)
+        # An existing tool named mcp_call owns that name even in scripts.
         scriptable = sum(
-            1 for entry in mcp_tools if found_on_demand is not None or callable_by_name(entry.tool)
+            1 for entry in mcp_tools if MCP_CALL not in registered or callable_by_name(entry.tool)
         )
         return scriptable, len(mcp_tools)
 
@@ -2676,22 +2677,36 @@ class CodingSession:
             for entry in (catalog.entries if catalog is not None else ())
             if allowed.allows(entry.tool)
         ]
-        scriptable_mcp = discoverable or [
-            tool
-            for tool in scriptable
-            if isinstance(tool, McpCatalogTool) and callable_by_name(tool)
-        ]
-        if not (scriptable_mcp if automatic else discoverable or scriptable):
+        direct_mcp = [tool for tool in scriptable if isinstance(tool, McpCatalogTool)]
+        fallback = McpCatalog.from_tools(tool for tool in direct_mcp if not callable_by_name(tool))
+        proxy_collision = bool(fallback) and MCP_CALL in registered
+        if proxy_collision:
+            # Never shadow a custom tool. Other script functions remain usable.
+            direct_mcp = [tool for tool in direct_mcp if fallback.get(tool.name) is None]
+            fallback = McpCatalog()
+        if not (discoverable or (direct_mcp if automatic else scriptable)):
             return None
-        readers = self._codemode_discovery_tools(
-            registry, (*scriptable, *discoverable), mcp_discovery=catalog is not None
-        )
+        # As with a reserved reader name, incomplete discovery must not hide direct tools.
+        readers: tuple[Tool, ...] = ()
+        if not (proxy_collision and self.codemode_presentation == "codemode_only"):
+            readers = self._codemode_discovery_tools(
+                registry,
+                (*scriptable, *discoverable),
+                mcp_discovery=catalog is not None,
+                proxy_available=catalog is not None or bool(fallback),
+            )
+        if fallback:
+            # A script signature only. No registration or expansion of the run policy.
+            scriptable.append(McpCallTool())
 
         async def call(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
             tool_call = ToolCall(
                 call_id=f"{CODEMODE}-{uuid4().hex}", name=name, arguments=dict(arguments)
             )
-            return await executor().run_codemode(tool_call, result_limits=SCRIPT_RESULT_LIMITS)
+            child = executor()
+            if fallback and name == MCP_CALL:
+                child = child.for_script_proxy(fallback)
+            return await child.run_codemode(tool_call, result_limits=SCRIPT_RESULT_LIMITS)
 
         tool = CodemodeTool(
             scriptable,
@@ -2713,7 +2728,12 @@ class CodingSession:
         return tool
 
     def _codemode_discovery_tools(
-        self, registry: ToolRegistry, tools: Sequence[Tool], *, mcp_discovery: bool
+        self,
+        registry: ToolRegistry,
+        tools: Sequence[Tool],
+        *,
+        mcp_discovery: bool,
+        proxy_available: bool,
     ) -> tuple[Tool, ...]:
         """Register catalog readers for this run's already permitted tools.
 
@@ -2729,7 +2749,7 @@ class CodingSession:
                     continue
                 callable_directly = callable_by_name(candidate)
                 if not callable_directly and not (
-                    mcp_discovery and isinstance(candidate, McpCatalogTool)
+                    proxy_available and isinstance(candidate, McpCatalogTool)
                 ):
                     continue
                 metadata = registry.prompt_metadata_for(candidate.name)
