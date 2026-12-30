@@ -22,7 +22,8 @@ import anyio
 import pytest
 from typing_extensions import TypeAliasType
 
-from evals.tool_use.runner import mcp_settings
+from evals.tool_use.metrics import measure, parse_events
+from evals.tool_use.runner import mcp_settings, mcp_tool_names
 from evals.tool_use.servers.catalogs import REORDER_POINT, REORDER_SKU
 from evals.tool_use.task_definitions import select_tasks
 from tests.agent.loop.support import tool_call_stream
@@ -383,3 +384,51 @@ def test_oversized_edit_reports_limit_without_changing_file(tmp_path: Path) -> N
     assert str(_MAX_EDIT_BYTES) in edit.output
     with path.open("rb") as source:
         assert source.readline() == b"first\n"
+
+
+@pytest.mark.process
+def test_gem_schema_recovery_and_proxy(tmp_path: Path) -> None:
+    pytest.importorskip("pydantic_monty")
+    (task,) = select_tasks(ids=["mcp-issue-parent"])
+    code = """await mcp__tracker__DescribeEntityTypes(types=["Issue"])
+selection: dict[str,object] = {"id":True, "parentIssue":{"select":{"id":True}}}
+bad = await result__mcp__tracker__ListIssues(
+    filter={"statusType":{"$nin":["canceled"]}}, select=selection)
+assert bad["failure_code"] == "invalid_arguments", bad["error"]
+assert "$not" in bad["recovery_hint"]
+rows = await mcp__tracker__ListIssues(filter={"statusType":{"$not":"canceled"}},select=selection)
+parent = rows["issues"][0]["parentIssue"]["id"]
+await mcp_call(name="mcp__tracker__retrieve-issue",arguments={"id":parent})"""
+    steps = [_call("codemode", code=code), _answer("Done")]
+    settings = mcp_settings(task, sys.executable, results="structured")
+    settings["codemode"] = True
+    events = anyio.run(lambda: _run(tmp_path, steps, tools=mcp_tool_names(task), settings=settings))
+    (result,) = _results(events)
+    assert not result.is_error and "GEM-842" in result.output, result.output
+    metrics = measure(parse_events(e.model_dump_json() for e in events))
+    assert (
+        metrics.mcp_attempts,
+        metrics.mcp_argument_errors,
+        metrics.mcp_repeated_argument_errors,
+    ) == (4, 1, 0)
+    assert not metrics.mcp_denials and not metrics.mcp_unknown_tools
+
+
+@pytest.mark.process
+def test_tracker_text_reports_invalid_requests(tmp_path: Path) -> None:
+    (task,) = select_tasks(ids=["mcp-issue-parent"])
+    steps = [
+        _call("mcp__tracker__DescribeEntityTypes", types=["Project"]),
+        _call("mcp__tracker__ListIssues", filter={"id": "unknown"}, select={"id": True}),
+        _answer("Done"),
+    ]
+    events = anyio.run(
+        lambda: _run(
+            tmp_path, steps, tools=mcp_tool_names(task), settings=mcp_settings(task, sys.executable)
+        )
+    )
+    schema, listed = _results(events)
+    assert schema.is_error
+    assert listed.failure_code == "invalid_arguments" and "filter.id" in (
+        listed.recovery_hint or ""
+    )

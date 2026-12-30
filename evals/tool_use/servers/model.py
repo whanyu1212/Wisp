@@ -14,7 +14,7 @@ from typing_extensions import TypeAliasType
 
 Arguments = TypeAliasType("Arguments", Mapping[str, object])
 ParameterKind = TypeAliasType(
-    "ParameterKind", Literal["string", "integer", "boolean", "string_list", "object"]
+    "ParameterKind", Literal["string", "integer", "boolean", "string_list", "object", "mapping"]
 )
 
 
@@ -113,10 +113,12 @@ class Catalog:
         parameters (tuple[str, ...]): Required string parameters shared by every
             tool that does not declare its own.
         tools (tuple[CatalogTool, ...]): The tools, in the order the server lists them.
+        reject_text_errors (bool): Report failed replies as errors even in text mode.
     """
 
     parameters: tuple[str, ...]
     tools: tuple[CatalogTool, ...]
+    reject_text_errors: bool = False
 
     @property
     def tool_names(self) -> tuple[str, ...]:

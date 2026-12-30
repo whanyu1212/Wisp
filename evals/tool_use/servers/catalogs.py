@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 
 from evals.tool_use.servers.devhub import DEVHUB
 from evals.tool_use.servers.model import Arguments, Catalog, CatalogTool, Parameter
+from evals.tool_use.servers.tracker import TRACKER
 
 __all__ = ["CATALOGS", "Arguments", "Catalog", "CatalogTool", "Parameter"]
 
@@ -314,6 +315,7 @@ CATALOGS: Mapping[str, Catalog] = {
     "inventory": INVENTORY,
     **{f"inventory-{size}": _inventory(size - 2) for size in INVENTORY_SWEEP_SIZES},
     "devhub": DEVHUB,
+    "tracker": TRACKER,
     "billing": _billing("billing", LIVE_TOTAL, "Live production billing system."),
     "billing-legacy": _billing(
         "billing-legacy",

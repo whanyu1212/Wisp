@@ -47,6 +47,37 @@ uv run python -m evals.tool_use report evals/tool_use/results/<timestamp>
 Runs happen in rounds: one repetition of every task and model per round. The budget is checked
 before each round, so a stopped suite has the same number of runs for every pairing.
 
+## Code Mode comparison
+
+Use the same model, repetition count, exposure and structured responses across
+three runs. Start with `--tasks edit-repeated-blocks,mcp-similar-servers,mcp-deploy-chain,mcp-issue-parent`
+and `--mcp-results structured --mcp-tool-exposure direct`. Give each run a separate
+results directory.
+
+| Setup | Flags |
+|---|---|
+| Direct tools | `--codemode off` |
+| Mixed | `--codemode python --codemode-presentation direct_and_codemode` |
+| Code Mode only | `--codemode python --codemode-presentation codemode_only` |
+
+Check `codemode_offered` in `runs.jsonl` before comparing results. A requested
+mode can fall back to direct tools. Missing setup data produces `null`. Compare
+completion, model requests, total input and output tokens, wall seconds and
+actual script use. Count failed scripts even when the final answer is correct.
+`mcp_denials` counts policy and approval denials, and `mcp_unknown_tools` counts
+unknown MCP targets. Neither measures a tool the model never tried.
+
+The opt-in parent task requires an Issue schema read, a filtered list with nested
+selection and a separate ID retrieval whose name contains a hyphen. A scripted
+test also sends an invalid operator and checks recovery without repeating it.
+The approval and shell cancellation regressions run offline under `tests/coding/`.
+
+Run `timeout 60 uv run python -m evals.tool_use.bench_monty` for median local
+latency across 30 pairs of identical, type-checked calculations. The fresh
+measurement includes pool startup and teardown. The warm measurement uses a new
+checkout from a pool after one warm-up. This excludes model calls and tool
+schemas, and does not establish whether sharing workers in production is safe.
+
 ## Credentials
 
 The runner follows Wisp's own resolution:

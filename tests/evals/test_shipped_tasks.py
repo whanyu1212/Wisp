@@ -160,3 +160,24 @@ def test_triage_verifier(tmp_path: Path, answer: str, passes: bool) -> None:
     ).returncode
 
     assert (exit_code == 0) is passes
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("failed", [True, False])
+def test_parent_lookup_requires_successful_child(tmp_path: Path, failed: bool) -> None:
+    task = next(task for task in _TASKS if task.id == "mcp-issue-parent")
+    events = tmp_path / "events.jsonl"
+    rows = [
+        {"name": "mcp__tracker__DescribeEntityTypes", "is_error": False},
+        {"name": "mcp_call", "target": "mcp__tracker__ListIssues", "is_error": False},
+        {
+            "name": "codemode",
+            "nested_calls": [
+                {"name": "mcp_call", "target": "mcp__tracker__retrieve-issue", "is_error": failed}
+            ],
+        },
+    ]
+    events.write_text(
+        "".join(json.dumps({"type": "tool.execution.ended", **row}) + "\n" for row in rows)
+    )
+    assert (_verify(task, tmp_path / "run", solved=True, events=events) == 0) is (not failed)

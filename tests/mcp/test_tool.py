@@ -657,6 +657,7 @@ def test_mcp_validation_guidance_survives_only_in_this_context(
     "message",
     [
         "Access denied",
+        "Error executing tool other: $.status: Unsupported operator $is for StatusBlockFilter.",
         "$.status: Unsupported operator $nin for StatusBlockFilter.",
         "Unsupported filter field $.id. Filterable fields: name",
         "Invalid selection:\n- 'Issue' has no field 'parent'. Available fields: id",

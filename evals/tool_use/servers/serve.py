@@ -23,7 +23,11 @@ from evals.tool_use.servers.model import Arguments, Structured
 
 
 def _tool_function(
-    tool: CatalogTool, parameters: tuple[Parameter, ...], *, structured: bool
+    tool: CatalogTool,
+    parameters: tuple[Parameter, ...],
+    *,
+    structured: bool,
+    reject_text_errors: bool,
 ) -> Callable[..., object]:
     """Wrap a catalog tool in a function whose signature declares its parameters.
 
@@ -34,8 +38,8 @@ def _tool_function(
     """
 
     answer = (
-        _structured_answer(tool.structured)
-        if structured and tool.structured is not None
+        _checked_answer(tool.structured, structured=structured)
+        if (structured or reject_text_errors) and tool.structured is not None
         else tool.respond
     )
     # Built at run time from catalog data, so the types are opaque to the type checker.
@@ -63,13 +67,17 @@ def _tool_function(
     return call
 
 
-def _structured_answer(structured: Structured) -> Callable[[Arguments], CallToolResult]:
-    """Answer with the reply's text and its value; a reply without one is a failed call."""
+def _checked_answer(
+    source: Structured, *, structured: bool
+) -> Callable[[Arguments], CallToolResult | str]:
+    """Surface missing values as tool failures in the selected response format."""
 
-    def answer(arguments: Arguments) -> CallToolResult:
-        reply = structured.reply(arguments)
+    def answer(arguments: Arguments) -> CallToolResult | str:
+        reply = source.reply(arguments)
         if reply.value is None:
             raise ToolError(reply.text)
+        if not structured:
+            return reply.text
         return CallToolResult(
             content=[TextContent(type="text", text=reply.text)],
             structured_content=dict(reply.value),
@@ -103,6 +111,8 @@ def _annotation(tool_name: str, parameter: Parameter) -> Any:
             return bool
         case "string_list":
             return list[str]
+        case "mapping":
+            return dict[str, object]
         case "object":
             fields: dict[str, Any] = {
                 field.name: (
@@ -132,7 +142,12 @@ def build_server(name: str, *, structured: bool = False) -> MCPServer:
     server = MCPServer(name)
     for tool in catalog.tools:
         server.add_tool(
-            _tool_function(tool, catalog.parameters_for(tool), structured=structured),
+            _tool_function(
+                tool,
+                catalog.parameters_for(tool),
+                structured=structured,
+                reject_text_errors=catalog.reject_text_errors,
+            ),
             name=tool.name,
             description=tool.description,
         )
