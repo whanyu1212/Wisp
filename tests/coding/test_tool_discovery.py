@@ -343,6 +343,84 @@ def test_script_proxy_handles_keyword_parameters(tmp_path: Path) -> None:
     assert tools.query.calls == [{"from": "here"}]
 
 
+@pytest.mark.parametrize("presentation", ["codemode_only", "direct_and_codemode"])
+def test_script_bash_describes_only_child_operations(
+    tmp_path: Path, presentation: CodemodePresentation
+) -> None:
+    from wisp.extensions.builtin import _BUILTIN_TOOL_PROMPTS
+    from wisp.tools.shell.tool import BashTool
+
+    registry = ToolRegistry()
+    registry.register(BashTool(), prompt=_BUILTIN_TOOL_PROMPTS["bash"])
+    provider = ScriptedProvider(
+        [
+            _call("tool_describe", name="bash"),
+            _call(
+                "tool_describe", name="bash", schema_path="/input_schema/properties/operation/enum"
+            ),
+            _script("await bash(operation='verify', steps=[{'command':'true'}])"),
+            _script("await bash(operation='verify')"),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode=True,
+        codemode_presentation=presentation,
+        tool_approval_policy=ToolApprovalPolicy.auto_commands(),
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("check")]
+
+    detail, page, invalid, refused = _results(anyio.run(run))
+    assert "verify" not in detail.output and "verify" not in page.output
+    schema = json.loads(detail.output)["input_schema"]
+    assert schema["properties"]["operation"]["enum"] == ["run", "start", "poll", "cancel"]
+    assert len(schema["oneOf"]) == 4
+    assert {"steps", "stop_on_failure"}.isdisjoint(schema["properties"])
+    assert invalid.is_error and not invalid.nested_calls
+    assert refused.is_error and "separate" in refused.output and "directly" not in refused.output
+    request = provider.calls[0]
+    if presentation == "codemode_only":
+        assert not any("operation=verify" in m.content for m in request.messages)
+    else:
+        direct = next(tool for tool in request.tools if tool.name == "bash")
+        assert "verify" in direct.input_schema["properties"]["operation"]["enum"]
+        assert "operation=verify" in direct.description
+    assert "steps" in BashTool.input_schema["properties"]
+
+
+def test_proxy_recovery_uses_available_reader(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.name = "mcp__db__read-rows"
+    provider = ScriptedProvider(
+        [
+            _script("await mcp_call(name='mcp__db__read-rows', arguments={})"),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        mcp_tool_exposure="direct",
+        codemode_presentation="codemode_only",
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("recover")]
+
+    (result,) = _results(anyio.run(run))
+    assert result.is_error and "needs table" in result.output
+    assert "mcp_describe" not in result.output
+    assert not tools.query.calls
+
+
 def test_large_catalog_keeps_prompt_bounded(tmp_path: Path) -> None:
     registry = ToolRegistry()
     for index in range(1000):

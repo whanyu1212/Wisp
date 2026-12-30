@@ -6,6 +6,7 @@ import asyncio
 import math
 import os
 from collections.abc import Mapping, Sequence
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from typing import Final, Literal, cast, overload
 
@@ -86,6 +87,15 @@ class _StartOptions:
     notify: bool
 
 
+VERIFY_GUIDELINE = "Use operation=verify for independent foreground checks that fit the deadline."
+SCRIPT_CHECKS = "Run checks in separate bash calls and check each exit before continuing."
+_VERIFY_DESCRIPTION = (
+    "Use operation=verify for 1-8 independent checks in sequence. Each step has its "
+    "own shell, approval, command, optional timeout and result. The total timeout "
+    "includes approvals. Stops at first nonzero exit unless stop_on_failure=false. "
+)
+
+
 class BashTool:
     """Run shell commands in the tool working directory."""
 
@@ -99,9 +109,7 @@ class BashTool:
         "one absolute path and no flags; keep cwd in the workspace. "
         "For automatic offline Python tests use uv run --no-sync pytest or python -m pytest; "
         "avoid environment assignments and shell redirects (output is captured already). "
-        "Use operation=verify for 1-8 independent checks in sequence. Each step has its "
-        "own shell, approval, command, optional timeout and result. The total timeout "
-        "includes approvals. Stops at first nonzero exit unless stop_on_failure=false. "
+        f"{_VERIFY_DESCRIPTION}"
         "Use operation=start to launch a resumable command, operation=poll to read incremental "
         "output by process_id, and operation=cancel to terminate it. "
         "A poll with wait_seconds returns at the next output; pass until=exit to wait for the "
@@ -267,6 +275,36 @@ class BashTool:
         self._process_supervisor = cast(ProcessSupervisor | None, process_supervisor)
         self._process_grants: dict[str, ProcessAuthority] = {}
 
+    def script_view(self) -> BashTool:
+        """Project the built-in contract for discovery and Monty type checking.
+
+        Returns:
+            BashTool: A metadata copy. Execution still uses the registered tool.
+        """
+        view = copy(self)
+        view.description = self.description.replace(_VERIFY_DESCRIPTION, SCRIPT_CHECKS + " ")
+        schema = deepcopy(dict(self.input_schema))
+        # These are the built-in schema literals above, never server-provided JSON.
+        properties = cast(dict[str, dict[str, object]], schema["properties"])
+        for field in ("steps", "stop_on_failure"):
+            del properties[field]
+        properties["operation"].update(
+            enum=[op for op in _FIELDS if op != "verify"],
+            description="Run a foreground command or start, poll or cancel a background process.",
+        )
+        properties["cwd"]["description"] = (
+            "Run/start cwd within workspace, relative to session cwd."
+        )
+        properties["timeout"]["description"] = "Seconds for a foreground command."
+        branches = cast(list[dict[str, object]], schema["oneOf"])
+        schema["oneOf"] = [
+            branch
+            for branch in branches
+            if branch["properties"] != {"operation": {"enum": ["verify"]}}
+        ]
+        view.input_schema = schema
+        return view
+
     async def aclose(self) -> None:
         """Retry and release any retained default-supervisor process cleanup."""
 
@@ -328,10 +366,18 @@ class BashTool:
             self._prune_process_grants()
             self._process_grants[process_id] = context.process_authority
 
-    def check_arguments(self, arguments: ToolArguments) -> str | None:
-        """Reject invalid shell proposals before asking for permission."""
+    def check_arguments(self, arguments: ToolArguments, *, script: bool = False) -> str | None:
+        """Reject invalid shell proposals before asking for permission.
+
+        Args:
+            arguments (ToolArguments): Proposed operation and fields.
+            script (bool): Limit recovery advice to operations available in scripts.
+
+        Returns:
+            str | None: A validation problem, or None for valid arguments.
+        """
         try:
-            operation = _validate_fields(arguments)
+            operation = _validate_fields(arguments, script=script)
             if operation == "verify":
                 verification_plan(arguments)
             elif operation == "run":
@@ -590,12 +636,14 @@ def _poll_until(arguments: ToolArguments) -> PollUntil:
     return value
 
 
-def _validate_fields(arguments: ToolArguments) -> BashOperation:
+def _validate_fields(arguments: ToolArguments, *, script: bool = False) -> BashOperation:
     """Validate the same fields at preflight and direct dispatch, without filesystem access."""
     value = arguments.get("operation", "run")
     if not isinstance(value, str):
         raise ToolArgumentError("bash.operation must be a string")
     if value not in _FIELDS:
+        if script:
+            raise ToolArgumentError("bash.operation must be one of: run, start, poll, cancel")
         raise ToolArgumentError("bash.operation must be one of: run, start, poll, cancel, verify")
     operation = value
     allowed = _FIELDS[operation]
@@ -612,6 +660,8 @@ def _validate_fields(arguments: ToolArguments) -> BashOperation:
         required = "command" if operation in ("run", "start") else "process_id"
         _check_string(arguments, required)
         if required == "command" and unguarded_edit_check(_required_string(arguments, required)):
+            if script:
+                raise ToolArgumentError("A failed edit would still run the check. " + SCRIPT_CHECKS)
             raise ToolArgumentError(
                 "A failed Python edit would still run the following check. Use separate calls "
                 "or operation=verify with stop_on_failure=true, or explicitly guard the exit."

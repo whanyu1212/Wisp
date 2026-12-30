@@ -98,6 +98,11 @@ def test_edit_requires_success_before_checks(operation: str, check: str) -> None
     problem = BashTool().check_arguments({"operation": operation, "command": _EDIT + check})
     assert problem and "operation=verify" in problem
     assert "old in text" not in problem
+    nested = BashTool().check_arguments(
+        {"operation": operation, "command": _EDIT + check}, script=True
+    )
+    assert nested and "separate" in nested and "verify" not in nested
+    assert "old in text" not in nested
 
 
 @pytest.mark.parametrize(

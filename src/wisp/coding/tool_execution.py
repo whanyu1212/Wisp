@@ -88,7 +88,7 @@ from wisp.tools.shell.seatbelt import (
     prepare_seatbelt,
     sandbox_development_command,
 )
-from wisp.tools.shell.tool import BashTool, VerificationPlan, verification_plan
+from wisp.tools.shell.tool import SCRIPT_CHECKS, BashTool, VerificationPlan, verification_plan
 from wisp.tools.shell.working_directory import command_context
 from wisp.tools.subagent import SPAWN_AGENT
 from wisp.tools.summary import summarize_tool_result
@@ -1068,7 +1068,9 @@ class ConfiguredToolExecutor:
             )
         return evaluation
 
-    def _check_call(self, tool_call: ToolCall) -> _CheckedCall | _ToolRunOutcome:
+    def _check_call(
+        self, tool_call: ToolCall, *, script: bool = False
+    ) -> _CheckedCall | _ToolRunOutcome:
         """Find the tool a call runs and run every check that comes before approval.
 
         A proxied `mcp_call` continues as the MCP tool it names: from here on every
@@ -1085,9 +1087,16 @@ class ConfiguredToolExecutor:
             tool = resolved.registry.get(target or tool_call.name)
         except UnknownToolError as exc:
             return _failure_outcome(str(exc), failure_code="unknown_tool")
-        problem = tool.check_arguments(arguments) if isinstance(tool, ArgumentCheckedTool) else None
         if not self._policy.allows(tool):
             return _failure_outcome(self._policy.block_reason(tool), failure_code="policy_denied")
+        if script and type(tool) is BashTool:
+            if arguments.get("operation") == "verify":
+                return _failure_outcome(SCRIPT_CHECKS, failure_code="policy_denied")
+            problem = tool.check_arguments(arguments, script=True)
+        else:
+            problem = (
+                tool.check_arguments(arguments) if isinstance(tool, ArgumentCheckedTool) else None
+            )
         if problem is not None:
             return _failure_outcome(problem, failure_code="invalid_arguments", retryable=True)
         return _CheckedCall(tool, arguments, target)
@@ -1246,7 +1255,7 @@ class ConfiguredToolExecutor:
             return _failure_outcome(
                 "A script or a subagent cannot spawn a subagent.", failure_code="policy_denied"
             )
-        checked = self._check_call(tool_call)
+        checked = self._check_call(tool_call, script=origin == "codemode")
         if isinstance(checked, _ToolRunOutcome):
             return replace(checked, is_error=True)
         tool, arguments, target = checked.tool, checked.arguments, checked.target
@@ -1543,7 +1552,9 @@ class ConfiguredToolExecutor:
                 else f"No MCP tool named {name} is available in this run",
                 failure_code="policy_denied" if registered else "unknown_tool",
                 retryable=not registered,
-                recovery_hint=None if registered else "Find the tool's name with mcp_search.",
+                recovery_hint=None
+                if registered
+                else "Look up the exact tool name in the current catalog.",
             )
         tool_arguments = arguments.get("arguments")
         problem = check_proxied_arguments(entry, tool_arguments)

@@ -196,7 +196,7 @@ def check_proxied_arguments(entry: CatalogEntry, arguments: object) -> str | Non
     if isinstance(required, list):
         missing = [name for name in required if isinstance(name, str) and name not in arguments]
         if missing:
-            return f"{entry.name} needs {', '.join(missing)}; see {MCP_DESCRIBE} for its schema"
+            return f"{entry.name} needs {', '.join(missing)}"
     return None
 
 
