@@ -159,6 +159,12 @@ filters and selections, check that reader for supported fields and operators.
 A known ID may have its own retrieval tool. Suggestions never run tools or grant
 approval.
 
+If the server rejects a filter, operator or selection, Wisp recognizes matching
+argument errors and includes a correction hint. Describing the same tool again
+shows up to three recent hints. These suggestions are advisory. The cache is
+in memory for the active session and clears on tool replacement or project change.
+Wisp never submits a corrected query automatically.
+
 Control exposure with user-only `mcp_tool_exposure` in `~/.wisp/settings.json` or
 `WISP_MCP_TOOL_EXPOSURE`:
 

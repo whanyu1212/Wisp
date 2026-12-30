@@ -294,6 +294,7 @@ class McpDescribeTool:
             f"{entry.name} (server {entry.server}"
             f"{', disconnected' if not entry.connected else ''})",
             *schema_guidance(entry.tool, self._catalog.entries),
+            *context.mcp_schema_memory.for_tool(entry.tool),
             entry.tool.description,
             "Input schema: "
             + json.dumps(entry.tool.input_schema, ensure_ascii=False, separators=(",", ":")),
