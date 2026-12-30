@@ -614,7 +614,8 @@ def _description(
         "name with keyword arguments only. No tools module, files, network or third-party "
         "packages. Prefer comprehensions and f-strings. Import json, re or asyncio as needed.",
         "Tools return text or typed structured data. Use the named function when available. "
-        "Only use json.loads for "
+        "Direct text can become a dict in Python. Slice the list field, never the dict. "
+        "For a text preview use str(data)[:200]. Only use json.loads for "
         f"documented JSON. Text up to {_kib(SCRIPT_RESULT_LIMITS.max_bytes)}. "
         f"`{INCOMPLETE_MARKER}` means partial.",
         "A failed tool raises RuntimeError. To inspect errors use "

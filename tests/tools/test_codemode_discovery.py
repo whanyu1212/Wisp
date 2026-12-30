@@ -499,6 +499,47 @@ def test_compact_search_details_match_describe(tmp_path: Path, proxy: bool) -> N
     assert "details" not in _payload(search, {"query": ""}, ctx)["tools"][0]
 
 
+@pytest.mark.parametrize("proxy", [False, True])
+def test_large_search_match_keeps_the_script_result_shape(tmp_path: Path, proxy: bool) -> None:
+    tool = CatalogTool(
+        "list-runs" if proxy else "list_runs",
+        input_schema={"description": "界" * 500},
+        output_schema={
+            "type": "object",
+            "properties": {"runs": {"type": "array", "items": {"type": "object"}}},
+            "required": ["runs"],
+        },
+    )
+    entry = DiscoveryEntry(tool, "mcp:ci", invocation="mcp_call" if proxy else "function")
+    search, describe = discovery_tools(ToolCatalog((entry,)))
+    query = {"query": "runs"}
+    hit = _payload(search, query, _context(tmp_path))["tools"][0]
+    assert "details" not in hit
+    detail = _payload(describe, {"name": tool.name}, _context(tmp_path))
+    assert hit["script_receives"] == detail["script_receives"]
+    if proxy:
+        assert "wrapper's text" in hit["script_receives"]
+        assert "data[" not in hit["script_receives"]
+    else:
+        assert 'data["runs"][:3]' in hit["script_receives"]
+
+    # A preview cannot crowd out the actual search match.
+    narrow = _context(tmp_path, 300)
+    assert _payload(search, query, narrow) == _payload(search, {"query": ""}, narrow)
+
+
+def test_result_hint_fits_when_page_has_no_room_for_the_full_schema(tmp_path: Path) -> None:
+    tool = CatalogTool("list_runs", output_schema={"properties": {"runs": {"type": "array"}}})
+    search = ToolSearchTool(ToolCatalog((DiscoveryEntry(tool, "mcp:ci"),)))
+    query = {"query": "runs"}
+    full = _payload(search, query, _context(tmp_path))["tools"][0]
+    compact = _payload(search, query, _context(tmp_path, 400))["tools"][0]
+    assert "details" not in compact
+    assert compact["script_receives"] == full["details"]["script_receives"]
+    assert "a dict: runs" in compact["script_receives"]
+    assert "data[" not in compact["script_receives"]  # Optional key.
+
+
 def test_search_details_preserve_page_and_skip_large_schemas(tmp_path: Path) -> None:
     entries = tuple(DiscoveryEntry(CatalogTool(f"read_{i}"), "builtin") for i in range(6))
     search = ToolSearchTool(ToolCatalog(entries))
