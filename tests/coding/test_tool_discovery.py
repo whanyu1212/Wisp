@@ -193,6 +193,8 @@ def test_compact_instructions_offer_advanced_help(
         "try_store",
         "64 KiB",
         "small IDs",
+        "same page",
+        "await load(key)",
         "exit_code",
         "not rolled back",
         "await ",

@@ -628,11 +628,12 @@ def _description(
         "A failed tool raises RuntimeError. To inspect errors use "
         f"`await {result_prefix}NAME(...)` with the same arguments. Check ok, value, error, "
         "recovery_hint and shell exit_code. Never retry unchanged invalid arguments.",
-        "Keep full results in local variables. Filter before printing. Save only small IDs, "
-        "counts or short summaries with `await store(key, value)` (64 KiB JSON per value). "
-        "Do not store pages or unbounded text. "
-        "For optional state `await try_store(key, value)` returns False on capacity overflow. "
-        "Reduce locally. Reuse with `await load(key)` (KeyError if missing).",
+        "Keep full results in local variables. Filter, verify and finish dependent reads "
+        "in one script. Avoid fetching the same page twice unless freshness matters. "
+        "Between scripts save only small IDs, counts or short summaries with "
+        "`await store(key, value)` (64 KiB JSON per value). Reuse with `await load(key)` "
+        "(KeyError if missing). Never store pages. For optional state "
+        "`await try_store(key, value)` returns False on capacity overflow.",
         "State commits only on script success. Each child requires normal permissions and "
         "approval. External effects are not rolled back. Check completed calls before retrying.",
         "Group independent reads with `await gather_settled(...)` to keep successes and "

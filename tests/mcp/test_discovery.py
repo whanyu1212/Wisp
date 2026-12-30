@@ -297,9 +297,11 @@ def test_schema_guidance_yields_to_search_budget(tmp_path: Path, budget: int) ->
 def test_array_preview_is_scoped_to_named_scripts(tmp_path: Path, proxy: bool) -> None:
     from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
 
+    keys = [f"workflow_field_{i}" for i in range(8)]
+    row = {"type": "object", "required": keys, "properties": dict.fromkeys(keys, {})}
     schema = {
         "type": "object",
-        "properties": {"workflow_runs": {"type": "array"}},
+        "properties": {"workflow_runs": {"type": "array", "items": row}},
         "required": ["workflow_runs"],
     }
     tool = _Tool("get-runs" if proxy else "get_runs", "List runs.", output_schema=schema)
@@ -316,6 +318,7 @@ def test_array_preview_is_scoped_to_named_scripts(tmp_path: Path, proxy: bool) -
         json.loads(anyio.run(script.run, args, ctx).text)["script_receives"],
     ):
         assert ('data["workflow_runs"][:3]' in text) == (not proxy)
+        assert ("receives a dict: workflow_runs" in text) == (not proxy)
         if proxy:
             assert "mcp_call" in text and "text" in text
 

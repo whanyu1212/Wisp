@@ -199,6 +199,44 @@ def test_array_preview_skips_unsafe_or_uncertain_keys(
     assert guidance and "data[" not in guidance
 
 
+def test_item_hint_only_lists_safe_required_keys() -> None:
+    from wisp.tools.codemode.result_types import script_receives
+
+    keys = ["id", "bad`key", "x" * 41, "optional", "status"]
+    row = {
+        "type": "object",
+        "properties": dict.fromkeys(keys, {}),
+        "required": keys[:3] + ["status"],
+    }
+    hint = script_receives("t", _wrapped({"type": "array", "items": row}))
+    assert "id, status" in hint
+    assert all(key not in hint for key in keys[1:4])
+
+
+@pytest.mark.parametrize(
+    "array",
+    [
+        {"items": {"$ref": "https://example.org/Row"}},
+        {"items": {"$ref": "#/$defs/Missing"}},
+        {"items": {"$ref": "#/$defs/Loop"}},
+        {"items": {"$ref": "#/$defs/Row"}, "prefixItems": [{}]},
+        {"items": {"$ref": "#/$defs/Row"}, "$id": "nested"},
+        {"items": {"$ref": "#/$defs/Row"}, "id": "urn:example:inner"},
+        {"items": {"$ref": "#/$defs/Row", "id": "urn:example:inner"}},
+    ],
+)
+def test_uncertain_items_keep_the_list_hint_only(array: dict[str, object]) -> None:
+    from wisp.tools.codemode.result_types import script_receives
+
+    schema = _wrapped({"type": "array", **array})
+    schema["$defs"] = {
+        "Row": {"type": "object", "properties": {"id": {}}, "required": ["id"]},
+        "Loop": {"$ref": "#/$defs/Loop"},
+    }
+    hint = script_receives("t", schema)
+    assert "data[:3]" in hint and "item keys" not in hint
+
+
 def test_array_preview_defers_wrapped_references() -> None:
     schema = _wrapped({"type": "array", "$ref": "#/definitions/value"})
     returns = result_type("t", schema, taken=frozenset())
