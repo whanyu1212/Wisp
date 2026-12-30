@@ -16,10 +16,11 @@ from wisp.tools.common import _optional_bool, _optional_int, _required_string
 from wisp.tools.context import SCRATCH_ENVIRONMENT_VARIABLE, ToolContext
 from wisp.tools.output_store import SavedOutput, SavedStream, SaveStatus, saved_output_notice
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
-from wisp.tools.shell.diagnostics import ExitHint, command_exit_hint
+from wisp.tools.shell.diagnostics import ExitHint, command_diagnostic
 from wisp.tools.shell.process import _format_process_output_preview, _run_shell
 from wisp.tools.shell.seatbelt import ProcessAuthority, activate_seatbelt
 from wisp.tools.shell.supervisor import PollUntil, ProcessSupervisor, ProcessUpdate
+from wisp.tools.shell.verification import CheckDiagnostic
 from wisp.tools.shell.working_directory import command_context
 from wisp.tools.truncation import TruncatedText, truncate_text_tail
 
@@ -394,7 +395,7 @@ class BashTool:
         result_notice = (
             _join_notices(
                 _render_hint(
-                    command_exit_hint(
+                    command_diagnostic(
                         command,
                         result.exit_code,
                         result.stdout,
@@ -675,7 +676,9 @@ def _saved_notice(saved: str, hint: str | None, context: ToolContext) -> str:
     return combined if len(combined.encode()) + 1 < context.max_output_bytes else saved
 
 
-def _render_hint(hint: ExitHint | None, context: ToolContext) -> str | None:
+def _render_hint(hint: ExitHint | CheckDiagnostic | None, context: ToolContext) -> str | None:
+    if isinstance(hint, CheckDiagnostic):
+        return f"[{hint.summary()}]"
     if hint is not ExitHint.HEREDOC:
         return hint
     where = (

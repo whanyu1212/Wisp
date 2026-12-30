@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Verification failures.** Direct pytest, Cargo, Ruff, mypy and Playwright commands
+  can include a bounded diagnostic from the captured output. Raw streams, saved output
+  and exit statuses remain available.
+
 - **Environment readiness.** Failed shell tools explain common Python imports, missing
   Node packages, Playwright binaries and offline cache misses. Hints use existing output
   without installing packages or probing the system at startup.

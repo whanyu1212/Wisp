@@ -20,7 +20,7 @@ import anyio
 from wisp.tools.output_store import OutputStore, SavedStream, saved_output_notice
 from wisp.tools.progress import OutputProgress, ToolProgress
 from wisp.tools.result import ToolError
-from wisp.tools.shell.diagnostics import TIMEOUT_RECOVERY, ExitHint, command_exit_hint
+from wisp.tools.shell.diagnostics import TIMEOUT_RECOVERY, ExitHint, command_diagnostic
 from wisp.tools.shell.output_tail import OutputTail, OutputTailSnapshot, ProcessStream
 from wisp.tools.shell.process import (
     ProcessResult,
@@ -38,6 +38,7 @@ from wisp.tools.shell.process import (
     decode_stream_head,
     stopped_detached_processes,
 )
+from wisp.tools.shell.verification import CheckDiagnostic
 from wisp.tools.truncation import truncate_text_tail
 from wisp.tools.utf8 import DecodedTextUnit, decode_utf8_units, decode_utf8_with_source_byte_lengths
 
@@ -99,7 +100,7 @@ class ProcessUpdate:
     # Whether the user stopped the process (``stop``), rather than a caller's cancel
     # or the supervisor closing; only ever true with state ``cancelled``.
     stopped_by_user: bool = False
-    exit_hint: ExitHint | None = None
+    exit_hint: ExitHint | CheckDiagnostic | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1643,7 +1644,7 @@ class ProcessSupervisor:
             # A prior poll may have drained either stream. The tail survives polls
             # and foreground handovers, and records whether it dropped any output.
             tail = managed.output_tail.snapshot()
-            hint = command_exit_hint(
+            hint = command_diagnostic(
                 managed.command,
                 managed.exit_code,
                 "".join(chunk.text for chunk in tail.chunks if chunk.stream == "stdout"),
