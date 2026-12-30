@@ -448,6 +448,38 @@ class ToolDescribeTool:
         return _result(payload, budget, truncated=bool(omitted))
 
 
+def _missing_path(prefix: str, node: object, *, in_properties: bool) -> ToolError:
+    """Explain the nearest existing schema node without echoing a guessed child.
+
+    Args:
+        prefix (str): Resolved JSON Pointer, with the original escapes.
+        node (object): Closest containing schema.
+        in_properties (bool): Whether the prefix points at its property list.
+
+    Returns:
+        ToolError: Retry guidance bounded for the tool result and nested call.
+    """
+    additional = node.get("additionalProperties") if isinstance(node, dict) else None
+    hint = f"Inspect the nearest valid schema_path {_json(prefix)}."
+    if additional is True:
+        hint += (
+            " additionalProperties=true leaves extra keys unspecified. "
+            "For entity selections, check the entity schema for supported fields."
+        )
+    elif isinstance(additional, dict):
+        base = prefix.removesuffix("/properties") if in_properties else prefix
+        child = base + "/additionalProperties"
+        hint += f" Inspect map values at {_json(child)}."
+    if not prefix or len(hint) > 500:
+        hint = "Use tool_describe with name alone and follow returned schema paths."
+    return ToolError(
+        f"schema_path does not exist. {hint}",
+        failure_code="invalid_arguments",
+        retryable=True,
+        recovery_hint=hint,
+    )
+
+
 def _pointer(schemas: dict[str, object], path: str) -> object:
     """Resolve an RFC 6901 pointer without accepting ambiguous array indexes."""
 
@@ -461,21 +493,29 @@ def _pointer(schemas: dict[str, object], path: str) -> object:
     if not path.startswith(("/input_schema", "/output_schema")):
         raise ToolArgumentError("schema_path must start with /input_schema or /output_schema")
     value: object = schemas
-    for token in path[1:].split("/"):
+    tokens = path[1:].split("/")
+    parent: object = None
+    in_properties = False
+    for position, token in enumerate(tokens):
         if re.search(r"~(?![01])", token):
             raise ToolArgumentError("schema_path has an invalid JSON Pointer escape")
         key = token.replace("~1", "/").replace("~0", "~")
         if isinstance(value, dict) and key in value:
-            value = value[key]
-        elif isinstance(value, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
-            if len(key) > len(str(len(value))):
-                raise ToolArgumentError("schema_path does not exist")
-            index = int(key)
-            if index >= len(value):
-                raise ToolArgumentError("schema_path does not exist")
-            value = value[index]
+            in_properties = key == "properties" and not in_properties
+            parent, value = value, value[key]
+        elif (
+            isinstance(value, list)
+            and re.fullmatch(r"0|[1-9][0-9]*", key)
+            and len(key) <= len(str(len(value)))
+            and int(key) < len(value)
+        ):
+            in_properties = False
+            parent, value = value, value[int(key)]
         else:
-            raise ToolArgumentError("schema_path does not exist")
+            prefix = "/".join(["", *tokens[:position]])
+            raise _missing_path(
+                prefix, parent if in_properties else value, in_properties=in_properties
+            )
     return value
 
 

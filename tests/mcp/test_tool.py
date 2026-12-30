@@ -1019,7 +1019,8 @@ def test_entity_selection_requires_exact_type_and_field(
     assert ctx.mcp_schema_memory.for_tool(target) == (hint,)
 
 
-def test_team_schema_guidance_is_scoped_and_refreshes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reference", ["See DescribeEntityTypes.", "Select fields by entity."])
+def test_team_schema_guidance_is_scoped_and_refreshes(tmp_path: Path, reference: str) -> None:
     from wisp.mcp.discovery import McpCatalog, McpDescribeTool
 
     definition = """type Team = {
@@ -1036,7 +1037,7 @@ def test_team_schema_guidance_is_scoped_and_refreshes(tmp_path: Path) -> None:
     reader = adapt_mcp_tool(
         server=_server(), tool=_definition("DescribeEntityTypes"), client=client
     )
-    schema = {"properties": {"selectByType": {"description": "See DescribeEntityTypes."}}}
+    schema = {"properties": {"selectByType": {"description": reference}}}
 
     def retrieve(connection: ScriptedMcpClient) -> McpTool:
         return adapt_mcp_tool(
