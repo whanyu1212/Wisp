@@ -184,6 +184,9 @@ def test_compact_instructions_offer_advanced_help(
     direct, script = _results(anyio.run(run))
     brief = next(t.description for t in provider.calls[0].tools if t.name == "codemode")
     assert len(brief.encode()) < 2400
+    for spec in provider.calls[0].tools:
+        if spec.name in {"codemode", "tool_search", "tool_describe"}:
+            assert "mcp_call" not in spec.description
     for term in (
         "tool_describe(name='codemode')",
         "approval",
@@ -287,6 +290,9 @@ def test_proxy_entries_keep_return_contract(
 
     described, called = _results(anyio.run(run))
     assert not described.is_error and not called.is_error
+    brief = next(t.description for t in provider.calls[0].tools if t.name == "codemode")
+    assert "invocation=mcp_call" in brief
+    assert "`mcp_call` returns text" in brief
     detail = json.loads(described.output)
     assert detail["invocation"] == "mcp_call"
     assert detail["callable_name"] == "mcp_call"
@@ -362,11 +368,17 @@ def test_script_proxy_leaves_custom_mcp_call_available(tmp_path: Path) -> None:
     (called,) = _results(anyio.run(run))
     assert not called.is_error and called.target is None
     assert tools.lookup.calls == [{"table": "local"}]
+    brief = next(t.description for t in provider.calls[0].tools if t.name == "codemode")
+    assert "mcp_call(name=" not in brief
+    assert "`mcp_call` returns text" not in brief
     assert tools.query.name in {tool.name for tool in provider.calls[0].tools}
 
 
-def test_script_proxy_handles_keyword_parameters(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_script_proxy_handles_keyword_parameters(tmp_path: Path, legacy: bool) -> None:
     tools = _Tools()
+    if legacy:
+        tools.lookup.name = "tool_search"
     tools.query.input_schema = {"properties": {"from": {"type": "string"}}, "required": ["from"]}
     provider = ScriptedProvider(
         [
@@ -389,6 +401,9 @@ def test_script_proxy_handles_keyword_parameters(tmp_path: Path) -> None:
     (called,) = _results(anyio.run(run))
     assert not called.is_error
     assert tools.query.calls == [{"from": "here"}]
+    if legacy:
+        brief = next(t.description for t in provider.calls[0].tools if t.name == "codemode")
+        assert "tool or parameter names" in brief
 
 
 @pytest.mark.parametrize("presentation", ["codemode_only", "direct_and_codemode"])

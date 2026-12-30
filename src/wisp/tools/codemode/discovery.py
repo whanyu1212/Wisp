@@ -252,9 +252,8 @@ class ToolSearchTool:
         "Search all tools callable from codemode by name, namespace or description. "
         "An empty query lists summaries. A keyword search can include details with complete "
         "schemas, script_receives and guidelines. Reuse them directly. Use tool_describe "
-        "for missing details. Call invocation=function "
-        "tools by callable_name; for invocation=mcp_call use "
-        "mcp_call(name=the exact tool name, arguments={...})."
+        "for missing details. Copy the exact name to describe a match. Use callable_name "
+        "and invocation to call it."
     )
     safety: ToolSafety = "read"
     input_schema: ToolInputSchema = {
@@ -358,8 +357,7 @@ class ToolDescribeTool:
         "schema_path, a JSON Pointer rooted at /input_schema or "
         "/output_schema. Oversized subtrees return paged child paths; follow a path "
         "or next_offset with offset. A returned schema_value is always complete. "
-        "For invocation=mcp_call use mcp_call(name=the exact tool name, arguments={...}); "
-        "input_schema and output_schema describe the target, while the wrapper returns text."
+        "Follow invocation and script_receives for the calling convention and result."
     )
     safety: ToolSafety = "read"
     input_schema: ToolInputSchema = {

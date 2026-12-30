@@ -2721,6 +2721,7 @@ class CodingSession:
             call,
             discoverable=discoverable,
             discovery_tools=readers,
+            mcp_proxy=any(isinstance(candidate, McpCallTool) for candidate in scriptable),
             state=self._script_state.state if self._script_state is not None else None,
             output_store=next(
                 (tool.output_store for tool in scriptable if isinstance(tool, ReadOutputTool)),
