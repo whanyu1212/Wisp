@@ -10042,6 +10042,8 @@ mod tests {
             ("Environment", 1, "✗ ", "environment · exit 1"),
             ("Transport", 1, "✗ ", "transport · exit 1"),
             ("Verification", 101, "✗ ", "verification · exit 101"),
+            ("RPC busy", 1, "✗ ", "rpc busy · exit 1"),
+            ("Native callable", 1, "✗ ", "native callable · exit 1"),
             ("Other", 1, "✗ ", "exit 1"),
         ] {
             let mut transcript = Transcript::default();

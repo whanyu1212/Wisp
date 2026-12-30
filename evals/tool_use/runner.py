@@ -271,6 +271,7 @@ class RunRow:
     shell_exits: int | None = None
     shell_timeouts: int | None = None
     nonzero_exits: int | None = None
+    unclassified_exits: int | None = None
     empty_searches: int | None = None
     environment_exits: int | None = None
     transport_exits: int | None = None
@@ -897,6 +898,7 @@ def _row(
         shell_exits=measured.shell_exits,
         shell_timeouts=measured.shell_timeouts,
         nonzero_exits=measured.nonzero_exits,
+        unclassified_exits=measured.unclassified_exits,
         empty_searches=measured.empty_searches,
         environment_exits=measured.environment_exits,
         transport_exits=measured.transport_exits,

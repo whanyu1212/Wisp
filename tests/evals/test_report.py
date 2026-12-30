@@ -342,3 +342,14 @@ def test_shell_rerun_report_keeps_legacy_gaps() -> None:
     report = build_report(rows)
     assert [score.mean_successful_reruns for score in report.task_scores] == [1, None]
     assert "Successful reruns" in render_markdown(report)
+
+
+def test_unknown_exit_scorecard_preserves_missing_observations() -> None:
+    rows = [
+        _row("a", "passed", rep=1) | {"unclassified_exits": 2},
+        _row("a", "failed", rep=2) | {"unclassified_exits": 0},
+        _row("b", "passed", rep=1),
+    ]
+    report = build_report(rows)
+    assert [s.mean_unclassified_exits for s in report.task_scores] == [1, None]
+    assert "Unclassified exits" in render_markdown(report)

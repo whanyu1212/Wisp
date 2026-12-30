@@ -106,6 +106,14 @@ column counts entire evaluation runs stopped by the runner.
 `empty_searches`, `environment_exits`, `transport_exits` (including rate limits)
 and `verification_exits` count nonzero exits with those backend summaries. An
 unclassified exit still counts toward the total. Repeated polls count once.
+`unclassified_exits` counts nonzero results with no recognized backend label.
+A label can identify just the failing stage. It does not prove a root cause or a
+recovery. Empty searches include complete, empty top-level npm probes. A verification
+plan contributes its single aggregate exit, with individual steps in the nested audit.
+Old rows lacking this field stay unscored. Compare like-for-like workloads and inspect
+the unknown cases alongside pass rate. Run the sanitized replay and negative controls
+with `uv run pytest tests/tools/shell/test_reliability_corpus.py`.
+
 `successful_reruns` counts a foreground nonzero exit followed by a clean zero exit
 with identical arguments in the same context. Empty searches, masked exits and
 managed jobs do not count as recoveries. This measures exit changes only. A rerun

@@ -8,7 +8,11 @@ from enum import StrEnum
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from wisp.tools.shell.verification import CheckDiagnostic, verification_failure
+from wisp.tools.shell.verification import (
+    CheckDiagnostic,
+    captured_cargo_failure,
+    verification_failure,
+)
 
 if TYPE_CHECKING:
     from wisp.events import ToolResultReady
@@ -24,6 +28,10 @@ TIMEOUT_RECOVERY = (
 class ExitHint(StrEnum):
     """Only static text can cross from the supervisor to the model as a hint."""
 
+    CI_FAILED = (
+        "[GitHub reported a failed check. Inspect the failed job on the current head "
+        "before changing code. A failed check is distinct from a transport failure.]"
+    )
     SETTINGS_BUSY = (
         "[Settings require an idle host. Finish active work. On a fresh connection use "
         "get_mcp_status and wait for mcp.status.updated if connecting. Check current "
@@ -160,9 +168,57 @@ def command_diagnostic(
 ) -> ExitHint | CheckDiagnostic | None:
     """Prefer known shell and setup explanations over optional check details."""
     hint = command_exit_hint(command, exit_code, stdout, stderr, incomplete=incomplete)
-    if hint or exit_code in (0, 124, 137, 141, 143) or len(command) > 2048:
+    if hint or exit_code in (0, 124, 137, 141, 143):
         return hint
-    return verification_failure(_status_words(command), stdout, stderr)
+    # An edit can be long. Tokenize only a bounded trailing check, never its Python body.
+    following = _after_python_edit(command)
+    check = command if following is None else following
+    if len(check) > 2048:
+        return None
+    match = _REMOTE_COMMAND.match(check)
+    if (
+        exit_code == 1
+        and match
+        and match["client"] == "gh"
+        and check[match.end() :].startswith("pr checks ")
+        and _GITHUB_STATUS.fullmatch(check[match.end() :])
+        and re.search(r"^[^\t\n]{1,200}\tfail\t[^\t\n]{0,40}\t", stdout[-8192:], re.M)
+    ):
+        return ExitHint.CI_FAILED
+    if exit_code == 101 and (cargo := captured_cargo_failure(check, stdout)):
+        return cargo
+    return verification_failure(_check_words(check), stdout, stderr)
+
+
+def _check_words(command: str) -> list[str]:
+    """Unwrap status sums only when each term was saved from a preceding check."""
+    before, separator, total = command.rpartition("; exit $((")
+    # Reject substitutions before quoted text collapses to a placeholder. The
+    # only admitted arithmetic is a validated sum of saved statuses below.
+    if "$(" in (before if separator else command) or "`" in command:
+        return []
+    if not separator:
+        return _status_words(command)
+    if not total.endswith("))"):
+        return []
+    names = total[:-2].split("+")
+    if not 2 <= len(names) <= 8 or any(not re.fullmatch(r"[a-zA-Z_]\w{0,31}", n) for n in names):
+        return []
+    words = _status_words(before)
+    if words[-3:] == [";", "echo", "ARG"]:
+        # A substitution or literal log excerpt could be the source of the diagnostic.
+        if not re.search(r'; echo "[\w]+=\$\w+(?: \w+=\$\w+){0,7}"$', before):
+            return []
+        words = words[:-3]
+    saved: list[str] = []
+    checks: list[str] = []
+    for word in words:
+        if word.endswith("=$?") and checks[-1:] == [";"]:
+            saved.append(word[:-3])
+            checks.pop()
+        else:
+            checks.append(word)
+    return checks if saved == names else []
 
 
 _PACKAGE_PROBE = re.compile(
@@ -297,6 +353,8 @@ class ShellOutcome(StrEnum):
     PATH = "Missing path?"
     WRAPPER = "Possible timeout"
     SYNTAX = "Shell syntax"
+    BUSY = "RPC busy"
+    NATIVE = "Native callable"
 
 
 def result_outcome(event: ToolResultReady) -> ShellOutcome | None:
@@ -335,6 +393,9 @@ def shell_outcome(hint: ExitHint | CheckDiagnostic | None, code: int) -> ShellOu
         return ShellOutcome.LIMIT if hint is ExitHint.RATE_LIMIT else ShellOutcome.REMOTE
     return {
         ExitHint.EDIT_ASSERTION: ShellOutcome.CHECK,
+        ExitHint.CI_FAILED: ShellOutcome.CHECK,
+        ExitHint.SETTINGS_BUSY: ShellOutcome.BUSY,
+        ExitHint.NATIVE_SOURCE: ShellOutcome.NATIVE,
         ExitHint.EMPTY_PACKAGE: ShellOutcome.EMPTY,
         ExitHint.BROWSER_LOG: ShellOutcome.CHECK,
         ExitHint.EMPTY: ShellOutcome.EMPTY,

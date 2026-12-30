@@ -51,13 +51,17 @@ class CheckDiagnostic:
 
 def _check_commands(words: list[str]) -> list[str]:
     """Only recognize chains consisting entirely of checks and known wrappers."""
-    if words[:4] == ["set", "-o", "pipefail", ";"]:
+    if words[:4] in (["set", "-o", "pipefail", ";"], ["set", "-eo", "pipefail", ";"]):
         words = words[4:]
         if "|" in words:
             tail = words[words.index("|") + 1 :]
+            if tail[:3] == ["tee", "ARG", "|"]:
+                tail = tail[3:]
             if not re.fullmatch(r"tail(?: -(?:n ?)?[0-9]+)?", " ".join(tail)):
                 return []
             words = words[: words.index("|")]
+            if words[-3:] == ["2", ">&", "1"]:
+                words = words[:-3]
     elif words[:3] == ["set", "-e", ";"]:
         words = words[3:]
     if any(w in {"|", "||", "&", "|&", "<", ">", ">>", "<<"} for w in words):
@@ -67,14 +71,17 @@ def _check_commands(words: list[str]) -> list[str]:
     for i, token in enumerate([*words, ";"]):
         if token in {";", "&&"}:
             tool = _runner(words[start:i])
-            if tool is None or tool in tools:
+            if tool is None:
                 return []
-            tools.append(tool)
+            if tool not in tools:
+                tools.append(tool)
             start = i + 1
     return tools
 
 
 def _runner(words: list[str]) -> str | None:
+    while words and re.fullmatch(r"[A-Z_][A-Z0-9_]*=(?:ARG|[01])", words[0]):
+        words = words[1:]
     if words[:1] in (["timeout"], ["gtimeout"]) and len(words) >= 2:
         if not re.fullmatch(r"\d+[smhd]?", words[1]):
             return None
@@ -153,6 +160,51 @@ def _lint(tool: str, output: str) -> CheckDiagnostic | None:
     return None
 
 
+# Keep the path until the reader is matched. Replacing quoted arguments with
+# placeholders first would make evidence from an unrelated log indistinguishable.
+_CAPTURED_TEST = re.compile(
+    r"(?:set -o pipefail; |cargo fmt --all && )?(?:g?timeout \d+[smhd]? )?"
+    r"cargo test(?: [\w./:-]+)* > "
+    r'(?P<log>"(?:\$[A-Za-z_]\w*/)?[\w./-]+") 2>&1; (?P<var>[A-Za-z_]\w*)=\$\?; '
+    r"(?:tail -\d+ (?P=log)|"
+    r"if \[ -f (?P=log) \]; then grep (?:-E '[^'\n]+'|[\w.-]+) (?P=log)"
+    r"(?: \| cut -c1-\d+ \| sed -n '1,\d+p')?; fi)"
+    r"; exit \$(?P=var)"
+)
+
+
+def captured_cargo_failure(command: str, stdout: str) -> CheckDiagnostic | None:
+    """Use only explicit failed totals from the same redirected Cargo test log."""
+    if not _CAPTURED_TEST.fullmatch(command):
+        return None
+    if counts := _counts("cargo", _SGR.sub("", stdout[-16384:])):
+        return CheckDiagnostic("cargo", "", counts=counts)
+    return None
+
+
+def _pytest_chain(words: list[str]) -> bool:
+    """Recognize checks followed by Git housekeeping after a successful pytest."""
+    if "&&" not in words or any(t in words for t in {";", "||", "|", "&", "<", ">", ">&"}):
+        return False
+    start = 0
+    for i, token in enumerate([*words, "&&"]):
+        if token != "&&":
+            continue
+        part = words[start:i]
+        if start == 0:
+            if _runner(part) != "pytest":
+                return False
+        elif _runner(part) not in {"ruff", "mypy"} and part[:2] not in (
+            ["git", "fetch"],
+            ["git", "merge-base"],
+            ["git", "add"],
+            ["git", "diff"],
+        ):
+            return False
+        start = i + 1
+    return True
+
+
 def verification_failure(words: list[str], stdout: str, stderr: str) -> CheckDiagnostic | None:
     """Extract one compact diagnostic from a recognized, already failed check.
 
@@ -165,6 +217,11 @@ def verification_failure(words: list[str], stdout: str, stderr: str) -> CheckDia
         CheckDiagnostic | None: Selected evidence or None for ambiguous output.
     """
     tools = _check_commands(words)
+    if not tools and _pytest_chain(words):
+        for stream in (stderr, stdout):
+            output = _SGR.sub("", stream[-16384:])
+            if _counts("pytest", output) and (failure := _extract("pytest", output)):
+                return failure
     if not tools:
         return None
     for stream in (stderr, stdout):
