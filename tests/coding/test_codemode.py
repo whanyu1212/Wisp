@@ -564,6 +564,9 @@ def test_on_demand_falls_back_when_a_custom_tool_owns_search(tmp_path: Path) -> 
     assert {"mcp_search", "mcp_describe", "mcp_call", "tool_search", CODEMODE} <= offered
     assert "tool_describe" not in offered
     assert "mcp_search" in " ".join(message.content for message in provider.calls[0].messages)
+    brief = next(t.description for t in provider.calls[0].tools if t.name == CODEMODE)
+    assert "mcp_call(name=..., arguments=...)" in brief
+    assert "`mcp_call` returns text, which is not necessarily JSON" in brief
 
 
 def test_on_demand_scripts_call_catalog(tmp_path: Path) -> None:
@@ -954,7 +957,7 @@ def test_description_explains_script_contract() -> None:
     assert "statically type-checked before running" in description
     assert "annotate heterogeneous containers" in description
     assert "text or typed structured data" in description
-    assert "`mcp_call` returns text, which is not necessarily JSON" in description
+    assert "mcp_call" not in description
     assert "Keep full results in local variables" in description
     assert "small IDs, counts or short summaries" in description
     assert "resuming the same branch after restart" in description
@@ -1375,7 +1378,7 @@ def test_script_end_cancels_calls(ending: str, fan_out: str) -> None:
 
 
 def test_unscriptable_names_left_out() -> None:
-    """A tool whose name is not a Python identifier stays reachable only through mcp_call."""
+    """An unscriptable name alone does not grant a proxy."""
 
     tool = CodemodeTool(
         [_Tool("lookup")],
@@ -1384,7 +1387,7 @@ def test_unscriptable_names_left_out() -> None:
     )
 
     assert tool.tool_names == ("lookup", "mcp__db__query")
-    assert "mcp_call(name=..., arguments=...)" in tool.description
+    assert "mcp_call" not in tool.description
 
 
 async def _echo(name: str, arguments: object) -> NestedCallResult:

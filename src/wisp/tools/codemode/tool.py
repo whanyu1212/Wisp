@@ -273,6 +273,7 @@ class CodemodeTool:
         state: ScriptState | None = None,
         output_store: OutputStore | None = None,
         discovery_tools: Sequence[Tool] = (),
+        mcp_proxy: bool = False,
     ) -> None:
         """Offer ``tools`` to scripts, running each call a script makes with ``call``.
 
@@ -293,6 +294,8 @@ class CodemodeTool:
                 None leaves truncated output unrecoverable.
             discovery_tools (Sequence[Tool]): Per-run catalog readers, offered beside
                 codemode and callable from scripts without granting target permissions.
+            mcp_proxy (bool): Whether the run provides the MCP proxy. A custom
+                tool with the same name uses its own calling convention.
         """
 
         self.discovery_tools = tuple(discovery_tools)
@@ -322,6 +325,7 @@ class CodemodeTool:
             result_prefix=self._prefix,
             discoverable=bool(found),
             unified_discovery=bool(discovery_tools),
+            mcp_proxy=mcp_proxy,
         )
         declarations = [
             declaration
@@ -594,6 +598,7 @@ def _description(
     result_prefix: str,
     discoverable: bool = False,
     unified_discovery: bool = False,
+    mcp_proxy: bool = False,
 ) -> str:
     """Describe the tool, naming the tools a script may call.
 
@@ -609,7 +614,7 @@ def _description(
         "name with keyword arguments only. No tools module, files, network or third-party "
         "packages. Prefer comprehensions and f-strings. Import json, re or asyncio as needed.",
         "Tools return text or typed structured data. Use the named function when available. "
-        "`mcp_call` returns text, which is not necessarily JSON. Only use json.loads for "
+        "Only use json.loads for "
         f"documented JSON. Text up to {_kib(SCRIPT_RESULT_LIMITS.max_bytes)}. "
         f"`{INCOMPLETE_MARKER}` means partial.",
         "A failed tool raises RuntimeError. To inspect errors use "
@@ -627,13 +632,23 @@ def _description(
         f"Limits: {limits.max_calls} external calls, {limits.wall_seconds:g} seconds and "
         f"{_kib(limits.max_printed_bytes)} combined printed/final output per script.",
     ]
+    if mcp_proxy:
+        condition = (
+            "For invocation=mcp_call"
+            if unified_discovery
+            else "For MCP tool or parameter names that are invalid in Python"
+        )
+        lines.append(
+            f"{condition} use mcp_call(name=..., arguments=...). "
+            "`mcp_call` returns text, which is not necessarily JSON."
+        )
     if unified_discovery:
         lines.extend(
             [
                 "Use tool_search(query=...) for unknown names. Reuse match details or call "
                 "tool_describe(name=...) for missing details. Both also work in scripts. "
                 "Check required_args and script_receives. Follow schema_path for omitted schemas. "
-                "For invocation=mcp_call use mcp_call(name=..., arguments={...}).",
+                "Copy exact names from search results. Search again for missing names.",
                 "Example: hits = await tool_search(query='issues')\n"
                 "[t['name'] for t in hits['tools']]",
                 "For concurrency, error fields, state and Python limitations see "
@@ -660,8 +675,7 @@ def _description(
             "",
             "An eligible MCP tool that mcp_search finds is callable too, by its full name "
             "(such as mcp__server__tool_name), when that name and its parameters are "
-            "Python identifiers; call any other through mcp_call(name=..., "
-            "arguments=...). Calls by name are type-checked: mcp_describe shows a tool's "
+            "Python identifiers. Calls by name are type-checked. mcp_describe shows a tool's "
             "parameter types, and what a script calling it receives when that is not text.",
         ]
     return "\n".join(lines)
