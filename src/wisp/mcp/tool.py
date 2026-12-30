@@ -124,7 +124,10 @@ class McpTool:
         except UnicodeEncodeError:
             raise ToolError(_INVALID_TEXT_CONTENT) from None
         if result.is_error:
-            if hint := validation_hint(bounded.text, arguments):
+            # The MCP SDK can wrap the tool's validation error. Match only the
+            # invoked name, and keep the original output intact for the caller.
+            message = bounded.text.removeprefix(f"Error executing tool {self.remote_name}: ")
+            if hint := validation_hint(message, arguments):
                 context.mcp_schema_memory.remember(self, hint)
                 raise ToolError(bounded.text, failure_code="invalid_arguments", recovery_hint=hint)
             raise ToolError(bounded.text or "MCP tool reported an error")

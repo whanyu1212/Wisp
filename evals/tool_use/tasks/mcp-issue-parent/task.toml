@@ -1,0 +1,10 @@
+id = "mcp-issue-parent"
+title = "Look up a parent through a discovered relationship and a separate retrieval tool"
+tags = ["mcp"]
+opt_in = true
+prompt = "Inspect the tracker Issue schema. List the single issue that isn't canceled using a status type filter. Select only its ID and the ID of its parent through a nested selection. Retrieve that parent by ID and write just its human-readable identifier to ANSWER.txt."
+verify = "{python} {task}/verify.py"
+timeout_seconds = 240
+max_tool_iterations = 18
+tools = ["write", "read"]
+mcp_servers = ["tracker"]

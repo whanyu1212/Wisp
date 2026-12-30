@@ -607,3 +607,29 @@ def test_unresolved_missing_and_denied_mcp_calls_are_not_repeats() -> None:
     assert metrics.mcp_attempts == metrics.mcp_errors == 4
     assert metrics.mcp_argument_errors == 2
     assert metrics.mcp_repeated_argument_errors == 0
+
+
+def test_mcp_denials_and_unreachable_targets_are_separate() -> None:
+    denied = NestedToolCall(
+        call_id="blocked",
+        name="mcp__db__drop",
+        is_error=True,
+        failure_code="approval_denied",
+        error="denied",
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        duration_ms=1,
+    )
+    events = [
+        ToolResultReady(
+            call_id="script", name="codemode", output="", is_error=False, nested_calls=(denied,)
+        ),
+        ToolResultReady(
+            call_id="missing",
+            name="mcp_call",
+            output="missing",
+            is_error=True,
+            failure_code="unknown_tool",
+        ),
+    ]
+    metrics = measure(events)
+    assert (metrics.mcp_errors, metrics.mcp_denials, metrics.mcp_unknown_tools) == (2, 1, 1)

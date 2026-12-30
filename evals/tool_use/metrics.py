@@ -81,6 +81,8 @@ class RunMetrics:
         proxied_argument_errors (int): Proxied calls classified as invalid arguments.
         mcp_attempts (int): Observed MCP results, including recorded nested calls.
         mcp_errors (int): Failed MCP attempts, including denials.
+        mcp_denials (int): Failed MCP attempts blocked by policy or approval.
+        mcp_unknown_tools (int): MCP attempts targeting unavailable tools.
         mcp_argument_errors (int): MCP attempts classified as invalid arguments.
         mcp_repeated_argument_errors (int): Rejections of identical arguments for
             the same resolved target since a reset or a different outcome.
@@ -127,6 +129,8 @@ class RunMetrics:
     proxied_argument_errors: int = 0
     mcp_attempts: int = 0
     mcp_errors: int = 0
+    mcp_denials: int = 0
+    mcp_unknown_tools: int = 0
     mcp_argument_errors: int = 0
     mcp_repeated_argument_errors: int = 0
     scripts: int = 0
@@ -282,6 +286,8 @@ def _record_mcp(
         return
     metrics.mcp_attempts += 1
     metrics.mcp_errors += result.is_error
+    metrics.mcp_denials += result.failure_code in ("policy_denied", "approval_denied")
+    metrics.mcp_unknown_tools += result.failure_code == "unknown_tool"
     invalid = result.failure_code == "invalid_arguments"
     metrics.mcp_argument_errors += invalid
     if arguments is None:

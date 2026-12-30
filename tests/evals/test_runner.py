@@ -410,6 +410,7 @@ def test_codemode_run_offers_tool(tmp_path: Path, codemode: str, presentation: s
     assert ("codemode" in setup.tool_names) is (codemode == "python")
     assert (row.status, row.codemode) == ("passed", codemode)
     assert row.codemode_presentation == presentation
+    assert row.codemode_offered is (codemode == "python")
     if codemode == "python" and presentation == "codemode_only":
         assert set(setup.tool_names) == {"codemode", "tool_search", "tool_describe"}
     else:
