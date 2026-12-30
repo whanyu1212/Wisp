@@ -1,14 +1,18 @@
 //! Small, non-executing subset of TeX for terminal prose. Unknown syntax stays literal.
 
-use super::{BlockRenderer, Event, Range, UnicodeWidthStr};
+use super::{BlockRenderer, Event, Range, Tag, TagEnd, UnicodeWidthStr};
 
 const MAX_FORMULA: usize = 4096;
 const MAX_DEPTH: usize = 12;
 
 pub(super) fn prose(event: &Event<'_>, quoted: bool) -> bool {
     // A quote's next line has a source-only `>` prefix. Never treat that as a comparison.
-    matches!(event, Event::Text(_))
-        || (!quoted && matches!(event, Event::SoftBreak | Event::HardBreak))
+    matches!(
+        event,
+        Event::Text(_)
+            | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough)
+    ) || (!quoted && matches!(event, Event::SoftBreak | Event::HardBreak))
 }
 
 struct Formula<'a> {
@@ -50,7 +54,7 @@ fn next_formula<'a>(
         if missing.contains(&close) {
             continue;
         }
-        let Some(end) = tail.find(close) else {
+        let Some(end) = closing_marker(tail, close) else {
             missing.push(close);
             continue;
         };
@@ -72,15 +76,27 @@ fn next_formula<'a>(
     None
 }
 
+fn closing_marker(tail: &str, marker: &str) -> Option<usize> {
+    // Look at each possible start, including overlapping "$$" after an escaped dollar.
+    tail.match_indices(marker.as_bytes()[0] as char)
+        .find_map(|(at, _)| {
+            if !tail[at..].starts_with(marker) {
+                return None;
+            }
+            let escaped = tail[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+            (!escaped).then_some(at)
+        })
+}
+
 // Avoid pairing prices and shell variable sigils in coding discussions.
 fn inline_dollars(body: &str, after: &str) -> bool {
     !body.is_empty()
         && body.trim() == body
         && !body.contains('\n')
-        && !body.ends_with('\\')
-        && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '{')
+        && !body.ends_with(['\\', '/', ':', '+', '-', '*', '='])
+        && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '('))
         && (!body.starts_with(|c: char| c.is_ascii_digit())
-            || body.contains(['+', '=', '^', '/', '*']))
+            || (!after.starts_with('\\') && body.contains(['+', '=', '^', '/', '*'])))
 }
 
 // Pulldown splits escaped delimiters across text events and removes their backslashes.
@@ -93,8 +109,20 @@ pub(super) fn render(
     source: &str,
     standalone: bool,
 ) -> Option<String> {
-    let first = events.first()?.1.start;
-    let last = events.last()?.1.end;
+    // Emphasis tags have the range of the whole phrase, even across code or links.
+    // Only their own marker belongs to this run.
+    let (first_event, first_range) = events.first()?;
+    let first = if matches!(first_event, Event::End(_)) {
+        first_range.end - 1
+    } else {
+        first_range.start
+    };
+    let (last_event, last_range) = events.last()?;
+    let last = if matches!(last_event, Event::Start(_)) {
+        last_range.start + 1
+    } else {
+        last_range.end
+    };
     let start = if first > 0 && source.as_bytes()[first - 1] == b'\\' {
         first - 1
     } else {
@@ -148,6 +176,21 @@ fn emit_until(
     base: usize,
 ) {
     while let Some(((event, range), tail)) = pending.split_first() {
+        if matches!(event, Event::Start(_) | Event::End(_)) {
+            let marker = if matches!(event, Event::End(_)) {
+                range.end - 1
+            } else {
+                range.start
+            };
+            if marker >= keep.end {
+                break;
+            }
+            // Keep the style stack balanced. Pairs inside a formula cancel before
+            // the next text event, without swallowing operators from its source.
+            renderer.render_event(event, range, base);
+            *pending = tail;
+            continue;
+        }
         if range.start >= keep.end {
             break;
         }
@@ -355,9 +398,27 @@ mod tests {
 
     #[test]
     fn dollars_in_shell_variables_and_prices_leave_following_math_alone() {
+        assert_eq!(render(r"**$5** ($\sqrt{25}$)"), "$5 (√(25))");
+        for shell in ["$HOME/$(pwd)", "$HOME/$?", "$PATH:$1", "$PWD/"] {
+            assert_eq!(render(shell), shell);
+        }
         assert_eq!(render(r"Use $HOME/bin:$PATH"), "Use $HOME/bin:$PATH");
         assert_eq!(render(r"Pay $5. Compute \(x^2\)."), "Pay $5. Compute x².");
         assert_eq!(render(r"\(a / \frac{b}{c}\)"), "a / ((b) / (c))");
+    }
+
+    #[test]
+    fn operators_inside_math_are_not_markdown() {
+        assert_eq!(
+            render(r"**Before** \(a*b*c\) and $a*b*c$ *after*"),
+            "Before a*b*c and a*b*c after"
+        );
+        assert_eq!(render(r"**$x^2$ and `$z^2$`** $y^2$"), "x² and $z^2$ y²");
+    }
+
+    #[test]
+    fn escaped_dollars_are_not_closing_markers() {
+        assert_eq!(render(r"$\text{Price: \$5}$"), "Price: $5");
     }
 
     #[test]
