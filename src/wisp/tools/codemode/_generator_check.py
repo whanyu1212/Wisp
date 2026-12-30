@@ -9,26 +9,28 @@ import sys
 from collections.abc import Iterator
 
 
-def _may_handle_type_error(handler: ast.ExceptHandler) -> bool:
+def _may_handle_type_error(handler: ast.ExceptHandler, bound: set[str]) -> bool:
     """Defer aliases and complex exception handlers to the worker.
 
     Args:
         handler (ast.ExceptHandler): Handler protecting a candidate expression.
+        bound (set[str]): Names the script can rebind at module level.
 
     Returns:
         bool: Whether this handler might catch the iterator mismatch.
     """
-    if not isinstance(handler.type, ast.Name):
+    if not isinstance(handler.type, ast.Name) or handler.type.id in bound:
         return True
     kind = vars(builtins).get(handler.type.id)
     return not isinstance(kind, type) or issubclass(TypeError, kind)
 
 
-def _children(node: ast.AST) -> Iterator[ast.AST]:
+def _children(node: ast.AST, bound: set[str]) -> Iterator[ast.AST]:
     """Visit module-level expressions that can run outside a TypeError handler.
 
     Args:
         node (ast.AST): Parent whose execution context controls the child nodes.
+        bound (set[str]): Names the script can rebind at module level.
 
     Yields:
         ast.AST: Candidate children in the same scope.
@@ -36,7 +38,12 @@ def _children(node: ast.AST) -> Iterator[ast.AST]:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
         # A caller can catch the exception, or never invoke the function at all.
         return
-    if isinstance(node, (ast.Try, ast.TryStar)) and any(map(_may_handle_type_error, node.handlers)):
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        # Only the outer iterable runs in this scope. The body can shadow next.
+        yield node.generators[0].iter
+    elif isinstance(node, (ast.Try, ast.TryStar)) and any(
+        _may_handle_type_error(handler, bound) for handler in node.handlers
+    ):
         yield from node.handlers
         yield from node.orelse
         yield from node.finalbody
@@ -68,7 +75,12 @@ def _generator_line(source: str) -> int | None:
         # Validate context-sensitive syntax (e.g. a stray break) without running code.
         compile(tree, "main.py", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, dont_inherit=True)
         scope = symtable.symtable(source, "main.py", "exec")
-        if "next" not in scope.get_identifiers() or scope.lookup("next").is_local():
+        bound = {
+            symbol.get_name()
+            for symbol in scope.get_symbols()
+            if symbol.is_local() or symbol.is_assigned() or symbol.is_imported()
+        }
+        if "next" in bound:
             return None
     except (SyntaxError, ValueError, RecursionError):
         # Monty owns syntax diagnostics, including differences from host Python.
@@ -86,7 +98,7 @@ def _generator_line(source: str) -> int | None:
             and isinstance(node.args[0], ast.GeneratorExp)
         ):
             return node.lineno
-        pending.extend(reversed(list(_children(node))))
+        pending.extend(reversed(list(_children(node, bound))))
     return None
 
 

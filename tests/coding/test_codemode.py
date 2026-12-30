@@ -2084,6 +2084,7 @@ matches = [row for row in rows if row.get("id") == 3]
     [
         ("next(x for x in [1])", 2),
         ("next((x for x in []), None)", 2),
+        ("[item for item in next(xs for xs in [[1]])]", 2),
         ("def pick(next): return next()\nnext(x for x in [1])", 3),
         ("try:\n    next(x for x in [1])\nexcept ValueError: pass", 3),
         ("next(\n    (x for x in [1] if x),\n    0,\n)", 2),
@@ -2114,8 +2115,12 @@ def test_generator_preflight_prevents_earlier_tool_calls(expression: str, line: 
         "next(iter([x for x in [42]]), None)",
         "def next(xs):\n    return 42\nnext(x for x in [1])",
         "def pick(next):\n    return next(x for x in [1])\npick(lambda xs: 42)",
+        "next(iter([1]))\ndef first(xs): return 42\n"
+        "[next(x for x in [1]) for next in [first] if False]\n42",
+        "[next(x for x in [1]) for _ in []]\n42",
         "try:\n    next(x for x in [1])\nexcept TypeError:\n    print(42)",
         "handler = TypeError\ntry: next(x for x in [1])\nexcept handler: print(42)",
+        "ValueError = TypeError\ntry: next(x for x in [1])\nexcept ValueError: print(42)",
         "if False:\n    next(x for x in [1])\n42",
         "next(x for x in [1]) if False else 42",
         "42 or next(x for x in [1])",
