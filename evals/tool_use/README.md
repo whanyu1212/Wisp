@@ -96,6 +96,17 @@ A proxied `mcp_call` counts under the MCP tool it ran, so both exposure modes co
 way; rows also record the exposure, the number of proxied calls, and how many of them were
 rejected for their arguments.
 
+The MCP table counts completed direct and proxied calls plus nested results
+recorded by Code Mode or subagents. `mcp_attempts` excludes omitted child records
+and calls without a final result. `mcp_errors` includes denials. Only structured
+`invalid_arguments` errors contribute to `mcp_argument_errors`. The subset
+`mcp_repeated_argument_errors` counts the same resolved tool rejecting identical
+arguments again, ignoring object key order. A different outcome for that request,
+a new run, an injected message or completed compaction resets the comparison.
+Unresolved targets and omitted arguments cannot establish a repeat. A corrected
+query hitting a second constraint is a new failure. Earlier rows without these
+counts are excluded. The scorecard stores counts only.
+
 `shell_exits` counts bash tool results with a recorded status, including zero.
 `shell_timeouts` counts explicit Wisp timeouts in tool results, including managed lifetimes.
 Each metric counts a managed process once across repeated polls. Jobs without a terminal

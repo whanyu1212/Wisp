@@ -56,6 +56,10 @@ def _run(
         "proxied_calls": 0,
         "proxied_errors": 0,
         "proxied_argument_errors": 0,
+        "mcp_attempts": 5,
+        "mcp_errors": 3,
+        "mcp_argument_errors": 3,
+        "mcp_repeated_argument_errors": 1,
         "run_dir": "a/b/rep1",
         "error": None,
         "credential_source": "stored",
@@ -298,9 +302,14 @@ def test_baseline_tolerates_older_rows() -> None:
         "proxied_calls",
         "proxied_errors",
         "proxied_argument_errors",
+        "mcp_attempts",
+        "mcp_errors",
+        "mcp_argument_errors",
+        "mcp_repeated_argument_errors",
     ):
         row.pop(newer, None)
 
     (run,) = baseline_document([row], label="old", date="2026-11-08", suite={})["runs"]  # type: ignore[misc]
 
     assert "proxied_calls" not in run and run["task"] == "a"
+    assert "mcp_attempts" not in run

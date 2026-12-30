@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -18,6 +18,7 @@ from wisp.events import (
     ErrorEvent,
     KnownWispEvent,
     MessageCompleted,
+    NestedToolCall,
     ProviderRetrying,
     QueueMessageInjected,
     RunOutcome,
@@ -77,8 +78,12 @@ class RunMetrics:
         proxied_errors (int): `mcp_call` calls that failed for any reason: Wisp's
             pre-check, an unknown name, or the server rejecting them. The measure
             of whether proxied calls are harder to get right than direct ones.
-        proxied_argument_errors (int): The subset Wisp's pre-check rejected
-            because a required parameter was missing or arguments were not an object.
+        proxied_argument_errors (int): Proxied calls classified as invalid arguments.
+        mcp_attempts (int): Observed MCP results, including recorded nested calls.
+        mcp_errors (int): Failed MCP attempts, including denials.
+        mcp_argument_errors (int): MCP attempts classified as invalid arguments.
+        mcp_repeated_argument_errors (int): Rejections of identical arguments for
+            the same resolved target since a reset or a different outcome.
         scripts (int): `codemode` calls. Each counts once in ``tool_calls``, however
             many calls its script made.
         failed_scripts (int): `codemode` calls that failed: a script that did not
@@ -120,6 +125,10 @@ class RunMetrics:
     proxied_calls: int = 0
     proxied_errors: int = 0
     proxied_argument_errors: int = 0
+    mcp_attempts: int = 0
+    mcp_errors: int = 0
+    mcp_argument_errors: int = 0
+    mcp_repeated_argument_errors: int = 0
     scripts: int = 0
     failed_scripts: int = 0
     script_failures: Counter[str] = field(default_factory=Counter)
@@ -165,6 +174,7 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
     metrics = RunMetrics()
     # Calls made so far, by the script or subagent call that made them.
     nested_by_parent: Counter[str] = Counter()
+    mcp_rejections: set[tuple[str, str]] = set()
     pending_reruns: set[str] = set()
     counted_exits: set[str] = set()
     counted_timeouts: set[str] = set()
@@ -176,11 +186,16 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
         ):
             calls.clear()
             failures.clear()
+            mcp_rejections.clear()
             pending_reruns.clear()
         if isinstance(event, ToolExecutionStarted):
             calls[event.call_id] = event
         elif isinstance(event, ToolResultReady):
             started = calls.pop(event.call_id, None)
+            arguments = started.arguments if started and started.name == event.name else None
+            _record_mcp(metrics, event, arguments, mcp_rejections)
+            for child in event.nested_calls:
+                _record_mcp(metrics, child, child.arguments, mcp_rejections)
             if started is not None and started.name == event.name:
                 metrics.repeated_failures += _repeated_failure(started, event, failures)
                 if event.name == "bash":
@@ -253,6 +268,35 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
         elif isinstance(event, ErrorEvent):
             metrics.errors.append(event.message)
     return metrics
+
+
+def _record_mcp(
+    metrics: RunMetrics,
+    result: ToolResultReady | NestedToolCall,
+    arguments: Mapping[str, object] | None,
+    rejected: set[tuple[str, str]],
+) -> None:
+    """Count only final observations and compare resolved arguments in memory."""
+
+    if result.name != MCP_CALL and not result.name.startswith("mcp__"):
+        return
+    metrics.mcp_attempts += 1
+    metrics.mcp_errors += result.is_error
+    invalid = result.failure_code == "invalid_arguments"
+    metrics.mcp_argument_errors += invalid
+    if arguments is None:
+        return
+    if result.name == MCP_CALL:
+        if not result.target or "arguments" not in arguments:
+            return
+        key = (result.target, json.dumps(arguments["arguments"], sort_keys=True))
+    else:
+        key = (result.name, json.dumps(arguments, sort_keys=True))
+    if invalid:
+        metrics.mcp_repeated_argument_errors += key in rejected
+        rejected.add(key)
+    else:
+        rejected.discard(key)
 
 
 def _first_observation(result: ToolResultReady, counted: set[str]) -> bool:
