@@ -16,6 +16,7 @@ from wisp.tool_types import ToolSafety
 from wisp.tools.base import Tool, ToolArguments, ToolInputSchema
 from wisp.tools.codemode.result_types import result_type, script_receives
 from wisp.tools.context import ToolContext
+from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
 
 TOOL_SEARCH = "tool_search"
@@ -25,7 +26,6 @@ DEFAULT_SEARCH_RESULTS = 8
 MAX_SEARCH_RESULTS = 20
 MAX_DISCOVERY_BYTES = 16_384
 _MAX_SUMMARY_CHARS = 240
-_WORD = re.compile(r"[^\W_]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,20 +71,10 @@ class ToolCatalog:
 
         if not query.strip():
             return self.entries
-        words = set(_WORD.findall(query.casefold()))
+        ranking = ToolQuery(query)
         scored: list[tuple[int, int, DiscoveryEntry]] = []
         for position, entry in enumerate(self.entries):
-            name = entry.name.casefold()
-            name_words = set(_WORD.findall(name))
-            namespace_words = set(_WORD.findall(entry.namespace.casefold()))
-            description_words = set(_WORD.findall(entry.tool.description.casefold()))
-            score = sum(
-                3 * (word in name_words)
-                + (word in name)
-                + 2 * (word in namespace_words)
-                + (word in description_words)
-                for word in words
-            )
+            score = ranking.score(entry.tool, entry.namespace, entry.tool.description)
             if score:
                 scored.append((-score, position, entry))
         return tuple(entry for _score, _position, entry in sorted(scored))
@@ -215,13 +205,18 @@ class ToolSearchTool:
             "next_offset": None,
         }
         for entry in matches[offset : offset + limit]:
-            summary = (entry.tool.description.splitlines() or [""])[0].strip()
+            summary = tool_summary(entry.tool.description)
             record = _metadata(entry)
             record["summary"] = summary[:_MAX_SUMMARY_CHARS]
+            if guidance := schema_guidance(entry.tool, self._catalog.entries):
+                record["guidelines"] = list(guidance)
             if len(summary) > _MAX_SUMMARY_CHARS:
                 record["summary_omitted_chars"] = len(summary) - _MAX_SUMMARY_CHARS
             summaries.append(record)
-            payload["next_offset"] = offset + len(summaries)
+            next_offset = offset + len(summaries)
+            payload["next_offset"] = next_offset if next_offset < len(matches) else None
+            if "guidelines" in record and _size(payload) > budget:
+                record.pop("guidelines")
             if _size(payload) > budget:
                 record.pop("summary", None)
                 record["summary_omitted_chars"] = len(summary)
@@ -333,7 +328,7 @@ class ToolDescribeTool:
             )
         payload.update(
             description=entry.tool.description,
-            guidelines=list(entry.guidelines),
+            guidelines=[*schema_guidance(entry.tool, self._catalog.entries), *entry.guidelines],
             **schemas,
             script_receives=receives,
             result_type=returns.kind if returns is not None else "text",

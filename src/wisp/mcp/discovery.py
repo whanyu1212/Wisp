@@ -12,7 +12,6 @@ would have exposed, so the proxy can reach nothing a direct call could not.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
@@ -21,6 +20,7 @@ from wisp.tool_types import ToolSafety
 from wisp.tools.base import Tool, ToolArguments, ToolInputSchema, ToolPromptMetadata
 from wisp.tools.codemode.result_types import script_receives
 from wisp.tools.context import ToolContext
+from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.truncation import truncate_text
 
@@ -31,9 +31,6 @@ DISCOVERY_TOOL_NAMES = (MCP_SEARCH, MCP_DESCRIBE, MCP_CALL)
 
 DEFAULT_SEARCH_RESULTS = 8
 MAX_SEARCH_RESULTS = 20
-# The prefix `adapt_mcp_tool` puts on every description; results show the rest.
-_DESCRIPTION_PREFIX = re.compile(r"^MCP server [a-z0-9-]+: ")
-_WORD = re.compile(r"[a-z0-9]+")
 
 
 @runtime_checkable
@@ -78,8 +75,7 @@ class CatalogEntry:
     def summary(self) -> str:
         """The description's first line, without the `MCP server X:` prefix."""
 
-        first_line = (self.tool.description.splitlines() or [""])[0]
-        return _DESCRIPTION_PREFIX.sub("", first_line).strip()
+        return tool_summary(self.tool.description)
 
     @property
     def parameters(self) -> tuple[tuple[str, bool], ...]:
@@ -147,19 +143,10 @@ class McpCatalog:
     def search(self, query: str, *, limit: int) -> tuple[CatalogEntry, ...]:
         """Rank entries by the query's words: name matches weigh most, then server and summary."""
 
-        words = set(_WORD.findall(query.lower()))
+        ranking = ToolQuery(query)
         scored: list[tuple[int, int, CatalogEntry]] = []
         for position, entry in enumerate(self.entries):
-            name_words = set(_WORD.findall(entry.tool.remote_name.lower()))
-            server_words = set(_WORD.findall(entry.server))
-            summary_words = set(_WORD.findall(entry.summary.lower()))
-            score = sum(
-                3 * (word in name_words)
-                + (word in entry.tool.remote_name.lower())
-                + 2 * (word in server_words)
-                + (word in summary_words)
-                for word in words
-            )
+            score = ranking.score(entry.tool, entry.server, entry.summary)
             if score:
                 scored.append((-score, position, entry))
         return tuple(entry for _score, _position, entry in sorted(scored)[:limit])
@@ -266,7 +253,10 @@ class McpSearchTool:
                 context,
             )
         lines = [f"{len(matches)} of {len(self._catalog.entries)} MCP tools match {query!r}:"]
-        lines.extend(_search_line(entry) for entry in matches)
+        for entry in matches:
+            lines.append(
+                " ".join((_search_line(entry), *schema_guidance(entry.tool, self._catalog.entries)))
+            )
         lines.append(
             f'Run one with {MCP_CALL} {{"name": ..., "arguments": {{...}}}}; '
             f"{MCP_DESCRIBE} gives its full schema."
@@ -303,6 +293,7 @@ class McpDescribeTool:
         lines = [
             f"{entry.name} (server {entry.server}"
             f"{', disconnected' if not entry.connected else ''})",
+            *schema_guidance(entry.tool, self._catalog.entries),
             entry.tool.description,
             "Input schema: "
             + json.dumps(entry.tool.input_schema, ensure_ascii=False, separators=(",", ":")),
