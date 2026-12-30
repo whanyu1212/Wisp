@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from wisp.tools.context import ToolContext
-from wisp.tools.shell.diagnostics import command_exit_hint
+from wisp.tools.shell.diagnostics import ExitHint, ShellOutcome, command_exit_hint, shell_outcome
 from wisp.tools.shell.tool import BashTool
 
 pytestmark = pytest.mark.process
@@ -206,3 +206,66 @@ def test_prior_banner_cannot_establish_broken_pipe() -> None:
 def test_literal_regex_backslashes_do_not_hide_search_status() -> None:
     hint = command_exit_hint(r"rg '\bneedle\b' src", 1, "", "")
     assert hint and "no matches" in hint
+
+
+_FLAG_ERROR = "unknown flag: --compact\n\nUsage:  gh pr checks [<number>] [flags]\n"
+_JQ_ERROR = "failed to parse jq expression (line 1, column 12)\n    {name}}"
+_SPAWN_ERROR = "terminal-browser: spawn wezterm ENOENT\n"
+
+
+@pytest.mark.parametrize(
+    ("command", "stderr", "advice", "outcome"),
+    [
+        (
+            'terminal-browser open "$WISP_SCRATCH_DIR/page" --split right',
+            _SPAWN_ERROR,
+            "PATH",
+            ShellOutcome.SETUP,
+        ),
+        (
+            "gh pr checks 42 --watch --interval 20 --compact",
+            _FLAG_ERROR,
+            "--help",
+            None,
+        ),
+        ("gh pr view 42 --json name --jq '{name}'}", _JQ_ERROR, "--json", None),
+        (
+            "timeout 30 gh pr view 42 --json name -q '.name | select(.)}'",
+            _JQ_ERROR,
+            "--json",
+            None,
+        ),
+    ],
+)
+def test_client_failure(
+    command: str, stderr: str, advice: str, outcome: ShellOutcome | None
+) -> None:
+    hint = command_exit_hint(command, 1, "", stderr)
+    assert isinstance(hint, ExitHint) and advice in hint
+    assert shell_outcome(hint, 1) == outcome
+    assert "wezterm" not in hint and "--compact" not in hint
+    assert command_exit_hint(command, 0, "", stderr) is None
+    assert command_exit_hint(command, 1, "", stderr, incomplete=True) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "stderr"),
+    [
+        ('gh pr view "$(cat old-error >&2)" --json name --jq .name', _JQ_ERROR),
+        ('gh pr checks "`cat log >&2`" --compact', _FLAG_ERROR),
+        ("echo gh pr checks --compact", _FLAG_ERROR),
+        ("gh pr checks --other", _FLAG_ERROR),
+        ("gh pr view --compact", _FLAG_ERROR),
+        ("gh pr checks --compact && false", _FLAG_ERROR),
+        ("gh pr view --json name", _JQ_ERROR),
+        ("gh pr view --json name --jq '.name' | cat", _JQ_ERROR),
+        ("gh pr view --json name --jq '.name'", "saved log\n" + _JQ_ERROR),
+        ("gh pr view --json name --jq '.name'", _JQ_ERROR.replace("line 1", "private")),
+        ("terminal-browser open foo", "terminal-browser: open file ENOENT"),
+        ("terminal-browser open foo", _SPAWN_ERROR + "later error"),
+        ("terminal-browser open foo; false", _SPAWN_ERROR),
+        ("echo foo", _SPAWN_ERROR),
+    ],
+)
+def test_unrelated_client_output(command: str, stderr: str) -> None:
+    assert command_exit_hint(command, 1, "", stderr) is None

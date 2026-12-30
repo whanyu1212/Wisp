@@ -28,6 +28,14 @@ TIMEOUT_RECOVERY = (
 class ExitHint(StrEnum):
     """Only static text can cross from the supervisor to the model as a hint."""
 
+    GH_FLAG = (
+        "[The installed gh rejected an option. Check the subcommand's --help "
+        "for supported flags before changing the command.]"
+    )
+    GH_JQ = (
+        "[gh could not parse the jq expression. Check quoting and balanced delimiters. "
+        "For a read-only query, inspect --json output without the filter first.]"
+    )
     CI_FAILED = (
         "[GitHub reported a failed check. Inspect the failed job on the current head "
         "before changing code. A failed check is distinct from a transport failure.]"
@@ -245,6 +253,53 @@ def _missing_executable(stream: str) -> bool:
     )
 
 
+_GH_FLAG_ERROR = re.compile(
+    r"unknown flag: (--[A-Za-z0-9-]{1,64})\r?\n\r?\nUsage: +gh pr (checks|view) "
+)
+_GH_JQ_ERROR = re.compile(
+    r"failed to parse jq expression \(line [0-9]{1,6}, column [0-9]{1,6}\)\r?(?:\n|$)"
+)
+_BROWSER_SPAWN_ERROR = re.compile(r"terminal-browser: spawn [A-Za-z0-9_.-]{1,96} ENOENT(?:\r?\n)?")
+
+
+def _client_hint(command: str, stderr: str) -> ExitHint | None:
+    """Match a single client invocation against its own diagnostic.
+
+    Args:
+        command (str): Bounded shell input.
+        stderr (str): Complete error stream.
+
+    Returns:
+        ExitHint | None: Fixed advice for recognized failures of read-only commands.
+    """
+    if not stderr.startswith(("terminal-browser:", "unknown flag:", "failed to parse jq")):
+        return None
+    if "$(" in command or "`" in command:
+        return None
+    words = _status_words(command)
+    if not words or any(re.search(r"[|;&<>]", word) for word in words):
+        return None
+    if words[:2] == ["terminal-browser", "open"] and _BROWSER_SPAWN_ERROR.fullmatch(stderr):
+        return ExitHint.EXECUTABLE
+    if (
+        words[0] in {"timeout", "gtimeout"}
+        and len(words) >= 2
+        and re.fullmatch(r"[0-9]+[smhd]?", words[1])
+    ):
+        words = words[2:]
+    if words[:3] not in (["gh", "pr", "checks"], ["gh", "pr", "view"]):
+        return None
+    options = words[3:]
+    if "--" in options:
+        options = options[: options.index("--")]
+    if match := _GH_FLAG_ERROR.match(stderr):
+        if match[1] in options and match[2] == words[2]:
+            return ExitHint.GH_FLAG
+    if _GH_JQ_ERROR.match(stderr) and ("--jq" in options or "-q" in options):
+        return ExitHint.GH_JQ
+    return None
+
+
 def command_exit_hint(
     command: str, exit_code: int, stdout: str, stderr: str, *, incomplete: bool = False
 ) -> ExitHint | None:
@@ -292,6 +347,9 @@ def command_exit_hint(
         return ExitHint.LAUNCH
     if exit_code == 2 and "syntax error" in stderr.lower():
         return ExitHint.SYNTAX
+    if exit_code == 1 and not incomplete and len(command) <= 2048:
+        if client := _client_hint(command, stderr):
+            return client
     if exit_code == 1 and _missing_executable(stderr):
         return ExitHint.EXECUTABLE
     if "No such file or directory" in stderr:
@@ -391,6 +449,7 @@ def shell_outcome(hint: ExitHint | CheckDiagnostic | None, code: int) -> ShellOu
         return ShellOutcome.SETUP
     if hint in REMOTE_HINTS:
         return ShellOutcome.LIMIT if hint is ExitHint.RATE_LIMIT else ShellOutcome.REMOTE
+    # Client option and jq errors have detailed hints but are not shell syntax errors.
     return {
         ExitHint.EDIT_ASSERTION: ShellOutcome.CHECK,
         ExitHint.CI_FAILED: ShellOutcome.CHECK,

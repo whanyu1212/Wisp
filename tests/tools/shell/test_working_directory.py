@@ -201,3 +201,19 @@ def test_broad_root_with_cwd_subdirectory_cannot_auto_approve(tmp_path: Path) ->
             await tool.aclose()
 
     asyncio.run(run())
+
+
+def test_cwd_advice_keeps_scratch_outside_workspace(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    scratch = tmp_path / "scratch"
+    workspace.mkdir()
+    scratch.mkdir()
+    (workspace / ".git").mkdir()
+    context = ToolContext(cwd=workspace, scratch_root=scratch)
+    for target in (scratch, scratch / "absent"):
+        with pytest.raises(ToolArgumentError, match="inside the workspace") as error:
+            command_context({"cwd": str(target)}, context)
+        assert "WISP_SCRATCH_DIR" in str(error.value)
+        assert str(tmp_path) not in str(error.value)
+    with pytest.raises(ToolArgumentError, match="protected directory"):
+        command_context({"cwd": ".git"}, context)
