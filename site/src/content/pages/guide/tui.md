@@ -117,8 +117,10 @@ from per-call tool approval.
 
 ## Side panel and keyboard shortcuts {#side-panel}
 
-A one-row top bar keeps the session name on the left and the **`Session`** and
-**`Files`** tabs on the right. Click a tab or press `Ctrl+P` to show or hide the panel.
+The session name stays at the top. The **`Session`** and **`Files`** tabs sit at the bottom
+right. Click a tab to open that view, or click the active tab or `×` to close it.
+Below 60 columns the tabs use a separate row if there is space. At minimum height use
+`Ctrl+P` to show or hide the panel.
 Press `F8` to move keyboard focus into it. The active tab changes colour and the panel border
 lights up. Use `[` / `]` to switch tabs, `f` to expand the active view and `Esc` to return to
 your draft.
@@ -133,7 +135,8 @@ open the panel as a `44`-column overlay.
   the diff. A partial snapshot is marked, and line totals appear only when all counts are known.
   Recent turns open when work finishes. The Context gauge shows token usage. Expand Context
   for a breakdown, or Performance for speed and cache data. Queue, MCP, Skills and Plugins
-  expand independently. Empty sections disappear.
+  expand independently. Loading, connection failures and warnings appear in the relevant
+  section. Expand MCP for individual server states. Empty sections disappear.
   Click a heading or press `Enter` to fold or unfold it. `↑` / `↓` move between rows,
   `Tab` / `Shift+Tab` jump between sections and `←` / `→` fold or unfold the current section.
   Wisp remembers your choices in `~/.wisp/tui.json`. `/ps` temporarily reveals background

@@ -205,8 +205,9 @@ fn append_details(
     palette: Palette,
     verbosity: Verbosity,
     budget: usize,
+    docked: bool,
 ) {
-    if let Some(snapshot) = &state.mcp.snapshot {
+    if !docked && let Some(snapshot) = &state.mcp.snapshot {
         let offline = snapshot
             .servers
             .iter()
@@ -358,6 +359,7 @@ pub(super) fn render(
         palette,
         verbosity,
         beside(left_room, &keys),
+        docked,
     );
     let mut right = Line::default();
     append(&mut right, ctx, content_width);
@@ -395,7 +397,14 @@ mod tests {
         state.workspace_cwd = Some("/projects/demo-app".into());
         state.git_branch = Some("feat/retry-limit".into());
         let mut line = Line::from("model Ask");
-        append_details(&mut line, &state, Palette::default(), Verbosity::Medium, 39);
+        append_details(
+            &mut line,
+            &state,
+            Palette::default(),
+            Verbosity::Medium,
+            39,
+            false,
+        );
         let row = line.to_string();
         assert!(
             row.contains("demo-app") && row.ends_with("feat/retry-limit"),

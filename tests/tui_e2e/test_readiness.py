@@ -20,6 +20,7 @@ import pytest
 from tests.tui_e2e.support import (
     complete_frames,
     context_stats_ready,
+    display_width,
     footer_identity_shows,
     full_repaint_after,
     rendered_without_spacing,
@@ -434,9 +435,12 @@ def test_files_sidebar_previews_and_edits_in_place(tmp_path: Path) -> None:
             ),
             failure="the sidebar's initial Git read did not settle",
         )
-        top = screen_rows(complete_frames(tui.output))[0]
-        column = top.rindex(" Files") + 2
-        tui.send(f"\x1b[<0;{column};1M\x1b[<0;{column};1m".encode())
+        rows = screen_rows(complete_frames(tui.output))
+        assert "Session   Files" not in rows[0]
+        assert rows[-1].endswith("Session   Files   ×")
+        row = len(rows)
+        column = display_width(rows[-1][: rows[-1].rindex(" Files")]) + 2
+        tui.send(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m".encode())
         tui.wait_until(
             lambda output: screen_shows(output, path.name), failure="project file not painted"
         )

@@ -1,5 +1,5 @@
 //! Live workspace dashboard sections for the `Session` side-panel tab:
-//! attention warnings, context breakdown, changed files, and recent turns.
+//! turn failures, context breakdown, changed files, and recent turns.
 
 use super::*;
 use crate::context_split::compact_tokens_upper;
@@ -10,197 +10,8 @@ use wisp_protocol::events::ContextSource;
 pub(super) const MAX_CHANGED_FILE_ROWS: usize = 5;
 pub(super) const MAX_RECENT_TURNS: usize = 4;
 
-/// Items that need attention, stated in words (`Disconnected · /mcp`), right-aligned.
 /// Keep a failed tool visible until the next tool or prompt supersedes it.
-pub(super) fn attention_rows(
-    rows: &mut PanelRows,
-    state: &UiState,
-    panel: &SidePanel,
-    approval: Option<Vec<Line<'static>>>,
-    width: usize,
-    palette: Palette,
-) {
-    let muted = Style::default().fg(palette.muted);
-    let mut entries: Vec<(Line<'static>, PanelAction)> = Vec::new();
-
-    if let Some((name, target)) = latest_failure(state, panel.is_open(Section::Checks, true)) {
-        entries.push((
-            attention_spread(
-                vec![
-                    Span::styled("✗ ", Style::default().fg(palette.error)),
-                    Span::raw(name),
-                ],
-                "Failed",
-                palette.error,
-                None,
-                width,
-                palette,
-            ),
-            PanelAction::Open(target),
-        ));
-    }
-
-    // Leave room for live work while multiple servers are connecting.
-    let mut hidden_servers = 0_usize;
-    if let Some(snapshot) = state.mcp.snapshot.as_ref() {
-        let mut shown = 0;
-        for server in &snapshot.servers {
-            let (mark, mark_color, label, color, hint) = match server.status {
-                McpServerStatus::Disconnected => (
-                    "▲ ",
-                    palette.error,
-                    "Disconnected",
-                    palette.error,
-                    Some("/mcp"),
-                ),
-                McpServerStatus::Unavailable => (
-                    "▲ ",
-                    palette.error,
-                    "Unavailable",
-                    palette.error,
-                    Some("/mcp"),
-                ),
-                McpServerStatus::Connecting => (
-                    "● ",
-                    palette.muted,
-                    "Connecting",
-                    palette.muted,
-                    Some("/mcp"),
-                ),
-                McpServerStatus::Connected | McpServerStatus::Disabled => continue,
-            };
-            if !panel.overlay_open() && shown >= 2 {
-                hidden_servers += 1;
-                continue;
-            }
-            shown += 1;
-            entries.push((
-                attention_spread(
-                    vec![
-                        Span::styled(mark, Style::default().fg(mark_color)),
-                        Span::raw(sanitize_for_terminal(&server.name)),
-                    ],
-                    label,
-                    color,
-                    hint,
-                    width,
-                    palette,
-                ),
-                PanelAction::Open(Target::Mcp),
-            ));
-        }
-        if hidden_servers > 0 {
-            entries.push((
-                Line::styled(format!("+{hidden_servers} more · /mcp"), muted),
-                PanelAction::Open(Target::Mcp),
-            ));
-        }
-    } else if state.mcp.error.is_some() {
-        entries.push((
-            attention_spread(
-                vec![
-                    Span::styled("▲ ", Style::default().fg(palette.error)),
-                    Span::raw("MCP"),
-                ],
-                "Unavailable",
-                palette.error,
-                Some("/mcp"),
-                width,
-                palette,
-            ),
-            PanelAction::Open(Target::Mcp),
-        ));
-    }
-
-    if let Some(catalog) = state.skills.snapshot.as_ref() {
-        if !catalog.diagnostics.is_empty() {
-            let count = catalog.diagnostics.len();
-            let badge = format!("⚠ {count}");
-            entries.push((
-                attention_spread(
-                    vec![Span::raw("Skills")],
-                    &badge,
-                    palette.warning,
-                    Some("/skills"),
-                    width,
-                    palette,
-                ),
-                PanelAction::Open(Target::Skills),
-            ));
-        } else if !catalog.project_trusted {
-            entries.push((
-                spread(
-                    vec![Span::raw("Project skills")],
-                    vec![Span::styled("Awaiting trust · /skills", muted)],
-                    width,
-                ),
-                PanelAction::Open(Target::Skills),
-            ));
-        }
-    } else if state.skills.error.is_some() {
-        entries.push((
-            attention_spread(
-                vec![
-                    Span::styled("▲ ", Style::default().fg(palette.error)),
-                    Span::raw("Skills"),
-                ],
-                "Unavailable",
-                palette.error,
-                Some("/skills"),
-                width,
-                palette,
-            ),
-            PanelAction::Open(Target::Skills),
-        ));
-    }
-
-    if panel.files.is_none() && state.git_diff.error.is_some() {
-        entries.push((
-            attention_spread(
-                vec![
-                    Span::styled("▲ ", Style::default().fg(palette.warning)),
-                    Span::raw("Changed files"),
-                ],
-                "Unavailable",
-                palette.warning,
-                Some("/diff"),
-                width,
-                palette,
-            ),
-            PanelAction::Open(Target::Diff(None)),
-        ));
-    }
-
-    let count = entries.len() + hidden_servers.saturating_sub(1) + usize::from(approval.is_some());
-    if count == 0 {
-        return;
-    }
-    let title = Span::styled(
-        "Needs attention",
-        Style::default().fg(palette.warning).bold(),
-    );
-    let header = spread(
-        vec![title],
-        vec![Span::styled(count.to_string(), muted)],
-        width,
-    );
-    // A pending decision always stays visible; the approval prompt owns the keyboard.
-    if !rows.disclosure(
-        Section::Attention,
-        vec![header],
-        approval.is_some() || panel.is_open(Section::Attention, true),
-    ) {
-        return;
-    }
-    for line in approval.into_iter().flatten() {
-        rows.push(line, None);
-    }
-    for (line, action) in entries {
-        rows.push(line, Some(action));
-    }
-}
-
-fn latest_failure(state: &UiState, checks_open: bool) -> Option<(String, Target)> {
+pub(super) fn latest_failure(state: &UiState, checks_open: bool) -> Option<(String, Target)> {
     use crate::tool_cards::{ProcessDisplayState, ToolStatus};
 
     let entry = state
@@ -231,22 +42,6 @@ fn latest_failure(state: &UiState, checks_open: bool) -> Option<(String, Target)
             Target::Process(process.process_id.clone()),
         )
     })
-}
-
-fn attention_spread(
-    left: Vec<Span<'static>>,
-    label: &str,
-    color: ratatui::style::Color,
-    hint: Option<&str>,
-    width: usize,
-    palette: Palette,
-) -> Line<'static> {
-    let mut right = vec![Span::styled(label.to_owned(), Style::default().fg(color))];
-    if let Some(hint) = hint {
-        right.push(Span::styled(" · ", Style::default().fg(palette.muted)));
-        right.push(Span::styled(hint.to_owned(), palette.keycap()));
-    }
-    spread(left, right, width)
 }
 
 /// Context and performance have independent data sources and disclosure preferences.
@@ -442,13 +237,34 @@ pub(super) fn changed_files_rows(
         // Its paths must no longer be visible or selectable.
         let line = spread(
             vec![heading("Changed files", palette)],
-            vec![Span::styled("Refreshing…", muted)],
+            vec![Span::styled(
+                if width >= 25 { "Refreshing…" } else { "…" },
+                muted,
+            )],
             width,
         );
         rows.push(line, None);
         return;
     }
     let Some(summary) = &panel.files else {
+        if git_diff.error.is_some() {
+            rows.section(
+                Section::ChangedFiles,
+                vec![spread(
+                    vec![Span::raw("  "), heading("Changed files", palette)],
+                    vec![Span::styled(
+                        if width >= 33 {
+                            "Unavailable · /diff"
+                        } else {
+                            "⚠ /diff"
+                        },
+                        Style::default().fg(palette.warning),
+                    )],
+                    width + 2,
+                )],
+            );
+            rows.action(0, PanelAction::Open(Target::Diff(None)));
+        }
         return;
     };
     let count = summary.entries.len();

@@ -30,7 +30,7 @@ use unicode_width::UnicodeWidthStr;
 mod footer;
 
 const MIN_TERMINAL_WIDTH: u16 = 30;
-const MIN_TERMINAL_HEIGHT: u16 = 8;
+pub(crate) const MIN_TERMINAL_HEIGHT: u16 = 8;
 const COMPOSER_TAB_WIDTH: usize = 4;
 const DECISION_PREVIEW_GRAPHEMES: usize = 160;
 const DECISION_PREVIEW_JSON_BYTES: usize = 1024;
@@ -108,7 +108,7 @@ fn content_area(area: Rect) -> Rect {
     })
 }
 
-fn decision_pending(state: &UiState) -> bool {
+pub(crate) fn decision_pending(state: &UiState) -> bool {
     matches!(
         state.view_status,
         ViewStatus::WaitingForApproval | ViewStatus::WaitingForTrust
@@ -292,6 +292,23 @@ pub fn render(
     connection: &ConnectionInfo,
     notice: Option<&str>,
 ) {
+    render_test_background(
+        frame, state, viewport, row_cache, editor, connection, notice, None,
+    );
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_test_background(
+    frame: &mut Frame<'_>,
+    state: &UiState,
+    viewport: &mut TranscriptViewport,
+    row_cache: &mut TranscriptRowCache,
+    editor: &PromptEditor,
+    connection: &ConnectionInfo,
+    notice: Option<&str>,
+    panel: Option<&SidePanel>,
+) {
     let mut composer_layout_cache = ComposerLayoutCache::default();
     render_interactive(
         frame,
@@ -317,8 +334,11 @@ pub fn render(
         Motion::default(),
         StatusTimers::default(),
         None,
-        None,
+        panel,
     );
+    if let Some(panel) = panel {
+        crate::top_bar::render_tabs(frame, panel, Palette::default());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -590,9 +610,16 @@ pub fn render_interactive(
             bindings,
         )
     });
+    let mut footer_area = content_area(chunks[5]);
+    if !panel_docked && let Some(panel) = side_panel {
+        let tabs = crate::top_bar::tabs_area(frame.area(), panel);
+        if tabs.intersects(footer_area) {
+            footer_area.width = tabs.x.saturating_sub(footer_area.x + 2);
+        }
+    }
     let notice_scrolls = footer::render(
         frame,
-        content_area(chunks[5]),
+        footer_area,
         composer_padded(state, padded, chunks[3]).then_some(chunks[3]),
         notice,
         state,

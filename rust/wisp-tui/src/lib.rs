@@ -2225,7 +2225,7 @@ impl LiveUi {
             if let Some(view) = &mut self.approval_view
                 && ui::decision_context_visible(body)
             {
-                top_bar::render(frame, top_bar_area, &self.state, &self.side_panel, palette);
+                top_bar::render_title(frame, top_bar_area, &self.state, palette);
                 painted.popup = Some(body);
                 popup_rect.set(Some(body));
                 painted.dialog_controls = match view {
@@ -2273,8 +2273,10 @@ impl LiveUi {
             );
             // Below the minimum size a notice takes the whole frame instead.
             if ui::decision_context_visible(body) {
-                painted.panel_tabs =
-                    top_bar::render(frame, top_bar_area, &self.state, &self.side_panel, palette);
+                top_bar::render_title(frame, top_bar_area, &self.state, palette);
+                if !ui::decision_pending(&self.state) {
+                    painted.panel_tabs = top_bar::render_tabs(frame, &self.side_panel, palette);
+                }
             }
             *painted_links.borrow_mut() =
                 std::mem::take(&mut self.transcript_row_cache.painted_links);
@@ -2445,7 +2447,12 @@ impl LiveUi {
                 // composer, so the prompt stays in view — unless expanded, which opens
                 // a large centered overlay for both Work and Browser modes.
                 None if overlay == Some(OverlayKind::SidePanel) && self.side_panel.expanded() => {
-                    Some(side_panel::expanded_area(body))
+                    let mut expanded = side_panel::expanded_area(body);
+                    if let Some(tab) = painted.panel_tabs.first() {
+                        expanded.height =
+                            expanded.height.min(tab.area.y.saturating_sub(expanded.y));
+                    }
+                    Some(expanded)
                 }
                 None if overlay == Some(OverlayKind::SidePanel) && self.side_panel.docked() => {
                     Some(self.side_panel.split(body).1)
@@ -2650,6 +2657,10 @@ impl LiveUi {
                         true,
                         docked_border_hovered,
                     );
+                    // A focused dock is repainted over the background pass.
+                    if self.side_panel.docked() && !self.side_panel.expanded() {
+                        painted.panel_tabs = top_bar::render_tabs(frame, &self.side_panel, palette);
+                    }
                     mouse::Rows::default()
                 }
             };

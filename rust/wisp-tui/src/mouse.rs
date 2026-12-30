@@ -426,7 +426,7 @@ impl LiveUi {
         {
             return Ok(LoopControl::Continue);
         }
-        // The top bar's tabs come first, so a press there never starts a transcript
+        // The bottom tabs come first, so a press there never starts a transcript
         // selection or a border drag.
         if self.press_panel_tab(event) {
             return Ok(LoopControl::Continue);
@@ -760,7 +760,7 @@ impl LiveUi {
         Ok(LoopControl::Continue)
     }
 
-    /// Open or close the side panel on a left press over a top-bar tab, and say whether the
+    /// Open or close the side panel on a left press over a bottom tab, and say whether the
     /// press was there. Like the border, a tab answers only while the conversation or the
     /// side panel's overlay is on top; a pending decision or another popup keeps the press.
     fn press_panel_tab(&mut self, event: MouseEvent) -> bool {

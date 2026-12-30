@@ -198,7 +198,7 @@ async fn every_overlay_preserves_background_cells_draft_and_viewport_on_close() 
         let mut cache = TranscriptRowCache::default();
         baseline
             .draw(|frame| {
-                ui::render(
+                ui::render_test_background(
                     frame,
                     &ui.state,
                     &mut viewport,
@@ -208,6 +208,7 @@ async fn every_overlay_preserves_background_cells_draft_and_viewport_on_close() 
                         backend_version: "test".into(),
                     },
                     ui.notice.as_deref(),
+                    Some(&ui.side_panel),
                 )
             })
             .unwrap();
@@ -252,7 +253,7 @@ async fn every_overlay_preserves_background_cells_draft_and_viewport_on_close() 
         // Closing a connection panel intentionally publishes a footer notice.
         baseline
             .draw(|frame| {
-                ui::render(
+                ui::render_test_background(
                     frame,
                     &ui.state,
                     &mut viewport,
@@ -262,6 +263,7 @@ async fn every_overlay_preserves_background_cells_draft_and_viewport_on_close() 
                         backend_version: "test".into(),
                     },
                     ui.notice.as_deref(),
+                    Some(&ui.side_panel),
                 )
             })
             .unwrap();

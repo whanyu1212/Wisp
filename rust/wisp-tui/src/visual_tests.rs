@@ -1848,7 +1848,7 @@ fn screen_row(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
 
 #[test]
 fn composer_geometry_tracks_padding_and_keeps_the_cursor_in_the_editor() {
-    for (width, height) in [(100, 30), (80, 24), (40, 17), (30, 9)] {
+    for (width, height) in [(100, 30), (80, 24), (40, 18), (40, 17), (30, 9)] {
         let mut ui = fixture("conversation");
         ui.mouse_enabled = true;
         ui.editor.restore_prompt("ab界\nsecond");
@@ -1872,8 +1872,9 @@ fn composer_geometry_tracks_padding_and_keeps_the_cursor_in_the_editor() {
         assert_eq!(buffer[(margin + 1, editor.area.y)].symbol(), "›");
         assert_eq!(buffer[(editor.area.x, editor.area.y)].symbol(), "a");
         // The composer keeps its padding above the status line.
-        let bottom_padding = if height >= 16 { 1 } else { 0 };
-        assert_eq!(editor.area.bottom(), height - 1 - bottom_padding);
+        let body = crate::top_bar::split(buffer.area).1;
+        let bottom_padding = u16::from(body.height >= 16);
+        assert_eq!(editor.area.bottom(), body.bottom() - 1 - bottom_padding);
         if bottom_padding > 0 {
             for y in [editor.area.y - 1, editor.area.bottom()] {
                 for x in margin..width - margin {
@@ -2110,7 +2111,7 @@ fn tools_quiet_earlier_prose() {
 
 #[test]
 fn streamed_reply_stops_activity_without_changing_transcript_padding() {
-    for (width, height) in [(100, 30), (80, 24), (40, 17), (30, 9)] {
+    for (width, height) in [(100, 30), (80, 24), (40, 18), (40, 17), (30, 9)] {
         let mut ui = fixture("working");
         ui.mouse_enabled = true;
         let buffer = draw(&mut ui, width, height);
@@ -2123,7 +2124,8 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
             .editor
             .as_ref()
             .unwrap();
-        let composer_top = editor.area.y - u16::from(height >= 16);
+        let body = crate::top_bar::split(buffer.area).1;
+        let composer_top = editor.area.y - u16::from(body.height >= 16);
         // The status line sits right above the composer for the whole run, so the
         // reply streams above it without the transcript changing size.
         let status = composer_top - 1;
@@ -2132,8 +2134,8 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
             .map(|x| buffer[(x, status)].symbol())
             .collect::<String>();
         assert!(status_text.contains("⠋ Responding…"), "{status_text}");
-        assert!(!(0..width).any(|x| buffer[(x, height - 1)].symbol() == "⠋"));
-        if height >= 16 {
+        assert!(!(0..width).any(|x| buffer[(x, body.bottom() - 1)].symbol() == "⠋"));
+        if body.height >= 16 {
             for x in 0..width {
                 assert_eq!(buffer[(x, 1)].symbol(), " ");
                 assert_eq!(
@@ -4317,7 +4319,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
 
     // Draw once at 152x24 so docked width is established before focusing with F8.
     let initial = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&initial, 0).contains("Session   Files   ×"));
+    assert!(buffer_row(&initial, 23).contains("Session   Files   ×"));
 
     // F8 focuses the side panel, and `]` switches from Session -> Files.
     press(&mut ui, &writer, KeyCode::F(8)).await;
@@ -4325,7 +4327,7 @@ async fn files_side_panel_tab_filters_previews_and_inserts_reference() {
     assert_eq!(ui.side_panel.mode(), side_panel::PanelMode::Files);
 
     let docked = draw(&mut ui, 152, 24);
-    assert!(buffer_row(&docked, 0).contains("Session   Files   ×"));
+    assert!(buffer_row(&docked, 23).contains("Session   Files   ×"));
     let header = row_containing(&docked, "Project tree");
     assert!(
         buffer_row(&docked, header)
