@@ -213,12 +213,70 @@ def test_proxy_contract_returns_text(tmp_path: Path, output_schema: dict[str, ob
     assert describe["name"] == tool.name
     assert describe["callable_name"] == "mcp_call"
     assert describe["invocation"] == "mcp_call"
+    assert describe["required_args"] == ["path"]
     assert describe["input_schema"] == tool.input_schema
     assert describe["output_schema"] == output_schema
     assert describe["result_type"] == "text"
     assert "mcp_call(name=the exact tool name, arguments={...})" in describe["script_receives"]
     assert "receives the wrapper's text" in describe["script_receives"]
     assert describe["omitted_fields"] == {}
+
+
+@pytest.mark.parametrize(
+    ("schema", "required", "optional"),
+    [
+        ({"type": "object", "properties": {"path": {}}}, [], ["path"]),
+        ({"type": "object"}, [], []),
+        ({"type": "object", "properties": {"a": {}, "b": {}}, "required": ["b"]}, ["b"], ["a"]),
+        ({}, None, None),
+        ({"type": "object", "required": [["legacy"]]}, None, None),
+        ({"type": "object", "oneOf": [{"required": ["id"]}]}, None, None),
+    ],
+)
+def test_argument_summary_preserves_raw_schema(
+    tmp_path: Path,
+    schema: dict[str, object],
+    required: list[str] | None,
+    optional: list[str] | None,
+) -> None:
+    original = json.dumps(schema)
+    entry = DiscoveryEntry(CatalogTool("ls", input_schema=schema), "builtin")
+    search, describe = discovery_tools(ToolCatalog((entry,)))
+    ctx = _context(tmp_path)
+    hit = _payload(search, {"query": "ls"}, ctx)["tools"][0]["details"]
+    detail = _payload(describe, {"name": "ls"}, ctx)
+    for record in (hit, detail):
+        assert record["required_args"] == required
+        assert record["optional_args"] == optional
+        assert record["input_schema"] == json.loads(original)
+    assert json.dumps(schema) == original
+
+
+def test_real_ls_has_no_required_parameters(tmp_path: Path) -> None:
+    from wisp.tools.search.tools import LsTool
+
+    entry = DiscoveryEntry(LsTool(), "builtin")
+    _, describe = discovery_tools(ToolCatalog((entry,)))
+    detail = _payload(describe, {"name": "ls"}, _context(tmp_path))
+    assert detail["required_args"] == []
+    assert detail["optional_args"] == ["path", "all"]
+    assert "required" not in detail["input_schema"]
+    compact = _payload(describe, {"name": "ls"}, _context(tmp_path, 450))
+    assert compact["required_args"] == []
+    assert compact["optional_args"] == ["path", "all"]
+    assert compact["output_schema"] is None
+    assert "input_schema" in compact["omitted_fields"]
+
+
+def test_large_argument_lists_remain_navigable(tmp_path: Path) -> None:
+    names = ["x" * 2000, "y" * 2000]
+    schema = {"type": "object", "properties": dict.fromkeys(names, {}), "required": names[:1]}
+    entry = DiscoveryEntry(CatalogTool("wide", input_schema=schema), "builtin")
+    _, describe = discovery_tools(ToolCatalog((entry,)))
+    detail = _payload(describe, {"name": "wide"}, _context(tmp_path, 1024))
+    assert detail["required_args"] is None
+    assert detail["optional_args"] is None
+    assert detail["omitted_fields"]["input_schema"]["schema_path"] == "/input_schema"
 
 
 def test_large_fields_are_explicit(tmp_path: Path) -> None:

@@ -148,6 +148,48 @@ def _schemas(entry: DiscoveryEntry) -> dict[str, object]:
     }
 
 
+_CONDITIONAL_INPUTS = frozenset(
+    {
+        "$ref",
+        "$dynamicRef",
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "not",
+        "if",
+        "dependentRequired",
+        "dependencies",
+        "dependentSchemas",
+    }
+)
+
+
+def _argument_names(schema: ToolInputSchema) -> tuple[list[str] | None, list[str] | None]:
+    """Summarize declared top-level parameters without rewriting the schema.
+
+    Args:
+        schema (ToolInputSchema): Original tool input schema.
+
+    Returns:
+        tuple[list[str] | None, list[str] | None]: Required and optional names in
+        declaration order. Unknown, conditional or oversized lists use null.
+    """
+    if schema.get("type") != "object" or _CONDITIONAL_INPUTS.intersection(schema):
+        return None, None
+    required = schema.get("required", [])
+    properties = schema.get("properties", {})
+    if not isinstance(required, list) or not all(isinstance(key, str) for key in required):
+        return None, None
+    if not isinstance(properties, Mapping) or not all(isinstance(key, str) for key in properties):
+        return None, None
+    names = set(required)
+    optional = [name for name in properties if name not in names]
+    return (
+        required if _size(required) <= _MAX_MATCH_DETAIL_BYTES else None,
+        optional if _size(optional) <= _MAX_MATCH_DETAIL_BYTES else None,
+    )
+
+
 def _details(
     entry: DiscoveryEntry, catalog: ToolCatalog, context: ToolContext, schemas: dict[str, object]
 ) -> dict[str, object]:
@@ -157,7 +199,10 @@ def _details(
     proxy = entry.invocation == "mcp_call"
     returns = result_type(entry.name, None if proxy else schema, taken=frozenset())
     receives = script_receives(entry.name, schema, via_mcp_call=proxy)
+    required, optional = _argument_names(entry.tool.input_schema)
     return dict(
+        required_args=required,
+        optional_args=optional,
         description=entry.tool.description,
         guidelines=[
             *schema_guidance(entry.tool, catalog.entries, context.mcp_schema_memory),
@@ -304,7 +349,9 @@ class ToolDescribeTool:
     name = TOOL_DESCRIBE
     description = (
         "Describe one exact tool name: inputs, output schema, script return semantics, "
-        "guidelines and permissions. Start with name alone. A null output_schema means text "
+        "guidelines and permissions. Start with name alone. Use required_args and optional_args "
+        "for declared names. [] means none, null means inspect input_schema. "
+        "A null output_schema means text "
         "with no schema children. For omitted schemas use the omitted_fields entry's "
         "schema_path, a JSON Pointer rooted at /input_schema or "
         "/output_schema. Oversized subtrees return paged child paths; follow a path "
@@ -381,6 +428,8 @@ class ToolDescribeTool:
         payload["omitted_fields"] = omitted
         for field_name in (
             "input_schema",
+            "optional_args",
+            "required_args",
             "output_schema",
             "description",
             "guidelines",
@@ -388,10 +437,14 @@ class ToolDescribeTool:
         ):
             if _size(payload) <= budget:
                 break
-            value = payload.pop(field_name)
-            omitted[field_name] = {"size_bytes": _size(value)}
+            size = _size(payload[field_name])
+            marker: dict[str, object] = {"size_bytes": size}
             if field_name.endswith("_schema"):
-                omitted[field_name] = {"size_bytes": _size(value), "schema_path": f"/{field_name}"}
+                marker["schema_path"] = f"/{field_name}"
+            # A marker can cost more than an empty list or a null schema.
+            if _size(marker) < size:
+                del payload[field_name]
+                omitted[field_name] = marker
         return _result(payload, budget, truncated=bool(omitted))
 
 
