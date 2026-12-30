@@ -2137,3 +2137,21 @@ def test_result_variant_incomplete_and_missing_structure() -> None:
     assert text["incomplete"] and text["value"].endswith(INCOMPLETE_MARKER)
     assert not missing["ok"] and missing["failure_code"] == "invalid_result"
     assert "no structured result" in missing["error"]
+
+
+@pytest.mark.parametrize("field", ["workflow_runs", "result"])
+def test_preview_example_runs_in_monty(field: str) -> None:
+    schema = {
+        "type": "object",
+        "properties": {field: {"type": "array", "items": {"type": "integer"}}},
+        "required": [field],
+    }
+
+    async def records(name: str, arguments: object) -> NestedCallResult:
+        return NestedCallResult(text="unused", value={field: [1, 2, 3, 4]})
+
+    tool = _tool(records, tools=[_Tool("query", output_schema=schema)])
+    preview = "data[:3]" if field == "result" else 'data["workflow_runs"][:3]'
+    assert preview in tool.description
+    result = _run_tool(tool, f"data = await query(table='a')\n{preview}")
+    assert json.loads(result.text.splitlines()[0]) == [1, 2, 3]

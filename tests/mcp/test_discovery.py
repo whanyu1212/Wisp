@@ -289,3 +289,30 @@ def test_schema_guidance_yields_to_search_budget(tmp_path: Path, budget: int) ->
         )
     )
     assert json.loads(result.text)["tools"][0]["name"] == tools[0].name
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+def test_array_preview_is_scoped_to_named_scripts(tmp_path: Path, proxy: bool) -> None:
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    schema = {
+        "type": "object",
+        "properties": {"workflow_runs": {"type": "array"}},
+        "required": ["workflow_runs"],
+    }
+    tool = _Tool("get-runs" if proxy else "get_runs", "List runs.", output_schema=schema)
+    ctx = ToolContext(cwd=tmp_path)
+    args = {"name": tool.name}
+    direct = McpDescribeTool(McpCatalog.from_tools([tool]))
+    entry = DiscoveryEntry(tool, "mcp:inventory", invocation="mcp_call" if proxy else "function")
+    script = ToolDescribeTool(ToolCatalog((entry,)))
+    short = anyio.run(direct.run, args, ToolContext(cwd=tmp_path, max_output_bytes=260))
+    assert short.truncated
+    for text in (
+        short.text,
+        anyio.run(direct.run, args, ctx).text,
+        json.loads(anyio.run(script.run, args, ctx).text)["script_receives"],
+    ):
+        assert ('data["workflow_runs"][:3]' in text) == (not proxy)
+        if proxy:
+            assert "mcp_call" in text and "text" in text
