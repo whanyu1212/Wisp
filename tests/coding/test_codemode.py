@@ -963,6 +963,27 @@ def test_first_match_example_handles_empty_and_falsy_values() -> None:
     assert json.loads(_run_tool(tool, code).text.splitlines()[0]) == [0, None, 3]
 
 
+def test_reuse_selected_ids_without_a_second_read() -> None:
+    calls: list[str] = []
+
+    async def read(name: str, arguments: object) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="7,12,42")
+
+    tool = _tool(read)
+    assert "await store(key, ids)" in tool.description
+    code = (
+        "rows = (await query(table='items')).split(',')\n"
+        "ids = [int(x) for x in rows if int(x) > 10]\n"
+        "key = 'items-above-10'\n"
+        "await store(key, ids)"
+    )
+    _run_tool(tool, code)
+    loaded = _run_tool(tool, "key = 'items-above-10'\nawait load(key)")
+    assert json.loads(loaded.text.splitlines()[0]) == [12, 42]
+    assert calls == ["query"]
+
+
 def test_description_explains_script_contract() -> None:
     description = _tool().description
     assert "`await gather_settled(...)`" in description

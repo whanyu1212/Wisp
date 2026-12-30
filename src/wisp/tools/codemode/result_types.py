@@ -50,6 +50,7 @@ class ResultType:
         declarations (tuple[str, ...]): The `TypedDict` declarations it needs.
         summary (str): A short description for the codemode tool's description.
         preview (str): Optional Python example for a list or required list field.
+        item_keys (tuple[str, ...]): Some required keys of objects in that list.
     """
 
     kind: ResultKind
@@ -57,6 +58,7 @@ class ResultType:
     declarations: tuple[str, ...]
     summary: str
     preview: str = ""
+    item_keys: tuple[str, ...] = ()
 
 
 def result_type(
@@ -87,14 +89,14 @@ def result_type(
         if wrapped.get("type") == "string":
             return None
         annotation = builder.annotation(wrapped, depth=0)
+        array = wrapped.get("type") == "array" and "$ref" not in wrapped and "$ref" not in schema
         return ResultType(
             kind="unwrapped",
             annotation=annotation,
             declarations=tuple(builder.declarations),
             summary=_short(annotation),
-            preview="data[:3]"
-            if wrapped.get("type") == "array" and "$ref" not in wrapped and "$ref" not in schema
-            else "",
+            preview="data[:3]" if array else "",
+            item_keys=_item_keys(schema, wrapped) if array else (),
         )
     annotation = builder.annotation({**schema, "type": "object"}, depth=0)
     fields = [
@@ -104,16 +106,18 @@ def result_type(
     ]
     listed = ", ".join(fields[:_MAX_LISTED_FIELDS])
     more = ", …" if len(fields) > _MAX_LISTED_FIELDS else ""
+    field = _array_field(schema, fields[:_MAX_LISTED_FIELDS])
     return ResultType(
         kind="dict",
         annotation=annotation,
         declarations=tuple(builder.declarations),
         summary=f"a dict: {listed}{more}" if fields else "a dict",
-        preview=_array_preview(schema, fields[:_MAX_LISTED_FIELDS]),
+        preview=f'data["{field}"][:3]' if field else "",
+        item_keys=_item_keys(schema, _properties(schema)[field]) if field else (),
     )
 
 
-def _array_preview(schema: Mapping[str, object], fields: list[str]) -> str:
+def _array_field(schema: Mapping[str, object], fields: list[str]) -> str:
     """Show one safe literal key only when the result guarantees an array."""
     required = schema.get("required")
     if not isinstance(required, list) or "$ref" in schema:
@@ -129,14 +133,81 @@ def _array_preview(schema: Mapping[str, object], fields: list[str]) -> str:
             and rule.get("type") == "array"
             and "$ref" not in rule
         ):
-            return f'data["{key}"][:3]'
+            return key
     return ""
+
+
+def _local_item_definition(
+    schema: Mapping[str, object], array: Mapping[str, object], item: Mapping[str, object]
+) -> object:
+    """Follow only a single plain #/$defs/Name reference in the root resource."""
+    ref = item["$ref"]
+    definitions = schema.get("$defs")
+    if not isinstance(definitions, Mapping):
+        return None
+    # A nested resource can change the root of a local pointer (draft-04 uses id).
+    if any("$id" in node or "id" in node for node in (array, item)):
+        return None
+    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+        return None
+    name = ref.removeprefix("#/$defs/")
+    return definitions.get(name) if name.isidentifier() else None
+
+
+def _item_keys(schema: Mapping[str, object], array: object) -> tuple[str, ...]:
+    """List safe required item keys without expanding arbitrary schema references.
+
+    Args:
+        schema (Mapping[str, object]): Root output schema.
+        array (object): Array whose sample slice appears in discovery.
+
+    Returns:
+        tuple[str, ...]: Bounded keys from an inline object or one local definition.
+    """
+    if not isinstance(array, Mapping) or "prefixItems" in array:
+        return ()
+    item = array.get("items")
+    if not isinstance(item, Mapping):
+        return ()
+    if "$ref" in item:
+        item = _local_item_definition(schema, array, item)
+    if not isinstance(item, Mapping) or "$ref" in item or item.get("type") != "object":
+        return ()
+    required = item.get("required")
+    if not isinstance(required, list):
+        return ()
+    fields = _properties(item)
+    return tuple(
+        key
+        for key in required[:_MAX_LISTED_FIELDS]
+        if isinstance(key, str)
+        and len(key) <= _MAX_LISTED_FIELD_CHARS
+        and key.isascii()
+        and key.isidentifier()
+        and key in fields
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptReturn:
+    """The discovery contract and a shorter alternative without item keys."""
+
+    kind: Literal["text", "dict", "unwrapped"]
+    hint: str
+    compact: str | None = None
 
 
 def script_receives(
     tool_name: str, schema: Mapping[str, object] | None, *, via_mcp_call: bool = False
 ) -> str:
-    """Describe the script return value for both discovery readers.
+    """Describe the script return value in the MCP catalog."""
+    return script_return(tool_name, schema, via_mcp_call=via_mcp_call).hint
+
+
+def script_return(
+    tool_name: str, schema: Mapping[str, object] | None, *, via_mcp_call: bool
+) -> ScriptReturn:
+    """Build both sizes of guidance from one interpretation of the schema.
 
     Args:
         tool_name (str): Exact catalog name.
@@ -144,7 +215,7 @@ def script_receives(
         via_mcp_call (bool): Whether the script must use the text-only wrapper.
 
     Returns:
-        str: Guidance for using the value returned to a script.
+        ScriptReturn: The result kind and guidance in order of preference.
     """
     if via_mcp_call or schema is None:
         receives = (
@@ -155,20 +226,27 @@ def script_receives(
         )
         if schema is None:
             receives += " There is no output schema. Use json.loads only for documented JSON."
-        return receives
+        return ScriptReturn("text", receives)
     returns = result_type(tool_name, schema, taken=frozenset())
     if returns is None:
-        return "A codemode script calling it by name receives its text."
+        return ScriptReturn("text", "A codemode script calling it by name receives its text.")
     example = (
-        f"For a result named `data`, preview items with `{returns.preview}`. "
+        f"Filter the full list locally. Sample slice `{returns.preview}`. "
         if returns.preview
         else ""
     )
     if returns.kind == "unwrapped":
-        return example + (
+        contract = (
             f"A codemode script calling it by name receives the `result` value: {returns.summary}."
         )
-    return example + f"A codemode script calling it by name receives {returns.summary}, not text."
+    else:
+        contract = f"A codemode script calling it by name receives {returns.summary}, not text."
+    compact = example + contract
+    if not returns.item_keys:
+        return ScriptReturn(returns.kind, compact)
+    # Plain-text MCP descriptions truncate at the end, so put optional keys last.
+    hint = f"{compact} Required item keys include {', '.join(returns.item_keys)}."
+    return ScriptReturn(returns.kind, hint, compact)
 
 
 def _wrapped_value(schema: Mapping[str, object]) -> Mapping[str, object] | None:

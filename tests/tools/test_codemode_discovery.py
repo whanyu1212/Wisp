@@ -506,7 +506,14 @@ def test_large_search_match_keeps_the_script_result_shape(tmp_path: Path, proxy:
         input_schema={"description": "界" * 500},
         output_schema={
             "type": "object",
-            "properties": {"runs": {"type": "array", "items": {"type": "object"}}},
+            "$defs": {
+                "Run": {
+                    "type": "object",
+                    "properties": {"commit": {"type": "string"}, "branch": {"type": "string"}},
+                    "required": ["commit", "branch"],
+                }
+            },
+            "properties": {"runs": {"type": "array", "items": {"$ref": "#/$defs/Run"}}},
             "required": ["runs"],
         },
     )
@@ -517,6 +524,7 @@ def test_large_search_match_keeps_the_script_result_shape(tmp_path: Path, proxy:
     assert "details" not in hit
     detail = _payload(describe, {"name": tool.name}, _context(tmp_path))
     assert hit["script_receives"] == detail["script_receives"]
+    assert ("commit, branch" in hit["script_receives"]) == (not proxy)
     if proxy:
         assert "wrapper's text" in hit["script_receives"]
         assert "data[" not in hit["script_receives"]
@@ -526,6 +534,49 @@ def test_large_search_match_keeps_the_script_result_shape(tmp_path: Path, proxy:
     # A preview cannot crowd out the actual search match.
     narrow = _context(tmp_path, 300)
     assert _payload(search, query, narrow) == _payload(search, {"query": ""}, narrow)
+
+
+def test_item_keys_yield_to_full_details_and_narrow_descriptions(tmp_path: Path) -> None:
+    keys = [
+        "id",
+        "name",
+        "status",
+        "project_id",
+        "created_at",
+        "updated_at",
+        "owner_id",
+        "issue_number",
+        "title",
+        "description",
+    ]
+    row = {
+        "type": "object",
+        "properties": dict.fromkeys(keys, {"type": "string"}),
+        "required": keys,
+    }
+    schema = {
+        "type": "object",
+        "properties": {"rows": {"type": "array", "items": row}},
+        "required": ["rows"],
+    }
+    tool = CatalogTool("list_rows", output_schema=schema)
+    search, describe = discovery_tools(ToolCatalog((DiscoveryEntry(tool, "mcp:ci"),)))
+    hit = _payload(search, {"query": "rows"}, _context(tmp_path))["tools"][0]
+    narrow = _payload(describe, {"name": "list_rows"}, _context(tmp_path, 600))
+    assert hit["details"]["output_schema"] == schema
+    assert hit["details"]["input_schema"] == tool.input_schema
+    assert 'data["rows"][:3]' in narrow["script_receives"]
+
+
+def test_item_keys_cannot_displace_the_return_contract(tmp_path: Path) -> None:
+    keys = ["k" * 38 + str(i) for i in range(12)]
+    item = {"type": "object", "properties": dict.fromkeys(keys, {}), "required": keys}
+    properties = {"rows": {"type": "array", "items": item}, **dict.fromkeys(keys, {})}
+    tool = CatalogTool("list_rows", output_schema={"properties": properties, "required": ["rows"]})
+    search = ToolSearchTool(ToolCatalog((DiscoveryEntry(tool, "mcp:ci"),)))
+    hit = _payload(search, {"query": "rows"}, _context(tmp_path))["tools"][0]
+    assert 'data["rows"][:3]' in hit["script_receives"]
+    assert "item keys" not in hit["script_receives"]
 
 
 def test_result_hint_fits_when_page_has_no_room_for_the_full_schema(tmp_path: Path) -> None:

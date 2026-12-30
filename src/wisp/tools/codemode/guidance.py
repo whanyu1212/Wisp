@@ -15,6 +15,9 @@ exit_code separately for commands. Slice list fields inside dicts. For a preview
 use str(data)[:200]. Catch ValueError to keep the original text if JSON decoding fails.
 
 State
+When a second script needs selected IDs, use a task-specific key. In the first
+script use await store(key, ids). In the next use ids = await load(key) with
+the same key. Verify against the original rows before discarding them.
 Values are copied strict JSON. Use await delete(key) to remove a key. Keys must be
 nonempty strings up to 128 UTF-8 bytes. Limits are 128 keys, 32 nested containers,
 64 KiB per value and 256 KiB total in compact UTF-8 JSON. Invalid keys and JSON

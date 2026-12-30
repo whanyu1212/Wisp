@@ -16,7 +16,7 @@ from wisp.tool_types import ToolSafety
 from wisp.tools.base import Tool, ToolArguments, ToolInputSchema
 from wisp.tools.codemode.calls import CODEMODE
 from wisp.tools.codemode.guidance import SCRIPT_GUIDE
-from wisp.tools.codemode.result_types import result_type, script_receives
+from wisp.tools.codemode.result_types import ScriptReturn, script_return
 from wisp.tools.context import ToolContext
 from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
@@ -192,21 +192,28 @@ def _argument_names(schema: ToolInputSchema) -> tuple[list[str] | None, list[str
     )
 
 
+def _return_contract(entry: DiscoveryEntry, output: object) -> ScriptReturn:
+    return script_return(
+        entry.name,
+        output if isinstance(output, dict) else None,
+        via_mcp_call=entry.invocation == "mcp_call",
+    )
+
+
 def _details(
-    entry: DiscoveryEntry, catalog: ToolCatalog, context: ToolContext, schemas: dict[str, object]
+    entry: DiscoveryEntry,
+    catalog: ToolCatalog,
+    context: ToolContext,
+    schemas: dict[str, object],
+    returns: ScriptReturn,
 ) -> dict[str, object]:
     """Share the same input, return and usage guidance between both readers."""
-    output_schema = schemas["output_schema"]
-    schema = output_schema if isinstance(output_schema, dict) else None
-    proxy = entry.invocation == "mcp_call"
-    returns = result_type(entry.name, None if proxy else schema, taken=frozenset())
-    receives = script_receives(entry.name, schema, via_mcp_call=proxy)
     required, optional = _argument_names(entry.tool.input_schema)
     return dict(
         required_args=required,
         optional_args=optional,
-        script_receives=receives,
-        result_type=returns.kind if returns is not None else "text",
+        script_receives=returns.hint,
+        result_type=returns.kind,
         description=entry.tool.description,
         guidelines=[
             *schema_guidance(entry.tool, catalog.entries, context.mcp_schema_memory),
@@ -229,17 +236,24 @@ def _add_details(
     for entry, record in zip(page[:_MAX_DETAILED_MATCHES], summaries, strict=False):
         try:
             schemas = _schemas(entry)
-            if _size(schemas) <= _MAX_MATCH_DETAIL_BYTES:
-                details = _details(entry, catalog, context, schemas)
+            output = schemas["output_schema"]
+            full = _size(schemas) <= _MAX_MATCH_DETAIL_BYTES
+            if not full and (not isinstance(output, dict) or _size(output) > MAX_DISCOVERY_BYTES):
+                continue
+            returns = _return_contract(entry, output)
+            # Drop optional row keys before sacrificing the input or output schema.
+            if full:
+                details = _details(entry, catalog, context, schemas, returns)
                 if _add_preview(record, "details", details, payload, budget):
                     continue
-            # A large input schema need not hide how to read the returned value.
-            output = schemas["output_schema"]
-            if isinstance(output, dict) and _size(output) <= MAX_DISCOVERY_BYTES:
-                hint = script_receives(
-                    entry.name, output, via_mcp_call=entry.invocation == "mcp_call"
-                )
-                _add_preview(record, "script_receives", hint, payload, budget)
+                if returns.compact:
+                    details["script_receives"] = returns.compact
+                    if _add_preview(record, "details", details, payload, budget):
+                        continue
+            if isinstance(output, dict):
+                for hint in (returns.hint, returns.compact):
+                    if hint and _add_preview(record, "script_receives", hint, payload, budget):
+                        break
         except (TypeError, ValueError, RecursionError):
             # An extension may supply a nested Mapping that JSON cannot encode.
             # A failed optional preview must not cost the page its summaries.
@@ -455,9 +469,12 @@ class ToolDescribeTool:
         if "offset" in arguments or "limit" in arguments:
             raise ToolArgumentError("Describe offset and limit require schema_path")
         payload = _metadata(entry)
-        payload.update(_details(entry, self._catalog, context, schemas))
+        returns = _return_contract(entry, schemas["output_schema"])
+        payload.update(_details(entry, self._catalog, context, schemas, returns))
         omitted: dict[str, object] = {}
         payload["omitted_fields"] = omitted
+        if returns.compact and _size(payload) > budget:
+            payload["script_receives"] = returns.compact
         for field_name in (
             "input_schema",
             "optional_args",
