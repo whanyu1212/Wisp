@@ -876,7 +876,7 @@ impl ErrorPeek {
     /// Spacing checks run even on cache hits. Only rank and copy diagnostic
     /// lines when building a card, never just to decide if it has a preview.
     fn source(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
-        if card.status != ToolStatus::Error {
+        if card.status != ToolStatus::Error || card.empty_search() {
             return None;
         }
         let mut text = if card.retained_output.text.trim().is_empty() {
@@ -4854,7 +4854,11 @@ fn card_projection(
             if output_toggle && expanded_output {
                 preview = card.retained_output.clone();
             }
-            let mark = ActionMark::from(card.display_state.status());
+            let mark = if card.empty_search() {
+                ActionMark::Done
+            } else {
+                ActionMark::from(card.display_state.status())
+            };
             let marker = mark.marker();
             let mut action = format!(
                 "{marker}{PROCESS_LABEL}{ACTION_GAP}{}",
@@ -4877,7 +4881,7 @@ fn card_projection(
             // Background output has no completion line, so the row names the exit code.
             let exit = card
                 .exit_code
-                .filter(|code| *code != 0)
+                .filter(|code| *code != 0 || card.masked_exit())
                 .map(|code| format!("exit {code}"));
             let exit_start = push_status_note(&mut action, exit.as_deref());
             let mut metadata = card.action();
@@ -7317,7 +7321,10 @@ fn is_exploration(entry: &TranscriptEntry) -> bool {
 /// The specialized group a card can join.
 fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardGroupKey> {
     if let Some(process) = entry.process_card() {
-        if process.display_state != ProcessDisplayState::Completed || process.exit_code != Some(0) {
+        if process.display_state != ProcessDisplayState::Completed
+            || process.exit_code != Some(0)
+            || process.masked_exit()
+        {
             return None;
         }
         return match verbosity {
@@ -7328,7 +7335,7 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
         };
     }
     let card = entry.tool_card()?;
-    if card.script.is_some() || card.user_shell {
+    if card.script.is_some() || card.user_shell || card.masked_exit() {
         return None;
     }
     if verbosity == Verbosity::Low {
@@ -10023,6 +10030,35 @@ mod tests {
                 .contains("earlier lines unavailable"),
             "shell tails count the lines above them"
         );
+    }
+
+    #[test]
+    fn shell_notes_preserve_the_actual_exit_and_ignore_output_spoofing() {
+        for (summary, code, marker, note) in [
+            ("No matches", 1, "• ", "no matches · exit 1"),
+            ("No matches", 2, "✗ ", "exit 2"),
+            ("Environment", 1, "✗ ", "environment · exit 1"),
+            ("Transport", 1, "✗ ", "transport · exit 1"),
+            ("Verification", 101, "✗ ", "verification · exit 101"),
+            ("Other", 1, "✗ ", "exit 1"),
+        ] {
+            let mut transcript = Transcript::default();
+            let id = transcript.observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: "shell".into(),
+                name: "bash".into(),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+                arguments: serde_json::json!({"command":"grep x f"}),
+            });
+            let mut input = tool_result("shell", "No matches");
+            input.name = "bash".into();
+            input.exit_code = Some(code);
+            input.summary = Some(summary.into());
+            transcript.observe_tool_result(input);
+            let card = transcript.entry(id).unwrap().tool_card().unwrap();
+            assert_eq!(card.status, ToolStatus::Error);
+            assert_eq!(card.status_note(), Some(note));
+            assert!(tool_action_projection(card).0.starts_with(marker));
+        }
     }
 
     #[test]
@@ -13439,6 +13475,37 @@ mod tests {
             command_exit(&mut transcript, "b", after, 0);
             let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
             assert!(rows[0].starts_with('✗'), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn warnings_and_empty_searches_are_not_successful_retries() {
+        for (cmd, first, second) in [
+            ("grep 'x' f", Some("No matches"), None),
+            ("pytest | tail", None, Some("Check pipeline")),
+        ] {
+            let mut t = Transcript::default();
+            for (id, code, label) in [("a", 1, first), ("b", 0, second)] {
+                t.observe_tool_call(crate::tool_cards::ToolCallInput {
+                    call_id: id.into(),
+                    name: "bash".into(),
+                    detail_source: crate::tool_detail::ToolDetailSource::None,
+                    arguments: serde_json::json!({"command":cmd}),
+                });
+                let mut done = tool_result(id, "retained output");
+                done.name = "bash".into();
+                done.exit_code = Some(code);
+                done.output_has_exit_status = true;
+                done.summary = label.map(str::to_owned);
+                t.observe_tool_result(done);
+            }
+            let entries = t.entries();
+            assert!(!groups::retry_follows(&entries[0], &entries[1]));
+            if second.is_some() {
+                for mode in [Verbosity::Low, Verbosity::Medium] {
+                    assert!(card_group_key(&entries[1], mode).is_none());
+                }
+            }
         }
     }
 

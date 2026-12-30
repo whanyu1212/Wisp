@@ -427,3 +427,45 @@ def test_real_script_failure_named(tmp_path: Path, code: str, reason: str) -> No
     metrics = measure(anyio.run(run))
 
     assert (metrics.failed_scripts, dict(metrics.script_failures)) == (1, {reason: 1})
+
+
+def test_shell_outcomes_distinguish_recovery_from_empty_search_and_polling() -> None:
+    events: list[WispEvent] = []
+    for i, (command, code, summary, process) in enumerate(
+        [
+            ("grep x f", 1, "No matches", None),
+            ("grep x f", 0, None, None),
+            ("pytest", 1, "Environment", None),
+            ("pytest -q", 0, None, None),
+            ("pytest", 1, "Verification", None),
+            ("pytest", 0, None, None),
+            ("pytest", 0, None, None),
+            ("gh run watch 1", 1, "Transport", "p1"),
+            ("poll", 1, "Transport", "p1"),
+            ("other", 1, None, None),
+            ("other", 0, "Check pipeline", None),
+        ]
+    ):
+        events.extend(
+            [
+                _bash(str(i), command),
+                ToolResultReady(
+                    call_id=str(i),
+                    name="bash",
+                    output="Environment",
+                    is_error=False,
+                    exit_code=code,
+                    summary=summary,
+                    process_id=process,
+                ),
+            ]
+        )
+    metrics = measure(parse_events(_lines(events)))
+    assert metrics.shell_exits == 10 and metrics.nonzero_exits == 5
+    assert (
+        metrics.empty_searches,
+        metrics.environment_exits,
+        metrics.transport_exits,
+        metrics.verification_exits,
+        metrics.successful_reruns,
+    ) == (1, 1, 1, 1, 1)

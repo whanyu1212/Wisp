@@ -103,6 +103,14 @@ tool result are unobserved. A foreground timeout also appears among tool errors.
 wrapper returning 124 alone counts as a nonzero exit. The report's separate `Timed out`
 column counts entire evaluation runs stopped by the runner.
 
+`empty_searches`, `environment_exits`, `transport_exits` (including rate limits)
+and `verification_exits` count nonzero exits with those backend summaries. An
+unclassified exit still counts toward the total. Repeated polls count once.
+`successful_reruns` counts a foreground nonzero exit followed by a clean zero exit
+with identical arguments in the same context. Empty searches, masked exits and
+managed jobs do not count as recoveries. This measures exit changes only. A rerun
+can succeed without resolving the underlying task.
+
 `nonzero_exits` counts observed nonzero `bash` exit statuses independently of tool errors.
 A managed process counts once even if polled again. The report shows the mean per scored run
 only when all scored rows for a task/model recorded it. Missing legacy counts are not zero.

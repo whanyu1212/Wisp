@@ -284,3 +284,23 @@ def test_transient_advice_never_replays_a_watcher(
         assert (tmp_path / "invocations").read_text().splitlines() == ["once", "once"]
 
     anyio.run(run)
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("operation", ["run", "start"])
+def test_empty_search_summary_preserves_exit(tmp_path: Path, operation: str) -> None:
+    args: dict[str, object] = {"operation": operation, "command": "grep absent /dev/null"}
+    if operation == "start":
+        args.update(yield_seconds=5, until="exit")
+    call = ToolCall(call_id="search", name="bash", arguments=args)
+    provider = ScriptedProvider([tool_call_stream(call), completed_stream("done")])
+
+    async def run() -> None:
+        results = [
+            e
+            async for e in _session(tmp_path, provider).run("search")
+            if isinstance(e, ToolResultReady)
+        ]
+        assert [(e.summary, e.exit_code, e.is_error) for e in results] == [("No matches", 1, False)]
+
+    anyio.run(run)

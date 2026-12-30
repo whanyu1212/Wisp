@@ -30,6 +30,7 @@ from wisp.events import (
 )
 from wisp.mcp.discovery import MCP_CALL
 from wisp.tools.codemode.calls import CODEMODE
+from wisp.tools.shell.diagnostics import ShellOutcome, result_outcome
 
 # The codemode result's summary, as `tools/summary.py` writes it.
 _NESTED_CALLS = re.compile(r"^codemode: (\d+) tool calls?\b")
@@ -98,6 +99,11 @@ class RunMetrics:
     shell_exits: int = 0
     shell_timeouts: int = 0
     nonzero_exits: int = 0
+    empty_searches: int = 0
+    environment_exits: int = 0
+    transport_exits: int = 0
+    verification_exits: int = 0
+    successful_reruns: int = 0
     repeated_failures: int = 0
     skill_reuses: int = 0
     input_tokens: int = 0
@@ -157,6 +163,7 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
     metrics = RunMetrics()
     # Calls made so far, by the script or subagent call that made them.
     nested_by_parent: Counter[str] = Counter()
+    pending_reruns: set[str] = set()
     counted_exits: set[str] = set()
     counted_timeouts: set[str] = set()
     calls: dict[str, ToolExecutionStarted] = {}
@@ -167,12 +174,15 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
         ):
             calls.clear()
             failures.clear()
+            pending_reruns.clear()
         if isinstance(event, ToolExecutionStarted):
             calls[event.call_id] = event
         elif isinstance(event, ToolResultReady):
             started = calls.pop(event.call_id, None)
             if started is not None and started.name == event.name:
                 metrics.repeated_failures += _repeated_failure(started, event, failures)
+                if event.name == "bash":
+                    metrics.successful_reruns += _successful_rerun(started, event, pending_reruns)
             if (
                 event.name == "skill"
                 and not event.is_error
@@ -185,6 +195,11 @@ def measure(events: Iterable[KnownWispEvent]) -> RunMetrics:
             if event.exit_code is not None and _first_observation(event, counted_exits):
                 metrics.shell_exits += 1
                 metrics.nonzero_exits += event.exit_code != 0
+                outcome = result_outcome(event)
+                metrics.empty_searches += outcome is ShellOutcome.EMPTY
+                metrics.environment_exits += outcome is ShellOutcome.SETUP
+                metrics.transport_exits += outcome in (ShellOutcome.REMOTE, ShellOutcome.LIMIT)
+                metrics.verification_exits += outcome is ShellOutcome.CHECK
             timed_out = event.failure_code == "timeout" or event.process_state == "timed_out"
             if timed_out and _first_observation(event, counted_timeouts):
                 metrics.shell_timeouts += 1
@@ -245,6 +260,30 @@ def _first_observation(result: ToolResultReady, counted: set[str]) -> bool:
         return False
     counted.add(result.process_id)
     return True
+
+
+def _successful_rerun(
+    started: ToolExecutionStarted, result: ToolResultReady, pending: set[str]
+) -> bool:
+    """Pair an observed nonzero foreground exit with its next identical clean run."""
+    args = started.arguments
+    if args.get("operation", "run") != "run" or not isinstance(args.get("command"), str):
+        return False
+    key = json.dumps(args, sort_keys=True)
+    prior = key in pending
+    pending.discard(key)
+    if (
+        result.process_id is not None
+        or result.is_error
+        or result.exit_code is None
+        or result.process_state is not None
+        or result.summary == ShellOutcome.EMPTY
+    ):
+        return False
+    if result.exit_code != 0:
+        pending.add(key)
+        return False
+    return prior and result.summary is None
 
 
 def _repeated_failure(

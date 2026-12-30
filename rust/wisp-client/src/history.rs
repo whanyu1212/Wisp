@@ -596,7 +596,6 @@ fn tool_result(message: &Value, index: usize) -> Result<ToolResultInput, History
         .and_then(|result| result.get("status"))
         .and_then(Value::as_str);
     let persisted_is_error = optional_bool(message, index, "is_error")?.unwrap_or(false);
-    let is_error = persisted_is_error || matches!(status, Some("error" | "denied"));
     let content = string(message, index, "content")?;
     let content_truncated = bool(message, index, "content_truncated")?;
     let (output, output_locally_truncated, output_source_lines) =
@@ -623,6 +622,11 @@ fn tool_result(message: &Value, index: usize) -> Result<ToolResultInput, History
         .map(|value| optional_i64(value, index, "tool_result.exit_code"))
         .transpose()?
         .flatten();
+    // Older snapshots can lack a presentation status. A recorded nonzero shell
+    // exit alone also gives the card error styling, independently of tool errors.
+    let shell_exit = name == "bash" && exit_code.is_some_and(|code| code != 0);
+    let is_error =
+        persisted_is_error || status == Some("denied") || (status == Some("error") && !shell_exit);
     let duration_ms = result
         .and_then(|result| result.get("duration_ms"))
         .map(|value| optional_u64(value, index, "tool_result.duration_ms"))
@@ -735,7 +739,9 @@ pub(crate) fn project_historical_process_result(result: &mut ToolResultInput, pr
         let Ok(parsed) = exit_code.parse::<i64>() else {
             return;
         };
-        if parsed.to_string() != exit_code {
+        if parsed.to_string() != exit_code
+            || result.exit_code.is_some_and(|stored| stored != parsed)
+        {
             return;
         }
         ("completed", Some(parsed), None)
@@ -750,7 +756,18 @@ pub(crate) fn project_historical_process_result(result: &mut ToolResultInput, pr
     } else {
         return;
     };
-    let Some((stdout, stderr)) = historical_process_streams(remainder) else {
+    // With no captured streams Wisp writes the advisory directly under the header.
+    // Require corroborating result metadata before accepting that alternate shape.
+    let advisory = remainder.starts_with('[')
+        && remainder.ends_with(']')
+        && !remainder.contains('\n')
+        && ((state == "completed"
+            && result.exit_code == exit_code
+            && result.shell_note().is_some())
+            || (state == "timed_out" && remainder.starts_with("[Result inconclusive.")));
+    let Some((stdout, stderr)) =
+        historical_process_streams(remainder).or_else(|| advisory.then_some((None, None)))
+    else {
         return;
     };
     result.process_state = Some(state.into());
@@ -2323,6 +2340,61 @@ mod tests {
             card.started_at_ms,
             crate::tool_cards::timestamp_ms("2026-01-02T03:04:05Z")
         );
+    }
+
+    #[test]
+    fn process_header_cannot_overwrite_an_explicit_exit() {
+        for suffix in ["", "\nstdout:\ntext", "\n[No matches.]"] {
+            let mut row = message(
+                "tool",
+                &format!("Process p completed with exit code 0{suffix}"),
+            );
+            row["tool_name"] = json!("bash");
+            row["tool_call_id"] = json!("poll");
+            row["is_error"] = json!(false);
+            row["tool_result"] = json!({"status":"error","exit_code":1,"summary":"No matches"});
+            let mut input = tool_result(&row, 0).unwrap();
+            project_historical_process_result(&mut input, "p");
+            assert_eq!(input.exit_code, Some(1));
+            assert!(input.process_state.is_none());
+        }
+    }
+
+    #[test]
+    fn history_preserves_nonzero_shell_notes() {
+        for managed in [false, true] {
+            let mut call = message("assistant", "");
+            let args = if managed {
+                json!({"operation":"poll","process_id":"process-1"})
+            } else {
+                json!({"command":"grep x f"})
+            };
+            call["tool_calls"] = json!([{"call_id":"shell","name":"bash","arguments":args}]);
+            let mut result = message(
+                "tool",
+                if managed {
+                    "Process process-1 completed with exit code 1\n[No matches.]"
+                } else {
+                    "Command exited with code 1"
+                },
+            );
+            result["tool_call_id"] = json!("shell");
+            result["tool_name"] = json!("bash");
+            result["is_error"] = json!(false);
+            result["tool_result"] = json!({"status":"error","exit_code":1,"summary":"No matches"});
+            let transcript = project_rpc_messages(&[call, result]).unwrap();
+            let row = &transcript.entries()[0];
+            if managed {
+                let card = row.process_card().unwrap();
+                assert_eq!(card.exit_code, Some(1));
+                assert_eq!(card.status_note(), Some("no matches"));
+            } else {
+                assert_eq!(
+                    row.tool_card().unwrap().status_note(),
+                    Some("no matches · exit 1")
+                );
+            }
+        }
     }
 
     #[test]

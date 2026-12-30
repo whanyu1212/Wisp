@@ -174,6 +174,9 @@ pub(super) fn routine_miss(card: &ToolCardSnapshot) -> bool {
             }
         };
     }
+    if card.empty_search() {
+        return true;
+    }
     let Some(command) = card.foreground_command() else {
         return false;
     };
@@ -208,7 +211,9 @@ pub(super) fn retry_follows(previous: &TranscriptEntry, next: &TranscriptEntry) 
         && failed_command(first)
         && !routine_miss(first)
         && (failed_command(second) && !routine_miss(second)
-            || second.status == ToolStatus::Done && second.exit_code == Some(0))
+            || second.status == ToolStatus::Done
+                && second.exit_code == Some(0)
+                && !second.masked_exit())
         && second.repeats_command(first)
 }
 

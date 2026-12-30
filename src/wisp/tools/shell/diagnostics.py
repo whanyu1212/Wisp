@@ -6,8 +6,12 @@ import re
 import shlex
 from enum import StrEnum
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from wisp.tools.shell.verification import CheckDiagnostic, verification_failure
+
+if TYPE_CHECKING:
+    from wisp.events import ToolResultReady
 
 TIMEOUT_RECOVERY = (
     "The result is inconclusive. Inspect partial output (read_output for a saved output_id) "
@@ -143,6 +147,66 @@ SETUP_HINTS = frozenset(
     }
 )
 REMOTE_HINTS = frozenset({ExitHint.STATUS_READ, ExitHint.REMOTE, ExitHint.RATE_LIMIT})
+
+
+class ShellOutcome(StrEnum):
+    """Fixed summaries for shell results. Never derive these from formatted text."""
+
+    EMPTY = "No matches"
+    SETUP = "Environment"
+    REMOTE = "Transport"
+    LIMIT = "Rate limit"
+    CHECK = "Verification"
+    PIPELINE = "Check pipeline"
+    PIPE = "Broken pipe?"
+    PATH = "Missing path?"
+    WRAPPER = "Possible timeout"
+    SYNTAX = "Shell syntax"
+
+
+def result_outcome(event: ToolResultReady) -> ShellOutcome | None:
+    """Accept only known summaries compatible with a recorded shell exit."""
+    if (
+        event.name != "bash"
+        or event.is_error
+        or event.failure_code is not None
+        or event.process_state in {"cancelled", "timed_out", "running"}
+        or event.exit_code is None
+        or event.summary is None
+    ):
+        return None
+    try:
+        outcome = ShellOutcome(event.summary)
+    except ValueError:
+        return None
+    if outcome is ShellOutcome.EMPTY and event.exit_code != 1:
+        return None
+    if (outcome is ShellOutcome.PIPELINE) != (event.exit_code == 0):
+        return None
+    return outcome
+
+
+def shell_outcome(hint: ExitHint | CheckDiagnostic | None, code: int) -> ShellOutcome | None:
+    """Select a short advisory label independently of the output preview budget."""
+    if hint is None or hint is ExitHint.LIFETIME:
+        return None
+    if code == 0:
+        return ShellOutcome.PIPELINE
+    if isinstance(hint, CheckDiagnostic):
+        return ShellOutcome.CHECK
+    if hint in SETUP_HINTS:
+        return ShellOutcome.SETUP
+    if hint in REMOTE_HINTS:
+        return ShellOutcome.LIMIT if hint is ExitHint.RATE_LIMIT else ShellOutcome.REMOTE
+    return {
+        ExitHint.EMPTY: ShellOutcome.EMPTY,
+        ExitHint.PIPE: ShellOutcome.PIPE,
+        ExitHint.PATH: ShellOutcome.PATH,
+        ExitHint.WRAPPER: ShellOutcome.WRAPPER,
+        ExitHint.SYNTAX: ShellOutcome.SYNTAX,
+        ExitHint.HEREDOC: ShellOutcome.SYNTAX,
+    }.get(hint)
+
 
 _REMOTE_COMMAND = re.compile(
     r"^(?:set -e?o pipefail;[ \t]*)?(?:g?timeout [0-9]+[smhd]?[ \t]+)?"
