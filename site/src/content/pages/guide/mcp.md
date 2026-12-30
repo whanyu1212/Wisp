@@ -152,6 +152,13 @@ compact tools: `mcp_search` (query by keywords), `mcp_describe` (full schema for
 `mcp_call` (invoke by name). The system prompt still names each server and tool count so the model
 knows what is available.
 
+Search recognizes both `ListIssues` and `list issues`. Include the server name to
+distinguish similar tools. When a tool references a connected schema reader on the
+same server, discovery highlights it before the input schema. For structured
+filters and selections, check that reader for supported fields and operators.
+A known ID may have its own retrieval tool. Suggestions never run tools or grant
+approval.
+
 Control exposure with user-only `mcp_tool_exposure` in `~/.wisp/settings.json` or
 `WISP_MCP_TOOL_EXPOSURE`:
 

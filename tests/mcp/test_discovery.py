@@ -183,3 +183,109 @@ def test_search_matches_hyphenated_server(tmp_path: Path) -> None:
         .splitlines()[1]
         .startswith("- mcp__my-db__list (my-db)")
     )
+
+
+def test_split_names_and_multiline_descriptions_in_both_catalogs(tmp_path: Path) -> None:
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolSearchTool
+
+    listing = _Tool("ListIssues", "\n    List issues from a view.", "tracker")
+    tools = [
+        _Tool("list_runs", "List runs.", "runner"),
+        listing,
+        _Tool("ListIssueLabels", "Labels", "tracker"),
+    ]
+    catalog = McpCatalog.from_tools(tools)
+    scripts = ToolCatalog(tuple(DiscoveryEntry(t, "mcp:" + t.server_name) for t in tools))
+    for query in ("tracker list issues", "ListIssues", "tracker list_issues"):
+        assert catalog.search(query, limit=1)[0].name == listing.name
+        assert scripts.search(query)[0].name == listing.name
+    assert "List issues from a view." in _search(catalog, tmp_path, query="tracker issues")
+    result = anyio.run(
+        lambda: ToolSearchTool(scripts).run({"query": "tracker issues"}, ToolContext(cwd=tmp_path))
+    )
+    assert json.loads(result.text)["tools"][0]["summary"] == "List issues from a view."
+
+
+def test_related_schema_guidance_is_scoped_and_comes_before_large_schema(tmp_path: Path) -> None:
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    listing = _Tool(
+        "ListIssues",
+        "List issues.",
+        "issues",
+        input_schema={
+            "properties": {
+                "filter": {"type": "object"},
+                "select": {"description": "Use DescribeEntityTypes."},
+            }
+        },
+    )
+    schema = _Tool("DescribeEntityTypes", "Describe fields.", "issues")
+    unrelated = _Tool("DescribeEntityTypes", "Describe fields.", "other")
+    context = ToolContext(cwd=tmp_path)
+
+    def describe(catalog: McpCatalog) -> str:
+        return anyio.run(lambda: McpDescribeTool(catalog).run({"name": listing.name}, context)).text
+
+    lookup = _Tool(
+        "RetrieveEntities", "Retrieve entities by ID.\nSupported types include Issue.", "issues"
+    )
+    invoices = _Tool("RetrieveInvoices", "Retrieve invoices by ID.", "issues")
+    catalog = McpCatalog.from_tools([listing, schema, unrelated, lookup, invoices])
+    text = describe(catalog)
+    assert text.index(schema.name) < text.index("Input schema")
+    assert lookup.name in text
+    assert invoices.name not in text
+    assert unrelated.name not in text
+    assert schema.name not in describe(McpCatalog.from_tools([listing, unrelated]))
+    assert schema.name not in describe(
+        McpCatalog.from_tools([listing, schema], connected=lambda _: False)
+    )
+    assert schema.name in _search(catalog, tmp_path, query="ListIssues", limit=1)
+    scripts = ToolCatalog(
+        tuple(DiscoveryEntry(t, "mcp:" + t.server_name) for t in (listing, schema, unrelated))
+    )
+    result = anyio.run(lambda: ToolDescribeTool(scripts).run({"name": listing.name}, context))
+    assert schema.name in json.loads(result.text)["guidelines"][0]
+    assert unrelated.name not in result.text
+
+
+def test_lookup_and_repeated_name_tokens() -> None:
+    tools = [
+        _Tool("SuggestIssueProperties", "Get issue suggestions."),
+        _Tool("SearchEntities", "Search text."),
+        _Tool("RetrieveEntities", "Retrieve entities by ID.\nSupported types include Issue."),
+        _Tool("UpdateProject", "Edit project."),
+        _Tool("UpdateProjectUpdate", "Edit project update."),
+        _Tool("DescribeEntityTypes", "Describe fields and filters."),
+    ]
+    catalog = McpCatalog.from_tools(tools)
+    for query in ("issue fields", "filter operators", "inventory issue schema"):
+        assert catalog.search(query, limit=1)[0].name == tools[5].name
+    for query in ("GetIssue", "ReadEntities", "inventory issues by id"):
+        assert catalog.search(query, limit=1)[0].name == tools[2].name
+    assert catalog.search("inventory update project update", limit=1)[0].name == tools[4].name
+
+
+def test_exact_callable_wins_over_another_servers_remote_name() -> None:
+    listing = _Tool("ListIssues", "List issues.", "tracker")
+    shadow = _Tool(listing.name, "Other.", "other")
+    catalog = McpCatalog.from_tools([shadow, listing])
+    assert catalog.search(listing.name, limit=1)[0].name == listing.name
+
+
+@pytest.mark.parametrize("budget", [360, 407, 408, 409, 410])
+def test_schema_guidance_yields_to_search_budget(tmp_path: Path, budget: int) -> None:
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolSearchTool
+
+    tools = [
+        _Tool("ListIssues", "Use DescribeEntityTypes."),
+        _Tool("DescribeEntityTypes", "Fields."),
+    ]
+    scripts = ToolCatalog(tuple(DiscoveryEntry(t, "mcp:inventory") for t in tools))
+    result = anyio.run(
+        lambda: ToolSearchTool(scripts).run(
+            {"query": "ListIssues", "limit": 1}, ToolContext(cwd=tmp_path, max_output_bytes=budget)
+        )
+    )
+    assert json.loads(result.text)["tools"][0]["name"] == tools[0].name
