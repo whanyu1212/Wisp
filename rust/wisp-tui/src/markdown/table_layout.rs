@@ -18,6 +18,14 @@ pub(crate) fn layout_document(
                 }
             }
         }
+        if let Some(stacked) = &block.stacked_fraction {
+            if stacked.lines().all(|line| line.width() <= width) {
+                let mut wide = (**block).clone();
+                wide.spans[0].text.clone_from(stacked);
+                blocks.push(Arc::new(wide));
+                continue;
+            }
+        }
         if block.tables.is_empty()
             || block.tables.iter().any(|table| {
                 table.spans.end > block.spans.len()

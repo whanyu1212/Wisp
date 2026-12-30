@@ -6,6 +6,8 @@
 
 # Wisp
 
+[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+
 My personal terminal coding agent in Python and Rust — one typed runtime behind a Rust TUI, CLI, and JSONL-RPC backend. Built for daily work and as a playground for agent runtime engineering.
 
 ## Try it

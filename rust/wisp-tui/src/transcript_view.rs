@@ -3145,7 +3145,7 @@ impl TranscriptRowCache {
             }) || (cached
                 .layout_width
                 .is_some_and(|previous| previous != width)
-                && cached.parsed_document.has_tables());
+                && cached.parsed_document.has_width_dependent_layout());
             if let Some(build) = &build {
                 cached.state_presentation_epoch = Some(build.presentation_epoch);
             }
@@ -6735,7 +6735,7 @@ fn normalize_markdown_anchor(
 ) -> Option<RowAnchor> {
     let snapshot = cache.markdown_snapshot(entry, width);
     let output = match normalization {
-        AnchorNormalization::Geometry { .. } if !snapshot.document.has_tables() => {
+        AnchorNormalization::Geometry { .. } if !snapshot.document.has_width_dependent_layout() => {
             snapshot.normalize_offset(position.output_offset)
         }
         AnchorNormalization::Geometry { .. } | AnchorNormalization::Content => {
