@@ -75,6 +75,18 @@ class ExitHint(StrEnum):
         "[Node could not resolve a dependency. Check the working directory, local packages, "
         "imports and lockfile before installing anything.]"
     )
+    EMPTY_PACKAGE = (
+        "[No matching top-level package in this npm tree. Exit 1 can be expected for "
+        "this probe. Check the workspace and manifest before changing dependencies.]"
+    )
+    EXECUTABLE = (
+        "[A subprocess could not start. Check the executable with shutil.which in "
+        "the same environment, then verify cwd and PATH. Ask before installing.]"
+    )
+    BROWSER_LOG = (
+        "[Playwright test output found. The cause is unknown from this summary. "
+        "Read the full failure or saved log before retrying or changing browsers.]"
+    )
     BROWSER = (
         "[Playwright browser unavailable. Check the required revision and "
         "PLAYWRIGHT_BROWSERS_PATH in this environment. A scratch install may have expired. "
@@ -148,6 +160,30 @@ def command_diagnostic(
     return verification_failure(_status_words(command), stdout, stderr)
 
 
+_PACKAGE_PROBE = re.compile(
+    r"npm (?:ls|list) (?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]* --depth=0"
+)
+_EMPTY_TREE = re.compile(r"[^ \r\n]+@[^ \r\n]* [^\r\n]+\r?\n└── \(empty\)(?:\r?\n){0,2}")
+_BROWSER_TAIL = re.compile(
+    r"(?:set -o pipefail; +)?(?:g?timeout \d+[smhd]? +)?npm run (?:test|verify):browser"
+    r"(?: 2>&1)? \| tail -\d+"
+)
+_SUBPROCESS_MISSING = re.compile(
+    r"""^(?:E +)?FileNotFoundError: \[Errno 2\] No such file or directory: """
+    r"""['"][A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}['"]$""",
+    re.M,
+)
+
+
+def _missing_executable(stream: str) -> bool:
+    """Distinguish a missing program from an ordinary failed file read."""
+    tail = stream[-16384:]
+    _, frame, detail = tail.rpartition("subprocess.py")
+    return bool(
+        frame and "_execute_child" in detail[:96] and _SUBPROCESS_MISSING.search(detail[:2048])
+    )
+
+
 def command_exit_hint(
     command: str, exit_code: int, stdout: str, stderr: str, *, incomplete: bool = False
 ) -> ExitHint | None:
@@ -180,6 +216,8 @@ def command_exit_hint(
         return ExitHint.LAUNCH
     if exit_code == 2 and "syntax error" in stderr.lower():
         return ExitHint.SYNTAX
+    if exit_code == 1 and _missing_executable(stderr):
+        return ExitHint.EXECUTABLE
     if "No such file or directory" in stderr:
         return ExitHint.PATH
     if exit_code in (1, 141) and not stderr and not incomplete and len(command) <= 2048:
@@ -188,12 +226,34 @@ def command_exit_hint(
     if exit_code not in (124, 137, 141, 143) and len(command) <= 2048:
         if remote := _remote_hint(command, stdout, stderr):
             return remote
-    return _environment_hint(stdout, stderr)
+    if exit_code == 1:
+        if _missing_executable(stdout):
+            return ExitHint.EXECUTABLE
+        if (
+            not incomplete
+            and not stderr
+            and len(command) <= 300
+            and len(stdout) <= 4096
+            and _PACKAGE_PROBE.fullmatch(command.strip())
+            and _EMPTY_TREE.fullmatch(stdout)
+        ):
+            return ExitHint.EMPTY_PACKAGE
+    if setup := _environment_hint(stdout, stderr):
+        return setup
+    if (
+        exit_code == 1
+        and len(command) <= 256
+        and _BROWSER_TAIL.fullmatch(command.strip())
+        and re.search(r"^ +\[[\w.-]{1,32}\] › tests/[^\n]{1,180}:\d+:\d+ › ", stdout[-8192:], re.M)
+    ):
+        return ExitHint.BROWSER_LOG
+    return None
 
 
 SETUP_HINTS = frozenset(
     {
         ExitHint.LAUNCH,
+        ExitHint.EXECUTABLE,
         ExitHint.IMPORT,
         ExitHint.MODULE,
         ExitHint.NODE,
@@ -255,6 +315,8 @@ def shell_outcome(hint: ExitHint | CheckDiagnostic | None, code: int) -> ShellOu
         return ShellOutcome.LIMIT if hint is ExitHint.RATE_LIMIT else ShellOutcome.REMOTE
     return {
         ExitHint.EDIT_ASSERTION: ShellOutcome.CHECK,
+        ExitHint.EMPTY_PACKAGE: ShellOutcome.EMPTY,
+        ExitHint.BROWSER_LOG: ShellOutcome.CHECK,
         ExitHint.EMPTY: ShellOutcome.EMPTY,
         ExitHint.PIPE: ShellOutcome.PIPE,
         ExitHint.PATH: ShellOutcome.PATH,

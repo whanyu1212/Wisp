@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Dependency probes.** Wisp recognizes an empty top-level npm lookup and
+  missing child executables. A Playwright summary without a launch error now
+  points to the full log and leaves the cause open. Exit codes stay intact.
+
 - **Python edit safety.** Bash preflight flags unguarded checks directly after a
   Python heredoc with an assertion and file write. Native source lookup errors
   suggest inspecting the signature or documentation.
