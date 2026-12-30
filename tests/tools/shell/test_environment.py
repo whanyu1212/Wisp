@@ -79,3 +79,50 @@ def test_final_diagnostic_outranks_previous_log(command: str, stderr: str, advic
     hint = command_exit_hint(command, 1, stdout, stderr)
     assert hint not in SETUP_HINTS
     assert hint and advice in hint and "interpreter" not in hint
+
+
+@pytest.mark.parametrize("package", ["widget", "@scope/widget"])
+def test_empty_npm_probe_is_advisory(package: str) -> None:
+    from wisp.tools.shell.diagnostics import ShellOutcome, shell_outcome
+
+    command = f"npm ls {package} --depth=0"
+    output = "demo@1.2.0 /work/demo\n└── (empty)\n\n"
+    hint = command_exit_hint(command, 1, output, "")
+    assert hint and "top-level" in hint and hint not in SETUP_HINTS
+    assert shell_outcome(hint, 1) == ShellOutcome.EMPTY
+    assert command_exit_hint(command, 1, output, "", incomplete=True) is None
+    for cmd, status, out, err in [
+        (command, 0, output, ""),
+        (command, 2, output, ""),
+        (command, 1, output, "npm error code ELSPROBLEMS"),
+        (command, 1, output + "npm error invalid", ""),
+        (command + "; false", 1, output, ""),
+        ("npm test", 1, output, ""),
+        ("npm ls --global --depth=0", 1, output, ""),
+    ]:
+        assert command_exit_hint(cmd, status, out, err) is None
+
+
+def test_missing_subprocess_executable_requires_stack_and_bare_name() -> None:
+    trace = "lib/python3.12/subprocess.py:1955: in _execute_child\n"
+    error = "E   FileNotFoundError: [Errno 2] No such file or directory: 'helper-tool'"
+    for out, err in [(trace + error, ""), ("", trace + error)]:
+        hint = command_exit_hint("pytest", 1, out, err)
+        assert hint in SETUP_HINTS and hint and "shutil.which" in hint and "helper-tool" not in hint
+    for text in [
+        error,
+        trace + error.replace("helper-tool", "folder/file"),
+        trace + "FileNotFoundError",
+    ]:
+        assert command_exit_hint("pytest", 1, "", text) not in SETUP_HINTS
+
+
+def test_browser_tail_identifies_stage_only() -> None:
+    command = "set -o pipefail; timeout 360 npm run verify:browser 2>&1 | tail -18"
+    rows = "    [mobile] › tests/browser/page.spec.ts:21:3 › example\n" * 2
+    hint = command_exit_hint(command, 1, rows, "")
+    assert hint and "Playwright" in hint and "unknown" in hint and hint not in SETUP_HINTS
+    assert command_exit_hint(command, 0, rows, "") is None
+    assert command_exit_hint("cat saved.log; false", 1, rows, "") is None
+    direct = "Error: browserType.launch: Executable doesn't exist"
+    assert command_exit_hint(command, 1, rows, direct) in SETUP_HINTS

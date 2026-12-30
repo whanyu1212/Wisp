@@ -58,9 +58,11 @@ _BUILTIN_TOOL_PROMPTS = {
             "Timeouts are inconclusive. Nonzero exits signal failure unless documented otherwise. "
             "A standalone rg or grep exits 1 for no matches; don't repeat the same search.",
             "Before expensive checks, reuse recent setup evidence in this session. After a "
-            "directory, dependency or environment change, verify required executables, "
-            "the interpreter, offline cache or browser revision as needed. Use lightweight "
-            "read-only checks. Do not install missing dependencies without authorization.",
+            "directory, dependency or environment change, check required programs with "
+            "shutil.which or command -v in the same environment. Check the interpreter, "
+            "offline cache and pinned Playwright executable as needed. For optional packages "
+            "inspect the local manifest and installed tree. Do not install missing dependencies "
+            "without authorization.",
             "Unless the project specifies otherwise, format only your edits when authorized, "
             "lint changed files, run focused tests, then run the required suite. For Rust, "
             "narrow by package and test filter first. Use operation=verify for independent "
