@@ -2278,6 +2278,81 @@ good=await result__mcp__db__query(table="inventory")
     assert "1 failed" in result.output
 
 
+@pytest.mark.parametrize("exposure", ["auto", "direct"])
+def test_script_proxy_points_to_the_named_function(
+    tmp_path: Path, exposure: McpToolExposure
+) -> None:
+    tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
+    tools.query.structured = {"count": 42}
+    tools.query.output_schema = {"type": "object", "properties": {"count": {"type": "integer"}}}
+    events, provider = _run(
+        tmp_path,
+        tools,
+        [
+            _script("await mcp_call(name='mcp__db__query', arguments={'table':'first'})"),
+            _script("data = await mcp__db__query(table='second')\ndata['count']"),
+        ],
+        exposure=exposure,
+    )
+
+    refused, corrected = (event for event in events if isinstance(event, ToolResultReady))
+    assert refused.is_error and "await mcp__db__query(" in refused.output
+    (child,) = refused.nested_calls
+    assert child.is_error and child.target is None and child.failure_code == "invalid_arguments"
+    assert not corrected.is_error and corrected.output.startswith("42")
+    assert tools.query.calls == [{"table": "second"}]
+    assert not tools.drop.calls
+    brief = next(tool.description for tool in provider.calls[0].tools if tool.name == CODEMODE)
+    assert "invocation=function" in brief
+    assert "mcp_call accepts only mcp__db__drop-rows." in brief
+
+
+def test_proxy_recovery_hint_in_result_variant(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
+    code = """r = await result__mcp_call(name="mcp__db__query", arguments={"table":"users"})
+[r["ok"], r["retryable"], r["recovery_hint"]]"""
+    events, _ = _run(tmp_path, tools, [_script(code)], presentation="codemode_only")
+    ok, retryable, hint = json.loads(_result(events).output.splitlines()[0])
+    assert not ok and retryable and "await mcp__db__query(" in hint
+    assert "users" not in hint
+    assert not tools.query.calls
+
+
+@pytest.mark.parametrize("target", ["mcp__db__query", "lookup"])
+def test_proxy_never_suggests_excluded_or_local_tools(tmp_path: Path, target: str) -> None:
+    tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
+    events, _ = _run(
+        tmp_path,
+        tools,
+        [_script(f"await mcp_call(name='{target}', arguments={{'table':'private'}})")],
+        policy=ToolPolicy.allow_tool_names({tools.drop.name, tools.lookup.name}),
+    )
+    refused = _result(events)
+    assert refused.is_error and f"await {target}(" not in refused.output
+    assert refused.nested_calls[0].failure_code == "policy_denied"
+    assert not tools.query.calls and not tools.lookup.calls
+
+
+def test_proxy_hint_grants_no_approval(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.name = "mcp__db__read-rows"
+    events, _ = _run(
+        tmp_path,
+        tools,
+        [
+            _script("await mcp_call(name='mcp__db__drop', arguments={'table':'users'})"),
+            _script("await mcp__db__drop(table='users')"),
+        ],
+    )
+    refused, corrected = (event for event in events if isinstance(event, ToolResultReady))
+    assert "await mcp__db__drop(" in refused.output
+    assert corrected.nested_calls[0].failure_code == "approval_denied"
+    assert not tools.drop.calls
+
+
 def test_result_variant_preserves_proxy_denial(tmp_path: Path) -> None:
     tools = _Tools()
     code = """r=await result__mcp_call(name="mcp__db__drop", arguments={"table":"users"})

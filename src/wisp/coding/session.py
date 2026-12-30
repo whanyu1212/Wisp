@@ -2703,6 +2703,9 @@ class CodingSession:
                 mcp_discovery=catalog is not None,
                 proxy_available=catalog is not None or bool(fallback),
             )
+        direct_names = frozenset(
+            tool.name for tool in direct_mcp if fallback.get(tool.name) is None
+        )
         if fallback:
             # A script signature only. No registration or expansion of the run policy.
             scriptable.append(McpCallTool())
@@ -2713,7 +2716,7 @@ class CodingSession:
             )
             child = executor()
             if fallback and name == MCP_CALL:
-                child = child.for_script_proxy(fallback)
+                child = child.for_script_proxy(fallback, direct_names=direct_names)
             return await child.run_codemode(tool_call, result_limits=SCRIPT_RESULT_LIMITS)
 
         tool = CodemodeTool(
@@ -2722,6 +2725,7 @@ class CodingSession:
             discoverable=discoverable,
             discovery_tools=readers,
             mcp_proxy=any(isinstance(candidate, McpCallTool) for candidate in scriptable),
+            proxy_targets=tuple(entry.name for entry in fallback.entries),
             state=self._script_state.state if self._script_state is not None else None,
             output_store=next(
                 (tool.output_store for tool in scriptable if isinstance(tool, ReadOutputTool)),

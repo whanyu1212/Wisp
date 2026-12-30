@@ -274,6 +274,7 @@ class CodemodeTool:
         output_store: OutputStore | None = None,
         discovery_tools: Sequence[Tool] = (),
         mcp_proxy: bool = False,
+        proxy_targets: tuple[str, ...] = (),
     ) -> None:
         """Offer ``tools`` to scripts, running each call a script makes with ``call``.
 
@@ -296,6 +297,8 @@ class CodemodeTool:
                 codemode and callable from scripts without granting target permissions.
             mcp_proxy (bool): Whether the run provides the MCP proxy. A custom
                 tool with the same name uses its own calling convention.
+            proxy_targets (tuple[str, ...]): Complete script-only fallback names.
+                Empty for on-demand discovery or when no fallback is needed.
         """
 
         self.discovery_tools = tuple(discovery_tools)
@@ -326,6 +329,7 @@ class CodemodeTool:
             discoverable=bool(found),
             unified_discovery=bool(discovery_tools),
             mcp_proxy=mcp_proxy,
+            proxy_targets=proxy_targets,
         )
         declarations = [
             declaration
@@ -599,6 +603,7 @@ def _description(
     discoverable: bool = False,
     unified_discovery: bool = False,
     mcp_proxy: bool = False,
+    proxy_targets: tuple[str, ...] = (),
 ) -> str:
     """Describe the tool, naming the tools a script may call.
 
@@ -635,7 +640,7 @@ def _description(
     ]
     if mcp_proxy:
         condition = (
-            "For invocation=mcp_call"
+            "Use await NAME(...) for invocation=function. Only for invocation=mcp_call"
             if unified_discovery
             else "For MCP tool or parameter names that are invalid in Python"
         )
@@ -643,6 +648,16 @@ def _description(
             f"{condition} use mcp_call(name=..., arguments=...). "
             "`mcp_call` returns text, which is not necessarily JSON."
         )
+        # A partial list would misroute omitted tools. Keep large catalogs in discovery.
+        targets = ", ".join(proxy_targets)
+        if (
+            targets
+            and len(targets) <= 256
+            and all(
+                name.isascii() and name.replace("-", "_").isidentifier() for name in proxy_targets
+            )
+        ):
+            lines.append(f"In this run mcp_call accepts only {targets}.")
     if unified_discovery:
         lines.extend(
             [
