@@ -39,7 +39,12 @@ pub(super) fn inventory_section(
     if width < 7 {
         return;
     }
-    let inventory = |rows: &mut PanelRows, section, title: &str, count: String, warnings: usize| {
+    let inventory = |rows: &mut PanelRows,
+                     section,
+                     title: &str,
+                     count: String,
+                     warnings: usize,
+                     status: Option<Span<'static>>| {
         let mut summary = vec![Span::styled(count, Style::default().fg(palette.muted))];
         if warnings > 0 {
             summary.push(Span::styled(
@@ -47,28 +52,52 @@ pub(super) fn inventory_section(
                 Style::default().fg(palette.warning),
             ));
         }
-        let header = spread(vec![heading(title, palette)], summary, width);
+        if let Some(status) = status {
+            summary.push(status);
+        }
+        let room = width.saturating_sub(title.width() + 1);
+        if summary.iter().map(Span::width).sum::<usize>() > room {
+            // Preserve the status before the total and any optional shortcut.
+            summary.remove(0);
+        }
+        let header = spread(
+            vec![heading(title, palette)],
+            clip_spans(summary, room),
+            width,
+        );
         rows.disclosure(section, vec![header], panel.is_open(section, false))
     };
-    if let Some(snapshot) = state.mcp.snapshot.as_deref()
-        && !snapshot.servers.is_empty()
+    let muted = Style::default().fg(palette.muted);
+    let warning = Style::default().fg(palette.warning);
+    let refresh = |loading: bool, failed: bool, command: &str| {
+        if loading {
+            Some(Span::styled(" Loading…", muted))
+        } else if failed {
+            let text = if width >= 34 {
+                format!(" Unavailable · {command}")
+            } else {
+                " Unavailable".into()
+            };
+            Some(Span::styled(text, warning))
+        } else {
+            None
+        }
+    };
+    let status = refresh(state.mcp.loading(), state.mcp.error.is_some(), "/mcp");
+    if let Some(snapshot) = state
+        .mcp
+        .snapshot
+        .as_deref()
+        .filter(|s| !s.servers.is_empty())
     {
-        let offline = snapshot
-            .servers
-            .iter()
-            .filter(|s| {
-                matches!(
-                    s.status,
-                    McpServerStatus::Disconnected | McpServerStatus::Unavailable
-                )
-            })
-            .count();
+        let status = status.or_else(|| mcp_status(snapshot, palette, width));
         if inventory(
             rows,
             Section::Mcp,
             "MCP",
             snapshot.servers.len().to_string(),
-            offline,
+            0,
+            status,
         ) {
             let activity = collect_mcp_activity(state, snapshot);
             drawer(
@@ -77,9 +106,19 @@ pub(super) fn inventory_section(
                 Target::Mcp,
             );
         }
+    } else if let Some(status) = status {
+        status_row(rows, Section::Mcp, "MCP", status, width, Target::Mcp);
     }
+
+    let status = refresh(
+        state.skills.loading(),
+        state.skills.error.is_some(),
+        "/skills",
+    );
     if let Some(catalog) = state.skills.snapshot.as_deref()
-        && !catalog.entries.is_empty()
+        && (!catalog.entries.is_empty()
+            || !catalog.diagnostics.is_empty()
+            || !catalog.project_trusted)
     {
         let loaded = loaded_skill_names(state, catalog);
         let total = catalog.entries.len();
@@ -88,12 +127,15 @@ pub(super) fn inventory_section(
         } else {
             format!("{}/{total}", loaded.len())
         };
+        let status = status
+            .or_else(|| (!catalog.project_trusted).then(|| Span::styled(" Awaiting trust", muted)));
         if inventory(
             rows,
             Section::Skills,
             "Skills",
             count,
             catalog.diagnostics.len(),
+            status,
         ) {
             drawer(
                 rows,
@@ -101,16 +143,32 @@ pub(super) fn inventory_section(
                 Target::Skills,
             );
         }
+    } else if let Some(status) = status {
+        status_row(
+            rows,
+            Section::Skills,
+            "Skills",
+            status,
+            width,
+            Target::Skills,
+        );
     }
+
+    let status = refresh(
+        state.plugins.pending(),
+        state.plugins.error.is_some(),
+        "/plugin",
+    );
     if let Some(snapshot) = state.plugins.snapshot.as_deref() {
         let metrics = collect_plugin_metrics(snapshot);
-        if (metrics.installed > 0 || metrics.warning_count > 0)
+        if (metrics.installed > 0 || metrics.warning_count > 0 || status.is_some())
             && inventory(
                 rows,
                 Section::Plugins,
                 "Plugins",
                 metrics.installed.to_string(),
                 metrics.warning_count,
+                status,
             )
         {
             drawer(
@@ -119,7 +177,73 @@ pub(super) fn inventory_section(
                 Target::Plugins,
             );
         }
+    } else if let Some(status) = status {
+        status_row(
+            rows,
+            Section::Plugins,
+            "Plugins",
+            status,
+            width,
+            Target::Plugins,
+        );
     }
+}
+
+/// Without a snapshot there is no drawer to fold. Enter goes straight to the manager.
+fn status_row(
+    rows: &mut PanelRows,
+    section: Section,
+    title: &str,
+    status: Span<'static>,
+    width: usize,
+    target: Target,
+) {
+    let line = spread(
+        vec![Span::raw("  "), heading(title, rows.palette)],
+        vec![status],
+        width + 2,
+    );
+    rows.section(section, vec![line]);
+    rows.action(0, PanelAction::Open(target));
+}
+
+fn mcp_status(
+    snapshot: &McpStatusSnapshot,
+    palette: Palette,
+    width: usize,
+) -> Option<Span<'static>> {
+    let mut disconnected = 0;
+    let mut unavailable = 0;
+    let mut connecting = 0;
+    for server in &snapshot.servers {
+        match server.status {
+            McpServerStatus::Disconnected => disconnected += 1,
+            McpServerStatus::Unavailable => unavailable += 1,
+            McpServerStatus::Connecting => connecting += 1,
+            McpServerStatus::Connected | McpServerStatus::Disabled => {}
+        }
+    }
+    let offline = unavailable + disconnected;
+    let color = if offline > 0 {
+        palette.warning
+    } else {
+        palette.muted
+    };
+    let summary = match (offline, connecting) {
+        (0, 0) => return None,
+        (0, n) => format!("{n} Connecting"),
+        (n, 0) if unavailable == 0 => format!("{n} Disconnected"),
+        (n, 0) if disconnected == 0 => format!("{n} Unavailable"),
+        (n, 0) => format!("{n} offline"),
+        (n, m) if width < 34 => format!("{n} off · {m} loading"),
+        (n, m) => format!("{n} off · {m} connecting"),
+    };
+    let status = if width >= 34 {
+        format!(" · {summary} · /mcp")
+    } else {
+        format!(" {summary}")
+    };
+    Some(Span::styled(status, Style::default().fg(color)))
 }
 
 fn drawer(rows: &mut PanelRows, lines: Vec<Line<'static>>, target: Target) {

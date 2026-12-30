@@ -1,5 +1,5 @@
 //! The side panel: live work (plan, running subagents and background processes,
-//! approvals, queue, attention, context, and foldable inventories), beside
+//! approvals, queue, context, and foldable inventories), beside
 //! the transcript on a wide terminal or over it as an overlay opened with Ctrl+P.
 //!
 //! The panel only reads state. The reducer keeps its data loaded while it is on
@@ -28,7 +28,7 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 use wisp_protocol::commands::{CodemodePresentation, CodemodeSetting, PermissionMode};
-use wisp_protocol::events::{McpServerStatus, SessionBranchSummary};
+use wisp_protocol::events::SessionBranchSummary;
 
 /// Default width of the Session dock and the minimum manual width.
 pub(crate) const PANEL_WIDTH: u16 = 40;
@@ -254,7 +254,6 @@ pub(crate) enum Section {
     Current,
     Queue,
     Running,
-    Attention,
     Context,
     Performance,
     Checks,
@@ -272,7 +271,6 @@ impl Section {
             Self::Current => "current_turn",
             Self::Performance => "performance",
             Self::Running => "running",
-            Self::Attention => "attention",
             Self::Checks => "checks",
             Self::ChangedFiles => "changed_files",
             Self::Plan => "plan",
@@ -447,13 +445,13 @@ impl SidePanel {
         }
     }
 
-    /// The view whose top-bar tab is marked active: the current one while the panel is
+    /// The view whose bottom tab is marked active: the current one while the panel is
     /// on screen, and none while it is closed.
     pub(crate) fn active_tab(&self) -> Option<PanelMode> {
         self.visible().then_some(self.mode)
     }
 
-    /// A click on the top bar's tab for `mode`: the active tab closes the panel, and
+    /// A click on the bottom tab for `mode`: the active tab closes the panel, and
     /// any other opens the panel at its view.
     pub(crate) fn click_tab(&mut self, mode: PanelMode) {
         if self.active_tab() == Some(mode) {
@@ -469,7 +467,7 @@ impl SidePanel {
     }
 
     /// The footer can omit a duplicate reading only if its heading is on screen.
-    pub(crate) fn context_visible(&self) -> bool {
+    pub(crate) fn section_visible(&self, wanted: Section) -> bool {
         let painted = self.painted.borrow();
         let first = self.scroll.get();
         let visible = first..first + usize::from(painted.area.height);
@@ -480,9 +478,9 @@ impl SidePanel {
                 matches!(
                     hit.action,
                     PanelAction::Toggle(Disclosure::Section {
-                        section: Section::Context,
+                        section,
                         ..
-                    })
+                    }) if section == wanted
                 ) && visible.contains(&hit.line)
             })
     }
@@ -1669,22 +1667,23 @@ fn render_panel_with_surface(
                 palette.border()
             })
             .padding(Padding::horizontal(1))
+    // The dock reserves its last row for tabs. Floating views sit above the footer.
     } else if panel.resizing() || panel.overlay_open() {
         // Highlight the left edge while dragging without shifting content.
         Block::default()
             .borders(Borders::LEFT)
             .border_style(Style::default().fg(palette.primary))
-            .padding(Padding::new(1, 1, 1, 0))
+            .padding(Padding::new(1, 1, 0, 1))
     } else if border_hovered {
         // Show a subtle left edge while the pointer hovers the resize handle.
         Block::default()
             .borders(Borders::LEFT)
             .border_style(palette.border())
-            .padding(Padding::new(1, 1, 1, 0))
+            .padding(Padding::new(1, 1, 0, 1))
     } else {
         Block::default()
             .borders(Borders::NONE)
-            .padding(Padding::new(2, 1, 1, 0))
+            .padding(Padding::new(2, 1, 0, 1))
     };
     let inner = block.inner(area);
     frame.render_widget(block.style(surface), area);
@@ -1749,9 +1748,13 @@ fn render_panel_with_surface(
             .filter(|turn| turn.entry_id == run.prompt)
             .map_or(recent.0 + 1, |turn| turn.turn_number)
     });
-    let approval = approval_lines(state, current, width, palette);
-    reading::attention_rows(&mut rows, state, panel, approval, width, palette);
-    if ui::run_in_status_line(state) && state.pending_approval.is_none() {
+    // A decision always comes first and cannot be folded away.
+    if let Some(approval) = approval_lines(state, current, width, palette) {
+        for line in approval {
+            rows.push(line, None);
+        }
+        rows.last_open = true;
+    } else {
         current_turn_rows(&mut rows, state, panel, current, width, palette);
     }
     let (header, branch_row) = header_lines(state, bindings, docked, width, palette);
@@ -1968,15 +1971,37 @@ fn current_turn_rows(
     palette: Palette,
 ) {
     let muted = Style::default().fg(palette.muted);
+    let running = ui::run_in_status_line(state);
+    let failure = reading::latest_failure(state, panel.is_open(Section::Checks, true));
+    if !running && failure.is_none() {
+        return;
+    }
     let number = current
         .map(|n| vec![Span::styled(format!("#{n}"), muted)])
         .unwrap_or_default();
-    let header = spread(vec![heading("Current turn", palette)], number, width);
-    if !rows.disclosure(
-        Section::Current,
-        vec![header],
-        panel.is_open(Section::Current, true),
-    ) {
+    let title = if running { "Current turn" } else { "Last turn" };
+    let open = panel.is_open(Section::Current, true);
+    let summary = if failure.is_some() && !open {
+        vec![Span::styled("Failed", Style::default().fg(palette.error))]
+    } else {
+        number
+    };
+    let header = spread(vec![heading(title, palette)], summary, width);
+    if !rows.disclosure(Section::Current, vec![header], open) {
+        return;
+    }
+    if let Some((name, target)) = failure {
+        let error = Style::default().fg(palette.error);
+        rows.push(
+            spread(
+                vec![Span::styled("✗ ", error), Span::raw(name)],
+                vec![Span::styled("Failed", error)],
+                width,
+            ),
+            Some(PanelAction::Open(target)),
+        );
+    }
+    if !running {
         return;
     }
     let activity = panel.activity;
@@ -2652,7 +2677,8 @@ mod tests {
     use wisp_protocol::events::{
         ContextAccountingMethod, ContextBreakdown, ContextBudget, ContextEstimate, ContextItem,
         ContextSource, ContextSourceItem, ContextSourceUsage, ContextTurnGrowth, McpServerSnapshot,
-        McpStatusSnapshot, PermissionState, SessionCostSummary, SessionStats, SessionTokenUsage,
+        McpServerStatus, McpStatusSnapshot, PermissionState, SessionCostSummary, SessionStats,
+        SessionTokenUsage,
     };
 
     fn budget() -> ContextBudget {
@@ -3092,8 +3118,16 @@ mod tests {
             }))
             .unwrap(),
         );
+        let mut folded = SidePanel::default();
+        folded.set_open(Section::Current, false);
+        let text = panel_text(&screen(&state, &mut folded, 200), 200);
+        assert!(
+            text.lines()
+                .any(|line| line.contains("turn") && line.contains("Failed")),
+            "{text}"
+        );
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Attention);
+        focus_section(&mut panel, &state, Section::Current);
         panel.key(KeyCode::Down, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
@@ -3101,11 +3135,76 @@ mod tests {
         );
         state.transcript.append_prompt("Try again".into());
         paint_overlay(&state, &panel);
-        assert!(!panel.sections(&state).contains(&Section::Attention));
+        assert!(
+            !panel
+                .targets(Section::Current, &state)
+                .contains(&PanelAction::Open(Target::ToolCall("push-1".into())))
+        );
     }
 
     #[test]
-    fn attention_states_status_in_words() {
+    fn missing_snapshots_show_actionable_status_in_place() {
+        let mut state = UiState::new("fake".into(), None, None);
+        state.mcp.error = Some("private details".into());
+        state.skills.error = Some("private details".into());
+        state.plugins.error = Some("private details".into());
+        state.git_diff.error = Some("private details".into());
+        let mut panel = SidePanel::default();
+        let text = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(!text.contains("Needs attention") && !text.contains("private details"));
+        for (title, command, section, target) in [
+            (
+                "Changed files",
+                "/diff",
+                Section::ChangedFiles,
+                Target::Diff(None),
+            ),
+            ("MCP", "/mcp", Section::Mcp, Target::Mcp),
+            ("Skills", "/skills", Section::Skills, Target::Skills),
+            ("Plugins", "/plugin", Section::Plugins, Target::Plugins),
+        ] {
+            assert!(
+                text.lines().any(|line| line.contains(title)
+                    && line.contains("Unavailable")
+                    && line.contains(command)),
+                "{text}"
+            );
+            assert_eq!(
+                panel.targets(section, &state),
+                vec![PanelAction::Open(target)]
+            );
+        }
+    }
+
+    #[test]
+    fn loading_and_project_trust_belong_to_their_inventory() {
+        use crate::reducer::{UiAction, reduce};
+        let mut state = UiState::new("fake".into(), None, None);
+        for action in [UiAction::LoadMcpStatus, UiAction::LoadSkills] {
+            reduce(&mut state, action, &mut Ids).unwrap();
+        }
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        for title in ["MCP", "Skills"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(title) && line.contains("Loading…")),
+                "{text}"
+            );
+        }
+        let mut state = reading_session();
+        let catalog = Arc::make_mut(state.skills.snapshot.as_mut().unwrap());
+        catalog.entries.clear();
+        catalog.project_trusted = false;
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Skills") && line.contains("Awaiting trust")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn mcp_heading_states_status_in_words() {
         let mut state = reading_session();
         let healthy = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(!healthy.contains("Needs attention"), "{healthy}");
@@ -3113,17 +3212,39 @@ mod tests {
 
         set_linear(&mut state, McpServerStatus::Disconnected);
         let disconnected = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(disconnected.contains("Needs attention"), "{disconnected}");
-        assert!(disconnected.contains("linear"), "{disconnected}");
+        assert!(!disconnected.contains("Needs attention"), "{disconnected}");
+        assert!(
+            disconnected
+                .lines()
+                .any(|line| line.contains("MCP") && line.contains("Disconnected")),
+            "{disconnected}"
+        );
         assert!(
             disconnected.contains("Disconnected · /mcp"),
             "{disconnected}"
         );
 
+        let mut open = SidePanel::default();
+        open.set_open(Section::Mcp, true);
+        let details = panel_text(&screen(&state, &mut open, 200), 200);
+        assert!(
+            details
+                .lines()
+                .any(|line| line.contains("linear") && line.contains("disconnected")),
+            "{details}"
+        );
         set_linear(&mut state, McpServerStatus::Connecting);
         let connecting = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(connecting.contains("Connecting · /mcp"), "{connecting}");
 
+        let mut mixed = state.clone();
+        let snapshot = Arc::make_mut(mixed.mcp.snapshot.as_mut().unwrap());
+        snapshot.servers[0].status = McpServerStatus::Disconnected;
+        let mut unavailable = snapshot.servers[0].clone();
+        unavailable.status = McpServerStatus::Unavailable;
+        snapshot.servers.push(unavailable);
+        let text = panel_text(&screen(&mixed, &mut SidePanel::default(), 200), 200);
+        assert!(text.contains("2 off · 1 connecting"), "{text}");
         set_linear(&mut state, McpServerStatus::Disabled);
         let disabled = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(!disabled.contains("Needs attention"), "{disabled}");
@@ -3535,6 +3656,29 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn docked_footer_keeps_offline_warning_until_mcp_is_visible() {
+        let mut state = reading_session();
+        set_linear(&mut state, McpServerStatus::Disconnected);
+        let mut panel = SidePanel::default();
+        let warns = |rows: &[String]| rows.last().unwrap().contains("1 MCP off");
+        let session = screen(&state, &mut panel, 200);
+        assert!(panel_text(&session, 200).contains("Disconnected"));
+        assert!(!warns(&session));
+        for mode in [PanelMode::Files, PanelMode::Shortcuts] {
+            panel.show(mode);
+            assert!(warns(&screen(&state, &mut panel, 200)), "{mode:?}");
+        }
+        panel.show(PanelMode::LiveWork);
+        let short = screen_of_height(&state, &mut panel, 200, 10);
+        assert!(!panel_text(&short, 200).contains("Disconnected"));
+        assert!(warns(&short));
+        state.mcp.error = Some("refresh failed".into());
+        let failed = screen(&state, &mut panel, 200);
+        assert!(panel_text(&failed, 200).contains("Unavailable"));
+        assert!(warns(&failed));
     }
 
     #[test]
@@ -4237,7 +4381,7 @@ mod tests {
     fn approval_leads_with_decision() {
         let state = approving();
         let mut view = SidePanel::default();
-        view.set_open(Section::Attention, false);
+        view.set_open(Section::Current, false);
         view.set_open(Section::Queue, true);
         let panel = panel_text(&screen(&state, &mut view, 200), 200);
         for expected in [
@@ -4458,9 +4602,13 @@ mod tests {
         snapshot.servers = vec![warning; 8];
         let dock = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
         assert!(
-            dock.contains("+6 more · /mcp") && dock.contains("Current turn"),
+            !dock.contains("Needs attention")
+                && dock.contains("Current turn")
+                && dock.contains("Running"),
             "{dock}"
         );
+        let tall = panel_text(&screen(&state, &mut panel, 200), 200);
+        assert!(tall.contains("8 Disconnected · /mcp"), "{tall}");
         panel.focus_background();
         let visible = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
         assert!(visible.contains("npm run dev"), "{visible}");

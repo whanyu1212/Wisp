@@ -1631,7 +1631,8 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     ui.state
         .transcript
         .complete_message(2, "a long response\n".repeat(100));
-    // Exercise overflow in a short dock even with grouped MCP warnings.
+    // Open the server list so the short dock overflows even with a compact heading.
+    ui.side_panel = side_panel::SidePanel::with_preferences(None, [("mcp".into(), true)].into());
     const HEIGHT: u16 = 9;
     let servers = (0..5)
         .map(|index| wisp_protocol::events::McpServerSnapshot {
@@ -1652,7 +1653,7 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     // Overflowing docked panels draw a thin right-edge scrollbar and scroll on wheel
     // anywhere inside the sidebar, including its bottom row.
     let panel_x = 200 - side_panel::PANEL_WIDTH;
-    assert!(row_text(&screen, 2).trim_end().ends_with('┃'));
+    assert!(row_text(&screen, 1).trim_end().ends_with('┃'));
     let (x, y) = (panel_x + 4, HEIGHT - 1);
     let viewport = ui.transcript_viewport.clone();
     ui.handle_input(
@@ -1667,7 +1668,7 @@ async fn sidebar_footer_owns_scroll_and_focused_border_still_resizes() {
     .unwrap();
     let after = draw(&mut ui, 200, HEIGHT);
     assert_eq!(ui.transcript_viewport, viewport);
-    assert_ne!(row_text(&after, 2), row_text(&screen, 2));
+    assert_ne!(row_text(&after, 1), row_text(&screen, 1));
     ui.handle_input(key(KeyCode::F(8)), &writer, 8192)
         .await
         .unwrap();

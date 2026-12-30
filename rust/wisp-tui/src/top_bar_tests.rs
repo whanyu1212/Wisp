@@ -1,4 +1,4 @@
-//! The top bar's title and side-panel tabs, painted by the real frame and clicked
+//! The title and bottom side-panel tabs, painted by the real frame and clicked
 //! through the real input routing.
 
 use super::*;
@@ -41,9 +41,9 @@ fn row_text(buffer: &Buffer, y: u16) -> String {
         .collect()
 }
 
-/// The column where `label` starts on the top bar's row.
+/// The column where `label` starts on the bottom row.
 fn tab_column(buffer: &Buffer, label: &str) -> u16 {
-    let row = row_text(buffer, 0);
+    let row = row_text(buffer, buffer.area.bottom() - 1);
     let byte = row
         .find(&format!(" {label} "))
         .unwrap_or_else(|| panic!("no {label} tab in {row:?}"));
@@ -52,7 +52,7 @@ fn tab_column(buffer: &Buffer, label: &str) -> u16 {
 
 /// Whether the `label` tab is painted as the active one.
 fn tab_active(ui: &LiveUi, buffer: &Buffer, label: &str) -> bool {
-    let cell = &buffer[(tab_column(buffer, label), 0)];
+    let cell = &buffer[(tab_column(buffer, label), buffer.area.bottom() - 1)];
     cell.modifier.contains(Modifier::BOLD) && cell.fg == ui.palette().primary
 }
 
@@ -68,7 +68,7 @@ fn click(x: u16, y: u16) -> Input {
 async fn click_tab(ui: &mut LiveUi, width: u16, label: &str) {
     let (writer, _receiver) = mpsc::channel(16);
     let buffer = draw(ui, width);
-    ui.handle_input(click(tab_column(&buffer, label), 0), &writer, 8192)
+    ui.handle_input(click(tab_column(&buffer, label), HEIGHT - 1), &writer, 8192)
         .await
         .unwrap();
 }
@@ -91,7 +91,8 @@ fn closed_panel_shows_bar() {
         let buffer = draw(&mut ui, width);
         let row = row_text(&buffer, 0);
         assert!(row.starts_with(" fix-login-redirect "), "{row:?}");
-        assert!(row.ends_with(" Session   Files  "), "{row:?}");
+        assert!(!row.contains("Files"), "{row:?}");
+        assert!(row_text(&buffer, HEIGHT - 1).ends_with(" Session   Files  "));
         assert!(!tab_active(&ui, &buffer, "Session"));
         assert!(!tab_active(&ui, &buffer, "Files"));
         assert!(!row_text(&buffer, 0).contains("Shortcuts"));
@@ -108,10 +109,18 @@ fn active_tab_follows_panel() {
     assert!(!tab_active(&docked, &buffer, "Files"));
     assert!(!row_text(&buffer, 0).contains("Shortcuts"));
     let x = tab_column(&buffer, "Session");
-    assert!(!buffer[(x, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(
+        !buffer[(x, HEIGHT - 1)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
     docked.side_panel.focus();
     let focused = draw(&mut docked, DOCKED);
-    assert!(focused[(x, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(
+        focused[(x, HEIGHT - 1)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
     docked.side_panel.show(PanelMode::Files);
     let buffer = draw(&mut docked, DOCKED);
     assert!(!tab_active(&docked, &buffer, "Session"));
@@ -130,6 +139,85 @@ fn active_tab_follows_panel() {
     let buffer = draw(&mut narrow, NARROW);
     assert!(tab_active(&narrow, &buffer, "Session"));
     assert!(!row_text(&buffer, 0).contains("Shortcuts"));
+}
+
+#[tokio::test]
+async fn old_tab_location_is_inert_and_only_the_bottom_row_switches_views() {
+    let (writer, _receiver) = mpsc::channel(16);
+    for width in [30, 59, 60, NARROW, DOCKED] {
+        let mut app = closed(width);
+        let screen = draw(&mut app, width);
+        let x = tab_column(&screen, "Files");
+        app.handle_input(click(x, 0), &writer, 8192).await.unwrap();
+        assert!(!app.side_panel.visible());
+        click_tab(&mut app, width, "Files").await;
+        assert_eq!(app.side_panel.active_tab(), Some(PanelMode::Files));
+    }
+}
+
+#[test]
+fn expanded_panel_keeps_its_controls_visible_on_short_terminals() {
+    for height in 9..=11 {
+        let mut app = ui();
+        app.side_panel.toggle_expanded();
+        let mut terminal = Terminal::new(TestBackend::new(NARROW, height)).unwrap();
+        app.draw(
+            &mut terminal,
+            &ConnectionInfo {
+                backend_version: "test".into(),
+            },
+        )
+        .unwrap();
+        let mouse = app.mouse_frame.as_ref().unwrap();
+        let popup = mouse.popup.unwrap();
+        assert_eq!(mouse.panel_tabs.len(), 3);
+        for tab in &mouse.panel_tabs {
+            assert!(!popup.intersects(tab.area), "{popup:?} {:?}", tab.area);
+        }
+        let row = row_text(terminal.backend().buffer(), height - 1);
+        assert!(row.contains("Session   Files   ×"), "{row}");
+    }
+}
+
+#[test]
+fn narrow_overlay_keeps_section_names_with_warnings() {
+    let mut app = ui();
+    app.state.skills.error = Some("failed".into());
+    app.state.plugins.error = Some("failed".into());
+    app.state.git_diff.error = Some("failed".into());
+    app.state.mcp.error = Some("failed".into());
+    let _ = draw(&mut app, 30);
+    app.side_panel.toggle();
+    let frame = draw(&mut app, 30);
+    let screen = (0..HEIGHT)
+        .map(|row| row_text(&frame, row))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for name in ["Changed files", "MCP", "Skills", "Plugins"] {
+        assert!(
+            screen.lines().any(|line| line.contains(name)
+                && (line.contains("Unavailable") || line.contains("/diff"))),
+            "{name} in {screen}"
+        );
+    }
+}
+
+#[test]
+fn minimum_frame_keeps_the_composer_and_has_no_hidden_targets() {
+    let mut app = ui();
+    let mut terminal = Terminal::new(TestBackend::new(30, 9)).unwrap();
+    app.draw(
+        &mut terminal,
+        &ConnectionInfo {
+            backend_version: "test".into(),
+        },
+    )
+    .unwrap();
+    let screen = terminal.backend().buffer();
+    assert!(row_text(screen, 0).contains("fix-login-redirect"));
+    let mouse = app.mouse_frame.as_ref().unwrap();
+    assert!(mouse.panel_tabs.is_empty());
+    assert!(mouse.conversation.editor.is_some());
 }
 
 #[tokio::test]
@@ -182,7 +270,7 @@ fn long_title_keeps_tabs() {
     ui.state
         .transcript
         .append_prompt(format!("{}\u{1b}]52;c;secret\u{7}", "x".repeat(120)));
-    let mut terminal = Terminal::new(TestBackend::new(30, 9)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(30, 10)).unwrap();
     ui.draw(
         &mut terminal,
         &ConnectionInfo {
@@ -191,7 +279,8 @@ fn long_title_keeps_tabs() {
     )
     .unwrap();
     let row = row_text(terminal.backend().buffer(), 0);
-    assert!(row.ends_with(" Session   Files  "), "{row:?}");
+    assert!(!row.contains("Files"));
+    assert!(row_text(terminal.backend().buffer(), 9).ends_with(" Session   Files  "));
     assert!(!row.contains('\u{1b}'));
     assert_eq!(row.chars().count(), 30);
 }
@@ -201,6 +290,7 @@ async fn blocked_tab_click_ignored() {
     let (writer, _receiver) = mpsc::channel(16);
     for blocker in ["approval", "popup"] {
         let mut ui = closed(NARROW);
+        let column = tab_column(&draw(&mut ui, NARROW), "Files");
         if blocker == "approval" {
             ui.dispatch(
                 UiAction::BackendEvent(BackendEvent::ToolApprovalRequested(PendingApproval {
@@ -224,8 +314,8 @@ async fn blocked_tab_click_ignored() {
         } else {
             ui.theme_picker = Some(ThemePicker::new(ui.theme.active));
         }
-        let buffer = draw(&mut ui, NARROW);
-        ui.handle_input(click(tab_column(&buffer, "Files"), 0), &writer, 8192)
+        draw(&mut ui, NARROW);
+        ui.handle_input(click(column, HEIGHT - 1), &writer, 8192)
             .await
             .unwrap();
         assert!(!ui.side_panel.visible(), "{blocker}");
@@ -402,15 +492,15 @@ async fn close_button_closes_every_tab() {
             click_tab(&mut ui, width, tab).await;
             assert!(ui.side_panel.visible(), "{width} {tab}");
             let buffer = draw(&mut ui, width);
-            let row = row_text(&buffer, 0);
+            let row = row_text(&buffer, HEIGHT - 1);
             assert!(row.ends_with(" ×  "), "{width} {tab}: {row:?}");
 
             let close_x = tab_column(&buffer, "×");
-            ui.handle_input(click(close_x, 0), &writer, 8192)
+            ui.handle_input(click(close_x, HEIGHT - 1), &writer, 8192)
                 .await
                 .unwrap();
             assert!(!ui.side_panel.visible(), "{width} {tab}");
-            let closed_row = row_text(&draw(&mut ui, width), 0);
+            let closed_row = row_text(&draw(&mut ui, width), HEIGHT - 1);
             assert!(!closed_row.contains(" × "), "{width} {tab}: {closed_row:?}");
         }
     }
@@ -422,13 +512,13 @@ fn docked_active_tab_connects_to_surface() {
     let palette = ui.palette();
     let buffer = draw(&mut ui, DOCKED);
     let col = tab_column(&buffer, "Session");
-    assert_eq!(buffer[(col, 0)].bg, palette.surface);
+    assert_eq!(buffer[(col, HEIGHT - 1)].bg, palette.surface);
 
     // When closed or expanded as an overlay, the tab uses the bar background.
     ui.side_panel.toggle();
     let closed_buf = draw(&mut ui, DOCKED);
     assert_eq!(
-        closed_buf[(tab_column(&closed_buf, "Session"), 0)].bg,
+        closed_buf[(tab_column(&closed_buf, "Session"), HEIGHT - 1)].bg,
         palette.background
     );
 }
@@ -487,7 +577,7 @@ async fn docked_slide_animates_without_reflow_and_respects_motion() {
     let buffer = draw(&mut app, DOCKED);
     let close_x = tab_column(&buffer, "×");
 
-    app.handle_input(click(close_x, 0), &writer, 8192)
+    app.handle_input(click(close_x, HEIGHT - 1), &writer, 8192)
         .await
         .unwrap();
     assert!(!app.side_panel.visible());
@@ -568,7 +658,7 @@ async fn sliding_panel_blocks_clicks_over_covered_stop_button() {
 
     // Closing starts a right-edge slide over the right side of the full-width status row
     // where `[stop]` sits. Clicking inside that sliding panel must not trigger cancel.
-    app.handle_input(click(close_x, 0), &writer, 8192)
+    app.handle_input(click(close_x, HEIGHT - 1), &writer, 8192)
         .await
         .unwrap();
     let _mid = draw(&mut app, DOCKED);
