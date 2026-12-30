@@ -41,11 +41,14 @@ _JSON_TYPES = {
     "object": "dict[str, object]",
 }
 
-_HELPER_NAMES = frozenset({"store", "load", "delete", "gather_settled", "_asyncio", "_TOOL_NAMES"})
+_HELPER_NAMES = frozenset(
+    {"store", "try_store", "load", "delete", "gather_settled", "_asyncio", "_TOOL_NAMES"}
+)
 # A loaded key has no statically known shape. Any lets scripts use ordinary dict
 # and list operations; the host validates strict JSON when a value is stored.
 _STATE_STUBS = """\
 async def store(key: str, value: object) -> None: ...
+async def try_store(key: str, value: object) -> bool: ...
 async def load(key: str) -> Any: ...
 async def delete(key: str) -> bool: ...
 """
@@ -357,6 +360,7 @@ class CodemodeTool:
                         for name in self.tool_names
                     },
                     "store": transaction.store,
+                    "try_store": transaction.try_store,
                     "load": transaction.load,
                     "delete": transaction.delete,
                 },
@@ -646,7 +650,10 @@ def _description(
         "Keep full results in local variables. Filter before returning or saving. "
         "Use `await store(key, value)` only for small IDs, counts or short summaries, "
         "never pages or unbounded text. A tool result can exceed the 64 KiB per-value "
-        "state limit. Use `await load(key)` (KeyError if missing) "
+        "state limit. For optional writes, `await try_store(key, value)` returns False "
+        "on size or key-count overflow without changing state. Reduce the local result "
+        "instead of refetching. Invalid keys or JSON still raise. "
+        "Use `await load(key)` (KeyError if missing) "
         "and `await delete(key)` (whether it existed). Values are copied strict JSON. "
         "Writes commit together only when the script succeeds; failure, timeout or "
         "cancellation discards them. External effects (file writes, commands and MCP "

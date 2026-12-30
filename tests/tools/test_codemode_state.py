@@ -184,13 +184,43 @@ def test_rejects_invalid_keys(key: str) -> None:
         ScriptState({key: None})
 
 
+def test_optional_write_reduces_a_large_result_without_refetching() -> None:
+    state = ScriptState({"page": "old"})
+    result = _run(
+        _tool(state),
+        "page = (await query()) * 20000\n"
+        "if not await try_store('page', page):\n"
+        "    saved = await try_store('size', len(page))\n"
+        "    print(saved, await load('page'))\n",
+    )
+    assert result.text.startswith("True old")
+    assert result.data == {"calls": 1, "failed_calls": 0}
+    assert state.snapshot() == {"page": "old", "size": 80000}
+
+
+def test_optional_write_respects_atomicity_and_rejects_invalid_input() -> None:
+    state = ScriptState()
+    for code, message in [
+        ("raise ValueError('stop')", "stop"),
+        ("await try_store('bad', float('nan'))", "finite"),
+        ("await try_store('', 1)", "non-empty"),
+        ("await store('big', 'é' * 32768)", "65536 JSON bytes.*65538.*IDs"),
+    ]:
+        with pytest.raises(ToolError, match=message):
+            _run(_tool(state), "await try_store('good', True)\n" + code)
+        assert state.snapshot() == {}
+
+
 def test_enforces_state_quotas() -> None:
     async def run() -> None:
         state = ScriptState({str(index): None for index in range(128)})
         transaction = state.transaction()
         with pytest.raises(ValueError, match="128 keys"):
             await transaction.store("overflow", None)
+        assert not await transaction.try_store("overflow", None)
         await transaction.store("0", "é" * 32767)
+        assert await transaction.try_store("0", "é" * 32767)
+        assert not await transaction.try_store("0", "é" * 32768)
         with pytest.raises(ValueError, match="65536 JSON bytes"):
             await transaction.store("0", "é" * 32768)
         transaction.commit()
@@ -201,6 +231,7 @@ def test_enforces_state_quotas() -> None:
             await transaction.store(key, "x" * 65534)
         with pytest.raises(ValueError, match="262144 JSON bytes"):
             await transaction.store("d", "x" * 65534)
+        assert not await transaction.try_store("d", "x" * 65534)
         await transaction.store("d", "x" * 65500)
         transaction.commit()
 
@@ -251,6 +282,7 @@ def test_transaction_lifecycle() -> None:
         transaction.close()
         for operation in [
             transaction.store("x", 1),
+            transaction.try_store("x", 1),
             transaction.load("x"),
             transaction.delete("x"),
         ]:
@@ -314,7 +346,7 @@ def test_callback_failure_preserves_revision() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["store", "load", "delete", "gather_settled", "_asyncio", "_TOOL_NAMES"]
+    "name", ["store", "try_store", "load", "delete", "gather_settled", "_asyncio", "_TOOL_NAMES"]
 )
 def test_helper_names_reserved(name: str) -> None:
     collision = _Tool(name)

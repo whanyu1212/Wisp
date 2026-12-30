@@ -74,9 +74,10 @@ class ScriptState:
         self._revision = 0
         for key, value in (initial or {}).items():
             self._values[_key(key)] = _json_copy(value)
-            if len(_encoded(self._values[key])) > MAX_VALUE_BYTES:
-                raise ValueError(f"State values must be at most {MAX_VALUE_BYTES} JSON bytes")
-        _check_store(self._values)
+            if problem := _value_limit(self._values[key]):
+                raise ValueError(problem)
+        if problem := _store_limit(self._values):
+            raise ValueError(problem)
 
     def snapshot(self) -> dict[str, JsonValue]:
         """Return an independent copy of the committed state."""
@@ -93,11 +94,26 @@ class ScriptState:
         return ScriptStateTransaction(self)
 
 
-def _check_store(values: dict[str, JsonValue]) -> None:
+def _value_limit(value: JsonValue) -> str | None:
+    size = len(_encoded(value))
+    if size > MAX_VALUE_BYTES:
+        return (
+            f"State values must be at most {MAX_VALUE_BYTES} JSON bytes (got {size}). "
+            "Keep the result local and store only IDs, counts or a short summary."
+        )
+    return None
+
+
+def _store_limit(values: dict[str, JsonValue]) -> str | None:
     if len(values) > MAX_KEYS:
-        raise ValueError(f"State must contain at most {MAX_KEYS} keys")
-    if len(_encoded(values)) > MAX_STORE_BYTES:
-        raise ValueError(f"State must be at most {MAX_STORE_BYTES} JSON bytes")
+        return f"State must contain at most {MAX_KEYS} keys. Replace or delete an old key."
+    size = len(_encoded(values))
+    if size > MAX_STORE_BYTES:
+        return (
+            f"State must be at most {MAX_STORE_BYTES} JSON bytes (got {size}). "
+            "Reduce the value or delete unused keys."
+        )
+    return None
 
 
 class ScriptStateTransaction:
@@ -122,14 +138,27 @@ class ScriptStateTransaction:
     async def store(self, key: str, value: object) -> None:
         """Stage a copied JSON value, rejecting a write that exceeds any quota."""
 
+        if problem := self._stage(key, value):
+            raise ValueError(problem)
+
+    async def try_store(self, key: str, value: object) -> bool:
+        """Stage an optional write, returning False only when it would exceed capacity.
+
+        Invalid keys, invalid JSON, excessive nesting and closed transactions still raise.
+        """
+        return self._stage(key, value) is None
+
+    def _stage(self, key: str, value: object) -> str | None:
         self._require_open()
         key = _key(key)
         copied = _json_copy(value)
-        if len(_encoded(copied)) > MAX_VALUE_BYTES:
-            raise ValueError(f"State values must be at most {MAX_VALUE_BYTES} JSON bytes")
+        if problem := _value_limit(copied):
+            return problem
         candidate = {**self._values, key: copied}
-        _check_store(candidate)
+        if problem := _store_limit(candidate):
+            return problem
         self._values = candidate
+        return None
 
     async def load(self, key: str) -> JsonValue:
         """Return a copied staged value, raising KeyError when the key is absent."""

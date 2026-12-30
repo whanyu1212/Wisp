@@ -395,6 +395,12 @@ print([name for name, count in items.items() if count == 0])
 await delete("inventory")
 ```
 
+Keep large responses local and save only IDs, counts or short summaries. For optional state,
+`await try_store(key, value)` returns `True` when staged. It returns `False` without changing
+any staged value if the write would exceed 64 KiB per value, 256 KiB total or 128 keys.
+Reduce the local result and try again without repeating the tool call. Invalid keys, malformed
+JSON values and excessive nesting still raise errors.
+
 Staged state writes commit only when the script succeeds and saves—errors or cancellation discard
 them, while file, shell, and MCP side effects are never rolled back (Wisp disables automatic
 overflow replay for codemode so side effects are not repeated).
