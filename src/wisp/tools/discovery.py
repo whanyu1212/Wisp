@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from typing import Protocol
 
+from wisp.mcp.validation import McpSchemaMemory
 from wisp.tools.base import Tool
 
 _SCHEMA_TERMS = {"schema", "schemas", "fields", "operators", "filters"}
@@ -107,7 +108,9 @@ def _retrieves_subject(tool: Tool, candidate: Tool) -> bool:
     )
 
 
-def schema_guidance(tool: Tool, entries: Iterable[_Entry]) -> tuple[str, ...]:
+def schema_guidance(
+    tool: Tool, entries: Iterable[_Entry], memory: McpSchemaMemory | None = None
+) -> tuple[str, ...]:
     """Highlight schema readers referenced by this tool in the same allowed catalog."""
 
     server = getattr(tool, "server_name", None)
@@ -117,6 +120,7 @@ def schema_guidance(tool: Tool, entries: Iterable[_Entry]) -> tuple[str, ...]:
         re.findall(r"[\w-]+", _body(tool.description) + " " + json.dumps(dict(tool.input_schema)))
     )
     schema_reader = lookup = None
+    discovered = None
     for entry in entries:
         candidate = entry.tool
         if (
@@ -128,6 +132,8 @@ def schema_guidance(tool: Tool, entries: Iterable[_Entry]) -> tuple[str, ...]:
         remote = getattr(candidate, "remote_name", "")
         if remote in references and "describe" in _words(remote):
             schema_reader = candidate.name
+            if memory is not None:
+                discovered = memory.issue_hint(candidate, tool)
         if _retrieves_subject(tool, candidate):
             lookup = candidate.name
     if not schema_reader:
@@ -138,4 +144,4 @@ def schema_guidance(tool: Tool, entries: Iterable[_Entry]) -> tuple[str, ...]:
     properties = tool.input_schema.get("properties")
     if lookup and isinstance(properties, dict) and "filter" in properties:
         hint += f" For known IDs, inspect {lookup}."
-    return (hint,)
+    return (hint, discovered) if discovered else (hint,)

@@ -159,6 +159,13 @@ filters and selections, check that reader for supported fields and operators.
 A known ID may have its own retrieval tool. Suggestions never run tools or grant
 approval.
 
+Before asking for approval, Wisp checks explicit object and array shapes, required
+fields and closed objects, including nested inputs. It leaves scalar coercion,
+complex schemas and inputs beyond the inspection budget to the server. After a
+successful Linear `DescribeEntityTypes` read for Issue, describing `ListIssues`
+can also surface recognized parent and status guidance from that connection.
+This guidance never blocks calls.
+
 If the server rejects a filter, operator or selection, Wisp recognizes matching
 argument errors and includes a correction hint. Describing the same tool again
 shows up to three recent hints. These suggestions are advisory. The cache is

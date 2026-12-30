@@ -691,3 +691,175 @@ def test_repeated_mcp_hint_refreshes_recency(tmp_path: Path) -> None:
             anyio.run(tool.run, {"filter": {field: True}}, context)
     notes = context.mcp_schema_memory.for_tool(tool)
     assert [note.split()[0] for note in notes] == ["filter.d", "filter.a", "filter.c"]
+
+
+@pytest.mark.parametrize("route", ["direct", "proxy", "script"])
+def test_malformed_mcp_child_stops_before_approval(tmp_path: Path, route: str) -> None:
+    from wisp.coding.tool_execution import ConfiguredToolExecutor
+    from wisp.events import ToolExecutionEnded
+    from wisp.mcp.discovery import McpCatalog
+    from wisp.providers.events import ToolCall
+
+    client = ScriptedMcpClient()
+    schema = {
+        "properties": {"rows": {"type": "array", "items": {"type": "object", "required": ["id"]}}}
+    }
+    tool = adapt_mcp_tool(server=_server(), tool=_definition(input_schema=schema), client=client)
+    registry = ToolRegistry()
+    registry.register(tool)
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=ToolApprovalPolicy(),
+        mcp_catalog=McpCatalog.from_tools([tool]),
+    )
+    args: dict[str, object] = {"rows": [{"id": "private-value"}, {}]}
+    name = tool.name
+    if route == "proxy":
+        args = {"name": name, "arguments": args}
+        name = "mcp_call"
+    call = ToolCall(call_id="invalid", name=name, arguments=args)
+
+    async def run() -> str:
+        if route == "script":
+            child = await executor.run_codemode(call)
+            assert child.is_error
+            return child.text
+        events = [e async for e in executor.execute(call)]
+        ended = next(e for e in events if isinstance(e, ToolExecutionEnded))
+        assert ended.failure_code == "invalid_arguments"
+        return ended.output
+
+    message = anyio.run(run)
+    assert "rows[1].id" in message and "private-value" not in message
+    assert not client.calls
+
+
+@pytest.mark.parametrize(
+    ("rule", "value", "invalid"),
+    [
+        ({"type": "object"}, [], True),
+        ({"additionalProperties": {"required": ["id"]}}, {"private": {}}, True),
+        (
+            {"properties": {"fixed": {}}, "additionalProperties": {"required": ["id"]}},
+            {"fixed": {}},
+            False,
+        ),
+        ({"type": "array"}, {}, True),
+        ({"additionalProperties": False}, {"private-value": True}, True),
+        ({"type": "integer"}, "42", False),
+        ({"type": ["array", "null"]}, None, False),
+        (
+            {"type": "object", "patternProperties": {"^p": {}}, "additionalProperties": False},
+            {"private-value": True},
+            False,
+        ),
+        ({"$ref": "https://example.invalid/schema", "required": ["id"]}, {}, False),
+        ({"prefixItems": [{}], "items": {"required": ["id"]}}, [{}], False),
+        ({"items": {"required": ["id"]}}, [{"id": 1}] * 500 + [{}], False),
+    ],
+)
+def test_preflight_leaves_ambiguous_or_expensive_checks_to_server(
+    rule: dict[str, object], value: object, invalid: bool
+) -> None:
+    tool = adapt_mcp_tool(
+        server=_server(),
+        tool=_definition(input_schema={"properties": {"input": rule}}),
+        client=ScriptedMcpClient(),
+    )
+    error = tool.check_arguments({"input": value})
+    assert bool(error) == invalid
+    if error:
+        assert "input" in error and "private" not in error
+
+
+def test_issue_reader_guidance_is_scoped_and_advisory(tmp_path: Path) -> None:
+    from wisp.mcp.discovery import McpCatalog, McpDescribeTool
+    from wisp.tools.codemode.discovery import DiscoveryEntry, ToolCatalog, ToolDescribeTool
+
+    definition = """type Issue = {
+  properties: {
+    parentIssue: Entity<Issue, "ref">;
+    status: string; // Filter: StatusBlockFilter
+    private_data: string;
+  };
+};
+type EqualValueOperators<T> = { $is?: T; $not?: T };
+type StatusBlockFilter = EqualValueOperators<OneOrMany<StatusName>>;"""
+    result = CallToolResult(
+        content=[TextContent(type="text", text="private-data")],
+        structuredContent={"entityTypes": [{"name": "Issue", "definition": definition}]},
+    )
+    client = ScriptedMcpClient(result)
+    reader = adapt_mcp_tool(
+        server=_server(), tool=_definition("DescribeEntityTypes"), client=client
+    )
+
+    def listing(connection: ScriptedMcpClient) -> McpTool:
+        return adapt_mcp_tool(
+            server=_server(),
+            tool=_definition("ListIssues", description="Use DescribeEntityTypes"),
+            client=connection,
+        )
+
+    target = listing(client)
+    context = ToolContext(cwd=tmp_path)
+
+    def describe(tool: McpTool, *others: McpTool) -> str:
+        lookup = McpDescribeTool(McpCatalog.from_tools([tool, *others]))
+        return anyio.run(lookup.run, {"name": tool.name}, context).text
+
+    anyio.run(reader.run, {"types": ["Project"]}, context)
+    assert "parentIssue" not in describe(target, reader)
+    anyio.run(reader.run, {"types": ["Issue"]}, context)
+    lookup = ToolDescribeTool(
+        ToolCatalog(tuple(DiscoveryEntry(t, "mcp:docs") for t in (reader, target)))
+    )
+    for text in (
+        describe(target, reader),
+        anyio.run(lookup.run, {"name": target.name}, context).text,
+    ):
+        assert "select.parentIssue" in text and "filter.status " in text and "$not" in text
+        assert "private" not in text
+    assert "parentIssue" not in describe(target)
+    assert "parentIssue" not in describe(listing(ScriptedMcpClient()), reader)
+    assert target.check_arguments({"select": {"parent": True}}) is None
+    client.result = CallToolResult(content=[TextContent(type="text", text="new schema")])
+    anyio.run(reader.run, {"types": ["Issue"]}, context)
+    assert "parentIssue" not in describe(target, reader)
+
+
+def test_proxy_defers_reference_siblings_to_server(tmp_path: Path) -> None:
+    from wisp.coding.tool_execution import ConfiguredToolExecutor
+    from wisp.mcp.discovery import McpCatalog
+    from wisp.providers.events import ToolCall
+
+    client = ScriptedMcpClient()
+    tool = adapt_mcp_tool(
+        server=_server(),
+        tool=_definition(
+            input_schema={
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$ref": "#/definitions/actual",
+                "definitions": {"actual": {"type": "object"}},
+                "required": ["ignored"],
+            }
+        ),
+        client=client,
+    )
+    registry = ToolRegistry()
+    registry.register(tool)
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=ToolApprovalPolicy.approve_all(),
+        mcp_catalog=McpCatalog.from_tools([tool]),
+    )
+    result = anyio.run(
+        executor.run_codemode,
+        ToolCall(call_id="proxy", name="mcp_call", arguments={"name": tool.name, "arguments": {}}),
+    )
+    assert not result.is_error
+    assert client.calls == [("search", {})]
