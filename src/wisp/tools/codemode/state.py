@@ -144,7 +144,17 @@ class ScriptStateTransaction:
     async def try_store(self, key: str, value: object) -> bool:
         """Stage an optional write, returning False only when it would exceed capacity.
 
-        Invalid keys, invalid JSON, excessive nesting and closed transactions still raise.
+        Args:
+            key (str): Non-empty state key up to 128 UTF-8 bytes.
+            value (object): Strict JSON value to copy into staged state.
+
+        Returns:
+            bool: True if staged. False leaves all staged values unchanged when
+            the value size, total size or key count would exceed its limit.
+
+        Raises:
+            ValueError: If the key, JSON data or nesting depth is invalid.
+            RuntimeError: If the transaction has ended.
         """
         return self._stage(key, value) is None
 
