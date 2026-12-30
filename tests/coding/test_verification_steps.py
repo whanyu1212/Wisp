@@ -75,6 +75,7 @@ def test_preserves_first_failure_and_individual_status(tmp_path: Path, stop: boo
     call = _call("printf first", "echo bad >&2; exit 7", "touch last", stop_on_failure=stop)
     result, _ = anyio.run(_run, tmp_path, call)
     assert not result.is_error and result.exit_code == 7
+    assert result.summary == "Verification"
     assert (tmp_path / "last").exists() is not stop
     assert [c.summary for c in result.nested_calls] == (
         ["exit 0", "exit 7"] if stop else ["exit 0", "exit 7", "exit 0"]
@@ -132,6 +133,7 @@ def test_bounded_output_includes_all_step_statuses(tmp_path: Path) -> None:
     result, _ = anyio.run(lambda: _run(tmp_path, call, budget=160))
     assert result.truncated and len(result.output.encode()) <= 160
     assert "exit 0" in result.output and "exit 1" in result.output
+    assert result.summary == "No matches"
     assert result.nested_calls[-1].summary == "exit 1 · No matches"
 
 
@@ -186,6 +188,7 @@ def test_late_failure_reported_before_clipped_successes(tmp_path: Path) -> None:
 def test_later_timeout_keeps_completed_failure(tmp_path: Path, stall: bool) -> None:
     call = _call("exit 7", "sleep 30", timeout=1, stop_on_failure=False)
     result, _ = anyio.run(lambda: _run(tmp_path, call, stall_end=stall))
+    assert result.summary is None
     assert result.failure_code == "timeout" and result.exit_code == 7
     assert "exit 7" in result.output and "timeout" in result.output
     assert result.nested_calls[0].is_error
@@ -211,3 +214,11 @@ def test_bad_edit_chain_in_late_step_never_starts_plan(tmp_path: Path) -> None:
     result, events = anyio.run(_run, tmp_path, _call("touch first", command), _FirstOnly())
     assert result.failure_code == "invalid_arguments"
     assert not events and not list(tmp_path.iterdir())
+
+
+def test_verification_retains_first_setup_failure(tmp_path: Path) -> None:
+    call = _call("wisp_missing_executable_fixture", "false", stop_on_failure=False)
+    result, _ = anyio.run(_run, tmp_path, call)
+    assert result.exit_code == 127 and result.summary == "Environment"
+    assert result.nested_calls[0].summary == "exit 127 · Environment"
+    assert result.nested_calls[-1].summary == "exit 1"

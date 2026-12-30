@@ -49,6 +49,16 @@ def test_failure_summary_preserves_raw_output(
     ("command", "output", "expected"),
     [
         (
+            'set -o pipefail; "$WISP_SCRATCH_DIR/env/bin/python" -m pytest -q 2>&1 | tail -16',
+            "FAILED tests/a.py::test_x",
+            "pytest · tests/a.py::test_x",
+        ),
+        (
+            '"$WISP_SCRATCH_DIR/env/bin/mypy" tests',
+            "tests/a.py:11: error: private  [arg-type]",
+            "mypy · tests/a.py:11 · arg-type",
+        ),
+        (
             "uv run --no-sync pytest",
             "\x1b[31mFAILED\x1b[0m tests/x.py::test_x[private] - AssertionError: private"
             "\n2 failed, 4 passed in 0.4s",
@@ -101,6 +111,8 @@ def test_summary_selects_only_bounded_fields(command: str, output: str, expected
 @pytest.mark.parametrize(
     ("command", "status", "output"),
     [
+        ('echo "$WISP_SCRATCH_DIR/env/bin/pytest"', 1, "FAILED a.py::test_a"),
+        ('"$WISP_SCRATCH_DIR/env/bin/python" -m pytest && false', 1, "FAILED a.py::test_a"),
         ("echo pytest", 1, "FAILED a.py::test_a"),
         ("pytest; false", 1, "FAILED a.py::test_a"),
         ("pytest", 0, "FAILED a.py::test_a"),

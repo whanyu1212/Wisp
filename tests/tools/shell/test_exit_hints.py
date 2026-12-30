@@ -269,3 +269,28 @@ def test_client_failure(
 )
 def test_unrelated_client_output(command: str, stderr: str) -> None:
     assert command_exit_hint(command, 1, "", stderr) is None
+
+
+def test_empty_search_through_print_only_sed() -> None:
+    command = r"set -o pipefail; rg -n 'x\b|y' src | sed -n '1,25p'"
+    assert command_exit_hint(command, 1, "", "") is ExitHint.EMPTY
+    assert command_exit_hint(command, 1, "", "", incomplete=True) is None
+    assert command_exit_hint(command, 1, "hit", "") is None
+    assert command_exit_hint(command, 1, "", "failure") is None
+    assert command_exit_hint(command, 2, "", "") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg x | sed -n '1,3p'",
+        "set -o pipefail; strings f | grep x | sed -n '1,3p'",
+        "set -o pipefail; rg x | sed -n 'q1'",
+        "set -o pipefail; rg x | sed -n '1,3p' other",
+        "set -o pipefail; rg x | sed -n '1,3p'; false",
+        "set -o pipefail; rg x | sed -n '1,3p' && false",
+        """set -o pipefail; rg "$(false)" | sed -n '1,3p'""",
+    ],
+)
+def test_ambiguous_search_pipeline(command: str) -> None:
+    assert command_exit_hint(command, 1, "", "") is None

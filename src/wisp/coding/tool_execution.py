@@ -1608,6 +1608,10 @@ class ConfiguredToolExecutor:
         failed = next((r for r in results if r.exit_code), None)
         warning = next((r for r in results if r.summary == ShellOutcome.PIPELINE), None)
         primary = failed or warning
+        summary = primary.summary if primary else None
+        if failed and not summary and error is None:
+            # The explicit operation identifies the stage, not the underlying cause.
+            summary = ShellOutcome.CHECK.value
         # Like a direct command's exit line, these (at most eight) fixed statuses
         # survive even a zero-line body budget. Never include untrusted output here.
         statuses = " | ".join(f"{i}. {_step_status(item)}" for i, item in enumerate(results, 1))
@@ -1635,7 +1639,7 @@ class ConfiguredToolExecutor:
         return _ToolRunOutcome(
             output=statuses + output.text,
             exit_code=failed.exit_code if failed else (None if error else 0),
-            summary=primary.summary if primary else None,
+            summary=summary,
             is_error=error is not None,
             failure_code=error.failure_code if error else None,
             denial_feedback=error.denial_feedback if error else False,
