@@ -108,7 +108,17 @@ def validation_hint(message: str, arguments: Mapping[str, object]) -> str | None
 def _selection_hint(
     arguments: Mapping[str, object], entity: str, field: str, available: str
 ) -> str | None:
-    """Only diagnose a field actually requested for the rejected entity."""
+    """Only diagnose a field actually requested for the rejected entity.
+
+    Args:
+        arguments (Mapping[str, object]): Original selection arguments.
+        entity (str): Entity named in the rejection.
+        field (str): Rejected field on that entity.
+        available (str): Comma-separated fields listed by the server.
+
+    Returns:
+        str | None: Selection advice or None if the request does not match the rejection.
+    """
     selection = arguments.get("select")
     path = "select"
     if "selectByType" in arguments:
@@ -145,7 +155,15 @@ def _filter_hint(message: str, filters: Mapping[str, object]) -> str | None:
 
 
 def _entity_hint(result: object, name: str) -> str | None:
-    """Retain only fixed guidance from recognized declarations."""
+    """Retain only fixed guidance from recognized declarations.
+
+    Args:
+        result (object): Untrusted structured response from the schema reader.
+        name (str): Requested entity type.
+
+    Returns:
+        str | None: Advice for that type or None without a matching declaration.
+    """
     entities = result.get("entityTypes") if isinstance(result, dict) else None
     if not isinstance(entities, list) or len(entities) > 32:
         return None
@@ -229,7 +247,15 @@ class McpSchemaMemory:
                 self._entities.append((reader, name, hint))
 
     def entity_hint(self, reader: object, target: object) -> str | None:
-        """Return only advice applicable to this reader's visible sibling."""
+        """Return only advice applicable to this reader's visible sibling.
+
+        Args:
+            reader (object): Visible schema reader that supplied the declaration.
+            target (object): Tool being described.
+
+        Returns:
+            str | None: Advice for a supported tool on the same connection, if available.
+        """
         source = getattr(reader, "schema_source", None)
         if source is None or source is not getattr(target, "schema_source", None):
             return None
