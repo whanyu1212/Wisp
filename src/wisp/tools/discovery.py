@@ -130,10 +130,13 @@ def schema_guidance(
         ):
             continue
         remote = getattr(candidate, "remote_name", "")
-        if remote in references and "describe" in _words(remote):
+        # Verified same-connection evidence takes precedence over prose references.
+        if memory is not None and remote == "DescribeEntityTypes":
+            if advice := memory.entity_hint(candidate, tool):
+                discovered = advice
+                schema_reader = candidate.name
+        if not discovered and remote in references and "describe" in _words(remote):
             schema_reader = candidate.name
-            if memory is not None:
-                discovered = memory.entity_hint(candidate, tool)
         if _retrieves_subject(tool, candidate):
             lookup = candidate.name
     if not schema_reader:

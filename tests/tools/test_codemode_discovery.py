@@ -522,6 +522,50 @@ def test_unserializable_search_details_do_not_hide_other_results(
     assert second["name"] == "read_two" and second["details"]["result_type"] == "text"
 
 
+@pytest.mark.parametrize("properties", [None, {}, {"fixed": {"type": "string"}}])
+@pytest.mark.parametrize("additional", [True, {"type": "object"}, False])
+def test_missing_map_field_explains_only_valid_paths(
+    tmp_path: Path, properties: dict[str, object] | None, additional: object
+) -> None:
+    selection = {"type": "object", "additionalProperties": additional}
+    if properties is not None:
+        selection["properties"] = properties
+    tool = CatalogTool("lookup", input_schema={"properties": {"select/by~type": selection}})
+    reader = ToolDescribeTool(ToolCatalog((DiscoveryEntry(tool, "mcp:db"),)))
+    parent = "/input_schema/properties/select~1by~0type"
+    with pytest.raises(ToolError) as raised:
+        run_tool(
+            reader,
+            {"name": "lookup", "schema_path": parent + "/properties/private-key"},
+            _context(tmp_path),
+        )
+    error = raised.value
+    assert error.failure_code == "invalid_arguments" and error.retryable
+    hint = error.recovery_hint or ""
+    assert parent + ("/properties" if properties is not None else "") in hint
+    assert "private-key" not in str(error) + hint
+    assert ("additionalProperties" in hint) == (additional is not False)
+    if isinstance(additional, dict):
+        assert parent + "/additionalProperties" in hint
+    if additional is True:
+        assert "extra keys" in hint and "For entity selections" in hint
+        assert "entity schema" in hint
+
+
+def test_missing_path_bounds_advice_for_long_keys(tmp_path: Path) -> None:
+    key = "a" * 501
+    tool = CatalogTool("wide", input_schema={"properties": {key: {}}})
+    reader = ToolDescribeTool(ToolCatalog((DiscoveryEntry(tool, "builtin"),)))
+    with pytest.raises(ToolError) as raised:
+        run_tool(
+            reader,
+            {"name": "wide", "schema_path": f"/input_schema/properties/{key}/bad"},
+            _context(tmp_path),
+        )
+    hint = raised.value.recovery_hint
+    assert hint and len(hint) <= 500 and "name alone" in hint
+
+
 def test_absent_output_schema_distinguishes_null_from_missing_child(tmp_path: Path) -> None:
     reader = ToolDescribeTool(ToolCatalog((DiscoveryEntry(CatalogTool("lookup"), "mcp:db"),)))
     context = _context(tmp_path)
