@@ -404,3 +404,14 @@ def test_nightly_schedules_and_isolated_concurrency() -> None:
     assert "schedule" in wheels_triggers
     assert "push" not in wheels_triggers
     assert "${{ github.event_name }}" in wheels["concurrency"]["group"]
+
+
+def test_quality_checks_protocol_fixtures_before_type_checking() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    runs = [step.get("run", "") for step in workflow["jobs"]["quality"]["steps"]]
+    schema = runs.index("uv run python -m wisp.rpc.protocol_schema --check")
+    fixtures = runs.index(
+        "timeout 90s uv run pytest tests/rpc/test_protocol_schema.py "
+        "tests/rpc/test_event_decoding_conformance.py"
+    )
+    assert schema < fixtures < runs.index("uv run mypy")

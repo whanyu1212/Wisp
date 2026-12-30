@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import anyio
+import pytest
 from pytest import MonkeyPatch
 
 from tests.support.rpc import (
@@ -410,7 +411,12 @@ def test_update_settings_rejects_when_busy_or_invalid_url(tmp_path: Path) -> Non
     anyio.run(scenario)
 
 
-def test_in_process_host_get_and_update_settings_round_trip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("probe_startup", [False, True])
+def test_in_process_host_get_and_update_settings_round_trip(
+    tmp_path: Path, probe_startup: bool
+) -> None:
+    from wisp.rpc.readiness import wait_for_mcp_startup
+
     project = tmp_path / "project"
     project.mkdir()
     record_trust(project, True)
@@ -423,6 +429,9 @@ def test_in_process_host_get_and_update_settings_round_trip(tmp_path: Path) -> N
         )
         stream = harness.events()
         try:
+            if probe_startup:
+                snapshot = await wait_for_mcp_startup(harness.send, stream.__anext__, timeout=5)
+                assert not snapshot.servers
             events1 = await _send_command(harness, stream, GetSettingsCommand(id="host-get-1"))
             f1 = next(e for e in events1 if isinstance(e, RpcCommandFinished))
             assert f1.ok is True, f1.error
