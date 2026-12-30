@@ -30,6 +30,17 @@ def previous_result(call: ToolCall, messages: Sequence[Message]) -> Message | No
         if row.role == "user" and call.name != "skill":
             break
         if row.role == "tool":
+            # A different command or a potential writer can change the environment.
+            # Reuse only evidence still present in this conversation.
+            if call.name == "bash" and row.tool_name not in {
+                "bash",
+                "read",
+                "ls",
+                "grep",
+                "find",
+                "read_output",
+            }:
+                break
             if row.tool_name == call.name and row.tool_call_id:
                 results[row.tool_call_id] = row
             continue
@@ -50,5 +61,7 @@ def previous_result(call: ToolCall, messages: Sequence[Message]) -> Message | No
                     return result
                 if prior.arguments == call.arguments:
                     return result
+                if call.name == "bash":
+                    return None
         results.clear()
     return None

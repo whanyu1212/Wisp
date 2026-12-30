@@ -12,6 +12,10 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Environment readiness.** Failed shell tools explain common Python imports, missing
+  Node packages, Playwright binaries and offline cache misses. Hints use existing output
+  without installing packages or probing the system at startup.
+
 - **Shell exit attribution.** A search after an earlier pipeline can now explain
   exit 1 for no matches. Broken-pipe guidance requires evidence that the pipeline
   supplied the status.

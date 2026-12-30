@@ -57,6 +57,10 @@ _BUILTIN_TOOL_PROMPTS = {
         guidelines=(
             "Timeouts are inconclusive. Nonzero exits signal failure unless documented otherwise. "
             "A standalone rg or grep exits 1 for no matches; don't repeat the same search.",
+            "Before expensive checks, reuse recent setup evidence in this session. After a "
+            "directory, dependency or environment change, verify required executables, "
+            "the interpreter, offline cache or browser revision as needed. Use lightweight "
+            "read-only checks. Do not install missing dependencies without authorization.",
             "Run checks directly when possible. In bash use set -o pipefail before filtering "
             "check output; for finite output use sed -n '1,40p' instead of head, which can "
             "break the producer's pipe. Never hide failures with || true.",
