@@ -938,6 +938,8 @@ def test_description_explains_script_contract() -> None:
     assert "annotate heterogeneous containers" in description
     assert "text or typed structured data" in description
     assert "`mcp_call` returns text, which is not necessarily JSON" in description
+    assert "Keep full results in local variables" in description
+    assert "small IDs, counts or short summaries" in description
     assert "resuming the same branch after restart" in description
     assert "before refetching retained data unless fresh data is required" in description
 

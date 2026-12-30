@@ -387,6 +387,14 @@ def script_failure_reason(result: ToolResultReady) -> str:
     # Monty qualifies this exception. Never include arbitrary module names or messages.
     if result.output.startswith("Script failed (runtime): json.JSONDecodeError:"):
         return "runtime: JSONDecodeError"
+    if result.output.startswith(
+        (
+            "Script failed (runtime): ValueError: State values must be at most ",
+            "Script failed (runtime): ValueError: State must be at most ",
+            "Script failed (runtime): ValueError: State must contain at most ",
+        )
+    ):
+        return "runtime: state_quota"
     match = _SCRIPT_FAILED.match(result.output)
     if match is None:
         return result.failure_code or "unknown"

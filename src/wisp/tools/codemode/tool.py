@@ -643,7 +643,10 @@ def _description(
         "type-checked before running; annotate heterogeneous containers (e.g. "
         "'rows: list[dict[str, object]] = []') so later appends do not fail type inference.",
         "",
-        "State: `await store(key, value)`, `await load(key)` (KeyError if missing), "
+        "Keep full results in local variables. Filter before returning or saving. "
+        "Use `await store(key, value)` only for small IDs, counts or short summaries, "
+        "never pages or unbounded text. A tool result can exceed the 64 KiB per-value "
+        "state limit. Use `await load(key)` (KeyError if missing) "
         "and `await delete(key)` (whether it existed). Values are copied strict JSON. "
         "Writes commit together only when the script succeeds; failure, timeout or "
         "cancellation discards them. External effects (file writes, commands and MCP "
