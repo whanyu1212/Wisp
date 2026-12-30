@@ -133,7 +133,7 @@ def schema_guidance(
         if remote in references and "describe" in _words(remote):
             schema_reader = candidate.name
             if memory is not None:
-                discovered = memory.issue_hint(candidate, tool)
+                discovered = memory.entity_hint(candidate, tool)
         if _retrieves_subject(tool, candidate):
             lookup = candidate.name
     if not schema_reader:
@@ -142,6 +142,8 @@ def schema_guidance(
         f"Check {schema_reader} for supported fields and filter operators before composing a query."
     )
     properties = tool.input_schema.get("properties")
+    if isinstance(properties, dict) and "selectByType" in properties:
+        hint += " Check each entity's fields separately before building selectByType."
     if lookup and isinstance(properties, dict) and "filter" in properties:
         hint += f" For known IDs, inspect {lookup}."
     return (hint, discovered) if discovered else (hint,)

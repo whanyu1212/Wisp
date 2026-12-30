@@ -981,3 +981,105 @@ def test_issue_filter_omits_example_for_constrained_schemas(rule: dict[str, obje
     )
     tool = adapt_mcp_tool(server=_server(), tool=definition, client=ScriptedMcpClient())
     assert "$not" not in tool.description and "parentIssue" in tool.description
+
+
+@pytest.mark.parametrize(
+    ("selected", "expected"),
+    [
+        ({"Team": {"states": True}, "Issue": {"states": True}}, True),
+        ({"Issue": {"states": True}}, False),
+        ({"Team": {"name": True}, "Issue": {"states": True}}, False),
+        ({"team": {"states": True}}, False),
+        ({"Team": ["states"]}, False),
+        ({"Team": {"child": {"states": True}}}, False),
+    ],
+)
+def test_entity_selection_requires_exact_type_and_field(
+    tmp_path: Path, selected: object, expected: bool
+) -> None:
+    message = (
+        "Invalid selection:\n- 'Team' has no field 'states'. "
+        "Available fields: id, private_field, issueStates, gitAutomationStates"
+    )
+    client = ScriptedMcpClient(
+        CallToolResult(isError=True, content=[TextContent(type="text", text=message)])
+    )
+    target = adapt_mcp_tool(server=_server(), tool=_definition("RetrieveEntities"), client=client)
+    ctx = ToolContext(cwd=tmp_path)
+    with pytest.raises(ToolError) as caught:
+        anyio.run(target.run, {"selectByType": selected}, ctx)
+    assert len(client.calls) == 1
+    if not expected:
+        assert caught.value.failure_code is None and caught.value.recovery_hint is None
+        return
+    hint = caught.value.recovery_hint or ""
+    assert caught.value.failure_code == "invalid_arguments"
+    assert "selectByType.Team.states" in hint and "issueStates" in hint
+    assert "private_field" not in hint and "gitAutomationStates" not in hint
+    assert ctx.mcp_schema_memory.for_tool(target) == (hint,)
+
+
+def test_team_schema_guidance_is_scoped_and_refreshes(tmp_path: Path) -> None:
+    from wisp.mcp.discovery import McpCatalog, McpDescribeTool
+
+    definition = """type Team = {
+  properties: {
+    issueStates: EntityList<WorkflowState, "list">;
+  };
+};"""
+    client = ScriptedMcpClient(
+        CallToolResult(
+            content=[TextContent(type="text", text="schema")],
+            structuredContent={"entityTypes": [{"name": "Team", "definition": definition}]},
+        )
+    )
+    reader = adapt_mcp_tool(
+        server=_server(), tool=_definition("DescribeEntityTypes"), client=client
+    )
+    schema = {"properties": {"selectByType": {"description": "See DescribeEntityTypes."}}}
+
+    def retrieve(connection: ScriptedMcpClient) -> McpTool:
+        return adapt_mcp_tool(
+            server=_server(),
+            tool=_definition("RetrieveEntities", input_schema=schema),
+            client=connection,
+        )
+
+    ctx = ToolContext(cwd=tmp_path)
+
+    def describe(target: McpTool, *others: McpTool) -> str:
+        tool = McpDescribeTool(McpCatalog.from_tools([target, *others]))
+        return anyio.run(tool.run, {"name": target.name}, ctx).text
+
+    target = retrieve(client)
+    assert "selectByType.Team.issueStates" not in describe(target, reader)
+    anyio.run(reader.run, {"types": ["Issue"]}, ctx)
+    assert "issueStates" not in describe(target, reader)
+    anyio.run(reader.run, {"types": ["Team"]}, ctx)
+    assert "selectByType.Team.issueStates" in describe(target, reader)
+    assert "issueStates" not in describe(target)
+    assert "issueStates" not in describe(retrieve(ScriptedMcpClient()), reader)
+    client.result = CallToolResult(content=[TextContent(type="text", text="changed")])
+    anyio.run(reader.run, {"types": ["Issue"]}, ctx)
+    assert "issueStates" in describe(target, reader)
+    anyio.run(reader.run, {"types": ["Team"]}, ctx)
+    assert "issueStates" not in describe(target, reader)
+
+    other = definition.replace("Team", "Other")
+    unrelated = "type Team = {\n  properties: {\n    id: string;\n  };\n};\n" + other
+    client.result = CallToolResult(
+        content=[TextContent(type="text", text="schema")],
+        structuredContent={"entityTypes": [{"name": "Team", "definition": unrelated}]},
+    )
+    anyio.run(reader.run, {"types": ["Team"]}, ctx)
+    assert "issueStates" not in describe(target, reader)
+
+
+def test_entity_selection_requires_exact_replacement() -> None:
+    from wisp.mcp.validation import validation_hint
+
+    hint = validation_hint(
+        "Invalid selection:\n- 'Team' has no field 'states'. Available fields: issueStatesArchive",
+        {"selectByType": {"Team": {"states": True}}},
+    )
+    assert hint and "selectByType.Team.states" in hint and "issueStates" not in hint

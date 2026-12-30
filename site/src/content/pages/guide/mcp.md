@@ -175,6 +175,11 @@ with `{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}`. The inner
 `select` specifies which fields to return from the related issue. An issue can
 have no parent. This guidance never blocks calls.
 
+For `RetrieveEntities`, check the fields on each type in `selectByType`.
+For example, after a Team schema read confirms `issueStates`, Wisp points
+to `selectByType.Team.issueStates` when describing the retrieval tool.
+A rejection for one type does not imply the same field is invalid on another.
+
 If the server rejects a filter, operator or selection, Wisp recognizes matching
 argument errors and includes a correction hint. Describing the same tool again
 shows up to three recent hints. These suggestions are advisory. The cache is
