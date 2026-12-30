@@ -760,3 +760,23 @@ def test_browser_workflow_guidance_gating(tmp_path: Path) -> None:
     assert not any(
         "Browser workflow:" in msg.content for msg in untrusted._prompt_messages().messages
     )
+
+
+def test_targeted_checks_are_scoped_to_shell_guidance(tmp_path: Path) -> None:
+    from wisp.extensions.builtin import _BUILTIN_TOOL_PROMPTS
+
+    def guidance(name: str) -> str:
+        messages = build_prompt_messages(
+            cwd=tmp_path, tool_prompt_metadata=(_BUILTIN_TOOL_PROMPTS[name],)
+        )
+        return next(m.content for m in messages if m.content.startswith("[WISP TOOL GUIDANCE]"))
+
+    shell = guidance("bash")
+    assert "operation=verify" in shell and "operation=verify" not in guidance("read")
+    assert (
+        shell.index("format only")
+        < shell.index("lint")
+        < shell.index("focused tests")
+        < shell.index("required suite")
+    )
+    assert "Rust" in shell and "test filter" in shell
