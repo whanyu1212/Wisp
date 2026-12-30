@@ -176,9 +176,8 @@ tool: automatic (when a script may call one of a run's MCP tools), always, or ne
 and the other settings apply one directly. The panel docks above the composer like
 `/permissions`, marks the current setting, and says whether the next prompt offers the tool.
 When the session has MCP tools, it also says how many of them a script can call, and flags it
-when that is none. A script can call only tools marked `"read"` in their server's `tool_safety`,
-so mark a server's read-only tools there to change the count; automatic mode turns on when it is
-above zero.
+when that is none. Automatic mode turns on when at least one MCP tool is scriptable.
+Command and mutating tools keep their normal approvals, including calls through `mcp_call`.
 Choose with `1`–`3`, or highlight with `↑`/`↓` and press `Enter`. The choice applies from the
 next prompt and is saved as the user `codemode` setting in `~/.wisp/settings.json`, so it
 survives restarts; wait for the current operation to finish before changing it. `WISP_CODEMODE`

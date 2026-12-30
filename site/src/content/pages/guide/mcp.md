@@ -283,6 +283,11 @@ Example configuration for a verified read-only `get_item` tool on an `inventory`
 
 ### From discovery to a filtered result
 
+Even in direct exposure and small automatic catalogs, scripts can use `mcp_call` for an MCP
+name or parameter that Python cannot spell. This fallback is scoped to the current run and
+keeps the target's normal policy and approval. If a custom tool owns `mcp_call`, Wisp keeps
+direct tools available when the fallback would be needed.
+
 Inside a script, callable tools are async keyword-argument functions (use `mcp_call(name=..., arguments=...)`
 for non-Python identifiers or parameter names, and `await gather_settled(...)` to collect partial
 outcomes without aborting on one tool error). MCP tools that declare an output schema return typed

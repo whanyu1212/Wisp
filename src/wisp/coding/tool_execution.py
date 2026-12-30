@@ -562,13 +562,32 @@ class ConfiguredToolExecutor:
             ConfiguredToolExecutor: The executor to run the subagent's nested calls.
         """
 
+        return self._nested_executor(context, self._mcp_catalog)
+
+    def for_script_proxy(self, catalog: McpCatalog) -> ConfiguredToolExecutor:
+        """Bind a script-only proxy without exposing it to the provider or subagents.
+
+        Args:
+            catalog (McpCatalog): Only permitted MCP tools in the current run
+                whose names or parameters cannot be expressed as Python identifiers.
+
+        Returns:
+            ConfiguredToolExecutor: A child executor sharing the caller's tool
+            policy, approval policy and nested-call scheduling limits.
+        """
+
+        return self._nested_executor(self._context, catalog)
+
+    def _nested_executor(
+        self, context: ToolContext, catalog: McpCatalog | None
+    ) -> ConfiguredToolExecutor:
         executor = ConfiguredToolExecutor(
             registry=self._registry,
             context=context,
             policy=self._policy,
             approval_policy=self._approval_policy,
             progress_sink=self._progress_sink,
-            mcp_catalog=self._mcp_catalog,
+            mcp_catalog=catalog,
             command_reviewer=self._command_reviewer,
         )
         executor._nested_serial_lock = self._nested_serial_lock

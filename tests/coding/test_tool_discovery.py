@@ -9,7 +9,7 @@ import pytest
 from tests.agent.loop.support import tool_call_stream
 from tests.coding.test_codemode import _done, _script, _Tool, _Tools
 from wisp.coding.session import CodingSession
-from wisp.events import ToolResultReady, WispEvent
+from wisp.events import CodemodePresentation, ToolResultReady, WispEvent
 from wisp.mcp.config import McpToolExposure
 from wisp.providers.base import ToolSpec
 from wisp.providers.events import ProviderEvent, ToolCall
@@ -206,7 +206,11 @@ def test_custom_mcp_names_are_discoverable(tmp_path: Path, name: str) -> None:
     assert any(entry["name"] == name and entry["namespace"] == "builtin" for entry in entries)
 
 
-def test_proxy_entries_keep_return_contract(tmp_path: Path) -> None:
+@pytest.mark.parametrize("exposure", ["direct", "auto", "on_demand"])
+@pytest.mark.parametrize("presentation", ["codemode_only", "direct_and_codemode"])
+def test_proxy_entries_keep_return_contract(
+    tmp_path: Path, exposure: McpToolExposure, presentation: CodemodePresentation
+) -> None:
     tools = _Tools()
     tools.query.name = "mcp__db__query-with-dash"
     tools.query.output_schema = {"type": "object", "properties": {"id": {"type": "integer"}}}
@@ -226,8 +230,8 @@ def test_proxy_entries_keep_return_contract(tmp_path: Path) -> None:
         provider=provider,
         sessions=JsonlSessionStore(tmp_path / "sessions"),
         tool_registry=tools.registry(),
-        codemode=True,
-        mcp_tool_exposure="on_demand",
+        codemode_presentation=presentation,
+        mcp_tool_exposure=exposure,
     )
 
     async def run() -> list[WispEvent]:
@@ -242,6 +246,101 @@ def test_proxy_entries_keep_return_contract(tmp_path: Path) -> None:
     assert detail["output_schema"] == tools.query.output_schema
     assert "mcp__db__query-with-dash:current" in called.output
     assert tools.query.calls == [{"table": "current"}]
+    proxy = called.nested_calls[-1]
+    assert (proxy.name, proxy.target) == ("mcp_call", tools.query.name)
+    if exposure != "on_demand":
+        assert "mcp_call" not in {tool.name for tool in provider.calls[0].tools}
+
+
+@pytest.mark.parametrize("restriction", ["plan", "policy", "operation", "approval"])
+def test_script_proxy_respects_scope(tmp_path: Path, restriction: str) -> None:
+    tools = _Tools()
+    tools.query.name = "mcp__db__read-rows"
+    tools.drop.name = "mcp__db__drop-rows"
+    provider = ScriptedProvider(
+        [
+            _script("await mcp_call(name='mcp__db__drop-rows', arguments={'table':'private'})"),
+            _done(),
+        ]
+    )
+    registry = tools.registry()
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        tools=registry.specs(),
+        tool_context=ToolContext(cwd=tmp_path),
+        mode="plan" if restriction == "plan" else "build",
+        tool_policy=ToolPolicy.allow_tool_names({tools.query.name})
+        if restriction == "policy"
+        else ToolPolicy.allow_all_tools(),
+        tool_approval_policy=ToolApprovalPolicy.require_approval(),
+        mcp_tool_exposure="direct",
+        codemode_presentation="codemode_only",
+    )
+
+    async def run() -> list[WispEvent]:
+        allowed = frozenset({tools.query.name}) if restriction == "operation" else None
+        return [event async for event in agent.run("try proxy", operation_tool_names=allowed)]
+
+    (result,) = _results(anyio.run(run))
+    assert result.is_error and not tools.drop.calls
+    (child,) = result.nested_calls
+    assert child.target == (tools.drop.name if restriction == "approval" else None)
+    assert child.failure_code == (
+        "approval_denied" if restriction == "approval" else "policy_denied"
+    )
+
+
+def test_script_proxy_leaves_custom_mcp_call_available(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.name = "mcp__db__read-rows"
+    tools.lookup.name = "mcp_call"
+    provider = ScriptedProvider([_call("mcp_call", table="local"), _done()])
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode_presentation="codemode_only",
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("call local")]
+
+    assert agent.codemode_presentation_in_use() == "direct_and_codemode"
+    assert agent.scriptable_mcp_tools() == (1, 2)
+    assert agent.codemode_offered()
+    (called,) = _results(anyio.run(run))
+    assert not called.is_error and called.target is None
+    assert tools.lookup.calls == [{"table": "local"}]
+    assert tools.query.name in {tool.name for tool in provider.calls[0].tools}
+
+
+def test_script_proxy_handles_keyword_parameters(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.input_schema = {"properties": {"from": {"type": "string"}}, "required": ["from"]}
+    provider = ScriptedProvider(
+        [
+            _script("await mcp_call(name='mcp__db__query', arguments={'from':'here'})"),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        mcp_tool_exposure="direct",
+        codemode_presentation="codemode_only",
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("use keyword")]
+
+    (called,) = _results(anyio.run(run))
+    assert not called.is_error
+    assert tools.query.calls == [{"from": "here"}]
 
 
 def test_large_catalog_keeps_prompt_bounded(tmp_path: Path) -> None:
