@@ -39,7 +39,7 @@ uv run python -m evals.tool_use report evals/tool_use/results/<timestamp>
 | `--budget-tokens` | Stop starting rounds once unpriced runs (Codex subscription) used this many tokens |
 | `--env-file`, `--auth-file` | Credential sources (default: the repo's `.env` and `~/.wisp/auth.json`) |
 | `--results` | Output folder (default: a new timestamped folder under `results/`) |
-| `--mcp-tool-exposure` | `direct` (default) sends every MCP tool's definition; `on_demand` gives the model `mcp_search`, `mcp_describe` and `mcp_call` instead; `auto`, Wisp's own default, picks one by catalog size |
+| `--mcp-tool-exposure` | `direct` (default) sends every MCP tool's definition; `on_demand` offers discovery via `tool_search` and `tool_describe` when available, otherwise `mcp_search` and `mcp_describe`. Direct on-demand calls use `mcp_call`. `auto`, Wisp's own default, picks one by catalog size |
 | `--codemode` | `off` (default), or `python` to offer the experimental `codemode` tool; rows then also count `scripts`, `failed_scripts`, `nested_calls` and why scripts failed (`script_failures`) |
 | `--codemode-presentation` | `direct_and_codemode` (default) or `codemode_only`; recorded in suite, run, and baseline metadata. Pair with `--codemode python` to compare presentations |
 | `--mcp-results` | `text` (default), or `structured` to have the devhub task tools declare an output schema and return their result as data beside the same text, so a codemode script receives a typed dict. Every other tool, and every answer's text, is the same in both; an answer that is an error, such as an unknown repository, becomes a failed call |

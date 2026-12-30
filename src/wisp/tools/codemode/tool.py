@@ -699,7 +699,7 @@ def _description(
                 if signature.result is not None
             ),
         ]
-    if discoverable:
+    if discoverable and not unified_discovery:
         lines += [
             "",
             "An eligible MCP tool that mcp_search finds is callable too, by its full name "

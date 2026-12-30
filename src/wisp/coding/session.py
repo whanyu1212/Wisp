@@ -155,6 +155,8 @@ from wisp.mcp.discovery import (
     DISCOVERY_PROMPT,
     DISCOVERY_TOOL_NAMES,
     MCP_CALL,
+    MCP_DESCRIBE,
+    MCP_SEARCH,
     McpCallTool,
     McpCatalog,
     McpCatalogTool,
@@ -2493,7 +2495,7 @@ class CodingSession:
             # Like the discovery tools, the script tool joins without widening what
             # anything else may do: each call a script makes is checked as itself.
             added = (*codemode.discovery_tools, codemode)
-            offered_tools = self._present_codemode_tools(offered_tools, codemode)
+            offered_tools = self._present_codemode_tools(offered_tools, codemode, catalog)
             policy = replace(
                 policy, allowed_tools=policy.allowed_tools | {tool.name for tool in added}
             )
@@ -2536,13 +2538,16 @@ class CodingSession:
         return harness.recent_messages(64) if harness is not None else ()
 
     def _present_codemode_tools(
-        self, direct: tuple[ToolSpec, ...], codemode: CodemodeTool
+        self, direct: tuple[ToolSpec, ...], codemode: CodemodeTool, catalog: McpCatalog | None
     ) -> tuple[ToolSpec, ...]:
         """Choose model-facing schemas without changing child execution policy."""
 
         added = tuple(ToolSpec.from_tool(tool) for tool in (*codemode.discovery_tools, codemode))
         if self._uses_codemode_only(codemode):
             return added
+        if catalog is not None and codemode.discovery_tools:
+            # Only hide our adapters. A custom tool can own either name without a catalog.
+            direct = tuple(spec for spec in direct if spec.name not in (MCP_SEARCH, MCP_DESCRIBE))
         return (*direct, *added)
 
     def _uses_codemode_only(self, codemode: CodemodeTool | None) -> bool:
@@ -3244,7 +3249,8 @@ class CodingSession:
                 tool,
                 replace=False,
                 execution=ToolExecutionMetadata(parallel_safe=False),
-                prompt=DISCOVERY_PROMPT,
+                # Keep legacy guidance tied to the reader that exposes it.
+                prompt=DISCOVERY_PROMPT if tool.name == MCP_SEARCH else None,
             )
             offered.append(ToolSpec.from_tool(tool))
         return tuple(offered), catalog
@@ -3850,7 +3856,9 @@ class CodingSession:
                 else None
             )
             if stats_codemode is not None:
-                stats_tools = self._present_codemode_tools(stats_tools, stats_codemode)
+                stats_tools = self._present_codemode_tools(
+                    stats_tools, stats_codemode, stats_catalog
+                )
             if stats_spawn_agent is not None:
                 stats_tools = (*stats_tools, ToolSpec.from_tool(stats_spawn_agent))
             session_id = session.session_id if session is not None else None
@@ -4013,7 +4021,9 @@ class CodingSession:
             PromptPart(
                 "mcp_tools",
                 "mcp servers",
-                catalog_guidance(mcp_catalog) if mcp_catalog is not None else "",
+                catalog_guidance(mcp_catalog, unified=MCP_SEARCH not in effective_names)
+                if mcp_catalog is not None
+                else "",
             ),
             PromptPart(
                 "system_prompt",

@@ -556,6 +556,16 @@ def test_script_blocks_automatic_replay(tmp_path: Path) -> None:
     assert session._tool_is_unsafe("mcp__db__drop")
 
 
+def test_on_demand_falls_back_when_a_custom_tool_owns_search(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.lookup.name = "tool_search"
+    _, provider = _run(tmp_path, tools, [], exposure="on_demand")
+    offered = {tool.name for tool in provider.calls[0].tools}
+    assert {"mcp_search", "mcp_describe", "mcp_call", "tool_search", CODEMODE} <= offered
+    assert "tool_describe" not in offered
+    assert "mcp_search" in " ".join(message.content for message in provider.calls[0].messages)
+
+
 def test_on_demand_scripts_call_catalog(tmp_path: Path) -> None:
     """On demand, a script calls a read-only catalog tool by name, unlisted."""
 
@@ -567,7 +577,14 @@ def test_on_demand_scripts_call_catalog(tmp_path: Path) -> None:
     offered = {tool.name: tool for tool in provider.calls[0].tools}
     assert "mcp__db__query" not in offered
     description = offered[CODEMODE].description
-    assert "mcp__db__query" not in description and "mcp_search finds" in description
+    assert "mcp__db__query" not in description and "tool_search" in description
+    assert {"tool_search", "tool_describe", "mcp_call"} <= offered.keys()
+    prompt = " ".join(message.content for message in provider.calls[0].messages)
+    assert "db (" in prompt
+    for legacy in ("mcp_search", "mcp_describe"):
+        assert legacy not in offered
+        assert legacy not in prompt
+        assert all(legacy not in spec.description for spec in offered.values())
     result = _result(events)
     assert (result.is_error, result.output.splitlines()[0]) == (False, "mcp__db__query:a")
     assert tools.query.calls == [{"table": "a"}]
