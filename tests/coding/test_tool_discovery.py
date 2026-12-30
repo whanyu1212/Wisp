@@ -7,7 +7,7 @@ import anyio
 import pytest
 
 from tests.agent.loop.support import tool_call_stream
-from tests.coding.test_codemode import _done, _script, _Tool, _Tools
+from tests.coding.test_codemode import _done, _McpTool, _script, _Tool, _Tools
 from wisp.coding.session import CodingSession
 from wisp.events import CodemodePresentation, ToolResultReady, WispEvent
 from wisp.mcp.config import McpToolExposure
@@ -488,12 +488,15 @@ def test_large_catalog_keeps_prompt_bounded(tmp_path: Path) -> None:
     registry = ToolRegistry()
     for index in range(1000):
         registry.register(_Tool(f"lookup_{index}"))
+    for index in range(20):
+        registry.register(_McpTool(f"mcp__db__read-rows-{index}"))
     provider = ScriptedProvider([_done()])
     agent = CodingSession(
         provider=provider,
         sessions=JsonlSessionStore(tmp_path / "sessions"),
         tool_registry=registry,
         codemode=True,
+        mcp_tool_exposure="direct",
     )
 
     async def run() -> None:
@@ -504,6 +507,8 @@ def test_large_catalog_keeps_prompt_bounded(tmp_path: Path) -> None:
     offered = {tool.name: tool for tool in provider.calls[0].tools}
     assert len(offered["codemode"].description.encode()) < 5000
     assert "lookup_999" not in offered["codemode"].description
+    assert "invocation=mcp_call" in offered["codemode"].description
+    assert "mcp__db__read-rows" not in offered["codemode"].description
 
 
 @pytest.mark.parametrize("context", ["fresh", "fork"])

@@ -520,6 +520,7 @@ class ConfiguredToolExecutor:
         self._command_reviewer = command_reviewer
         self._progress_sink = progress_sink
         self._mcp_catalog = mcp_catalog
+        self._script_mcp_functions: frozenset[str] = frozenset()
         # Stores a tool's images before its result references them; without one a
         # result's images are dropped and the model is told so.
         self._image_store = image_store
@@ -564,19 +565,25 @@ class ConfiguredToolExecutor:
 
         return self._nested_executor(context, self._mcp_catalog)
 
-    def for_script_proxy(self, catalog: McpCatalog) -> ConfiguredToolExecutor:
+    def for_script_proxy(
+        self, catalog: McpCatalog, *, direct_names: frozenset[str]
+    ) -> ConfiguredToolExecutor:
         """Bind a script-only proxy without exposing it to the provider or subagents.
 
         Args:
             catalog (McpCatalog): Only permitted MCP tools in the current run
                 whose names or parameters cannot be expressed as Python identifiers.
+            direct_names (frozenset[str]): MCP functions offered to this script.
+                Used only for recovery advice, never to authorize a call.
 
         Returns:
             ConfiguredToolExecutor: A child executor sharing the caller's tool
             policy, approval policy and nested-call scheduling limits.
         """
 
-        return self._nested_executor(self._context, catalog)
+        child = self._nested_executor(self._context, catalog)
+        child._script_mcp_functions = direct_names
+        return child
 
     def _nested_executor(
         self, context: ToolContext, catalog: McpCatalog | None
@@ -1545,6 +1552,16 @@ class ConfiguredToolExecutor:
             )
         entry = catalog.get(name)
         if entry is None:
+            if name in self._script_mcp_functions:
+                return _failure_outcome(
+                    f"{name} is a named function in this script.",
+                    failure_code="invalid_arguments",
+                    retryable=True,
+                    recovery_hint=(
+                        f"Call await {name}(...) directly with the tool's keyword arguments. "
+                        "Do not wrap this function in mcp_call."
+                    ),
+                )
             registered = self._registry is not None and name in self._registry.names()
             return _failure_outcome(
                 f"{name} is not an MCP tool available to {MCP_CALL} in this run"
