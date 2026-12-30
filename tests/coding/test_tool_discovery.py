@@ -197,6 +197,8 @@ def test_compact_instructions_offer_advanced_help(
         "not rolled back",
         "await ",
         "required_args",
+        "matches[0] if matches else None",
+        "next(generator)",
     ):
         assert term in brief
     assert "annotate heterogeneous" not in brief

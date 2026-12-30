@@ -618,6 +618,8 @@ def _description(
         "Use for large results, batches or dependent reads. Call async functions by exact "
         "name with keyword arguments only. No tools module, files, network or third-party "
         "packages. Prefer comprehensions and f-strings. Import json, re or asyncio as needed.",
+        "For a first match, build a list and use `matches[0] if matches else None`. "
+        "Avoid next(generator) because generator expressions produce lists here.",
         "Tools return text or typed structured data. Use the named function when available. "
         "Direct text can become a dict in Python. Slice the list field, never the dict. "
         "For a text preview use str(data)[:200]. Only use json.loads for "

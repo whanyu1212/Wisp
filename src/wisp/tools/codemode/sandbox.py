@@ -123,8 +123,8 @@ def worker_path() -> Path | None:
 
 _GENERATOR_HINT = (
     "In codemode, generator expressions evaluate as lists. "
-    "Use next(iter(matches), None) for a possibly empty list, "
-    "or [x for ...][0] when a match is guaranteed."
+    "Use `matches[0] if matches else None` or `next(iter(matches), None)` for a list. "
+    "Use `[x for ...][0]` only for a guaranteed match."
 )
 
 

@@ -949,6 +949,20 @@ def test_broken_helpers_are_not_the_scripts_fault(
     assert "codemode's helpers did not load" in caplog.text
 
 
+def test_first_match_example_handles_empty_and_falsy_values() -> None:
+    tool = _tool()
+    expression = "matches[0] if matches else None"
+    assert expression in tool.description
+    code = (
+        "def pick(rows):\n"
+        "    matches = [x for x in rows if x >= 0]\n"
+        f"    return {expression}\n"
+        "first = pick([-1, 0, 2])\n"
+        "[first, pick([-1]), pick([3, 4])]"
+    )
+    assert json.loads(_run_tool(tool, code).text.splitlines()[0]) == [0, None, 3]
+
+
 def test_description_explains_script_contract() -> None:
     description = _tool().description
     assert "`await gather_settled(...)`" in description
@@ -2103,6 +2117,7 @@ def test_generator_preflight_prevents_earlier_tool_calls(expression: str, line: 
     message = str(failure.value)
     assert "Script failed (type)" in message
     assert f"main.py:{line}:" in message
+    assert "matches[0] if matches else None" in message
     assert "next(iter(matches), None)" in message
     assert "Calls made before it failed: No tool calls." in message
 

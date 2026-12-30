@@ -26,7 +26,9 @@ Python subset
 Modules json, re, collections, itertools and math are not pre-imported. Use direct
 attribute access for objects. For dicts use row.get("id"). Avoid getattr, hasattr, vars and dir.
 Use comprehensions like [str(x) for x in items if x] in place of map and filter.
-Generator expressions produce lists. Direct next(x for x in items) can fail before
-any tool runs. Build matches with a comprehension and use next(iter(matches), None)
-for the first item. To help type inference, annotate heterogeneous containers,
+Generator expressions produce lists. For the first matching row, use
+matches = [r for r in rows if r.get("active")]
+first = matches[0] if matches else None
+For large inputs, use a loop and break at the first match.
+To help type inference, annotate heterogeneous containers,
 e.g. rows: list[dict[str, object]] = []."""
