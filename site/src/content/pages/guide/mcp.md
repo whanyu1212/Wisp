@@ -164,7 +164,10 @@ fields and closed objects, including nested inputs. It leaves scalar coercion,
 complex schemas and inputs beyond the inspection budget to the server. After a
 successful Linear `DescribeEntityTypes` read for Issue, describing `ListIssues`
 can also surface recognized parent and status guidance from that connection.
-This guidance never blocks calls.
+When the Issue schema declares `parentIssue`, request the issue and parent IDs
+with `{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}`. The inner
+`select` specifies which fields to return from the related issue. An issue can
+have no parent. This guidance never blocks calls.
 
 If the server rejects a filter, operator or selection, Wisp recognizes matching
 argument errors and includes a correction hint. Describing the same tool again

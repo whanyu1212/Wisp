@@ -12,7 +12,39 @@ _SELECTION = re.compile(
     rf"^Invalid selection:\s*-\s*'({_NAME})' has no field '({_NAME})'\. Available fields: ([^\n]+)"
 )
 _FILTER = re.compile(rf"^Unsupported filter field \$\.({_NAME})\. Filterable fields:")
+_PARENT_SELECTION = '{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}'
 _RECHECK = "Check all selected fields and filter operators against the entity schema."
+
+
+def issue_selection_example(description: str, schema: Mapping[str, object]) -> str | None:
+    """Give direct callers a conditional example for open Issue selections.
+
+    Args:
+        description (str): Description of the ListIssues tool.
+        schema (Mapping[str, object]): Server-declared input schema.
+
+    Returns:
+        str | None: A fixed example when the tool references entity discovery.
+    """
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or "filter" not in properties:
+        return None
+    selection = properties.get("select")
+    if not isinstance(selection, dict) or selection.get("type", "object") != "object":
+        return None
+    if selection.get("additionalProperties") is False or selection.keys() & {
+        "properties",
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "$ref",
+        "patternProperties",
+    }:
+        return None
+    for text in (description, selection.get("description")):
+        if isinstance(text, str) and re.search(r"\bDescribeEntityTypes\b", text):
+            return f"If Issue declares parentIssue, select both IDs with {_PARENT_SELECTION}."
+    return None
 
 
 def validation_hint(message: str, arguments: Mapping[str, object]) -> str | None:
@@ -74,7 +106,7 @@ def _issue_hint(result: object) -> str | None:
         lines = definition.splitlines()
         hints = []
         if any(line.startswith('    parentIssue: Entity<Issue, "ref">;') for line in lines):
-            hints.append("Select parent IDs via select.parentIssue with a nested ID selection.")
+            hints.append(f"Use a nested select for select.parentIssue, e.g. {_PARENT_SELECTION}.")
         if "type EqualValueOperators<T> = { $is?: T; $not?: T };" in lines:
             for field in ("status", "statusType"):
                 alias = field[0].upper() + field[1:] + "BlockFilter"
