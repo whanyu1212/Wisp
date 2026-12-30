@@ -164,6 +164,12 @@ fields and closed objects, including nested inputs. It leaves scalar coercion,
 complex schemas and inputs beyond the inspection budget to the server. After a
 successful Linear `DescribeEntityTypes` read for Issue, describing `ListIssues`
 can also surface recognized parent and status guidance from that connection.
+For open filters, Wisp includes a conditional example in the tool description
+even when `select` uses a schema reference. If `statusType` uses
+`EqualValueOperators`, use `$is` to match and `$not` to exclude. For example,
+`{"filter":{"statusType":{"$not":"completed"}}}` excludes completed issues
+when the schema lists that value.
+
 When the Issue schema declares `parentIssue`, request the issue and parent IDs
 with `{"select":{"id":true,"parentIssue":{"select":{"id":true}}}}`. The inner
 `select` specifies which fields to return from the related issue. An issue can

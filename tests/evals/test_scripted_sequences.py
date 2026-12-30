@@ -387,18 +387,21 @@ def test_oversized_edit_reports_limit_without_changing_file(tmp_path: Path) -> N
 
 
 @pytest.mark.process
-def test_gem_schema_recovery_and_proxy(tmp_path: Path) -> None:
+@pytest.mark.parametrize("operator", ["$nin", "$eq", "$neq"])
+def test_gem_schema_recovery_and_proxy(tmp_path: Path, operator: str) -> None:
     pytest.importorskip("pydantic_monty")
     (task,) = select_tasks(ids=["mcp-issue-parent"])
     code = """await mcp__tracker__DescribeEntityTypes(types=["Issue"])
 selection: dict[str,object] = {"id":True, "parentIssue":{"select":{"id":True}}}
 bad = await result__mcp__tracker__ListIssues(
-    filter={"statusType":{"$nin":["canceled"]}}, select=selection)
+    filter={"statusType":{"OPERATOR":["canceled"]}}, select=selection)
 assert bad["failure_code"] == "invalid_arguments", bad["error"]
-assert "$not" in bad["recovery_hint"]
+assert "$not to exclude" in bad["recovery_hint"]
 rows = await mcp__tracker__ListIssues(filter={"statusType":{"$not":"canceled"}},select=selection)
 parent = rows["issues"][0]["parentIssue"]["id"]
-await mcp_call(name="mcp__tracker__retrieve-issue",arguments={"id":parent})"""
+await mcp_call(name="mcp__tracker__retrieve-issue",arguments={"id":parent})""".replace(
+        "OPERATOR", operator
+    )
     steps = [_call("codemode", code=code), _answer("Done")]
     settings = mcp_settings(task, sys.executable, results="structured")
     settings["codemode"] = True

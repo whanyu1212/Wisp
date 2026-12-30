@@ -57,12 +57,14 @@ def _issues(arguments: Arguments) -> Reply:
         {"statusType": {"$is": ["started"]}},
     ):
         expression = filters.get("statusType") if isinstance(filters, dict) else None
-        if isinstance(expression, dict) and "$nin" in expression:
-            return Reply(
-                "$.statusType: Unsupported operator $nin for StatusTypeBlockFilter. "
-                "{ $is?: T; $not?: T }",
-                None,
-            )
+        if isinstance(expression, dict):
+            for operator in ("$nin", "$eq", "$neq"):
+                if operator in expression:
+                    return Reply(
+                        f"$.statusType: Unsupported operator {operator} for StatusTypeBlockFilter. "
+                        "{ $is?: T; $not?: T }",
+                        None,
+                    )
         return Reply("Use a statusType filter that excludes canceled issues.", None)
     selection = arguments.get("select")
     if isinstance(selection, dict) and "parent" in selection:
