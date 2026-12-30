@@ -1952,6 +1952,26 @@ fn composer_wraps_prose_at_word_boundaries_without_changing_the_prompt() {
 }
 
 #[test]
+fn live_status_follows_the_last_painted_row_after_resize_and_streaming() {
+    let mut ui = fixture("new-turn");
+    ui.mouse_enabled = true;
+    for (width, height) in [(110, 40), (80, 18), (110, 50)] {
+        let waiting = draw(&mut ui, width, height);
+        let header = row_containing(&waiting, "✦ Wisp");
+        let status = row_containing(&waiting, "Working…");
+        assert_eq!(status, header + 1);
+        let conversation = &ui.mouse_frame.as_ref().unwrap().conversation;
+        assert_eq!(conversation.stop_button.unwrap().y, status);
+        assert_eq!(conversation.selectable.bottom(), status);
+        assert_eq!(waiting[(1, status + 1)].symbol(), " ");
+    }
+    ui.state.transcript.append_message_delta(2, "Checking.");
+    let streaming = draw(&mut ui, 110, 50);
+    let reply = row_containing(&streaming, "Checking.");
+    assert_eq!(streaming[(1, reply + 1)].symbol(), "╰");
+}
+
+#[test]
 fn lifecycle_rail_only_marks_active_work() {
     let mut ui = fixture("new-turn");
     let waiting = draw(&mut ui, 80, 24);
@@ -2126,10 +2146,8 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
             .unwrap();
         let body = crate::top_bar::split(buffer.area).1;
         let composer_top = editor.area.y - u16::from(body.height >= 16);
-        // The status line sits right above the composer for the whole run, so the
-        // reply streams above it without the transcript changing size.
-        let status = composer_top - 1;
-        assert!(reply < status);
+        let status = row_containing(&buffer, "Responding…");
+        assert!(reply < status && status < composer_top);
         let status_text = (0..width)
             .map(|x| buffer[(x, status)].symbol())
             .collect::<String>();
@@ -2138,21 +2156,17 @@ fn streamed_reply_stops_activity_without_changing_transcript_padding() {
         if body.height >= 16 {
             for x in 0..width {
                 assert_eq!(buffer[(x, 1)].symbol(), " ");
-                assert_eq!(
-                    buffer[(x, status - 1)].symbol(),
-                    if x == u16::from(width >= 60) {
-                        "│"
-                    } else {
-                        " "
-                    }
-                );
-                assert_eq!(buffer[(x, status - 1)].bg, ui.palette().background);
+                for y in status + 1..composer_top {
+                    assert_eq!(buffer[(x, y)].symbol(), " ");
+                    assert_eq!(buffer[(x, y)].bg, ui.palette().background);
+                }
             }
         }
         ui.activity_frame = 1;
         let next = draw(&mut ui, width, height);
         assert!(screen_text(&next).contains("✦ Wisp"));
-        assert!(screen_text(&next).contains("⠙ Responding…"));
+        assert_eq!(row_containing(&next, "⠙ Responding…"), status);
+        assert_eq!(buffer[(u16::from(width >= 60), status)].symbol(), "╰");
         assert_eq!(row_containing(&next, "✦ Wisp"), reply);
         ui.state.view_status = ViewStatus::Idle;
         ui.state.interaction_status = InteractionStatus::Idle;
