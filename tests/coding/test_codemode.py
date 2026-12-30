@@ -2079,6 +2079,104 @@ matches = [row for row in rows if row.get("id") == 3]
     assert json.loads(_run_tool(_tool(), code).text.splitlines()[0]) == [None, 42, 2, ["a"]]
 
 
+@pytest.mark.parametrize(
+    ("expression", "line"),
+    [
+        ("next(x for x in [1])", 2),
+        ("next((x for x in []), None)", 2),
+        ("def pick(next): return next()\nnext(x for x in [1])", 3),
+        ("try:\n    next(x for x in [1])\nexcept ValueError: pass", 3),
+        ("next(\n    (x for x in [1] if x),\n    0,\n)", 2),
+    ],
+)
+def test_generator_preflight_prevents_earlier_tool_calls(expression: str, line: int) -> None:
+    calls: list[str] = []
+
+    async def record(name: str, arguments: object) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ok")
+
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(record), f"await query(table='a')\n{expression}")
+    assert calls == []
+    message = str(failure.value)
+    assert "Script failed (type)" in message
+    assert f"main.py:{line}:" in message
+    assert "next(iter(matches), None)" in message
+    assert "Calls made before it failed: No tool calls." in message
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "# next(x for x in [1])\n42",
+        "note = 'next(x for x in [1])'\n42",
+        "next(iter([x for x in [42]]), None)",
+        "def next(xs):\n    return 42\nnext(x for x in [1])",
+        "def pick(next):\n    return next(x for x in [1])\npick(lambda xs: 42)",
+        "try:\n    next(x for x in [1])\nexcept TypeError:\n    print(42)",
+        "handler = TypeError\ntry: next(x for x in [1])\nexcept handler: print(42)",
+        "if False:\n    next(x for x in [1])\n42",
+        "next(x for x in [1]) if False else 42",
+        "42 or next(x for x in [1])",
+        "def first(rows): return next(x for x in rows)\n"
+        "try: print(first([1]))\nexcept TypeError: print(42)",
+    ],
+)
+def test_generator_preflight_leaves_valid_scripts_alone(code: str) -> None:
+    assert _run_tool(_tool(), code).text.splitlines()[0] == "42"
+
+
+@pytest.mark.parametrize(
+    "code", ["next(x for x in [1]", "next(x for x in [1])\nbreak", "return 1\nnext(x for x in [1])"]
+)
+def test_generator_preflight_defers_invalid_syntax_to_monty(code: str) -> None:
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), code)
+    assert "invalid-syntax" in str(failure.value)
+
+
+def test_generator_preflight_defers_non_utf8_to_monty() -> None:
+    with pytest.raises(ToolError, match="not valid UTF-8"):
+        _run_tool(_tool(), "# \ud800 next for\n42")
+
+
+def test_cancelled_generator_check_never_starts_a_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def record(name: str, arguments: object) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ok")
+
+    async def run() -> None:
+        started = anyio.Event()
+
+        async def pending(*args: object, **kwargs: object) -> None:
+            started.set()
+            await anyio.sleep_forever()
+
+        monkeypatch.setattr(anyio, "run_process", pending)
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(
+                    _tool(record).run,
+                    {"code": "await query(table='a')\nnext(x for x in [1])"},
+                    ToolContext(cwd=Path(".")),
+                )
+                await started.wait()
+                group.cancel_scope.cancel()
+
+    anyio.run(run)
+    assert not calls
+
+
+def test_indirect_generator_keeps_the_runtime_hint() -> None:
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), "matches = (x for x in [1])\nnext(matches)")
+    assert "Script failed (runtime)" in str(failure.value)
+    assert "next(iter(matches), None)" in str(failure.value)
+
+
 def test_generator_expression_with_next_gives_actionable_hint(tmp_path: Path) -> None:
     """`next(x for ...)` returns the Monty list hint while list indexing and `iter` succeed."""
 
@@ -2089,7 +2187,7 @@ def test_generator_expression_with_next_gives_actionable_hint(tmp_path: Path) ->
     )
     bad = _result(bad_events)
     assert bad.is_error
-    assert "Script failed (runtime)" in bad.output
+    assert "Script failed (type)" in bad.output
     assert "generator expressions evaluate as lists" in bad.output
     assert "[x for ...][0]" in bad.output
     assert "next(iter(matches), None)" in bad.output
