@@ -42,7 +42,9 @@ _logger = logging.getLogger(__name__)
 class ProjectPermissions(Protocol):
     """Loads a project's saved permission mode."""
 
-    def set_project(self, project_path: Path | None) -> None: ...
+    def set_project(
+        self, project_path: Path | None, *, trusted_auto_commands: bool = False
+    ) -> None: ...
 
 
 class PermissionsReport(Protocol):
@@ -181,7 +183,12 @@ class RpcWorkingDirectory:
             if saved and saved[0] is not None:
                 await self._record_way_back(record_in, previous, folder)
             raise
-        self._permissions.set_project(root)
+        self._permissions.set_project(
+            root,
+            trusted_auto_commands=self._project_configuration.active_config.allows_trusted_auto_commands(
+                trusted=trusted
+            ),
+        )
         self._trust.reset(root, decision=decision)
         return DirectoryMove(
             change=saved[0] if saved else None,

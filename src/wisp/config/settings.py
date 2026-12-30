@@ -72,6 +72,7 @@ _USER_ONLY_SETTINGS_FIELDS = frozenset(
         "auto_session_title",
         "web_search",
         "wake_on_process_exit",
+        "trusted_permission_mode",
         "codemode",
         "codemode_presentation",
         "subagents",
@@ -177,6 +178,7 @@ class WispSettings(BaseModel):
     auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
+    trusted_permission_mode: Literal["ask", "auto_commands"] | None = None
     codemode: bool | None = None
     codemode_presentation: Literal["direct_and_codemode", "codemode_only"] | None = None
     subagents: bool | None = None
@@ -282,6 +284,7 @@ class ResolvedSettings(BaseModel):
     auto_session_title: bool | None = None
     web_search: bool | None = None
     wake_on_process_exit: bool | None = None
+    trusted_permission_mode: Literal["ask", "auto_commands"] | None = None
     codemode: bool | None = None
     codemode_presentation: Literal["direct_and_codemode", "codemode_only"] | None = None
     subagents: bool | None = None
@@ -401,6 +404,7 @@ def resolve_settings_from_layers(
         auto_session_title=user_settings.auto_session_title,
         web_search=user_settings.web_search,
         wake_on_process_exit=user_settings.wake_on_process_exit,
+        trusted_permission_mode=user_settings.trusted_permission_mode,
         codemode=user_settings.codemode,
         codemode_presentation=user_settings.codemode_presentation,
         subagents=user_settings.subagents,

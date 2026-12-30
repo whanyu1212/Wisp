@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -71,6 +72,7 @@ class WispConfig(BaseModel):
     context_reserve_tokens: int = Field(default=DEFAULT_CONTEXT_RESERVE_TOKENS, ge=0)
     auto_compaction_enabled: bool = DEFAULT_AUTO_COMPACTION_ENABLED
     auto_session_title: bool = True
+    trusted_permission_mode: Literal["ask", "auto_commands"] = "ask"
     web_search: bool = DEFAULT_WEB_SEARCH_ENABLED
     # Start a run by itself when a background process the agent asked to hear about
     # stops while the session is idle: True or False when set, None to leave it to
@@ -149,6 +151,13 @@ class WispConfig(BaseModel):
         if missing:
             object.__setattr__(self, "protected_paths", (*self.protected_paths, *missing))
         return self
+
+    def allows_trusted_auto_commands(self, *, trusted: bool) -> bool:
+        """Check active trust and platform before consulting project records."""
+
+        return (
+            trusted and sys.platform == "darwin" and self.trusted_permission_mode == "auto_commands"
+        )
 
     @classmethod
     def from_env(
@@ -335,6 +344,7 @@ class WispConfig(BaseModel):
                     name="WISP_AUTO_SESSION_TITLE",
                 )
             ),
+            trusted_permission_mode=settings.trusted_permission_mode or "ask",
             web_search=(
                 web_search
                 if web_search is not None

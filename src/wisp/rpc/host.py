@@ -21,7 +21,11 @@ from anyio.abc import TaskGroup
 from anyio.streams.memory import MemoryObjectSendStream
 from typing_extensions import TypeAliasType
 
-from wisp.coding import CodingSession, resolve_coding_session_configuration
+from wisp.coding import (
+    CodingSession,
+    CodingSessionConfiguration,
+    resolve_coding_session_configuration,
+)
 from wisp.coding.prompt import resolve_project_context_root
 from wisp.config.runtime import WispConfig
 from wisp.config.settings import resolve_settings
@@ -86,6 +90,7 @@ from wisp.trust.permissions import (
     ignored_broad_root_yolo,
     load_command_allow_rules,
     load_permission_mode,
+    permits_inherited_mode,
     remove_command_allow_rule,
     save_command_allow_rule,
     save_permission_mode,
@@ -211,7 +216,13 @@ def _restore_failure(agent: CodingSession, error: Exception) -> str:
 class RpcToolApprovalPolicy(ToolApprovalPolicy):
     """Approval policy resolved by typed ``approval`` commands."""
 
-    def __init__(self, fallback: ToolApprovalPolicy, *, project_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        fallback: ToolApprovalPolicy,
+        *,
+        project_path: Path | None = None,
+        trusted_auto_commands: bool = False,
+    ) -> None:
         super().__init__(
             approved_tools=fallback.approved_tools,
             approved_safety=fallback.approved_safety,
@@ -223,14 +234,16 @@ class RpcToolApprovalPolicy(ToolApprovalPolicy):
         # Startup grants (such as --yes), kept apart from any project's saved mode so
         # a move into another project starts from them again.
         self._fallback = fallback
-        self.set_project(project_path)
+        self.set_project(project_path, trusted_auto_commands=trusted_auto_commands)
 
     def _drop_startup_grants(self) -> None:
         # An explicit choice replaces the startup grants for the rest of the run, so
         # a later move into another project does not bring back an earlier --yes.
         self._fallback = ToolApprovalPolicy()
 
-    def set_project(self, project_path: Path | None) -> None:
+    def set_project(
+        self, project_path: Path | None, *, trusted_auto_commands: bool = False
+    ) -> None:
         """Use ``project_path``'s saved permission mode from now on.
 
         Called at startup and when the session moves into another project: the
@@ -239,6 +252,7 @@ class RpcToolApprovalPolicy(ToolApprovalPolicy):
 
         Args:
             project_path (Path | None): The project whose mode to load, if any.
+            trusted_auto_commands (bool): Whether active trust and user settings allow inheritance.
         """
 
         self.generation += 1
@@ -254,11 +268,27 @@ class RpcToolApprovalPolicy(ToolApprovalPolicy):
         self.approved_tools = self._fallback.approved_tools
         self.approved_safety = self._fallback.approved_safety
         self.mode = self._saved_mode or self._fallback.mode
+        if (
+            trusted_auto_commands
+            and project_path is not None
+            and self._saved_mode is None
+            and self.mode == "ask"
+            and permits_inherited_mode(project_path)
+            and is_trusted(project_path) is True
+        ):
+            self.mode = "auto_commands"
         if self._saved_mode == "yolo":
             self.approved_safety = self.approved_safety | {"mutating", "command"}
         self._baseline_approved_tools = self.approved_tools
         self._baseline_approved_safety = self.approved_safety
         self._baseline_mode = self.mode
+
+    def revoke_trusted_default(self) -> None:
+        """Drop inherited access immediately when the active project loses trust."""
+
+        if self._saved_mode is None and self._baseline_mode == "auto_commands":
+            self._baseline_mode = "ask"
+            self.reset_session_grants()
 
     def register_confirmation(self, tool_name: str, handler: ConfirmationHandler) -> None:
         """Apply a confirm-every-call tool's effect when the user confirms it.
@@ -547,10 +577,12 @@ class RpcTrustGate:
         write_event: RpcEventWriter,
         on_first_trusted: Callable[[], Awaitable[None]] | None = None,
         initially_trusted: bool = False,
+        on_trust_removed: Callable[[], None] | None = None,
     ) -> None:
         self._project_path = project_path
         self._write_event = write_event
         self._on_first_trusted = on_first_trusted
+        self._on_trust_removed = on_trust_removed
         self._pending: _PendingTrust | None = None
         self._decision: bool | None = True if initially_trusted else None
         self._resolved = initially_trusted
@@ -601,11 +633,15 @@ class RpcTrustGate:
         """Persist a trust decision for the current project root."""
 
         await anyio.to_thread.run_sync(partial(record_trust, self._project_path, trusted))
+        if not trusted and self._on_trust_removed is not None:
+            self._on_trust_removed()
 
     async def forget_decision(self) -> None:
         """Remove any saved trust record for the current project root."""
 
         await anyio.to_thread.run_sync(forget_trust, self._project_path)
+        if self._on_trust_removed is not None:
+            self._on_trust_removed()
 
     async def snapshot(self, *, effective_trusted: bool) -> TrustState:
         """Return effective and saved trust state for the current project root."""
@@ -886,7 +922,11 @@ class RpcHost:
             load, abandon_on_cancel=True
         )
         approval_policy = RpcToolApprovalPolicy(
-            tool_approval_policy(options.approve_unsafe_tools), project_path=project_context_root
+            tool_approval_policy(options.approve_unsafe_tools),
+            project_path=project_context_root,
+            trusted_auto_commands=config.allows_trusted_auto_commands(
+                trusted=options.startup_trusted
+            ),
         )
         configure_overrides = _RpcConfigureOverrides()
         selected_runtime_builder = runtime_builder or build_session_runtime
@@ -973,6 +1013,7 @@ class RpcHost:
             write_event=publish_event,
             on_first_trusted=rebuild_agent_for_trusted_project,
             initially_trusted=options.startup_trusted,
+            on_trust_removed=approval_policy.revoke_trusted_default,
         )
         working_directory = RpcWorkingDirectory(
             agent=agent,
@@ -1338,6 +1379,12 @@ class RpcHost:
             if record is not None:
                 await record()
             return None
+
+        def commit(configuration: CodingSessionConfiguration) -> None:
+            self.agent.reconfigure(configuration)
+            if not trusted:
+                self.approval_policy.revoke_trusted_default()
+
         return await self._refresh_working_directory(
             partial(
                 self.project_configuration.apply_project,
@@ -1346,7 +1393,7 @@ class RpcHost:
                 runtime=self.runtime,
                 cwd=self.agent.tool_context.cwd,
                 retained_protected_paths=self.agent.tool_context.protected_paths,
-                commit=self.agent.reconfigure,
+                commit=commit,
                 record=record,
                 reserve_protected_paths=self.project_files.reserve_protected_paths,
             )
