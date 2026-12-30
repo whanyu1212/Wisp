@@ -184,6 +184,19 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.25.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.25.0`.
+Live RPC clients must accept the new `resource_limit` tool failure code. A full process
+pool can clear when a job finishes. For an oversized file, use a bounded streaming
+edit if permitted. A protected path still returns `policy_denied`.
+
+Callers of `bash` should omit unused arguments. Wisp rejects unknown or misplaced options
+before approval. With `operation=verify`, each step runs in a fresh shell and goes through
+the normal approval policy. Session entries remain at version 6 and event envelopes at
+version 1. Existing 0.24.0 sessions need no migration. See the
+[0.25.0 release checklist](../maintainers/releases/0.25.0-release.md).
+
 ## Wisp 0.24.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.24.0`.

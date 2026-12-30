@@ -4,16 +4,16 @@ import gc
 import sys
 import threading
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Never, cast
 
 import anyio
 import pytest
 
 from wisp.coding import stats
-from wisp.coding.session import CodingSession
+from wisp.coding.session import CodingSession, _run_stats_worker
 from wisp.events import (
     AgentStarted,
     ContextEstimate,
@@ -489,9 +489,25 @@ def test_stats_can_cancel_during_context_accounting(
 
 
 @pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython reference counting")
+@pytest.mark.parametrize("worker_result_local", [False, True])
 def test_cancelled_stats_worker_releases_session_before_cyclic_gc(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker_result_local: bool
 ) -> None:
+    if worker_result_local:
+        run_sync = anyio.to_thread.run_sync
+
+        async def run_with_local(
+            func: Callable[..., object], *args: object, **kwargs: object
+        ) -> object:
+            def worker() -> object:
+                # AnyIO 4.17 keeps the result in the worker frame on the traceback.
+                result = func(*args)
+                return result
+
+            return await run_sync(worker, **kwargs)
+
+        monkeypatch.setattr(anyio.to_thread, "run_sync", run_with_local)
+
     async def scenario() -> None:
         store = JsonlSessionStore(tmp_path)
         agent = CodingSession(provider=FakeProvider(), sessions=store)
@@ -514,6 +530,46 @@ def test_cancelled_stats_worker_releases_session_before_cyclic_gc(
         # The worker can post its result before dropping its own references.
         assert await anyio.to_thread.run_sync(released.wait, 3)
         assert retained() is None
+
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        anyio.run(scenario)
+    finally:
+        if enabled:
+            gc.enable()
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython reference counting")
+@pytest.mark.parametrize("worker_first", [True, False])
+def test_stats_worker_releases_unclaimed_cancellation(
+    monkeypatch: pytest.MonkeyPatch, worker_first: bool
+) -> None:
+    async def scenario() -> None:
+        cancelled = anyio.get_cancelled_exc_class()
+        pending: list[Callable[[], object]] = []
+        retained: weakref.ReferenceType[threading.Event] | None = None
+
+        def compute() -> Never:
+            nonlocal retained
+            marker = threading.Event()
+            retained = weakref.ref(marker)
+            raise cancelled("worker")
+
+        async def cancel_caller(func: Callable[[], object]) -> None:
+            # Native task cancellation can arrive on either side of worker completion.
+            if worker_first:
+                func()
+            else:
+                pending.append(func)
+            raise cancelled("caller")
+
+        monkeypatch.setattr(anyio.to_thread, "run_sync", cancel_caller)
+        with pytest.raises(cancelled, match="caller"):
+            await _run_stats_worker(compute)
+        if pending:
+            pending.pop()()
+        assert retained is not None and retained() is None
 
     enabled = gc.isenabled()
     gc.disable()

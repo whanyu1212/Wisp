@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from threading import Lock
 from typing import Protocol
 from uuid import uuid4
 from weakref import WeakKeyDictionary
@@ -316,21 +317,31 @@ async def _run_stats_worker(compute: Callable[[], SessionStats]) -> SessionStats
 
     cancelled = anyio.get_cancelled_exc_class()
 
-    def run() -> SessionStats | BaseException:
+    # A worker frame or future can hold its result while the traceback points
+    # back to that frame. Transfer cancellation separately so we can preserve
+    # the exception's traceback and cause without keeping the snapshot alive.
+    lock = Lock()
+    cancellation: list[BaseException] | None = []
+
+    def run() -> SessionStats | None:
         try:
             return compute()
         except cancelled as exc:
-            # A failed worker future owns the exception whose traceback refers
-            # back to the waiting future. Return cancellation as a value instead.
-            return exc
+            with lock:
+                if cancellation is not None:
+                    cancellation.append(exc)
+            return None
 
-    result = await anyio.to_thread.run_sync(run)
-    if isinstance(result, BaseException):
-        try:
-            raise result
-        finally:
-            # The new traceback includes this frame. Avoid closing the cycle here.
-            del result
+    try:
+        result = await anyio.to_thread.run_sync(run)
+        if result is None:
+            assert cancellation  # Only a cancelled worker returns None.
+            raise cancellation[0]
+    finally:
+        # Native cancellation may end the wait before the worker exits.
+        # Close the slot so a late result cannot recreate the cycle.
+        with lock:
+            cancellation = None
     await anyio.lowlevel.checkpoint_if_cancelled()
     return result
 

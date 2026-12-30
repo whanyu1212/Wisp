@@ -10,7 +10,19 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.24.0 — Unreleased
+## 0.25.0 — Unreleased
+
+- **Terminal workspace.** A thin rail follows work in progress and clears when
+  `✦ Wisp` finishes the reply. The Session panel puts approvals and active work
+  first. Expand completed activity to inspect tool calls, inline diffs and failed
+  commands. Checks show when a rerun passes.
+
+- **Compatibility.** Upgrade the backend and clients together to `0.25.0`.
+  Live RPC clients must accept `resource_limit` as a tool failure code.
+  Existing 0.24.0 sessions need no migration.
+
+- **Session cleanup.** Cancelling a statistics request now releases the session
+  promptly with AnyIO 4.17, even before cyclic garbage collection runs.
 
 - **Concurrent preference saves.** Wisp now syncs pending preferences before
   taking the directory lock and reapplies the edit if another session saved first.
@@ -90,6 +102,11 @@ this policy.
 - **Tool limits.** Live RPC now reports `resource_limit` for a full command pool or a file
   too large to edit. A full pool identifies jobs by ID and state without repeating commands.
   Wisp suggests how to recover and distinguishes temporary capacity from the file size limit.
+
+<!-- Keeps links to the pre-release "0.24.0 — Unreleased" heading working. -->
+<a id="0240--unreleased"></a>
+
+## 0.24.0 — 2026-12-29
 
 - **Repeated tool calls.** Direct `skill` calls can return a short reminder when the same
   instructions are still in context. Pass `refresh: true` to request the text again.
