@@ -467,7 +467,7 @@ impl SidePanel {
     }
 
     /// The footer can omit a duplicate reading only if its heading is on screen.
-    pub(crate) fn context_visible(&self) -> bool {
+    pub(crate) fn section_visible(&self, wanted: Section) -> bool {
         let painted = self.painted.borrow();
         let first = self.scroll.get();
         let visible = first..first + usize::from(painted.area.height);
@@ -478,9 +478,9 @@ impl SidePanel {
                 matches!(
                     hit.action,
                     PanelAction::Toggle(Disclosure::Section {
-                        section: Section::Context,
+                        section,
                         ..
-                    })
+                    }) if section == wanted
                 ) && visible.contains(&hit.line)
             })
     }
@@ -3656,6 +3656,29 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn docked_footer_keeps_offline_warning_until_mcp_is_visible() {
+        let mut state = reading_session();
+        set_linear(&mut state, McpServerStatus::Disconnected);
+        let mut panel = SidePanel::default();
+        let warns = |rows: &[String]| rows.last().unwrap().contains("1 MCP off");
+        let session = screen(&state, &mut panel, 200);
+        assert!(panel_text(&session, 200).contains("Disconnected"));
+        assert!(!warns(&session));
+        for mode in [PanelMode::Files, PanelMode::Shortcuts] {
+            panel.show(mode);
+            assert!(warns(&screen(&state, &mut panel, 200)), "{mode:?}");
+        }
+        panel.show(PanelMode::LiveWork);
+        let short = screen_of_height(&state, &mut panel, 200, 10);
+        assert!(!panel_text(&short, 200).contains("Disconnected"));
+        assert!(warns(&short));
+        state.mcp.error = Some("refresh failed".into());
+        let failed = screen(&state, &mut panel, 200);
+        assert!(panel_text(&failed, 200).contains("Unavailable"));
+        assert!(warns(&failed));
     }
 
     #[test]

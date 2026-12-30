@@ -415,7 +415,7 @@ pub fn render_interactive(
         }
     };
     let panel_docked = column.width < body_area.width;
-    let context_visible = panel_docked && side_panel.is_some_and(|panel| panel.context_visible());
+    let docked_panel = side_panel.filter(|_| panel_docked);
     let area = conversation_surface(column);
 
     let finish_slide = |frame: &mut Frame<'_>, conversation: &mut mouse::Conversation| {
@@ -516,8 +516,7 @@ pub fn render_interactive(
             FooterFocus::Decision {
                 prefix_visible: conversation.prefix_visible(),
             },
-            panel_docked,
-            context_visible,
+            docked_panel,
             row_cache.fold().verbosity(),
         );
         finish_slide(frame, &mut conversation);
@@ -630,8 +629,7 @@ pub fn render_interactive(
         FooterFocus::Composer {
             menu: !welcome_rows.is_empty(),
         },
-        panel_docked,
-        context_visible,
+        docked_panel,
         verbosity,
     );
     let mut conversation = mouse::Conversation {

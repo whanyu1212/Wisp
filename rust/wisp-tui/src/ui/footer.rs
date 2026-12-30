@@ -5,6 +5,7 @@ use crate::{
     context_view,
     keybindings::Bindings,
     reducer::{AgentMode, UiState, ViewStatus},
+    side_panel::{Section, SidePanel},
     theme::Palette,
     transcript_view::{TranscriptViewport, Verbosity},
 };
@@ -205,9 +206,9 @@ fn append_details(
     palette: Palette,
     verbosity: Verbosity,
     budget: usize,
-    docked: bool,
+    mcp_visible: bool,
 ) {
-    if !docked && let Some(snapshot) = &state.mcp.snapshot {
+    if !mcp_visible && let Some(snapshot) = &state.mcp.snapshot {
         let offline = snapshot
             .servers
             .iter()
@@ -257,15 +258,15 @@ pub(super) fn render(
     bindings: &Bindings,
     jump_painted: bool,
     focus: FooterFocus,
-    docked: bool,
-    context_visible: bool,
+    docked_panel: Option<&SidePanel>,
     verbosity: Verbosity,
 ) -> bool {
     let width = usize::from(area.width);
     let status = attention(state, palette);
     let room = beside(width, &status);
+    let docked = docked_panel.is_some();
     // Pressure stays visible even when the side panel already shows the reading.
-    let reading = if context_visible
+    let reading = if docked_panel.is_some_and(|panel| panel.section_visible(Section::Context))
         && context_view::fill(state).is_some_and(|f| f < super::CONTEXT_WARNING_FILL)
     {
         String::new()
@@ -353,13 +354,17 @@ pub(super) fn render(
     let keys = Line::from(super::footer_keys(
         state, bindings, focus, docked, hint_room, palette,
     ));
+    // During refresh or after an error, the heading shows refresh status instead.
+    let mcp_visible = !state.mcp.loading()
+        && state.mcp.error.is_none()
+        && docked_panel.is_some_and(|panel| panel.section_visible(Section::Mcp));
     append_details(
         &mut left,
         state,
         palette,
         verbosity,
         beside(left_room, &keys),
-        docked,
+        mcp_visible,
     );
     let mut right = Line::default();
     append(&mut right, ctx, content_width);
@@ -445,8 +450,7 @@ mod tests {
                     &Bindings::default(),
                     false,
                     FooterFocus::Composer { menu: false },
-                    true,
-                    false,
+                    Some(&SidePanel::default()),
                     Verbosity::Medium,
                 ));
             })
@@ -482,8 +486,7 @@ mod tests {
                             &Bindings::default(),
                             false,
                             FooterFocus::Composer { menu: false },
-                            false,
-                            false,
+                            None,
                             Verbosity::default(),
                         );
                     })
