@@ -550,10 +550,11 @@ pub fn render_interactive(
         .split(area);
 
     let verbosity = row_cache.fold().verbosity();
+    let mut status_area = chunks[2];
     let (jump_to_latest, fold_rows, welcome_rows) = render_transcript(
         frame,
         chunks[0],
-        (completion_height == 0 && status_height > 0).then_some(chunks[2]),
+        (completion_height == 0 && status_height > 0).then_some(&mut status_area),
         state,
         viewport,
         row_cache,
@@ -572,7 +573,7 @@ pub fn render_interactive(
     let stop_button = if status_height > 0 {
         render_status_line(
             frame,
-            content_area(chunks[2]),
+            content_area(status_area),
             state,
             activity_frame,
             motion.mode,
@@ -648,6 +649,7 @@ pub fn render_interactive(
             Rect {
                 height: chunks[0]
                     .height
+                    .min(status_area.y.saturating_sub(chunks[0].y))
                     .saturating_sub(u16::from(jump_to_latest.is_some())),
                 ..content_area(chunks[0])
             }
@@ -1085,7 +1087,7 @@ pub(crate) fn visible_transcript_rows(
 fn render_transcript(
     frame: &mut Frame<'_>,
     area: Rect,
-    status: Option<Rect>,
+    status: Option<&mut Rect>,
     state: &UiState,
     viewport: &mut TranscriptViewport,
     row_cache: &mut TranscriptRowCache,
@@ -1249,8 +1251,8 @@ fn render_transcript(
             );
         }
     }
-    // The status stays above the composer. Only connect it to the live tail,
-    // never across a completion menu, a decision panel or scrolled history.
+    // End the active turn at its last row, leaving spare space below the status.
+    // Keep the reserved composer-side slot for scrollback and overlays.
     if let Some(status) = status
         && active.is_some()
         && viewport.follows_tail()
@@ -1259,11 +1261,18 @@ fn render_transcript(
     {
         let style = Style::default().fg(palette.running_rail());
         let buffer = frame.buffer_mut();
-        let x = rail_column(status);
-        for y in conversation.y + painted_rows as u16..status.y {
-            buffer[(x, y)].set_symbol("│").set_style(style);
+        let end = conversation.y.saturating_add(painted_rows as u16);
+        // A full viewport keeps its single padding row as the reply scrolls.
+        if end == conversation.bottom() && end < status.y {
+            buffer[(rail_column(*status), end)]
+                .set_symbol("│")
+                .set_style(style);
+        } else {
+            status.y = status.y.min(end);
         }
-        buffer[(x, status.y)].set_symbol("╰").set_style(style);
+        buffer[(rail_column(*status), status.y)]
+            .set_symbol("╰")
+            .set_style(style);
     }
     if activity_height > 0 {
         let first = (conversation.y + painted_rows as u16 + u16::from(painted_rows > 0))
