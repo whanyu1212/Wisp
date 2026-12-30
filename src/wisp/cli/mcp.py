@@ -51,6 +51,36 @@ class _ServerCommandAfterDoubleDash(TyperCommand):
         return super().parse_args(ctx, args)
 
 
+@mcp_app.command("check-codemode")
+def check_codemode_command() -> None:
+    """Test the installed sandbox without connecting to servers or running tools."""
+
+    import anyio
+
+    from wisp import __version__
+    from wisp.tools.codemode.sandbox import ScriptLimits, ScriptRun, run_script
+
+    async def probe() -> ScriptRun:
+        return await run_script(
+            "6 * 7", functions={}, stubs="", limits=ScriptLimits(wall_seconds=10)
+        )
+
+    try:
+        result = anyio.run(probe)
+    except Exception as exc:  # noqa: BLE001 - keep worker diagnostics free of environment data
+        _fail(f"Codemode worker failed to start ({type(exc).__name__}). Check the installation.")
+    if result.failure == "unavailable":
+        python = f"{sys.version_info.major}.{sys.version_info.minor}"
+        _fail(
+            "Codemode runtime unavailable. For a uv tool install, run "
+            f"uv tool install --force --python {python} 'wisp-ai[codemode]=={__version__}' "
+            "and restart Wisp. For source checkouts, run uv sync --extra codemode."
+        )
+    if result.failure or result.value != "42":
+        _fail(f"Codemode sandbox check failed ({result.failure or 'unexpected result'}).")
+    typer.echo("Codemode sandbox passed. Open /codemode in a session to check tool eligibility.")
+
+
 @mcp_app.command("list")
 def list_command() -> None:
     """List configured MCP servers without showing environment values."""

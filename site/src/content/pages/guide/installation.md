@@ -36,7 +36,9 @@ To run Wisp without installing it:
 uvx --python 3.12 --from wisp-ai wisp
 ```
 
-Check the installed version with `wisp --version`.
+Check the installed version with `wisp --version`. For MCP scripting, install
+`'wisp-ai[codemode]'` in place of `wisp-ai` and run `wisp mcp check-codemode`.
+See [MCP with codemode](./mcp.md#mcp-with-codemode) for session settings.
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle the Rust TUI with the Python
 backend in one install. Every other platform, including Intel macOS, gets a pure wheel: print, JSON,

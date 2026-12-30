@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import sys
+import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib import metadata
@@ -109,6 +110,35 @@ async def get_update_status(
         raise UpdateCheckError("Could not check PyPI for Wisp updates.") from exc
 
 
+def _update_package() -> str:
+    """Keep an explicitly installed codemode extra from the verified uv tool.
+
+    Only the known extra is selected. Never forward requirements, indexes or
+    command arguments from an installation receipt.
+    """
+
+    receipt = Path(sys.prefix) / "uv-receipt.toml"
+    try:
+        if not receipt.is_file() or receipt.is_symlink():
+            return _DISTRIBUTION_NAME
+        with receipt.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return _DISTRIBUTION_NAME
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return _DISTRIBUTION_NAME
+    tool = data.get("tool")
+    requirements = tool.get("requirements") if isinstance(tool, dict) else None
+    if isinstance(requirements, list):
+        for requirement in requirements:
+            if isinstance(requirement, dict) and requirement.get("name") == _DISTRIBUTION_NAME:
+                extras = requirement.get("extras")
+                if isinstance(extras, list) and "codemode" in extras:
+                    return "wisp-ai[codemode]"
+    return _DISTRIBUTION_NAME
+
+
 async def install_update(
     update: UpdateAvailable,
     *,
@@ -126,6 +156,7 @@ async def install_update(
     if latest <= current:
         raise UpdateInstallError("The requested Wisp version is not newer than this installation.")
     await (install_verifier or _require_uv_tool_install)()
+    package = await anyio.to_thread.run_sync(_update_package)
     command = (
         "uv",
         "tool",
@@ -140,7 +171,7 @@ async def install_update(
         # pure wheel and the update silently drops the bundled Rust TUI.
         "--python",
         f"{sys.version_info.major}.{sys.version_info.minor}",
-        f"wisp-ai=={latest}",
+        f"{package}=={latest}",
     )
     # Once uv starts replacing the active tool environment, interruption risks
     # leaving the installation incomplete. Checks and verification remain cancellable.

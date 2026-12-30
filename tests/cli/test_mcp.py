@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -510,3 +511,31 @@ def test_import_with_yes_refuses_a_header_placeholder(home: Path) -> None:
     assert result.exit_code == 1
     assert "header without a usable value" in result.output
     assert _servers(home) == {}
+
+
+def test_check_codemode_runs_without_servers() -> None:
+    result = _run(["check-codemode"])
+    assert result.exit_code == 0, result.output
+    assert "sandbox passed" in result.output
+    assert "/codemode" in result.output
+
+
+def test_check_codemode_failed_worker_hides_details(monkeypatch: MonkeyPatch) -> None:
+    from wisp.tools.codemode import sandbox
+
+    async def refused(*args: object, **kwargs: object) -> sandbox.ScriptRun:
+        raise OSError(SECRET)
+
+    monkeypatch.setattr(sandbox, "run_script", refused)
+    result = _run(["check-codemode"])
+    assert result.exit_code == 1
+    assert "worker failed" in result.output
+    assert SECRET not in result.output
+
+
+def test_check_codemode_missing_extra(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "pydantic_monty", None)
+    result = _run(["check-codemode"])
+    assert result.exit_code == 1
+    assert "wisp-ai[codemode]==" in result.output
+    assert "uv tool install" in result.output

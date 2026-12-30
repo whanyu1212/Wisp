@@ -132,6 +132,7 @@ persisting it.
 
 ```text
 wisp mcp list
+wisp mcp check-codemode
 wisp mcp add NAME [--env NAME]... [--env-from NAME]... [--replace] [--yes|-y] -- COMMAND [ARGS]...
 wisp mcp add NAME --url URL [--header NAME]... [--header-from NAME=VAR]... [--replace] [--yes|-y]
 wisp mcp import FILE|- [--replace] [--yes|-y]
@@ -142,7 +143,10 @@ wisp mcp login NAME
 wisp mcp logout NAME
 ```
 
-These commands edit `mcp_servers` in `~/.wisp/settings.json` and keep every other setting.
+`wisp mcp check-codemode` runs a fixed calculation in the installed sandbox. It
+connects to no servers and exits with status 1 if the runtime is missing or fails.
+
+Server configuration commands edit `mcp_servers` in `~/.wisp/settings.json` and keep every other setting.
 Changes apply the next time Wisp starts. See the [MCP guide](../guide/mcp.md) for setup examples,
 TUI controls, authentication, and codemode.
 

@@ -357,3 +357,37 @@ def test_install_update_isolates_uv_from_project_configuration(
     assert environment["WISP_UPDATE_TEST"] == "retained"
     assert "UV_INDEX" not in environment
     assert "UV_FIND_LINKS" not in environment
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        (
+            '[tool]\nrequirements = [{name = "wisp-ai", extras = ["codemode", "other"]}]',
+            "wisp-ai[codemode]",
+        ),
+        ('[tool]\nrequirements = [{name = "other", extras = ["codemode"]}]', "wisp-ai"),
+        ('[tool]\nrequirements = [{name = "wisp-ai", extras = "codemode"}]', "wisp-ai"),
+        ("[broken", "wisp-ai"),
+    ],
+)
+def test_update_keeps_only_requested_codemode_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipt: str, expected: str
+) -> None:
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    (tmp_path / "uv-receipt.toml").write_text(receipt)
+    commands: list[tuple[str, ...]] = []
+
+    async def verified() -> None:
+        pass
+
+    async def runner(command: tuple[str, ...]) -> None:
+        commands.append(command)
+
+    async def run() -> None:
+        await install_update(
+            UpdateAvailable("1.0.0", "1.1.0", "ignored"), runner=runner, install_verifier=verified
+        )
+
+    anyio.run(run)
+    assert commands[0][-1] == f"{expected}==1.1.0"

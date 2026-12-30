@@ -224,7 +224,13 @@ restart Wisp:
 
 ```bash
 uv tool install --force --python 3.12 'wisp-ai[codemode]'
+wisp mcp check-codemode
 ```
+
+`wisp update` preserves the codemode extra when the uv tool receipt lists it.
+The check runs a local calculation without contacting MCP servers. A passing
+check confirms the sandbox works. Open `/codemode` to see whether the current
+session offers it to the model.
 
 For source checkouts, run `uv sync --extra codemode`. With the extra installed, control availability
 and presentation via `/codemode` in the TUI, user-only settings (`codemode`,
