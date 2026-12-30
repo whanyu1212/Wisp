@@ -153,20 +153,10 @@ def _details(
 ) -> dict[str, object]:
     """Share the same input, return and usage guidance between both readers."""
     output_schema = schemas["output_schema"]
-    script_schema = (
-        output_schema
-        if entry.invocation == "function" and isinstance(output_schema, dict)
-        else None
-    )
-    returns = result_type(entry.name, script_schema, taken=frozenset())
-    receives = script_receives(entry.name, script_schema) or (
-        "A codemode script calling it by name receives its text."
-    )
-    if entry.invocation == "mcp_call":
-        receives = (
-            "A codemode script calling mcp_call(name=the exact tool name, arguments={...}) "
-            "receives the wrapper's text, even when the target declares an output schema."
-        )
+    schema = output_schema if isinstance(output_schema, dict) else None
+    proxy = entry.invocation == "mcp_call"
+    returns = result_type(entry.name, None if proxy else schema, taken=frozenset())
+    receives = script_receives(entry.name, schema, via_mcp_call=proxy)
     return dict(
         description=entry.tool.description,
         guidelines=[
@@ -314,8 +304,9 @@ class ToolDescribeTool:
     name = TOOL_DESCRIBE
     description = (
         "Describe one exact tool name: inputs, output schema, script return semantics, "
-        "guidelines and permissions. Omitted fields are explicit. To retrieve a large "
-        "schema, set schema_path to a JSON Pointer rooted at /input_schema or "
+        "guidelines and permissions. Start with name alone. A null output_schema means text "
+        "with no schema children. For omitted schemas use the omitted_fields entry's "
+        "schema_path, a JSON Pointer rooted at /input_schema or "
         "/output_schema. Oversized subtrees return paged child paths; follow a path "
         "or next_offset with offset. A returned schema_value is always complete. "
         "For invocation=mcp_call use mcp_call(name=the exact tool name, arguments={...}); "
@@ -407,6 +398,13 @@ class ToolDescribeTool:
 def _pointer(schemas: dict[str, object], path: str) -> object:
     """Resolve an RFC 6901 pointer without accepting ambiguous array indexes."""
 
+    if path.startswith("/output_schema/") and schemas["output_schema"] is None:
+        raise ToolError(
+            "This tool has no output schema to navigate.",
+            failure_code="invalid_arguments",
+            retryable=True,
+            recovery_hint="Use tool_describe with name alone. The script receives text.",
+        )
     if not path.startswith(("/input_schema", "/output_schema")):
         raise ToolArgumentError("schema_path must start with /input_schema or /output_schema")
     value: object = schemas

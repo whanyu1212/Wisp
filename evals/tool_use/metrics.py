@@ -384,6 +384,9 @@ def script_failure_reason(result: ToolResultReady) -> str:
         before any script ran gives its `failure_code`, or `unknown` without one.
     """
 
+    # Monty qualifies this exception. Never include arbitrary module names or messages.
+    if result.output.startswith("Script failed (runtime): json.JSONDecodeError:"):
+        return "runtime: JSONDecodeError"
     match = _SCRIPT_FAILED.match(result.output)
     if match is None:
         return result.failure_code or "unknown"

@@ -462,3 +462,16 @@ def test_unserializable_search_details_do_not_hide_other_results(
     first, second = _payload(search, {"query": "read"}, _context(tmp_path))["tools"]
     assert first["name"] == "read_one" and "details" not in first
     assert second["name"] == "read_two" and second["details"]["result_type"] == "text"
+
+
+def test_absent_output_schema_distinguishes_null_from_missing_child(tmp_path: Path) -> None:
+    reader = ToolDescribeTool(ToolCatalog((DiscoveryEntry(CatalogTool("lookup"), "mcp:db"),)))
+    context = _context(tmp_path)
+    args = {"name": "lookup", "schema_path": "/output_schema"}
+    assert _payload(reader, args, context)["schema_value"] is None
+    with pytest.raises(ToolError) as raised:
+        run_tool(reader, {**args, "schema_path": "/output_schema/private-key"}, context)
+    error = raised.value
+    assert error.failure_code == "invalid_arguments" and error.retryable
+    assert error.recovery_hint and "text" in error.recovery_hint
+    assert "private-key" not in str(error) + error.recovery_hint

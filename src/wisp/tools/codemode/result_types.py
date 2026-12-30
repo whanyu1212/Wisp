@@ -133,15 +133,29 @@ def _array_preview(schema: Mapping[str, object], fields: list[str]) -> str:
     return ""
 
 
-def script_receives(tool_name: str, schema: Mapping[str, object] | None) -> str | None:
-    """Say what a codemode script calling ``tool_name`` by name receives, or None.
+def script_receives(
+    tool_name: str, schema: Mapping[str, object] | None, *, via_mcp_call: bool = False
+) -> str:
+    """Describe the script return value for both discovery readers.
 
-    Used where the model reads a tool's output schema, as `mcp_describe` shows it,
-    so it knows whether a script gets text, a dict, or an unwrapped value.
+    Args:
+        tool_name (str): Exact catalog name.
+        schema (Mapping[str, object] | None): Target's output schema, if usable.
+        via_mcp_call (bool): Whether the script must use the text-only wrapper.
+
+    Returns:
+        str: Guidance for using the value returned to a script.
     """
-
-    if schema is None:
-        return None
+    if via_mcp_call or schema is None:
+        receives = (
+            "A script using mcp_call(name=the exact tool name, arguments={...}) "
+            "receives the wrapper's text."
+            if via_mcp_call
+            else "A script calling this tool by name receives its text."
+        )
+        if schema is None:
+            receives += " There is no output schema. Use json.loads only for documented JSON."
+        return receives
     returns = result_type(tool_name, schema, taken=frozenset())
     if returns is None:
         return "A codemode script calling it by name receives its text."

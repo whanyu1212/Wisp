@@ -1930,6 +1930,10 @@ def test_reader_collision_keeps_schemas(tmp_path: Path, reserved: str) -> None:
     prompt = "\n".join(message.content for message in provider.calls[0].messages)
     assert "Lookup guide." in prompt
     assert "Tool presentation is codemode-only" not in prompt
+    description = next(
+        tool.description for tool in provider.calls[0].tools if tool.name == CODEMODE
+    )
+    assert "script_receives" not in description and "schema_path" not in description
 
 
 @pytest.mark.process
@@ -2155,3 +2159,57 @@ def test_preview_example_runs_in_monty(field: str) -> None:
     assert preview in tool.description
     result = _run_tool(tool, f"data = await query(table='a')\n{preview}")
     assert json.loads(result.text.splitlines()[0]) == [1, 2, 3]
+
+
+def test_text_only_script_handles_non_json_without_replaying_tool(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.reply = "issues:\n -\n  id: sample\n"
+    events, provider = _run(
+        tmp_path,
+        tools,
+        [
+            _script(
+                "import json\n"
+                "text = await mcp__db__query(table='issues')\n"
+                "try:\n    json.loads(text)\n"
+                "except ValueError:\n    print(text.startswith('issues:'))"
+            )
+        ],
+    )
+    result = _result(events)
+    assert not result.is_error and "True" in result.output, result.output
+    assert tools.query.calls == [{"table": "issues"}]
+    description = next(
+        tool.description for tool in provider.calls[0].tools if tool.name == CODEMODE
+    )
+    assert "json.loads" in description and "schema_path" in description
+
+
+def test_text_only_json_decode_failure_explains_recovery(tmp_path: Path) -> None:
+    tools = _Tools()
+    tools.query.reply = "issues:\n -\n  id: sample\n"
+    events, _ = _run(
+        tmp_path, tools, [_script("import json\njson.loads(await mcp__db__query(table='issues'))")]
+    )
+    result = _result(events)
+    assert result.is_error
+    assert "json.JSONDecodeError" in result.output and "except ValueError" in result.output
+    assert tools.query.calls == [{"table": "issues"}]
+    assert "sample" not in result.output
+
+
+def test_bad_schema_pointer_explains_text_result_in_script(tmp_path: Path) -> None:
+    tools = _Tools()
+    events, _ = _run(
+        tmp_path,
+        tools,
+        [
+            _script(
+                "await tool_describe(name='mcp__db__query',schema_path='/output_schema/properties')"
+            )
+        ],
+    )
+    result = _result(events)
+    assert result.is_error and "no output schema" in result.output
+    assert result.nested_calls[0].failure_code == "invalid_arguments"
+    assert not tools.query.calls
