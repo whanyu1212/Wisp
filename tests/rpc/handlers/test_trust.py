@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -551,6 +552,43 @@ def test_forget_trust_under_env_override_clears_saved_record_keeps_env_trust(
             assert report.trust.decision is True
             assert report.trust.saved is None
             assert report.trust.env_override is True
+        finally:
+            await harness.close()
+
+    anyio.run(scenario)
+
+
+def test_trusted_permission_default_tracks_forget_and_project_changes(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    projects = [tmp_path / name for name in ("a", "b", "c")]
+    for project in projects:
+        project.mkdir()
+        record_trust(project, True)
+    monkeypatch.setenv("WISP_TRUST", "1")
+    settings = Path.home() / ".wisp" / "settings.json"
+    settings.write_text('{"trusted_permission_mode":"auto_commands"}')
+
+    async def scenario() -> None:
+        harness = await InProcessRpcHost.from_environment(
+            provider="fake",
+            session_dir=tmp_path / "sessions",
+            options=InProcessOptions(cwd=projects[0], project_context_root=projects[0]),
+        )
+        stream = harness.events()
+        policy = harness.host.approval_policy
+        expected = "auto_commands" if sys.platform == "darwin" else "ask"
+        try:
+            assert policy.mode == expected
+            await _send_command(harness, stream, ForgetTrustCommand(id="forget"))
+            assert policy.mode == "ask"
+            for project, mode in zip(projects[1:], (expected, "ask"), strict=True):
+                events = await _send_command(
+                    harness, stream, ChangeDirectoryCommand(id=project.name, path=str(project))
+                )
+                assert next(e for e in events if isinstance(e, RpcCommandFinished)).ok
+                assert policy.mode == mode
+                settings.write_text('{"trusted_permission_mode":"ask"}')
         finally:
             await harness.close()
 

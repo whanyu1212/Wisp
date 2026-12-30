@@ -19,8 +19,11 @@ from wisp.trust.permissions import (
     BroadRootYoloError,
     _preference_path,
     load_permission_mode,
+    remove_command_allow_rule,
+    save_command_allow_rule,
     save_permission_mode,
 )
+from wisp.trust.records import record_trust
 
 
 def test_auto_is_saved_with_an_explicit_scope_and_loaded(tmp_path: Path) -> None:
@@ -222,3 +225,73 @@ def test_scope_change_revokes_read_dir(tmp_path: Path, change_project: bool) -> 
     policy.set_permissions("auto_commands")
 
     assert policy.auto_command_read_dir is None
+
+
+def test_trusted_default_is_user_only(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    settings = project / ".wisp" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"trusted_permission_mode":"auto_commands"}')
+    assert WispConfig.from_env(project_dir=project, trusted=True).trusted_permission_mode == "ask"
+    user = Path.home() / ".wisp" / "settings.json"
+    user.parent.mkdir(exist_ok=True)
+    user.write_text(settings.read_text())
+    settings.write_text('{"trusted_permission_mode":"ask"}')
+    assert (
+        WispConfig.from_env(project_dir=project, trusted=True).trusted_permission_mode
+        == "auto_commands"
+    )
+    user.write_text('{"trusted_permission_mode":"yolo"}')
+    assert WispConfig.from_env(project_dir=project, trusted=True).trusted_permission_mode == "ask"
+
+
+def test_trusted_default_needs_saved_trust_and_yields_to_explicit_choice(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    policy = RpcToolApprovalPolicy(ToolApprovalPolicy())
+    policy.set_project(project, trusted_auto_commands=True)
+    assert policy.mode == "ask"
+    record_trust(project, True)
+    policy.set_project(project, trusted_auto_commands=False)
+    assert policy.mode == "ask"
+    policy.set_project(project, trusted_auto_commands=True)
+    assert policy.mode == "auto_commands"
+    assert policy.permissions_snapshot().saved_mode is None
+    assert not _preference_path(project).exists()
+    policy.reset_session_grants()
+    assert policy.mode == "auto_commands"
+    policy.revoke_trusted_default()
+    assert policy.mode == "ask"
+    save_command_allow_rule(project, "cargo test")
+    policy.set_project(project, trusted_auto_commands=True)
+    assert policy.mode == "auto_commands"
+    remove_command_allow_rule(project, "cargo test")
+    policy.set_project(project, trusted_auto_commands=True)
+    assert policy.mode == "auto_commands"
+    policy.set_permissions("ask")
+    policy.set_project(project, trusted_auto_commands=True)
+    assert policy.mode == "ask"
+    policy.set_project(Path.home(), trusted_auto_commands=True)
+    assert policy.mode == "ask"
+
+
+def test_unusable_record_never_enables_trusted_default(tmp_path: Path) -> None:
+    record_trust(tmp_path, True)
+    save_permission_mode(tmp_path, "ask")
+    path = _preference_path(tmp_path)
+    policy = RpcToolApprovalPolicy(ToolApprovalPolicy())
+    for data in ("{", json.dumps({"project": str(tmp_path), "mode": "auto_commands"})):
+        path.write_text(data)
+        policy.set_project(tmp_path, trusted_auto_commands=True)
+        assert policy.mode == "ask"
+    path.unlink()
+    path.symlink_to(tmp_path / "missing")
+    policy.set_project(tmp_path, trusted_auto_commands=True)
+    assert policy.mode == "ask"
+
+
+def test_revoking_trusted_default_preserves_explicit_auto_commands(tmp_path: Path) -> None:
+    policy = RpcToolApprovalPolicy(ToolApprovalPolicy(), project_path=tmp_path)
+    policy.set_permissions("auto_commands")
+    policy.revoke_trusted_default()
+    assert policy.mode == "auto_commands"
+    assert policy.permissions_snapshot().saved_mode == "auto_commands"

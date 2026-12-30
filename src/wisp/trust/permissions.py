@@ -204,7 +204,7 @@ def load_permission_mode(project: Path) -> PermissionMode | None:
 
     Returns:
         PermissionMode | None: Explicit saved mode, or None when no usable record exists.
-            Callers must use approval prompts when there is no saved mode. A saved
+            Check permits_inherited_mode before applying a user default. A saved
             elevated mode for a broad folder is ignored and reads as None.
     """
 
@@ -212,6 +212,32 @@ def load_permission_mode(project: Path) -> PermissionMode | None:
     if mode in ("auto", "auto_commands", "yolo") and is_broad_root(project):
         return None
     return mode
+
+
+def permits_inherited_mode(project: Path) -> bool:
+    """Allow a user default only for an absent record or valid rules-only record."""
+
+    if is_broad_root(project):
+        return False
+    path = _preference_path(project)
+    try:
+        if not _private_directory(path.parent):
+            return False
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    record = _read_preference_record(project)
+    if record is None:
+        return False
+    # Removing the final command rule leaves just the project key.
+    if set(record) == {"project"}:
+        return True
+    return (
+        set(record) == {"project", "command_allow_rules"}
+        and list(_rules_from_record(record)) == record["command_allow_rules"]
+    )
 
 
 def ignored_broad_root_yolo(project: Path) -> bool:
