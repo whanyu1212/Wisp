@@ -14,7 +14,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import site
+import sys
 import sysconfig
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -119,6 +121,49 @@ def worker_path() -> Path | None:
     return worker if all(map(callable, required)) else None
 
 
+_GENERATOR_HINT = (
+    "In codemode, generator expressions evaluate as lists. "
+    "Use next(iter(matches), None) for a possibly empty list, "
+    "or [x for ...][0] when a match is guaranteed."
+)
+
+
+async def _generator_preflight(code: str) -> ScriptRun | None:
+    """Reject a known iterator mismatch before scripts can dispatch any calls.
+
+    Args:
+        code (str): Candidate script. The worker remains authoritative for
+            syntax, indirect calls and scripts too large for this extra check.
+
+    Returns:
+        ScriptRun | None: A diagnostic, or None to continue with Monty.
+    """
+    # Bound the optional parser separately from Monty and keep untrusted AST
+    # construction off the host stack. Only send source as data on stdin.
+    if len(code) > 65_536 or "for" not in code or not re.search(r"\bnext\b", code):
+        return None
+    checker = Path(__file__).with_name("_generator_check.py")
+    try:
+        result = await anyio.run_process(
+            [sys.executable, "-I", "-S", "-B", checker],
+            env={},
+            input=code.encode("utf-8"),
+            check=False,
+        )
+    except (OSError, UnicodeEncodeError):
+        return None
+    if result.returncode or not result.stdout.strip().isdigit():
+        return None
+    line = int(result.stdout)
+    if not line:
+        return None
+    return ScriptRun(
+        printed="",
+        failure="type",
+        error=f"error[generator-not-iterator]: main.py:{line}: {_GENERATOR_HINT}",
+    )
+
+
 async def run_script(
     code: str,
     *,
@@ -188,6 +233,9 @@ async def run_script(
                             # Only the helpers' own code failing. A worker that
                             # crashed or was refused is reported like any other run.
                             return ScriptRun(printed="", failure="internal", error=str(exc))
+                    if "next" not in functions:
+                        if failure := await _generator_preflight(code):
+                            return failure
                     value = await session.feed_run(
                         code,
                         external_lookup={
@@ -339,11 +387,7 @@ def _runtime_error_message(error: str) -> str:
             "Use try/except ValueError to keep the original text when parsing fails."
         )
     if "TypeError: 'list' object is not an iterator" in error:
-        return (
-            f"{error} In codemode, generator expressions evaluate as lists. "
-            "Use next(iter(matches), None) for a possibly empty list, "
-            "or [x for ...][0] when a match is guaranteed."
-        )
+        return f"{error} {_GENERATOR_HINT}"
     return error
 
 
