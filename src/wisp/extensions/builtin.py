@@ -24,6 +24,7 @@ from wisp.tools.mcp_servers import (
 )
 from wisp.tools.search.tools import native_walk_available
 from wisp.tools.shell.supervisor import ProcessSupervisor
+from wisp.tools.shell.tool import VERIFY_GUIDELINE
 
 if TYPE_CHECKING:
     from wisp.providers.anthropic import AnthropicCacheTtl
@@ -65,8 +66,8 @@ _BUILTIN_TOOL_PROMPTS = {
             "without authorization.",
             "Unless the project specifies otherwise, format only your edits when authorized, "
             "lint changed files, run focused tests, then run the required suite. For Rust, "
-            "narrow by package and test filter first. Use operation=verify for independent "
-            "foreground checks that fit the deadline.",
+            "narrow by package and test filter first.",
+            VERIFY_GUIDELINE,
             "Keep edits separate from checks. Before inspect.getsource, check for native "
             "callables and prefer their docstring or signature.",
             "Run checks directly when possible. In bash use set -o pipefail before filtering "

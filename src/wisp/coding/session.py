@@ -80,6 +80,7 @@ from wisp.coding.prompt import (
     BROWSER_WORKFLOW_GUIDANCE,
     DEFAULT_CONTEXT_MAX_CHARS,
     PROJECT_CONTEXT_HEADER,
+    SCRIPT_AUTO_COMMANDS_GUIDANCE,
     USER_SHELL_MODE_GUIDANCE,
     WEB_SEARCH_GUIDANCE,
     WEB_SEARCH_UNAVAILABLE_GUIDANCE,
@@ -233,7 +234,7 @@ from wisp.tools.policy import ToolPolicy
 from wisp.tools.read_output import ReadOutputTool
 from wisp.tools.result import ToolError
 from wisp.tools.seen_files import SeenFiles
-from wisp.tools.shell.tool import BashTool
+from wisp.tools.shell.tool import SCRIPT_CHECKS, VERIFY_GUIDELINE, BashTool
 from wisp.tools.subagent import (
     SPAWN_AGENT,
     SPAWN_AGENT_PROMPT,
@@ -2672,6 +2673,8 @@ class CodingSession:
                 allowed.allows(tool) or (catalog is not None and tool.name in DISCOVERY_TOOL_NAMES)
             )
         ]
+        # Discovery and signatures must describe the same nested operations.
+        scriptable = [tool.script_view() if type(tool) is BashTool else tool for tool in scriptable]
         discoverable = [
             entry.tool
             for entry in (catalog.entries if catalog is not None else ())
@@ -2756,6 +2759,10 @@ class CodingSession:
                 guidelines = metadata.guidelines if metadata is not None else ()
                 if metadata is not None and metadata.prompt_snippet:
                     guidelines = (metadata.prompt_snippet, *guidelines)
+                if type(candidate) is BashTool:
+                    guidelines = tuple(
+                        SCRIPT_CHECKS if line == VERIFY_GUIDELINE else line for line in guidelines
+                    )
                 namespace = "builtin"
                 connected = True
                 if isinstance(candidate, McpCatalogTool):
@@ -4015,7 +4022,7 @@ class CodingSession:
             PromptPart(
                 "system_prompt",
                 "auto commands",
-                AUTO_COMMANDS_GUIDANCE
+                (SCRIPT_AUTO_COMMANDS_GUIDANCE if codemode_only else AUTO_COMMANDS_GUIDANCE)
                 if self.tool_approval_policy.mode == "auto_commands"
                 and "bash" in callable_names
                 and effective_registry is not None
