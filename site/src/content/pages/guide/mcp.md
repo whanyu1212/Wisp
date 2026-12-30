@@ -232,8 +232,9 @@ and a tool-call summary return to the conversation.
 
 ### Enable it and check availability
 
-Install the optional `codemode` extra (which adds [monty](https://github.com/pydantic/monty)) and
-restart Wisp:
+On macOS arm64 and Linux x86_64, Wisp installs [Monty](https://github.com/pydantic/monty)
+by default with CPython 3.11–3.15. On other supported systems or to repair an older install,
+use the `codemode` extra and restart Wisp.
 
 ```bash
 uv tool install --force --python 3.12 'wisp-ai[codemode]'
@@ -245,7 +246,11 @@ The check runs a local calculation without contacting MCP servers. A passing
 check confirms the sandbox works. Open `/codemode` to see whether the current
 session offers it to the model.
 
-For source checkouts, run `uv sync --extra codemode`. With the extra installed, control availability
+Wisp checks for the client and executable worker before offering scripts. It uses the worker
+in the Python environment's scripts directory. To supply a separate worker, set `MONTY_BIN`
+to its absolute path. Missing or non-executable workers leave direct tools available.
+
+For source checkouts, run `uv sync --extra codemode`. Control availability
 and presentation via `/codemode` in the TUI, user-only settings (`codemode`,
 `codemode_presentation`), or `WISP_CODEMODE` / `WISP_CODEMODE_PRESENTATION`:
 
@@ -339,7 +344,7 @@ overflow replay for codemode so side effects are not repeated).
 
 | Symptom | Check or next step |
 |---|---|
-| Codemode is missing | Check the `wisp-ai[codemode]` extra, `/codemode`, and `WISP_CODEMODE`. Automatic mode needs an eligible MCP tool; set `codemode: true` for local-only workflows. |
+| Codemode is missing | Run `wisp mcp check-codemode` and check `/codemode` and `WISP_CODEMODE`. Automatic mode needs an eligible MCP tool; set `codemode: true` for local-only workflows. |
 | A tool is missing | Check tool selection, plan mode, and schema, and reconnect MCP servers (`c` in `/mcp`). |
 | A write or command call is refused | Check the child call's policy, plan mode, protected paths, and approval outcome. Allowing codemode never approves its children. |
 | A child tool requires confirmation | Child approvals serialize over the live event channel; without one (e.g. non-interactive without `--yes`), the call fails. |

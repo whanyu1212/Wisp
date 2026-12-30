@@ -72,7 +72,7 @@ def check_codemode_command() -> None:
     if result.failure == "unavailable":
         python = f"{sys.version_info.major}.{sys.version_info.minor}"
         _fail(
-            "Codemode runtime unavailable. For a uv tool install, run "
+            "Codemode runtime unavailable. Check MONTY_BIN if set. For a uv tool install, run "
             f"uv tool install --force --python {python} 'wisp-ai[codemode]=={__version__}' "
             "and restart Wisp. For source checkouts, run uv sync --extra codemode."
         )

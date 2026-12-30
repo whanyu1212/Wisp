@@ -36,8 +36,9 @@ To run Wisp without installing it:
 uvx --python 3.12 --from wisp-ai wisp
 ```
 
-Check the installed version with `wisp --version`. For MCP scripting, install
-`'wisp-ai[codemode]'` in place of `wisp-ai` and run `wisp mcp check-codemode`.
+Check the installed version with `wisp --version`. Wisp installs Monty for MCP scripting by default on
+macOS arm64 and Linux x86_64 with CPython 3.11–3.15. Elsewhere try `'wisp-ai[codemode]'`
+where Monty is supported. Run `wisp mcp check-codemode` to test the sandbox.
 See [MCP with codemode](./mcp.md#mcp-with-codemode) for session settings.
 
 Native wheels for macOS arm64 and Linux glibc 2.28+ x86_64 bundle the Rust TUI with the Python

@@ -6,9 +6,11 @@ executor's nested calls directly, with scripts running in monty.
 
 from __future__ import annotations
 
-import importlib.util
 import itertools
 import json
+import site
+import sys
+import sysconfig
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +19,7 @@ import anyio
 import pytest
 
 from tests.agent.loop.support import tool_call_stream
-from wisp.coding.session import CodingSession
+from wisp.coding.session import CodingSession, codemode_available
 from wisp.coding.tool_execution import ConfiguredToolExecutor
 from wisp.events import (
     AgentMode,
@@ -333,6 +335,73 @@ def test_failure_reports_calls(tmp_path: Path) -> None:
     assert "half way" in output and "1 tool call: mcp__db__query" in output
 
 
+def test_no_project_import_during_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delitem(sys.modules, "pydantic_monty")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "pydantic_monty.py").write_text("raise AssertionError('project code imported')")
+    assert not codemode_available()
+
+
+def test_damaged_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(sys.modules, "pydantic_monty")
+    monkeypatch.delenv("MONTY_BIN", raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    package = tmp_path / "pydantic_monty"
+    package.mkdir()
+    (package / "__init__.py").write_text("def broken(")
+    worker = tmp_path / ("monty.exe" if sys.platform == "win32" else "monty")
+    worker.touch(mode=0o700)
+    monkeypatch.setattr(sysconfig, "get_path", lambda name, scheme: str(tmp_path))
+    assert not codemode_available()
+
+
+def test_incomplete_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pydantic_monty
+
+    monkeypatch.delattr(pydantic_monty, "CollectString")
+    assert not codemode_available()
+
+
+def test_user_site_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pydantic_monty
+
+    from wisp.tools.codemode.sandbox import worker_path
+
+    monkeypatch.delenv("MONTY_BIN", raising=False)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    user_scheme = sysconfig.get_preferred_scheme("user")
+    lib = tmp_path / "lib"
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    binary = scripts / ("monty.exe" if sys.platform == "win32" else "monty")
+    binary.touch(mode=0o700)
+
+    def paths(name: str, scheme: str = "") -> str:
+        if scheme != user_scheme:
+            return str(tmp_path / "env")
+        return str(scripts if name == "scripts" else lib)
+
+    monkeypatch.setattr(sysconfig, "get_path", paths)
+    monkeypatch.setattr(pydantic_monty.__spec__, "origin", str(lib / "pydantic_monty/__init__.py"))
+    assert worker_path() == binary
+
+
+@pytest.mark.parametrize("binary", ["missing", "not-executable", "relative"])
+def test_codemode_requires_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str
+) -> None:
+    worker = tmp_path / "monty"
+    if binary == "not-executable":
+        worker.write_text("")
+    monkeypatch.setenv("MONTY_BIN", "./monty" if binary == "relative" else str(worker))
+    _, provider = _run(tmp_path, _Tools(), [], presentation="codemode_only")
+    names = {spec.name for spec in provider.calls[0].tools}
+    assert CODEMODE not in names
+    assert "mcp__db__query" in names
+
+
 @pytest.mark.parametrize(("codemode", "warns"), [(True, True), (None, False)], ids=["on", "auto"])
 def test_not_offered_without_monty(
     tmp_path: Path,
@@ -341,19 +410,14 @@ def test_not_offered_without_monty(
     codemode: bool | None,
     warns: bool,
 ) -> None:
-    """Without the extra, codemode is left out; only an explicit choice warns."""
+    """Without the client, codemode is left out; only an explicit choice warns."""
 
-    real_find_spec = importlib.util.find_spec
-
-    def find_spec(name: str, *args: object) -> object:
-        return None if name == "pydantic_monty" else real_find_spec(name, *args)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    monkeypatch.setitem(sys.modules, "pydantic_monty", None)
 
     _, provider = _run(tmp_path, _Tools(), [], codemode=codemode, exposure="on_demand")
 
     assert CODEMODE not in [tool.name for tool in provider.calls[0].tools]
-    assert ("codemode extra is not installed" in caplog.text) is warns
+    assert ("runtime is unavailable" in caplog.text) is warns
 
 
 @pytest.mark.parametrize(
