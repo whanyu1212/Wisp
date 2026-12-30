@@ -12,6 +12,9 @@ this policy.
 
 ## 0.24.0 — Unreleased
 
+- **Concurrent preference saves.** Wisp now syncs pending preferences before
+  taking the directory lock and reapplies the edit if another session saved first.
+
 - **Shell reliability scorecard.** Tool evaluations count unclassified nonzero
   results. Checked pipelines can surface Ruff, pytest, Cargo and GitHub check
   evidence. Terminal cards label RPC busy and native callable diagnostics.
