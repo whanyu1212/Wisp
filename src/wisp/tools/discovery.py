@@ -42,10 +42,19 @@ def suggest_tool_names(
     *,
     limit: int = 3,
 ) -> tuple[str, ...]:
-    """Return up to ``limit`` close tool names from an already-permitted catalog.
+    """Return close tool names from an already-permitted catalog.
 
     Prefers case-folded string-similarity matches (catching typos even when many
     tools share a server/verb prefix), then fills remaining slots from ``ranked``.
+
+    Args:
+        query (str): Missing or mistyped tool name provided by the caller.
+        names (Sequence[str]): Permitted tool names eligible to suggest.
+        ranked (Sequence[str]): Optional secondary ranked matches constrained to ``names``.
+        limit (int): Maximum number of suggestions to return.
+
+    Returns:
+        tuple[str, ...]: Up to ``limit`` deduplicated permitted tool names.
     """
 
     if not query.strip() or not names or limit <= 0:
@@ -72,7 +81,19 @@ def unknown_tool_hint(
     fallback: str,
     limit: int = 3,
 ) -> str:
-    """Format a bounded ``Did you mean`` recovery hint or ``fallback``."""
+    """Format a bounded ``Did you mean`` recovery hint or ``fallback``.
+
+    Args:
+        query (str): Missing or mistyped tool name provided by the caller.
+        names (Sequence[str]): Permitted tool names eligible to suggest.
+        ranked (Sequence[str]): Optional secondary ranked matches constrained to ``names``.
+        fallback (str): Default hint appended after suggestions or used alone when
+            no close suggestions fit within the 500-character bound.
+        limit (int): Maximum number of suggestions to include.
+
+    Returns:
+        str: Recovery hint of at most 500 characters.
+    """
 
     suggestions = suggest_tool_names(query, names, ranked, limit=limit)
     if not suggestions:

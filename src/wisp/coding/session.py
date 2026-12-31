@@ -3322,7 +3322,7 @@ class CodingSession:
         ):
             return tools, None
         offered = [spec for spec in tools if catalog.get(spec.name) is None]
-        for tool in discovery_tools(catalog):
+        for tool in discovery_tools(catalog, allowed=self._effective_tool_policy(tools).allows):
             registry.register(
                 tool,
                 replace=False,

@@ -359,10 +359,10 @@ def test_mcp_describe_and_mcp_call_suggest_close_catalog_names(tmp_path: Path) -
     from wisp.tools.policy import ToolPolicy
 
     tools = [
-        _Tool("mcp__db__get_issues", "Get issues."),
-        _Tool("mcp__db__get_prs", "Get PRs."),
-        _Tool("mcp__db__get_branches", "Get branches."),
-        _Tool("mcp__db__get_commits", "Get commits."),
+        _Tool("get_issues", "Get issues.", server_name="db"),
+        _Tool("get_prs", "Get PRs.", server_name="db"),
+        _Tool("get_branches", "Get branches.", server_name="db"),
+        _Tool("get_commits", "Get commits.", server_name="db"),
     ]
     catalog = McpCatalog.from_tools(tools)
     describe = McpDescribeTool(catalog)
@@ -370,6 +370,16 @@ def test_mcp_describe_and_mcp_call_suggest_close_catalog_names(tmp_path: Path) -
         anyio.run(describe.run, {"name": "mcp__db__get_comits"}, ToolContext(cwd=tmp_path))
     assert exc.value.failure_code == "unknown_tool"
     assert exc.value.recovery_hint and "mcp__db__get_commits" in exc.value.recovery_hint
+
+    restricted_policy = ToolPolicy.allow_tool_names({"mcp__db__get_issues"})
+    restricted_describe = McpDescribeTool(catalog, allowed=restricted_policy.allows)
+    with pytest.raises(ToolError) as denied_desc:
+        anyio.run(
+            restricted_describe.run, {"name": "mcp__db__get_comits"}, ToolContext(cwd=tmp_path)
+        )
+    assert denied_desc.value.recovery_hint is not None
+    assert "mcp__db__get_issues" in denied_desc.value.recovery_hint
+    assert "mcp__db__get_commits" not in denied_desc.value.recovery_hint
 
     registry = ToolRegistry()
     for tool in tools:
@@ -403,7 +413,7 @@ def test_mcp_describe_and_mcp_call_suggest_close_catalog_names(tmp_path: Path) -
     restricted_executor = ConfiguredToolExecutor(
         registry=registry,
         context=ToolContext(cwd=tmp_path),
-        policy=ToolPolicy.allow_tool_names({"mcp__db__get_issues"}),
+        policy=restricted_policy,
         approval_policy=ToolApprovalPolicy.approve_all(),
         mcp_catalog=catalog,
     )
@@ -424,4 +434,5 @@ def test_mcp_describe_and_mcp_call_suggest_close_catalog_names(tmp_path: Path) -
     restricted = anyio.run(call_denied_typo)
     assert restricted.is_error and restricted.failure_code == "unknown_tool"
     assert restricted.recovery_hint is not None
+    assert "mcp__db__get_issues" in restricted.recovery_hint
     assert "mcp__db__get_commits" not in restricted.recovery_hint

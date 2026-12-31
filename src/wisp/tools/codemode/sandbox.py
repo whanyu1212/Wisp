@@ -454,7 +454,15 @@ _RUNTIME_STR_ATTR_ERROR = re.compile(r"^AttributeError: 'str' object has no attr
 
 
 def _type_error_hint(first: str, functions: Collection[str]) -> str | None:
-    """Match high-precision Monty type diagnostics to an actionable hint."""
+    """Match high-precision Monty type diagnostics to an actionable hint.
+
+    Args:
+        first (str): Leading diagnostic line from Monty's type checker.
+        functions (Collection[str]): Names of pre-bound async functions in this script.
+
+    Returns:
+        str | None: A targeted recovery hint, or None when no rule applies.
+    """
 
     prefix = "error[unresolved-reference]: Name `"
     suffix = "` used when not defined"
