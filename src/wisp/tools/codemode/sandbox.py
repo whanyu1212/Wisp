@@ -222,6 +222,9 @@ async def run_script(
     )
     try:
         with anyio.fail_after(limits.wall_seconds):
+            if "next" not in functions:
+                if failure := await _generator_preflight(code):
+                    return failure
             async with AsyncMonty(binary_path=worker) as pool:
                 async with pool.checkout(
                     limits=resource_limits, type_check=True, type_check_stubs=stubs
@@ -233,9 +236,6 @@ async def run_script(
                             # Only the helpers' own code failing. A worker that
                             # crashed or was refused is reported like any other run.
                             return ScriptRun(printed="", failure="internal", error=str(exc))
-                    if "next" not in functions:
-                        if failure := await _generator_preflight(code):
-                            return failure
                     value = await session.feed_run(
                         code,
                         external_lookup={
