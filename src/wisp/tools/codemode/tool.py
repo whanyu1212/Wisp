@@ -629,11 +629,37 @@ def _json_type_annotation(name: object, *, mapping_type: str) -> str:
     return _JSON_TYPES.get(name, "object") if isinstance(name, str) else "object"
 
 
-def _parameter_type(schema: object, *, mapping_type: str = "Mapping") -> str:
+_PARAM_ANYOF_METADATA_KEYS = frozenset(
+    {
+        "anyOf",
+        "description",
+        "title",
+        "default",
+        "examples",
+        "$comment",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+    }
+)
+
+
+def _parameter_type(schema: object, *, mapping_type: str = "Mapping", depth: int = 0) -> str:
     """Map one JSON Schema property to a Python stub annotation."""
 
-    if not isinstance(schema, Mapping):
+    if not isinstance(schema, Mapping) or depth > 4:
         return "object"
+    if "anyOf" in schema and _PARAM_ANYOF_METADATA_KEYS.issuperset(schema):
+        variants = schema["anyOf"]
+        if not isinstance(variants, list) or not 1 <= len(variants) <= 8:
+            return "object"
+        parts: list[str] = []
+        for variant in variants:
+            member = _parameter_type(variant, mapping_type=mapping_type, depth=depth + 1)
+            if member == "object":
+                return "object"
+            parts.extend(member.split(" | "))
+        return " | ".join(dict.fromkeys(parts))
     json_type = schema.get("type")
     if isinstance(json_type, str):
         kind = _json_type_annotation(json_type, mapping_type=mapping_type)

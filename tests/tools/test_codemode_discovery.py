@@ -503,7 +503,7 @@ def test_compact_search_details_match_describe(tmp_path: Path, proxy: bool) -> N
 def test_large_search_match_keeps_the_script_result_shape(tmp_path: Path, proxy: bool) -> None:
     tool = CatalogTool(
         "list-runs" if proxy else "list_runs",
-        input_schema={"description": "界" * 500},
+        input_schema={"description": "界" * 1500},
         output_schema={
             "type": "object",
             "$defs": {
@@ -572,7 +572,11 @@ def test_item_keys_cannot_displace_the_return_contract(tmp_path: Path) -> None:
     keys = ["k" * 38 + str(i) for i in range(12)]
     item = {"type": "object", "properties": dict.fromkeys(keys, {}), "required": keys}
     properties = {"rows": {"type": "array", "items": item}, **dict.fromkeys(keys, {})}
-    tool = CatalogTool("list_rows", output_schema={"properties": properties, "required": ["rows"]})
+    tool = CatalogTool(
+        "list_rows",
+        input_schema={"description": "界" * 1500},
+        output_schema={"properties": properties, "required": ["rows"]},
+    )
     search = ToolSearchTool(ToolCatalog((DiscoveryEntry(tool, "mcp:ci"),)))
     hit = _payload(search, {"query": "rows"}, _context(tmp_path))["tools"][0]
     assert 'data["rows"][:3]' in hit["script_receives"]
@@ -600,7 +604,7 @@ def test_search_details_preserve_page_and_skip_large_schemas(tmp_path: Path) -> 
     targeted = _payload(search, {"query": "read"}, narrow)
     assert targeted == _payload(search, {"query": ""}, narrow)
     assert targeted["next_offset"] == len(targeted["tools"])
-    entries[0].tool.input_schema = {"description": "界" * 1000}
+    entries[0].tool.input_schema = {"description": "界" * 1500}
     wide = _payload(search, {"query": "read"}, _context(tmp_path))
     assert "details" not in wide["tools"][0]
     assert "details" in wide["tools"][1]
@@ -679,3 +683,119 @@ def test_absent_output_schema_distinguishes_null_from_missing_child(tmp_path: Pa
     assert error.failure_code == "invalid_arguments" and error.retryable
     assert error.recovery_hint and "text" in error.recovery_hint
     assert "private-key" not in str(error) + error.recovery_hint
+
+
+def test_realistic_mcp_tool_fits_inline_search_details(tmp_path: Path) -> None:
+    """Typical ~2.5 KiB MCP schemas stay inline in tool_search without extra tool_describe."""
+    tool = CatalogTool(
+        "mcp__devhub__list_workflow_runs",
+        description="List workflow runs for a repository.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "owner": {"type": "string", "description": "Repository owner." * 10},
+                "repo": {"type": "string", "description": "Repository name." * 10},
+                "branch": {"type": "string", "description": "Branch filter." * 10},
+                "status": {"type": "string", "description": "Workflow status." * 10},
+                "per_page": {"type": "integer", "description": "Page size." * 10},
+            },
+            "required": ["owner", "repo"],
+        },
+        output_schema={
+            "type": "object",
+            "properties": {
+                "workflow_runs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "integer"},
+                            "status": {"type": "string"},
+                            "conclusion": {"type": ["string", "null"]},
+                            "head_sha": {"type": "string"},
+                        },
+                        "required": ["id", "status", "head_sha"],
+                    },
+                }
+            },
+            "required": ["workflow_runs"],
+        },
+    )
+    search, describe = discovery_tools(ToolCatalog((DiscoveryEntry(tool, "mcp:devhub"),)))
+    hit = _payload(search, {"query": "workflow runs"}, _context(tmp_path))["tools"][0]
+    detail = _payload(describe, {"name": tool.name}, _context(tmp_path))
+    assert hit["details"]["input_schema"] == detail["input_schema"]
+    assert hit["details"]["output_schema"] == detail["output_schema"]
+    assert hit["details"]["required_args"] == ["owner", "repo"]
+
+
+def test_oversized_output_schema_still_exposes_argument_names(tmp_path: Path) -> None:
+    """When output_schema alone exceeds the detail cap, search still returns arg names."""
+    big_output = {
+        "type": "object",
+        "properties": {
+            f"field_{i}": {"type": "string", "description": "x" * 100} for i in range(50)
+        },
+    }
+    tool = CatalogTool(
+        "mcp__devhub__huge_output",
+        input_schema={
+            "type": "object",
+            "properties": {"owner": {"type": "string"}, "page": {"type": "integer"}},
+            "required": ["owner"],
+        },
+        output_schema=big_output,
+    )
+    search = ToolSearchTool(ToolCatalog((DiscoveryEntry(tool, "mcp:devhub"),)))
+    hit = _payload(search, {"query": "huge_output"}, _context(tmp_path))["tools"][0]
+    assert "details" not in hit
+    assert hit["required_args"] == ["owner"]
+    assert hit["optional_args"] == ["page"]
+    assert "script_receives" in hit
+
+
+def test_unknown_tool_suggests_close_catalog_names(tmp_path: Path) -> None:
+    catalog = ToolCatalog(
+        (
+            DiscoveryEntry(CatalogTool("mcp__devhub__get_issues"), "mcp:devhub"),
+            DiscoveryEntry(CatalogTool("mcp__devhub__get_prs"), "mcp:devhub"),
+            DiscoveryEntry(CatalogTool("mcp__devhub__get_branches"), "mcp:devhub"),
+            DiscoveryEntry(CatalogTool("mcp__devhub__get_commits"), "mcp:devhub"),
+            DiscoveryEntry(CatalogTool("mcp__devhub__list_reviews"), "mcp:devhub"),
+            DiscoveryEntry(CatalogTool("read"), "builtin"),
+        )
+    )
+    describe = ToolDescribeTool(catalog)
+    with pytest.raises(ToolError) as exc:
+        run_tool(describe, {"name": "mcp__devhub__get_comits"}, _context(tmp_path))
+    assert exc.value.failure_code == "unknown_tool"
+    assert exc.value.recovery_hint is not None
+    assert "mcp__devhub__get_commits" in exc.value.recovery_hint
+
+    with pytest.raises(ToolError) as exc_typo:
+        run_tool(describe, {"name": "mcp__devhub__list_reviewz"}, _context(tmp_path))
+    assert exc_typo.value.recovery_hint is not None
+    assert "mcp__devhub__list_reviews" in exc_typo.value.recovery_hint
+
+
+def test_huge_output_over_16kib_still_exposes_argument_names(tmp_path: Path) -> None:
+    huge_output = {
+        "type": "object",
+        "properties": {
+            f"field_{i}": {"type": "string", "description": "x" * 200} for i in range(100)
+        },
+    }
+    tool = CatalogTool(
+        "mcp__devhub__enormous_output",
+        input_schema={
+            "type": "object",
+            "properties": {"owner": {"type": "string"}, "page": {"type": "integer"}},
+            "required": ["owner"],
+        },
+        output_schema=huge_output,
+    )
+    search = ToolSearchTool(ToolCatalog((DiscoveryEntry(tool, "mcp:devhub"),)))
+    hit = _payload(search, {"query": "enormous_output"}, _context(tmp_path))["tools"][0]
+    assert "details" not in hit
+    assert hit["required_args"] == ["owner"]
+    assert hit["optional_args"] == ["page"]

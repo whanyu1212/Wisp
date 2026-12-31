@@ -1996,6 +1996,61 @@ def test_reader_collision_keeps_schemas(tmp_path: Path, reserved: str) -> None:
     assert "script_receives" not in description and "schema_path" not in description
 
 
+def test_codemode_only_prompt_lists_permitted_builtin_signatures(tmp_path: Path) -> None:
+    from wisp.tools.shell.tool import BashTool
+
+    tools = _Tools()
+    registry = tools.registry()
+    registry.register(_Tool("blocked"))
+    registry.register(BashTool())
+    registry.register(_Tool("a" * 580))
+    provider = ScriptedProvider([_done()])
+    session = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path),
+        tool_policy=ToolPolicy.allow_tool_names(
+            {"lookup", "bash", "a" * 580, "mcp__db__query", CODEMODE}
+        ),
+        codemode=True,
+        codemode_presentation="codemode_only",
+        mcp_tool_exposure="on_demand",
+    )
+
+    async def run() -> None:
+        async for _ in session.run("go"):
+            pass
+
+    anyio.run(run)
+    prompt = "\n".join(message.content for message in provider.calls[0].messages)
+    assert "Built-in script functions in this run: lookup(table, limit?), bash(" in prompt
+    assert "steps?" not in prompt
+    assert "stop_on_failure?" not in prompt
+    assert "mcp__db__query" not in prompt
+    assert "blocked(" not in prompt
+
+    direct_provider = ScriptedProvider([_done()])
+    direct_session = CodingSession(
+        provider=direct_provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions-direct"),
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path),
+        tool_policy=ToolPolicy.allow_tool_names({"lookup", "mcp__db__query", CODEMODE}),
+        codemode=True,
+        codemode_presentation="direct_and_codemode",
+        mcp_tool_exposure="on_demand",
+    )
+
+    async def run_direct() -> None:
+        async for _ in direct_session.run("go"):
+            pass
+
+    anyio.run(run_direct)
+    direct_prompt = "\n".join(message.content for message in direct_provider.calls[0].messages)
+    assert "Built-in script functions in this run:" not in direct_prompt
+
+
 @pytest.mark.process
 def test_bash_polls_run_concurrently_in_codemode(tmp_path: Path) -> None:
     """`asyncio.gather` over `bash(operation='poll')` runs polls concurrently."""
@@ -2671,6 +2726,9 @@ def test_wrong_container_kind_rejected(code: str) -> None:
         ({"type": ["string", "integer"]}, "await probe(value=None)", False),
         ({"type": ["string", "integer"]}, "await probe(value=3)", True),
         ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "await probe(value=None)", True),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "await probe(value='ok')", True),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "await probe(value=3)", False),
+        ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, "await probe(value=None)", False),
         ({}, "await probe(value=None)", True),
     ],
     ids=[
@@ -2689,6 +2747,9 @@ def test_wrong_container_kind_rejected(code: str) -> None:
         "union-non-null-none",
         "union-non-null-value",
         "anyof-null-none",
+        "anyof-null-value",
+        "anyof-null-wrong-type",
+        "anyof-non-null-none",
         "untyped-schema-none",
     ],
 )

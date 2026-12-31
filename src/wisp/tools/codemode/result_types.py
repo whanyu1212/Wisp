@@ -22,6 +22,7 @@ STUB_IMPORTS = "from typing import Any, NotRequired, TypedDict\n"
 # the rest is typed `Any`. They keep a hostile schema from bloating the stubs.
 _MAX_DEPTH = 6
 _MAX_DICTS = 32
+_MAX_UNION_MEMBERS = 8
 # The most top-level fields the codemode description names for one tool, and the
 # longest name it shows: names come from the server, unbounded.
 _MAX_LISTED_FIELDS = 12
@@ -41,7 +42,12 @@ _REF_METADATA_KEYS = frozenset(
         "writeOnly",
     }
 )
-_ROOT_REF_METADATA_KEYS = _REF_METADATA_KEYS | {"$defs", "$id", "id", "$schema"}
+_ROOT_REF_METADATA_KEYS = _REF_METADATA_KEYS | {"$defs", "definitions", "$id", "id", "$schema"}
+_ANYOF_METADATA_KEYS = (_REF_METADATA_KEYS - {"$ref"}) | {"anyOf"}
+_ROOT_ANYOF_METADATA_KEYS = _ANYOF_METADATA_KEYS | {"$defs", "definitions", "$id", "id", "$schema"}
+
+_DefNamespace = TypeAliasType("_DefNamespace", Literal["$defs", "definitions"])
+_DefKey = TypeAliasType("_DefKey", tuple[_DefNamespace, str])
 
 _SCALARS: dict[str, str] = {
     "string": "str",
@@ -100,14 +106,24 @@ def result_type(
     if schema is None:
         return None
     raw_defs = schema.get("$defs")
-    definitions = raw_defs if isinstance(raw_defs, Mapping) else {}
-    builder = _Builder(f"{tool_name}_result", taken, definitions=definitions)
+    raw_definitions = schema.get("definitions")
+    builder = _Builder(
+        f"{tool_name}_result",
+        taken,
+        defs=raw_defs if isinstance(raw_defs, Mapping) else {},
+        definitions=raw_definitions if isinstance(raw_definitions, Mapping) else {},
+    )
     wrapped = _wrapped_value(schema)
     if wrapped is not None:
-        if wrapped.get("type") == "string":
+        if wrapped.get("type") == "string" and wrapped.get("nullable") is not True:
             return None
         annotation = builder.annotation(wrapped, depth=0)
-        array = wrapped.get("type") == "array" and "$ref" not in wrapped and "$ref" not in schema
+        array = (
+            wrapped.get("type") == "array"
+            and wrapped.get("nullable") is not True
+            and "$ref" not in wrapped
+            and "$ref" not in schema
+        )
         return ResultType(
             kind="unwrapped",
             annotation=annotation,
@@ -151,31 +167,41 @@ def _array_field(schema: Mapping[str, object], fields: list[str]) -> str:
             and key in required
             and isinstance(rule, Mapping)
             and rule.get("type") == "array"
+            and rule.get("nullable") is not True
             and "$ref" not in rule
         ):
             return key
     return ""
 
 
-def _local_def_name(ref: object) -> str | None:
-    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+def _local_def_ref(ref: object) -> _DefKey | None:
+    if not isinstance(ref, str):
         return None
-    name = ref.removeprefix("#/$defs/")
-    return name if name.isidentifier() else None
+    namespace: _DefNamespace
+    if ref.startswith("#/$defs/"):
+        namespace = "$defs"
+        name = ref.removeprefix("#/$defs/")
+    elif ref.startswith("#/definitions/"):
+        namespace = "definitions"
+        name = ref.removeprefix("#/definitions/")
+    else:
+        return None
+    return (namespace, name) if name.isidentifier() else None
 
 
 def _local_item_definition(
     schema: Mapping[str, object], array: Mapping[str, object], item: Mapping[str, object]
 ) -> object:
-    """Follow only a single plain #/$defs/Name reference in the root resource."""
-    definitions = schema.get("$defs")
-    if not isinstance(definitions, Mapping):
-        return None
+    """Follow only a single plain #/$defs/Name or #/definitions/Name reference."""
     # A nested resource can change the root of a local pointer (draft-04 uses id).
     if any("$id" in node or "id" in node for node in (array, item)):
         return None
-    name = _local_def_name(item["$ref"])
-    return definitions.get(name) if name is not None else None
+    parsed = _local_def_ref(item["$ref"])
+    if parsed is None:
+        return None
+    namespace, name = parsed
+    definitions = schema.get(namespace)
+    return definitions.get(name) if isinstance(definitions, Mapping) else None
 
 
 def _item_keys(schema: Mapping[str, object], array: object) -> tuple[str, ...]:
@@ -296,13 +322,23 @@ def _short(annotation: str) -> str:
 class _Builder:
     """Translates one tool's schema into an annotation and `TypedDict` declarations."""
 
-    def __init__(self, base: str, taken: Set[str], *, definitions: Mapping[str, object]) -> None:
+    def __init__(
+        self,
+        base: str,
+        taken: Set[str],
+        *,
+        defs: Mapping[str, object],
+        definitions: Mapping[str, object],
+    ) -> None:
         self._base = base
         self._taken = taken
-        self._definitions = definitions
-        self._active_refs: list[str] = []
-        self._active_cycles: list[set[str]] = []
-        self._ref_annotations: dict[str, str] = {}
+        self._namespaces: dict[_DefNamespace, Mapping[str, object]] = {
+            "$defs": defs,
+            "definitions": definitions,
+        }
+        self._active_refs: list[_DefKey] = []
+        self._active_cycles: list[set[_DefKey]] = []
+        self._ref_annotations: dict[_DefKey, str] = {}
         self._truncations = 0
         self.declarations: list[str] = []
 
@@ -330,43 +366,80 @@ class _Builder:
             if not allowed.issuperset(schema):
                 return "Any"
             return self._resolve_ref(schema["$ref"], depth=depth, root_scope=root_scope)
+        if "anyOf" in schema:
+            allowed = _ROOT_ANYOF_METADATA_KEYS if is_root else _ANYOF_METADATA_KEYS
+            if not allowed.issuperset(schema):
+                return "Any"
+            return self._any_of(schema["anyOf"], depth=depth, root_scope=root_scope)
         kinds = schema.get("type")
         if isinstance(kinds, list):
             members = [self._kind(kind, schema, depth, root_scope=root_scope) for kind in kinds]
-            return "Any" if "Any" in members or not members else " | ".join(dict.fromkeys(members))
-        # Without a `type`, a schema with `properties` still accepts any value, so it
-        # promises nothing a script could rely on.
-        return self._kind(kinds, schema, depth, root_scope=root_scope)
+            result = (
+                "Any" if "Any" in members or not members else " | ".join(dict.fromkeys(members))
+            )
+        else:
+            # Without a `type`, a schema with `properties` still accepts any value, so it
+            # promises nothing a script could rely on.
+            result = self._kind(kinds, schema, depth, root_scope=root_scope)
+        if (
+            schema.get("nullable") is True
+            and result not in ("Any", "None")
+            and "None" not in result.split(" | ")
+        ):
+            return f"{result} | None"
+        return result
+
+    def _any_of(self, variants: object, *, depth: int, root_scope: bool) -> str:
+        if not isinstance(variants, list) or not 1 <= len(variants) <= _MAX_UNION_MEMBERS:
+            return "Any"
+        decl_mark = len(self.declarations)
+        trunc_mark = self._truncations
+        cache_mark = set(self._ref_annotations)
+        cycles_mark = set(self._active_cycles[-1]) if self._active_cycles else None
+        parts: list[str] = []
+        for variant in variants:
+            member = self.annotation(variant, depth=depth + 1, root_scope=root_scope)
+            if member == "Any":
+                del self.declarations[decl_mark:]
+                self._truncations = trunc_mark
+                for key in set(self._ref_annotations) - cache_mark:
+                    del self._ref_annotations[key]
+                if cycles_mark is not None:
+                    self._active_cycles[-1] = cycles_mark
+                return "Any"
+            parts.extend(member.split(" | "))
+        return " | ".join(dict.fromkeys(parts))
 
     def _resolve_ref(self, ref: object, *, depth: int, root_scope: bool) -> str:
         if not root_scope:
             return "Any"
-        name = _local_def_name(ref)
-        if name is None:
+        key = _local_def_ref(ref)
+        if key is None:
             return "Any"
-        cached = self._ref_annotations.get(name)
+        cached = self._ref_annotations.get(key)
         if cached is not None:
             return cached
-        if name in self._active_refs:
-            self._active_cycles[-1].add(name)
+        if key in self._active_refs:
+            self._active_cycles[-1].add(key)
             return "Any"
-        target = self._definitions.get(name)
+        namespace, name = key
+        target = self._namespaces[namespace].get(name)
         if target is None:
             return "Any"
         before = self._truncations
-        self._active_refs.append(name)
+        self._active_refs.append(key)
         self._active_cycles.append(set())
         try:
             resolved = self.annotation(target, depth=depth + 1, root_scope=True)
         finally:
             cycles = self._active_cycles.pop()
             self._active_refs.pop()
-        # A self-cycle is closed within `name`, so it can still be deduplicated.
-        cycles.discard(name)
+        # A self-cycle is closed within `key`, so it can still be deduplicated.
+        cycles.discard(key)
         if self._active_cycles:
             self._active_cycles[-1].update(cycles)
         if self._truncations == before and not cycles:
-            self._ref_annotations[name] = resolved
+            self._ref_annotations[key] = resolved
         return resolved
 
     def _kind(

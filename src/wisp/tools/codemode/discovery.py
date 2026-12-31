@@ -6,6 +6,7 @@ executes catalog tools; it only reports their schemas and invocation contracts.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from collections.abc import Mapping
@@ -29,7 +30,10 @@ MAX_SEARCH_RESULTS = 20
 MAX_DISCOVERY_BYTES = 16_384
 _MAX_SUMMARY_CHARS = 240
 _MAX_DETAILED_MATCHES = 3
-_MAX_MATCH_DETAIL_BYTES = 1024
+_MAX_MATCH_DETAIL_BYTES = 4096
+_MAX_PREVIEW_HINT_BYTES = 1024
+_MAX_ARG_NAMES_BYTES = 1024
+_MAX_SUGGESTIONS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,8 +191,8 @@ def _argument_names(schema: ToolInputSchema) -> tuple[list[str] | None, list[str
     names = set(required)
     optional = [name for name in properties if name not in names]
     return (
-        required if _size(required) <= _MAX_MATCH_DETAIL_BYTES else None,
-        optional if _size(optional) <= _MAX_MATCH_DETAIL_BYTES else None,
+        required if _size(required) <= _MAX_ARG_NAMES_BYTES else None,
+        optional if _size(optional) <= _MAX_ARG_NAMES_BYTES else None,
     )
 
 
@@ -237,23 +241,49 @@ def _add_details(
         try:
             schemas = _schemas(entry)
             output = schemas["output_schema"]
+            output_size = _size(output) if isinstance(output, dict) else 0
             full = _size(schemas) <= _MAX_MATCH_DETAIL_BYTES
-            if not full and (not isinstance(output, dict) or _size(output) > MAX_DISCOVERY_BYTES):
-                continue
-            returns = _return_contract(entry, output)
-            # Drop optional row keys before sacrificing the input or output schema.
-            if full:
-                details = _details(entry, catalog, context, schemas, returns)
-                if _add_preview(record, "details", details, payload, budget):
-                    continue
-                if returns.compact:
-                    details["script_receives"] = returns.compact
+            if full or (isinstance(output, dict) and output_size <= MAX_DISCOVERY_BYTES):
+                returns = _return_contract(entry, output)
+                # Drop optional row keys before sacrificing the input or output schema.
+                if full:
+                    details = _details(entry, catalog, context, schemas, returns)
                     if _add_preview(record, "details", details, payload, budget):
                         continue
-            if isinstance(output, dict):
-                for hint in (returns.hint, returns.compact):
-                    if hint and _add_preview(record, "script_receives", hint, payload, budget):
-                        break
+                    if returns.compact:
+                        details["script_receives"] = returns.compact
+                        if _add_preview(record, "details", details, payload, budget):
+                            continue
+                if isinstance(output, dict):
+                    for hint in (returns.hint, returns.compact):
+                        if hint and _add_preview(
+                            record,
+                            "script_receives",
+                            hint,
+                            payload,
+                            budget,
+                            max_bytes=_MAX_PREVIEW_HINT_BYTES,
+                        ):
+                            break
+            if output_size > _MAX_MATCH_DETAIL_BYTES:
+                required, optional = _argument_names(entry.tool.input_schema)
+                if required is not None and optional is not None:
+                    if _add_preview(
+                        record,
+                        "required_args",
+                        required,
+                        payload,
+                        budget,
+                        max_bytes=_MAX_ARG_NAMES_BYTES,
+                    ) and not _add_preview(
+                        record,
+                        "optional_args",
+                        optional,
+                        payload,
+                        budget,
+                        max_bytes=_MAX_ARG_NAMES_BYTES,
+                    ):
+                        del record["required_args"]
         except (TypeError, ValueError, RecursionError):
             # An extension may supply a nested Mapping that JSON cannot encode.
             # A failed optional preview must not cost the page its summaries.
@@ -261,7 +291,13 @@ def _add_details(
 
 
 def _add_preview(
-    record: dict[str, object], key: str, value: object, payload: dict[str, object], budget: int
+    record: dict[str, object],
+    key: str,
+    value: object,
+    payload: dict[str, object],
+    budget: int,
+    *,
+    max_bytes: int = _MAX_MATCH_DETAIL_BYTES,
 ) -> bool:
     """Add optional search guidance only if both the match and the page fit.
 
@@ -271,11 +307,12 @@ def _add_preview(
         value (object): Full details or a compact result hint.
         payload (dict[str, object]): Already paginated search response.
         budget (int): Maximum UTF-8 bytes in the response.
+        max_bytes (int): Maximum serialized size for ``value`` alone.
 
     Returns:
         bool: Whether the field fit without displacing a match.
     """
-    if len(_json(value, allow_nan=False).encode("utf-8")) > _MAX_MATCH_DETAIL_BYTES:
+    if len(_json(value, allow_nan=False).encode("utf-8")) > max_bytes:
         return False
     record[key] = value
     if _size(payload) > budget:
@@ -455,7 +492,7 @@ class ToolDescribeTool:
                 "No tool with that exact name is available in this run",
                 failure_code="unknown_tool",
                 retryable=True,
-                recovery_hint="Find the callable name with tool_search.",
+                recovery_hint=_unknown_tool_hint(self._catalog, name),
             )
         offset = _integer(arguments, "offset", 0, minimum=0)
         limit = _integer(arguments, "limit", DEFAULT_SEARCH_RESULTS, minimum=1)
@@ -495,6 +532,29 @@ class ToolDescribeTool:
                 del payload[field_name]
                 omitted[field_name] = marker
         return _result(payload, budget, truncated=bool(omitted))
+
+
+def _unknown_tool_hint(catalog: ToolCatalog, name: str) -> str:
+    """Suggest close permitted catalog names when ``tool_describe`` misses."""
+
+    fallback = "Find the callable name with tool_search."
+    if not name.strip() or not catalog.entries:
+        return fallback
+    folded_to_name: dict[str, str] = {}
+    for entry in catalog.entries:
+        folded_to_name.setdefault(entry.name.casefold(), entry.name)
+    close = [
+        folded_to_name[match]
+        for match in difflib.get_close_matches(
+            name.casefold(), list(folded_to_name), n=_MAX_SUGGESTIONS, cutoff=0.5
+        )
+    ]
+    ranked = [entry.name for entry in catalog.search(name)[:_MAX_SUGGESTIONS]]
+    suggestions = list(dict.fromkeys((*close, *ranked)))[:_MAX_SUGGESTIONS]
+    if not suggestions:
+        return fallback
+    hint = f"Did you mean: {', '.join(suggestions)}? Or find the callable name with tool_search."
+    return hint if len(hint) <= 500 else fallback
 
 
 def _missing_path(prefix: str, node: object, *, in_properties: bool) -> ToolError:
