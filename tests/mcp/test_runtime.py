@@ -556,6 +556,134 @@ def test_hint_never_makes_a_tool_read_only(
     assert safety == {remote: tool_safety.get(remote, "command") for remote in safety}
 
 
+def test_registers_only_read_tools_as_parallel_safe(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    class MixedSafetyClient(_RecordingClient):
+        definitions = (
+            _definition("read_tool"),
+            _definition("write_tool"),
+            _definition("default_tool"),
+            McpToolDefinition(
+                name="hinted_tool",
+                description="Hints read-only",
+                inputSchema={"type": "object"},
+                annotations={"readOnlyHint": True},
+            ),
+        )
+
+    MixedSafetyClient.instances.clear()
+    monkeypatch.setattr(mcp_runtime_module, "Client", MixedSafetyClient)
+    monkeypatch.setattr(
+        mcp_runtime_module, "bounded_stdio_client", lambda *_args, **_kwargs: object()
+    )
+    server = _fixture_server(tmp_path).model_copy(
+        update={"tool_safety": (("read_tool", "read"), ("write_tool", "mutating"))}
+    )
+    api, tools = _api()
+
+    async def scenario() -> dict[str, bool]:
+        runtime = await McpRuntime.start((server,), api=api, existing_tool_names=())
+        try:
+            return {
+                name: tools.execution_metadata_for(name).parallel_safe for name in tools.names()
+            }
+        finally:
+            await runtime.aclose()
+
+    assert anyio.run(scenario) == {
+        "mcp__fixture__read_tool": True,
+        "mcp__fixture__write_tool": False,
+        "mcp__fixture__default_tool": False,
+        "mcp__fixture__hinted_tool": False,
+    }
+
+
+def test_read_mcp_tools_overlap_inside_codemode(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from mcp.types import CallToolResult, TextContent
+
+    from wisp.coding.tool_execution import ConfiguredToolExecutor
+    from wisp.providers.events import ToolCall
+    from wisp.tools.approval import ToolApprovalPolicy
+    from wisp.tools.codemode.calls import NestedCallResult
+    from wisp.tools.codemode.tool import CodemodeTool
+    from wisp.tools.context import ToolContext
+    from wisp.tools.policy import ToolPolicy
+
+    both_started = anyio.Event()
+    started: list[str] = []
+    max_running = 0
+    running = 0
+
+    class ConcurrentClient(_RecordingClient):
+        definitions = (_definition("first"), _definition("second"))
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any] | None = None,
+        ) -> CallToolResult:
+            nonlocal running, max_running
+            running += 1
+            max_running = max(max_running, running)
+            started.append(name)
+            try:
+                if len(started) == 2:
+                    both_started.set()
+                with anyio.fail_after(2):
+                    await both_started.wait()
+                return CallToolResult(content=[TextContent(type="text", text=f"ok:{name}")])
+            finally:
+                running -= 1
+
+    ConcurrentClient.instances.clear()
+    monkeypatch.setattr(mcp_runtime_module, "Client", ConcurrentClient)
+    monkeypatch.setattr(
+        mcp_runtime_module, "bounded_stdio_client", lambda *_args, **_kwargs: object()
+    )
+    server = _fixture_server(tmp_path).model_copy(
+        update={"tool_safety": (("first", "read"), ("second", "read"))}
+    )
+    api, tools = _api()
+
+    async def scenario() -> str:
+        runtime = await McpRuntime.start((server,), api=api, existing_tool_names=())
+        try:
+            executor = ConfiguredToolExecutor(
+                registry=tools,
+                context=ToolContext(cwd=tmp_path),
+                policy=ToolPolicy.allow_all_tools(),
+                approval_policy=ToolApprovalPolicy.approve_all(),
+            )
+            counter = 0
+
+            async def call(name: str, arguments: dict[str, object]) -> NestedCallResult:
+                nonlocal counter
+                counter += 1
+                return await executor.run_codemode(
+                    ToolCall(call_id=f"nested-{counter}", name=name, arguments=arguments)
+                )
+
+            script = CodemodeTool(
+                [tools.get("mcp__fixture__first"), tools.get("mcp__fixture__second")], call
+            )
+            result = await script.run(
+                {"code": ("await gather_settled(mcp__fixture__first(), mcp__fixture__second())")},
+                ToolContext(cwd=tmp_path),
+            )
+            return result.text
+        finally:
+            await runtime.aclose()
+
+    text = anyio.run(scenario)
+    assert "ok:first" in text and "ok:second" in text
+    assert max_running == 2
+
+
 def test_rpc_host_reports_read_only_tools(tmp_path: Path) -> None:
     """The MCP status a frontend reads names the tools `tool_safety` marks read-only."""
 

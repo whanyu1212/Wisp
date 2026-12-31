@@ -76,7 +76,11 @@ class _ReadApprovalPolicy(RpcToolApprovalPolicy):
     """Exercise interactive approval for eligible read tools without side effects."""
 
     def requires_approval(self, tool: Tool) -> bool:
-        return tool.name in {"lookup", "mcp__db__query"} or super().requires_approval(tool)
+        return tool.name in {
+            "lookup",
+            "mcp__db__query",
+            "mcp__db__read-rows",
+        } or super().requires_approval(tool)
 
 
 def _policy() -> _ReadApprovalPolicy:
@@ -144,10 +148,12 @@ def test_caught_denial_preserves_feedback(tmp_path: Path, ending: str) -> None:
 @pytest.mark.parametrize("proxy", [False, True], ids=["direct", "proxy"])
 def test_child_has_own_approval(tmp_path: Path, approved: bool, proxy: bool) -> None:
     tools = _Tools()
+    if proxy:
+        tools.query.name = "mcp__db__read-rows"
     policy = _policy()
     timeline: list[WispEvent] = []
     code = (
-        'await mcp_call(name="mcp__db__query", arguments={"table": "a"})'
+        'await mcp_call(name="mcp__db__read-rows", arguments={"table": "a"})'
         if proxy
         else 'await lookup(table="a")'
     )
@@ -182,9 +188,9 @@ def test_child_has_own_approval(tmp_path: Path, approved: bool, proxy: bool) -> 
     assert requested.call_id == resolved.call_id == ended.call.call_id == started.call_id
     assert requested.call_id != started.parent_call_id
     assert requested.name == (MCP_CALL if proxy else "lookup")
-    assert requested.target == ("mcp__db__query" if proxy else None)
+    assert requested.target == ("mcp__db__read-rows" if proxy else None)
     assert requested.arguments == (
-        {"name": "mcp__db__query", "arguments": {"table": "a"}} if proxy else {"table": "a"}
+        {"name": "mcp__db__read-rows", "arguments": {"table": "a"}} if proxy else {"table": "a"}
     )
     assert resolved.approved is approved
     assert ended.call.is_error is not approved

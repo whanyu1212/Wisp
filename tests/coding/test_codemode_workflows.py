@@ -86,8 +86,10 @@ def test_file_workflow_commits_state(tmp_path: Path, fails: bool) -> None:
 def test_read_decides_approved_action(tmp_path: Path, approved: bool, proxy: bool) -> None:
     tools = _Tools()
     tools.query.reply = "proceed"
+    if proxy:
+        tools.drop.name = "mcp__db__drop-rows"
     action = (
-        'await mcp_call(name="mcp__db__drop", arguments={"table": "staging"})'
+        'await mcp_call(name="mcp__db__drop-rows", arguments={"table": "staging"})'
         if proxy
         else 'await mcp__db__drop(table="staging")'
     )

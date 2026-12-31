@@ -2703,8 +2703,21 @@ class CodingSession:
                 mcp_discovery=catalog is not None,
                 proxy_available=catalog is not None or bool(fallback),
             )
+        script_proxy = (
+            McpCatalog(
+                tuple(
+                    entry
+                    for entry in catalog.entries
+                    if allowed.allows(entry.tool) and not callable_by_name(entry.tool)
+                )
+            )
+            if catalog is not None
+            else fallback
+        )
         direct_names = frozenset(
-            tool.name for tool in direct_mcp if fallback.get(tool.name) is None
+            tool.name
+            for tool in (discoverable if catalog is not None else direct_mcp)
+            if callable_by_name(tool)
         )
         if fallback:
             # A script signature only. No registration or expansion of the run policy.
@@ -2715,8 +2728,8 @@ class CodingSession:
                 call_id=f"{CODEMODE}-{uuid4().hex}", name=name, arguments=dict(arguments)
             )
             child = executor()
-            if fallback and name == MCP_CALL:
-                child = child.for_script_proxy(fallback, direct_names=direct_names)
+            if (catalog is not None or fallback) and name == MCP_CALL:
+                child = child.for_script_proxy(script_proxy, direct_names=direct_names)
             return await child.run_codemode(tool_call, result_limits=SCRIPT_RESULT_LIMITS)
 
         tool = CodemodeTool(
@@ -3253,7 +3266,9 @@ class CodingSession:
             registry.register(
                 tool,
                 replace=False,
-                execution=ToolExecutionMetadata(parallel_safe=False),
+                execution=ToolExecutionMetadata(
+                    parallel_safe=tool.name in (MCP_SEARCH, MCP_DESCRIBE)
+                ),
                 # Keep legacy guidance tied to the reader that exposes it.
                 prompt=DISCOVERY_PROMPT if tool.name == MCP_SEARCH else None,
             )

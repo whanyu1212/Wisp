@@ -30,7 +30,7 @@ from wisp.mcp.oauth import McpLoginRequired, stored_oauth
 from wisp.mcp.tool import adapt_mcp_tool
 from wisp.mcp.transport import bounded_stdio_client
 from wisp.runtime.api import ExtensionAPI
-from wisp.tools.base import Tool
+from wisp.tools.base import Tool, ToolExecutionMetadata
 
 E = TypeVar("E", bound=BaseException)
 
@@ -516,7 +516,14 @@ class McpRuntime:
                 result.release.set()
                 continue
             for tool in tools:
-                self._api.register_tool(cast(Tool, tool), replace=False)
+                # Both transports safely multiplex concurrent read-only calls by
+                # JSON-RPC request id (single stdio writer; per-POST HTTP tasks,
+                # serialized across response headers while OAuth holds its lock).
+                # Only explicit `tool_safety = "read"` qualifies, never `readOnlyHint`.
+                execution = (
+                    ToolExecutionMetadata(parallel_safe=True) if tool.safety == "read" else None
+                )
+                self._api.register_tool(cast(Tool, tool), execution=execution, replace=False)
             self._registered_tool_names[result.server.name] = tuple(names)
             self._read_only_tool_names[result.server.name] = tuple(
                 tool.name for tool in tools if tool.safety == "read"
