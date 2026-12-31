@@ -275,13 +275,25 @@ def issues_reply(issues: Sequence[IssueRecord]) -> Reply:
 
 
 def issue_reply(issue: IssueRecord, opened_by: str) -> Reply:
-    """One issue, as both devhub repositories show it."""
+    """Format a DevHub issue record for a detail lookup.
 
+    Args:
+        issue (IssueRecord): The record returned by the repository lookup.
+        opened_by (str): The login of the issue author.
+
+    Returns:
+        Reply: Text and structured details for the same issue, including its author.
+    """
+
+    return _issue_detail(_issue_value(issue), opened_by)
+
+
+def _issue_detail(issue: results.Issue, opened_by: str) -> Reply:
     return Reply(
-        f"#{issue.number} {issue.title}\nstate: {issue.state}\n"
-        f"labels: {', '.join(issue.labels)}\ncomments: {issue.comments}\nopened by: "
-        f"{opened_by}",
-        results.IssueDetail(**_issue_value(issue), opened_by=opened_by),
+        f"#{issue['number']} {issue['title']}\nstate: {issue['state']}\n"
+        f"labels: {', '.join(issue['labels'])}\ncomments: {issue['comments']}\n"
+        f"opened by: {opened_by}",
+        results.IssueDetail(**issue, opened_by=opened_by),
     )
 
 
@@ -296,9 +308,14 @@ def _issue_value(issue: IssueRecord) -> results.Issue:
 
 
 def get_issue(arguments: Arguments) -> Reply | None:
+    number = _int(arguments.get("issue_number"))
+    if devhub_large_results.is_audit_repo(arguments):
+        audit = devhub_large_results.get_issue(number)
+        if audit is None:
+            return Reply(f"Issue #{number} not found.", None)
+        return _issue_detail(audit, _pick(_PEOPLE, "issue-author", audit["number"]))
     if not _is_api(arguments):
         return None
-    number = _int(arguments.get("issue_number"))
     issue = next((issue for issue in _ISSUES if issue.number == number), None)
     if issue is None:
         return Reply(f"Issue #{number} not found.", None)

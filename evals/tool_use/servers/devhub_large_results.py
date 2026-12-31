@@ -13,6 +13,7 @@ from evals.tool_use.servers.model import Arguments, Reply
 OWNER = "acme"
 REPO = "release-audit"
 BLOCKED_ISSUES = (3003, 3017, 3033)
+_ISSUE_NUMBERS = range(3060, 3000, -1)
 _EVIDENCE = "Dependency checks, artifact signatures and rollback rehearsals recorded. " * 34
 
 
@@ -28,15 +29,23 @@ def _issue(number: int) -> results.Issue:
     )
 
 
+def is_audit_repo(arguments: Arguments) -> bool:
+    return (arguments.get("owner"), arguments.get("repo")) == (OWNER, REPO)
+
+
+def get_issue(number: int | None) -> results.Issue | None:
+    return _issue(number) if number is not None and number in _ISSUE_NUMBERS else None
+
+
 def list_issues(arguments: Arguments) -> Reply | None:
     """Return one audit page, or None for a repository handled elsewhere."""
 
-    if (arguments.get("owner"), arguments.get("repo")) != (OWNER, REPO):
+    if not is_audit_repo(arguments):
         return None
     state = arguments.get("state") or "open"
     raw_labels = arguments.get("labels")
     labels = set(raw_labels) if isinstance(raw_labels, list) else set()
-    records = [_issue(number) for number in range(3060, 3000, -1)]
+    records = [_issue(number) for number in _ISSUE_NUMBERS]
     issues = [
         issue
         for issue in records
