@@ -133,7 +133,9 @@ def result_type(
             item_keys=_item_keys(schema, wrapped) if array else (),
         )
     annotation = builder.annotation(
-        schema if "$ref" in schema else {**schema, "type": "object"}, depth=0, is_root=True
+        schema if ("$ref" in schema or "anyOf" in schema) else {**schema, "type": "object"},
+        depth=0,
+        is_root=True,
     )
     fields = [
         name
@@ -147,7 +149,11 @@ def result_type(
         kind="dict",
         annotation=annotation,
         declarations=tuple(builder.declarations),
-        summary=f"a dict: {listed}{more}" if fields and "$ref" not in schema else "a dict",
+        summary=(
+            f"a dict: {listed}{more}"
+            if fields and "$ref" not in schema and "anyOf" not in schema
+            else "a dict"
+        ),
         preview=f'data["{field}"][:3]' if field else "",
         item_keys=_item_keys(schema, _properties(schema)[field]) if field else (),
     )
@@ -156,7 +162,7 @@ def result_type(
 def _array_field(schema: Mapping[str, object], fields: list[str]) -> str:
     """Show one safe literal key only when the result guarantees an array."""
     required = schema.get("required")
-    if not isinstance(required, list) or "$ref" in schema:
+    if not isinstance(required, list) or "$ref" in schema or "anyOf" in schema:
         return ""
     properties = _properties(schema)
     for key in fields:
@@ -319,6 +325,30 @@ def _short(annotation: str) -> str:
     return annotation if len(annotation) <= 60 else "a structured value"
 
 
+def _split_top_level_union(annotation: str) -> list[str]:
+    """Split a Python union annotation on top-level `` | `` without breaking brackets."""
+
+    parts: list[str] = []
+    bracket_depth = 0
+    start = 0
+    index = 0
+    length = len(annotation)
+    while index < length:
+        char = annotation[index]
+        if char == "[":
+            bracket_depth += 1
+        elif char == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif bracket_depth == 0 and annotation.startswith(" | ", index):
+            parts.append(annotation[start:index])
+            index += 3
+            start = index
+            continue
+        index += 1
+    parts.append(annotation[start:])
+    return parts
+
+
 class _Builder:
     """Translates one tool's schema into an annotation and `TypedDict` declarations."""
 
@@ -368,6 +398,8 @@ class _Builder:
             return self._resolve_ref(schema["$ref"], depth=depth, root_scope=root_scope)
         if "anyOf" in schema:
             allowed = _ROOT_ANYOF_METADATA_KEYS if is_root else _ANYOF_METADATA_KEYS
+            if is_root and schema.get("type") == "object":
+                allowed = allowed | {"type"}
             if not allowed.issuperset(schema):
                 return "Any"
             return self._any_of(schema["anyOf"], depth=depth, root_scope=root_scope)
@@ -384,7 +416,7 @@ class _Builder:
         if (
             schema.get("nullable") is True
             and result not in ("Any", "None")
-            and "None" not in result.split(" | ")
+            and "None" not in _split_top_level_union(result)
         ):
             return f"{result} | None"
         return result
@@ -407,7 +439,7 @@ class _Builder:
                 if cycles_mark is not None:
                     self._active_cycles[-1] = cycles_mark
                 return "Any"
-            parts.extend(member.split(" | "))
+            parts.extend(_split_top_level_union(member))
         return " | ".join(dict.fromkeys(parts))
 
     def _resolve_ref(self, ref: object, *, depth: int, root_scope: bool) -> str:

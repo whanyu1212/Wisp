@@ -26,7 +26,12 @@ from wisp.tools.codemode.calls import (
 )
 from wisp.tools.codemode.guidance import SCRIPT_GUIDE
 from wisp.tools.codemode.output import save_output, with_footer
-from wisp.tools.codemode.result_types import STUB_IMPORTS, ResultType, result_type
+from wisp.tools.codemode.result_types import (
+    STUB_IMPORTS,
+    ResultType,
+    _split_top_level_union,
+    result_type,
+)
 from wisp.tools.codemode.sandbox import ScriptFunction, ScriptLimits, ScriptRun, run_script
 from wisp.tools.codemode.state import ScriptState
 from wisp.tools.context import ToolContext
@@ -658,7 +663,7 @@ def _parameter_type(schema: object, *, mapping_type: str = "Mapping", depth: int
             member = _parameter_type(variant, mapping_type=mapping_type, depth=depth + 1)
             if member == "object":
                 return "object"
-            parts.extend(member.split(" | "))
+            parts.extend(_split_top_level_union(member))
         return " | ".join(dict.fromkeys(parts))
     json_type = schema.get("type")
     if isinstance(json_type, str):
@@ -673,7 +678,7 @@ def _parameter_type(schema: object, *, mapping_type: str = "Mapping", depth: int
     if (
         schema.get("nullable") is True
         and kind not in ("object", "None")
-        and "None" not in kind.split(" | ")
+        and "None" not in _split_top_level_union(kind)
     ):
         kind = f"{kind} | None"
     return kind

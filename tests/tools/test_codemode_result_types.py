@@ -760,3 +760,55 @@ def test_anyof_rollback_flattening_and_id_scope() -> None:
     assert returns.declarations == (
         "t_result = TypedDict('t_result', {'dead': Any, 'flat': str | None, 'scoped': Any})",
     )
+
+
+def test_anyof_preserves_nested_bracketed_unions() -> None:
+    schema = _wrapped(
+        {
+            "anyOf": [
+                {"type": "array", "items": {"type": ["string", "null"]}},
+                {"type": "array", "items": {"type": ["integer", "null"]}},
+            ]
+        }
+    )
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.annotation == "list[str | None] | list[int | None]"
+    ast.parse(STUB_IMPORTS + f"async def t() -> {returns.annotation}: ...\n")
+
+
+@pytest.mark.parametrize("with_type", [False, True], ids=["no-root-type", "root-type-object"])
+def test_root_anyof_object_union_preserves_typed_dicts(with_type: bool) -> None:
+    schema: dict[str, object] = {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}, "value": {"type": "integer"}},
+                "required": ["ok", "value"],
+            },
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}},
+                "required": ["ok", "error"],
+            },
+        ]
+    }
+    if with_type:
+        schema["type"] = "object"
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.kind == "dict"
+    assert returns.annotation == "t_result | t_result_1"
+    assert returns.declarations == (
+        "t_result = TypedDict('t_result', {'ok': bool, 'value': int})",
+        "t_result_1 = TypedDict('t_result_1', {'ok': bool, 'error': str})",
+    )
+    ast.parse(
+        STUB_IMPORTS
+        + "\n".join(returns.declarations)
+        + f"\nasync def t() -> {returns.annotation}: ...\n"
+    )
