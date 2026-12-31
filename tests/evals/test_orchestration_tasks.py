@@ -38,6 +38,7 @@ def test_tasks_are_opt_in() -> None:
         "mcp-service-alerts",
         "mcp-large-result-filter",
         "mcp-session-reuse",
+        "mcp-typed-incidents",
     }
     assert all(task.definition.opt_in for task in _TASKS.values())
 
