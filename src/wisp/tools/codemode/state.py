@@ -25,7 +25,13 @@ def _key(key: object) -> str:
 
 
 def _json_copy(value: object, depth: int = 0) -> JsonValue:
-    """Validate strict JSON and copy it at the untrusted-value boundary."""
+    """Validate JSON and copy it, converting plain tuples to lists.
+
+    Plain ``tuple`` values become JSON arrays so Python idioms like
+    ``sorted([(id, service, handle) ...])`` persist without a retry, while
+    ``tuple`` subclasses (such as ``NamedTuple``) and other non-JSON types
+    still raise ``ValueError``.
+    """
 
     if value is None or isinstance(value, (str, bool, int)):
         return value
@@ -33,17 +39,19 @@ def _json_copy(value: object, depth: int = 0) -> JsonValue:
         if not math.isfinite(value):
             raise ValueError("State values must contain only finite JSON numbers")
         return value
-    if isinstance(value, (dict, list)):
+    if isinstance(value, dict):
         if depth >= MAX_DEPTH:
             raise ValueError(f"State values must nest at most {MAX_DEPTH} containers")
-        if isinstance(value, list):
-            return [_json_copy(item, depth + 1) for item in value]
         copied: dict[str, JsonValue] = {}
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ValueError("State JSON objects must have string keys")
             copied[key] = _json_copy(item, depth + 1)
         return copied
+    if isinstance(value, list) or type(value) is tuple:
+        if depth >= MAX_DEPTH:
+            raise ValueError(f"State values must nest at most {MAX_DEPTH} containers")
+        return [_json_copy(item, depth + 1) for item in value]
     raise ValueError(f"State values must be JSON, got {type(value).__name__}")
 
 
@@ -136,7 +144,7 @@ class ScriptStateTransaction:
             raise RuntimeError("The script state transaction has ended")
 
     async def store(self, key: str, value: object) -> None:
-        """Stage a copied JSON value, rejecting a write that exceeds any quota."""
+        """Stage a copied JSON value (plain tuples become lists), rejecting quota overflow."""
 
         if problem := self._stage(key, value):
             raise ValueError(problem)
@@ -146,7 +154,7 @@ class ScriptStateTransaction:
 
         Args:
             key (str): Non-empty state key up to 128 UTF-8 bytes.
-            value (object): Strict JSON value to copy into staged state.
+            value (object): JSON value to copy into staged state (plain tuples become lists).
 
         Returns:
             bool: True if staged. False leaves all staged values unchanged when
