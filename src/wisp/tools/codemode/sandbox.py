@@ -459,7 +459,7 @@ _STR_ATTR_ERROR = re.compile(
     r"^error\[unresolved-attribute\]: Object of type `str` has no attribute `([^`]+)`$"
 )
 _UNKNOWN_TYPED_DICT_KEY = re.compile(
-    r"^error\[invalid-key\]: Unknown key .+ for TypedDict `([A-Za-z_][A-Za-z0-9_]*)`$"
+    r"^error\[invalid-key\]: Unknown key .+ for TypedDict `([^`]+)`$"
 )
 _MAX_STUB_LINE_CHARS = 8_192
 _MAX_HINT_KEYS = 16
@@ -554,10 +554,11 @@ def _type_error_hint(first: str, functions: Collection[str], stubs: str = "") ->
         return _NONE_SUBSCRIPT_HINT
     if stubs and (match := _UNKNOWN_TYPED_DICT_KEY.match(first)):
         typed_dict = match.group(1)
-        keys, truncated = _typed_dict_keys(stubs, typed_dict)
-        if keys:
-            suffix = ", ..." if truncated else ""
-            return f"Available keys for `{typed_dict}`: {', '.join(keys)}{suffix}."
+        if typed_dict.isidentifier():
+            keys, truncated = _typed_dict_keys(stubs, typed_dict)
+            if keys:
+                suffix = ", ..." if truncated else ""
+                return f"Available keys for `{typed_dict}`: {', '.join(keys)}{suffix}."
     return None
 
 

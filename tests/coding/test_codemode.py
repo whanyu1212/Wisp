@@ -1744,6 +1744,19 @@ def test_unknown_field_on_local_typed_dict_has_no_stub_hint(tmp_path: Path) -> N
     assert "Codemode hint:" not in result.output
 
 
+def test_unknown_field_hint_supports_unicode_tool_names(tmp_path: Path) -> None:
+    tools = _structured_tools({"id": 7, "lines": []})
+    tools.query.name = "résumé"
+
+    events, _ = _run(tmp_path, tools, [_script("(await résumé(table='o'))['missing']")])
+
+    result = _result(events)
+    assert result.is_error and "invalid-key" in result.output
+    assert "Codemode hint: Available keys for `résumé_result`:" in result.output
+    assert "id" in result.output and "lines" in result.output
+    assert tools.query.calls == []
+
+
 def test_direct_call_still_reads_text(tmp_path: Path) -> None:
     """The model's own call gets the text; the structured result reaches no event."""
 
