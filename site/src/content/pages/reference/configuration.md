@@ -165,9 +165,9 @@ reviewer restrictions still apply.
 
 | Surface | Limit or contract |
 |---|---|
-| Codemode execution | Max `200` tool calls, `2 min` wall clock (includes approval waits), `10 s` script CPU time, `128 MiB` memory, `1 MiB` combined printed + return output per script; runs in isolated `monty` process (no filesystem, network, env, or third-party imports); automatic overflow replay is disabled |
+| Codemode execution | Max `200` tool calls, `2 min` wall clock (paused while waiting on interactive approvals), `10 s` script CPU time, `128 MiB` memory, `1 MiB` combined printed + return output per script; runs in isolated `monty` process (no filesystem, network, env, or third-party imports); automatic overflow replay is disabled |
 | Codemode nested results & discovery | Nested tool results cap at `512 KiB` and `50,000` lines (marked `[result incomplete]` when truncated); structured MCP output schemas also cap at `512 KiB`. `tool_search` returns `8` results by default (max `20`); `tool_search`/`tool_describe` JSON responses cap at `16 KiB` with `omitted_fields` + JSON Pointer `schema_path` paging |
-| Codemode branch state (`store`/`try_store`/`load`/`delete`) | Max `128` keys/branch (`128`-byte UTF-8 key names), `64 KiB`/value, `256 KiB` total compact UTF-8 JSON, max `32` nested containers; transactional for state only (file/shell/MCP side effects are never rolled back); commits only when the script succeeds and saves |
+| Codemode branch state (`store`/`try_store`/`load`/`delete`) | Max `128` keys/branch (`128`-byte UTF-8 key names), `64 KiB`/value, `256 KiB` total compact UTF-8 JSON (plain tuples become lists), max `32` nested containers; transactional for state only (file/shell/MCP side effects are never rolled back); commits only when the script succeeds and saves |
 | Codemode saved output | Shares the `read_output` store (`32` outputs, `8 MiB`/output, `64 MiB` total, process-local); supports 1-indexed `offset`/`limit` or 0-indexed `character_offset`/`character_limit` |
 | Subagents (`spawn_agent`) | Up to `8` tasks per call (`4` concurrent), max `63` tool rounds per subagent, `500`-word target / `8,000`-byte report truncation cap; read-only tools only, text-only (images omitted); model usage billed to session totals |
 
