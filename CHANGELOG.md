@@ -10,7 +10,33 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.26.1 — Unreleased
+## 0.26.2 — Unreleased
+
+- **Code Mode schemas and preflight.** Generated parameter stubs now match JSON
+  schemas (`nullable`, optional union parameters, and nested `$defs`,
+  `definitions`, and `anyOf` output schemas), and `tool_search` results declare
+  their item and `details` shapes so unknown keys fail before dispatching tool
+  calls. Monty preflight runs before tool dispatch and attaches targeted hints
+  for common issues (shadowing or importing bound tools, missing stdlib imports,
+  dict methods on text results, `None` subscripting, and available `TypedDict`
+  keys on `invalid-key` errors).
+- **Code Mode execution and approvals.** Independent read-only MCP calls run in
+  parallel inside `asyncio.gather` and `gather_settled`, on-demand `mcp_call`
+  routing aligns with direct execution, queued script approvals reuse allow
+  rules granted earlier in the same script, and the script wall-clock deadline
+  pauses while waiting on an interactive approval prompt.
+- **Code Mode discovery and state.** `tool_search` keeps more medium-sized
+  schemas inline to avoid extra `tool_describe` round-trips, unknown-tool errors
+  share policy-filtered suggestions across discovery and `mcp_call`, and
+  `await store(...)` / `await try_store(...)` coerce plain Python tuples to JSON
+  lists.
+- **Compatibility.** Upgrade clients and backend together. The live RPC schema
+  and saved session formats are unchanged from 0.26.1.
+
+<!-- Keeps links to the pre-release "0.26.1 — Unreleased" heading working. -->
+<a id="0261--unreleased"></a>
+
+## 0.26.1 — 2026-12-31
 
 - **Session panel.** Working appears once in the conversation. Session no longer
   repeats the current turn, plan, recent turns or task list. Code Mode status

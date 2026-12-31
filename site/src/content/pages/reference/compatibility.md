@@ -184,6 +184,17 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.26.2 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.2`.
+The live RPC schema, session entry version 6 and event envelope version 1 are unchanged.
+Existing 0.26.1 sessions and settings need no migration.
+
+[Code Mode](../guide/mcp.md) scripts now accept plain tuples in script state (returned as lists on
+load), type-check `tool_search` items and `$defs`/`anyOf` output schemas, parallelize read-only
+MCP calls, reuse allow rules across queued script approvals, and pause script wall-clock timeouts
+during interactive approvals. See the [0.26.2 release checklist](../maintainers/releases/0.26.2-release.md).
+
 ## Wisp 0.26.1 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.1`.
