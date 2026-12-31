@@ -63,19 +63,14 @@ pub fn decision_context_visible(area: Rect) -> bool {
     area.width >= MIN_TERMINAL_WIDTH && area.height >= MIN_TERMINAL_HEIGHT
 }
 
-fn composer_height(
-    area: Rect,
-    state: &UiState,
-    layout: Option<&ComposerLayout>,
-    panel_docked: bool,
-) -> u16 {
+fn composer_height(area: Rect, state: &UiState, layout: Option<&ComposerLayout>) -> u16 {
     let padded = area.height >= 16;
     // A draft grows to half the conversation, and never past the transcript's two
     // rows and the rows around the composer.
     let ceiling = (area.height / 2)
         .min(
             area.height
-                .saturating_sub(2 + rows_around_composer(area, state, panel_docked)),
+                .saturating_sub(2 + rows_around_composer(area, state)),
         )
         .max(2);
     if editable(state) {
@@ -121,7 +116,6 @@ pub(crate) fn file_picker_area(
     state: &UiState,
     editor: &PromptEditor,
     layout_cache: &mut ComposerLayoutCache,
-    panel_docked: bool,
 ) -> Option<Rect> {
     if !decision_context_visible(area) {
         return None;
@@ -134,8 +128,7 @@ pub(crate) fn file_picker_area(
     let bottom = area
         .bottom()
         .saturating_sub(
-            composer_height(composer, state, layout, panel_docked)
-                + rows_around_composer(composer, state, panel_docked),
+            composer_height(composer, state, layout) + rows_around_composer(composer, state),
         )
         .max(area.y + 4);
     let height = (bottom - area.y).min(12);
@@ -155,7 +148,6 @@ pub(crate) fn docked_popup_area(
     editor: &PromptEditor,
     layout_cache: &mut ComposerLayoutCache,
     height: u16,
-    panel_docked: bool,
 ) -> Option<Rect> {
     if !decision_context_visible(area) {
         return None;
@@ -166,8 +158,7 @@ pub(crate) fn docked_popup_area(
     let bottom = surface
         .bottom()
         .saturating_sub(
-            composer_height(surface, state, layout, panel_docked)
-                + rows_around_composer(surface, state, panel_docked),
+            composer_height(surface, state, layout) + rows_around_composer(surface, state),
         )
         .max(surface.y + 4);
     let height = (bottom - surface.y).min(height);
@@ -528,15 +519,15 @@ pub fn render_interactive(
     let editor_is_empty = editor.text().is_empty();
     let composer_layout =
         editable(state).then(|| composer_layout_cache.layout(editor, editor_width));
-    let composer_height = composer_height(area, state, composer_layout, panel_docked);
+    let composer_height = composer_height(area, state, composer_layout);
     let status_height = status_line_height(state);
-    let strip_height = background_strip_height(area, state, panel_docked);
-    let completion_height =
-        completion.map_or(0, |view| {
-            (view.items.len().min(5) as u16).min(area.height.saturating_sub(
-                composer_height + rows_around_composer(area, state, panel_docked) + 2,
-            ))
-        });
+    let strip_height = background_strip_height(area, state);
+    let completion_height = completion.map_or(0, |view| {
+        (view.items.len().min(5) as u16).min(
+            area.height
+                .saturating_sub(composer_height + rows_around_composer(area, state) + 2),
+        )
+    });
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1375,13 +1366,10 @@ fn status_line_height(state: &UiState) -> u16 {
     u16::from(run_in_status_line(state))
 }
 
-/// One row under the composer while background processes run, on a conversation
-/// tall enough to spare it. A docked side panel lists the same processes, so the
-/// strip leaves its row to the transcript then.
-fn background_strip_height(area: Rect, state: &UiState, panel_docked: bool) -> u16 {
+/// Short terminals give this row back to the composer.
+fn background_strip_height(area: Rect, state: &UiState) -> u16 {
     u16::from(
-        !panel_docked
-            && !state.background_processes.running().is_empty()
+        !state.background_processes.running().is_empty()
             && area.height >= BACKGROUND_STRIP_MIN_HEIGHT,
     )
 }
@@ -1389,13 +1377,11 @@ fn background_strip_height(area: Rect, state: &UiState, panel_docked: bool) -> u
 /// The rows stacked against the composer: the status line above it, and the
 /// background strip and the footer below it. Popups docked above the composer and
 /// the composer's own ceiling both leave room for them.
-fn rows_around_composer(area: Rect, state: &UiState, panel_docked: bool) -> u16 {
-    status_line_height(state) + background_strip_height(area, state, panel_docked) + 1
+fn rows_around_composer(area: Rect, state: &UiState) -> u16 {
+    status_line_height(state) + background_strip_height(area, state) + 1
 }
 
-/// The strip under the composer: how many background processes run and their
-/// commands, clipped to fit, with the key that focuses them in the side panel on the
-/// right. Returns the strip's area, which a click also focuses.
+/// A count opens the task list without repeating commands from the transcript.
 fn render_background_strip(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1416,21 +1402,10 @@ fn render_background_strip(
     let hint = key.map(|key| format!("{key} open")).unwrap_or_default();
     let width = usize::from(area.width);
     let count = format!("{} background", running.len());
-    // Two columns for the dot, three for the separator, and one keeping the hint apart.
-    let room = width.saturating_sub(count.width() + hint.width() + 6);
-    let commands = running
-        .iter()
-        .map(|process| crate::reducer::background_processes::command_line(&process.command))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut left = vec![
+    let left = vec![
         Span::styled("● ", Style::default().fg(palette.secondary)),
         Span::styled(count, muted),
     ];
-    if room > 0 {
-        left.push(Span::styled(" · ", muted));
-        left.push(Span::raw(clip_columns(&commands, room)));
-    }
     let line = crate::side_panel::spread(left, vec![Span::styled(hint, muted)], width);
     frame.render_widget(Paragraph::new(line), area);
     area
@@ -6590,7 +6565,7 @@ mod tests {
         let mut height = |rows: u16| {
             let area = Rect::new(0, 0, 60, rows);
             let layout = cache.layout(&editor, composer_editor_width(area.width));
-            composer_height(area, &state, Some(layout), false)
+            composer_height(area, &state, Some(layout))
         };
         // A 21-row draft takes half the screen, until its 21 rows and two borders fit.
         assert_eq!(height(14), 7);
@@ -6601,7 +6576,7 @@ mod tests {
         let mut short = ComposerLayoutCache::default();
         let area = Rect::new(0, 0, 60, 30);
         let layout = short.layout(&PromptEditor::default(), composer_editor_width(area.width));
-        assert_eq!(composer_height(area, &state, Some(layout), false), 3);
+        assert_eq!(composer_height(area, &state, Some(layout)), 3);
     }
 
     #[test]
@@ -6615,7 +6590,7 @@ mod tests {
             let layout = cache.layout(&editor, composer_editor_width(area.width));
             // The transcript keeps two rows beside the status line and the footer.
             assert!(
-                composer_height(area, &state, Some(layout), false) + status_line_height(&state) + 3
+                composer_height(area, &state, Some(layout)) + status_line_height(&state) + 3
                     <= height,
                 "height {height}"
             );

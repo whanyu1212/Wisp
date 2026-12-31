@@ -2335,7 +2335,6 @@ fn showcase_capture_docks_panel() {
     }
     for (heading, summary) in [
         (" Changed files", "2 · +3 −1"),
-        (" Recent turns", "2"),
         (" Context", "~23%"),
         (" MCP", "2"),
         (" Skills", "2"),
@@ -4556,10 +4555,9 @@ async fn session_timeline_waterfall_shows_parallel_batches_and_subagents() {
         .transcript
         .attach_run_summary(crate::transcript::RunTotals::finished(8_000, 3));
 
-    // Initial wide render establishes docked width and shows the Turns section header.
+    // The timeline remains available without a persistent history section.
     let docked = draw(&mut ui, 152, 26);
-    row_containing(&docked, "Recent turns");
-    row_containing(&docked, "t timeline");
+    assert!(!screen_text(&docked).contains("Recent turns"));
 
     // Focus Session panel and expand (`F8` -> `f`) to open the full swimlane waterfall.
     press(&mut ui, &writer, KeyCode::F(8)).await;

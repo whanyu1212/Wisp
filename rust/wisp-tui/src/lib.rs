@@ -2059,10 +2059,6 @@ impl LiveUi {
             .flatten();
         let notice_shown_for = self.notice_shown_for();
         let motion_mode = self.motion_mode();
-        self.side_panel.activity = side_panel::Activity {
-            spinner: ui::spinner_frame_for(self.activity_frame, motion_mode),
-            elapsed: timers.run,
-        };
         // A welcome screen that went away without input, as when history loads, ends the
         // entrance; it never resumes.
         if matches!(self.logo_entrance, LogoEntrance::Playing { .. }) && !self.welcome_visible() {
@@ -2365,7 +2361,6 @@ impl LiveUi {
                     &self.state,
                     &self.editor,
                     &mut self.composer_layout_cache,
-                    panel_docked,
                 ) {
                     painted.popup = Some(area);
                     popup_rect.set(Some(area));
@@ -2399,7 +2394,6 @@ impl LiveUi {
                     &self.editor,
                     &mut self.composer_layout_cache,
                     1,
-                    panel_docked,
                 )
                 .map_or(column.width, |area| area.width);
                 self.discovery_view
@@ -2441,7 +2435,6 @@ impl LiveUi {
                     &self.editor,
                     &mut self.composer_layout_cache,
                     height,
-                    panel_docked,
                 ),
                 // The side panel lies over the right of the transcript, down to the
                 // composer, so the prompt stays in view — unless expanded, which opens
@@ -2463,7 +2456,6 @@ impl LiveUi {
                     &self.editor,
                     &mut self.composer_layout_cache,
                     column.height,
-                    panel_docked,
                 )
                 .map(side_panel::overlay_area),
                 None => ui::overlay_area(body),
@@ -4822,7 +4814,6 @@ impl LiveUi {
             return;
         };
         self.transcript_row_cache.fold_mut().set_verbosity(level);
-        self.side_panel.set_verbosity(level);
         self.transcript_viewport
             .reanchor(&self.state.transcript, &mut self.transcript_row_cache);
         self.reconcile_browse_selection();
@@ -7107,7 +7098,10 @@ impl LiveUi {
     /// none are running.
     fn show_background_processes(&mut self) {
         let processes = &self.state.background_processes;
-        if processes.running().is_empty() && processes.finished().is_empty() {
+        if processes.running().is_empty()
+            && processes.finished().is_empty()
+            && !side_panel::has_subagents(&self.state)
+        {
             self.notice = Some("No background processes are running.".into());
             self.render_pending = true;
         } else {
@@ -7981,7 +7975,6 @@ where
             };
             // `WISP_TUI_STREAM_PACING=0` shows each streamed delta as it arrives.
             live_ui.transcript_row_cache.fold_mut().set_verbosity(verbosity);
-            live_ui.side_panel.set_verbosity(verbosity);
             live_ui.state.stream_pacing =
                 std::env::var("WISP_TUI_STREAM_PACING").map_or(true, |value| value != "0");
             live_ui.stream_trace = stream_reveal::StreamTrace::from_env();

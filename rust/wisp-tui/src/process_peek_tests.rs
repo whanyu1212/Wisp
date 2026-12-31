@@ -239,6 +239,41 @@ async fn stop_asks_first() {
 }
 
 #[tokio::test]
+async fn short_task_view_keeps_stop_confirmation_visible() {
+    let (writer, mut receiver) = mpsc::channel(32);
+    let mut ui = server_running();
+    ui.state.view_status = ViewStatus::Running;
+    ui.state.codemode.snapshot = Some(std::sync::Arc::new(wisp_protocol::events::CodemodeState {
+        setting: wisp_protocol::commands::CodemodeSetting::Automatic,
+        presentation: Default::default(),
+        effective_presentation: Default::default(),
+        available: true,
+        offered: true,
+        env_setting: None,
+        mcp_tools: 1,
+        scriptable_mcp_tools: 1,
+    }));
+    let id = open_peek(&mut ui, &writer, &mut receiver).await;
+    backend(&mut ui, output_reply(&id, "running", &"output\n".repeat(8)));
+    draw_at(&mut ui, 18);
+    ui.handle_input(key(KeyCode::Char('x')), &writer, 8192)
+        .await
+        .unwrap();
+    let screen = draw_at(&mut ui, 18).join("\n");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("npm run dev") && line.contains("running")),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Stop npm run dev?") && screen.contains("y stop · n keep"),
+        "{screen}"
+    );
+    assert!(of_type(&sent(&mut receiver), "cancel_process").is_empty());
+}
+
+#[tokio::test]
 async fn esc_closes_peek_first() {
     let (writer, mut receiver) = mpsc::channel(32);
     let mut ui = server_running();
@@ -506,7 +541,7 @@ async fn expanded_output_preserves_peek() {
 }
 
 #[tokio::test]
-async fn low_dock_shows_status_without_following_output() {
+async fn dock_counts_without_polling_at_any_verbosity() {
     use crate::transcript_view::Verbosity;
     let (writer, mut receiver) = mpsc::channel(32);
     let mut ui = server_running();
@@ -517,65 +552,55 @@ async fn low_dock_shows_status_without_following_output() {
     ui.draw(&mut terminal, &connection).unwrap();
     ui.sync_side_panel(&writer, 8192).await.unwrap();
     assert!(of_type(&sent(&mut receiver), "get_process_output").is_empty());
-    assert!(
-        rows(terminal.backend().buffer())
-            .iter()
-            .any(|row| row.contains("1 active"))
-    );
-
-    ui.apply_verbosity_command(Some(Verbosity::Medium));
-    ui.sync_side_panel(&writer, 8192).await.unwrap();
-    let commands = sent(&mut receiver);
-    let read = of_type(&commands, "get_process_output")[0]["id"]
-        .as_str()
-        .unwrap();
-    backend(&mut ui, output_reply(read, "running", "verbose log"));
-    ui.apply_verbosity_command(Some(Verbosity::Low));
-    ui.sync_side_panel(&writer, 8192).await.unwrap();
-    assert!(ui.state.background_processes.peek().is_none());
+    for verbosity in [Verbosity::Low, Verbosity::Medium, Verbosity::High] {
+        ui.apply_verbosity_command(Some(verbosity));
+        ui.draw(&mut terminal, &connection).unwrap();
+        ui.sync_side_panel(&writer, 8192).await.unwrap();
+        assert!(of_type(&sent(&mut receiver), "get_process_output").is_empty());
+        assert!(ui.state.background_processes.peek().is_none());
+        let frame = rows(terminal.backend().buffer());
+        assert!(frame.iter().any(|row| row.contains("1 background")));
+        assert!(!frame.iter().any(|row| row.contains("Background tasks")));
+    }
     process_ended(&mut ui, "server", "npm run dev");
     ui.draw(&mut terminal, &connection).unwrap();
     let frame = rows(terminal.backend().buffer());
     assert!(
-        frame
-            .iter()
-            .any(|row| row.contains("Finished") && row.contains("1 ended"))
-    );
-    assert!(
         !frame
             .iter()
-            .any(|row| row.contains("verbose log") || row.contains("Expand output"))
+            .any(|row| row.contains("1 background") || row.contains("Finished"))
+    );
+    ui.show_background_processes();
+    ui.draw(&mut terminal, &connection).unwrap();
+    assert!(
+        rows(terminal.backend().buffer())
+            .iter()
+            .any(|row| row.contains("1 ended"))
     );
 }
 
 #[tokio::test]
-async fn docked_output_keeps_composer() {
+async fn requested_output_returns_to_task_list_then_composer() {
     let (writer, mut receiver) = mpsc::channel(32);
     let mut ui = server_running();
     ui.mouse_enabled = true;
-    ui.side_panel
-        .set_verbosity(crate::transcript_view::Verbosity::Medium);
+    let id = open_peek(&mut ui, &writer, &mut receiver).await;
     let mut terminal = Terminal::new(TestBackend::new(180, HEIGHT)).unwrap();
     let connection = ConnectionInfo {
         backend_version: "test".into(),
     };
     ui.draw(&mut terminal, &connection).unwrap();
-    ui.sync_side_panel(&writer, 8192).await.unwrap();
-    let commands = sent(&mut receiver);
-    let id = of_type(&commands, "get_process_output")[0]["id"]
-        .as_str()
-        .unwrap();
-    backend(&mut ui, output_reply(id, "running", "1%\r99%"));
+    backend(&mut ui, output_reply(&id, "running", "1%\r99%"));
     ui.draw(&mut terminal, &connection).unwrap();
     let frame = rows(terminal.backend().buffer());
     assert!(frame.iter().any(|row| row.contains("│ 99%")));
-    assert_eq!(ui.active_overlay(), None);
+    assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
     let y = frame
         .iter()
-        .position(|row| row.contains("Expand output"))
+        .position(|row| row.contains("f expand"))
         .unwrap() as u16;
-    let x = (0..180)
-        .find(|&x| terminal.backend().buffer()[(x, y)].symbol() == "E")
+    let x = (140..180)
+        .find(|&x| terminal.backend().buffer()[(x, y)].symbol() == "f")
         .unwrap();
     ui.handle_input(
         Input::Mouse(crossterm::event::MouseEvent {
@@ -595,8 +620,10 @@ async fn docked_output_keeps_composer() {
             .iter()
             .any(|row| row.contains("live · read-only"))
     );
-    // The pane was opened from the composer, including across the docking threshold.
+    // Crossing the docking threshold preserves the selected task and its output.
     draw(&mut ui);
+    press(&mut ui, &writer, &[KeyCode::Esc, KeyCode::Esc]).await;
+    assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
     ui.handle_input(key(KeyCode::Esc), &writer, 8192)
         .await
         .unwrap();

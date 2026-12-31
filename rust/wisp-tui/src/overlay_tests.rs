@@ -223,7 +223,6 @@ async fn every_overlay_preserves_background_cells_draft_and_viewport_on_close() 
                 &ui.editor,
                 &mut ui.composer_layout_cache,
                 screen.height,
-                false,
             )
             .map(side_panel::overlay_area)
         } else {
@@ -2602,6 +2601,10 @@ async fn turn_row_click_reveals_turn_and_keeps_draft() {
     let mut terminal = Terminal::new(TestBackend::new(160, 42)).unwrap();
     draw(&mut ui, &mut terminal);
     assert!(ui.side_panel.docked());
+    ui.side_panel.focus();
+    ui.side_panel.key(KeyCode::Char('t'), &ui.state);
+    ui.side_panel.key(KeyCode::Char('<'), &ui.state);
+    draw(&mut ui, &mut terminal);
     let buffer = terminal.backend().buffer();
     let panel = ui.side_panel.split(buffer.area).1;
     let row = (panel.y..panel.bottom())
@@ -2609,7 +2612,7 @@ async fn turn_row_click_reveals_turn_and_keeps_draft() {
             (panel.x..panel.right())
                 .map(|column| buffer[(column, *row)].symbol())
                 .collect::<String>()
-                .contains("first turn")
+                .contains("TURN #1")
         })
         .expect("first turn row in side panel");
 

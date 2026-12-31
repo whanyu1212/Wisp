@@ -11,13 +11,12 @@ pub(super) const MIN_PEEK_LINES: u16 = 6;
 pub(super) const MAX_PEEK_LINES: u16 = 14;
 /// What leads each peek row, so the output reads as belonging to the row above.
 const GUTTER: &str = "│ ";
-const DOCK_EXPAND: &str = "↗ Expand output";
 const BACK: &str = "Esc back";
 
 /// Only the painted expand label responds to a click.
-pub(super) fn expand_button(body: Rect, row: u16, focused: bool) -> Rect {
+pub(super) fn expand_button(body: Rect, row: u16) -> Rect {
     let gutter = GUTTER.width() as u16;
-    let width = if focused { "f expand" } else { DOCK_EXPAND }.width() as u16;
+    let width = "f expand".width() as u16;
     Rect::new(
         body.x.saturating_add(gutter),
         row,
@@ -100,13 +99,6 @@ pub(super) fn peek_lines(
         ];
         spans.extend(ui::keycap_hints("y stop · n keep", palette).spans);
         Line::from(spans)
-    } else if !panel.overlay_open() {
-        row(
-            DOCK_EXPAND.into(),
-            Style::default()
-                .fg(palette.primary)
-                .add_modifier(Modifier::BOLD),
-        )
     } else {
         let keys = if running {
             "f expand · x stop · Enter card"
@@ -117,7 +109,12 @@ pub(super) fn peek_lines(
         spans.extend(ui::keycap_hints(keys, palette).spans);
         Line::from(clip_spans(spans, width))
     };
-    lines.push(hint);
+    if panel.confirm_stop && running {
+        // Keep the decision next to the command, even when output fills the panel.
+        lines.insert(0, hint);
+    } else {
+        lines.push(hint);
+    }
     if let Some(bg) = well_bg {
         for line in &mut lines {
             for span in &mut line.spans {

@@ -121,18 +121,6 @@ struct TurnTimeline {
     spans: Vec<TimelineSpan>,
 }
 
-/// Compact summary of one turn for the `Session` side panel's `Turns` jump list.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TurnDigest {
-    pub(super) turn_number: usize,
-    pub(super) entry_id: crate::transcript::TranscriptEntryId,
-    pub(super) prompt: String,
-    pub(super) total_ms: u64,
-    pub(super) tool_calls: usize,
-    pub(super) subagents: usize,
-    pub(super) active: bool,
-}
-
 #[derive(Clone, Debug)]
 struct VisibleRow {
     key: String,
@@ -151,6 +139,7 @@ pub(super) struct TimelineState {
     scroll: Cell<usize>,
     reveal_selection: Cell<bool>,
     painted_rows: RefCell<Vec<VisibleRow>>,
+    painted_turn: Cell<Option<(Rect, crate::transcript::TranscriptEntryId)>>,
     painted_list_rect: Cell<Rect>,
     painted_list_total: Cell<usize>,
 }
@@ -163,6 +152,7 @@ impl TimelineState {
         self.collapsed_keys.clear();
         self.scroll.set(0);
         self.reveal_selection.set(true);
+        self.painted_turn.set(None);
         self.painted_rows.borrow_mut().clear();
     }
 
@@ -369,6 +359,12 @@ impl TimelineState {
                 self.scroll_by(page);
                 OverlayKey::Moved
             }
+            KeyCode::Char('g') => self
+                .painted_turn
+                .get()
+                .map_or(OverlayKey::Ignored, |(_, entry)| {
+                    OverlayKey::Open(Target::Turn(entry))
+                }),
             KeyCode::Char('<' | 'p') => {
                 let turns = collect_turns(state.transcript.entries());
                 self.step_turn(-1, turns.len())
@@ -382,6 +378,11 @@ impl TimelineState {
     }
 
     pub(super) fn click(&mut self, column: u16, row: u16) -> OverlayKey {
+        if let Some((area, entry)) = self.painted_turn.get()
+            && contains_point(area, column, row)
+        {
+            return OverlayKey::Open(Target::Turn(entry));
+        }
         let rect = self.painted_list_rect.get();
         if !contains_point(rect, column, row) {
             return OverlayKey::Ignored;
@@ -408,25 +409,16 @@ impl TimelineState {
     }
 }
 
-/// Return total turns and up to `max` newest-first turn digests for the `Session` panel.
-pub(super) fn recent_turns(state: &UiState, max: usize) -> (usize, Vec<TurnDigest>) {
+/// Use timeline numbering for the paused prompt, even before its first tool call.
+pub(super) fn approval_turn(state: &UiState) -> Option<usize> {
+    let run = state.run_progress?;
     let turns = collect_turns(state.transcript.entries());
-    let total = turns.len();
-    let newest = turns
-        .into_iter()
-        .rev()
-        .take(max)
-        .map(|turn| TurnDigest {
-            turn_number: turn.turn_number,
-            entry_id: turn.entry_id,
-            prompt: turn.prompt,
-            total_ms: turn.total_ms,
-            tool_calls: turn.tool_calls,
-            subagents: turn.subagents,
-            active: turn.active,
-        })
-        .collect();
-    (total, newest)
+    Some(
+        turns
+            .last()
+            .filter(|turn| turn.entry_id == run.prompt)
+            .map_or(turns.len() + 1, |turn| turn.turn_number),
+    )
 }
 
 pub(super) fn render(
@@ -443,6 +435,7 @@ pub(super) fn render(
         return;
     }
 
+    panel.timeline_view.borrow().painted_turn.set(None);
     let mut top_rows = PanelRows::default();
     if panel.overlay_open() || panel.expanded() {
         super::push_controls(&mut top_rows, panel, width, palette);
@@ -521,6 +514,16 @@ pub(super) fn render(
             height: header_height,
             ..body_area
         };
+        // The title and, when visible, the prompt jump to this turn.
+        let jump = Rect {
+            height: header_height.min(if wide { 2 } else { 1 }),
+            ..header_rect
+        };
+        panel
+            .timeline_view
+            .borrow()
+            .painted_turn
+            .set(Some((jump, turn.entry_id)));
         frame.render_widget(Paragraph::new(header_lines), header_rect);
 
         let after_header = Rect {
@@ -608,14 +611,14 @@ pub(super) fn render(
         };
         let hint = if wide {
             if panel.expanded() {
-                "↑↓ span · ←→ fold · Enter inspect · < > turn · f restore · Esc"
+                "↑↓ span · ←→ fold · Enter inspect · < > turn · g jump · f restore · Esc"
             } else {
-                "↑↓ span · ←→ fold · Enter inspect · < > turn · t session · Esc"
+                "↑↓ span · ←→ fold · Enter inspect · < > turn · g jump · t session · Esc"
             }
         } else if panel.expanded() {
-            "↑↓ span · ←→ fold · < > turn · f restore · Esc"
+            "↑↓ span · ←→ fold · < > turn · g jump · f restore · Esc"
         } else {
-            "↑↓ span · Enter inspect · f expand · t session"
+            "↑↓ span · g jump · f expand · t session"
         };
         frame.render_widget(Paragraph::new(ui::keycap_hints(hint, palette)), footer);
     }
@@ -643,7 +646,11 @@ fn build_header_lines(
 
     let mut summary_parts = vec![
         format!("TURN #{} TIMELINE", turn.turn_number),
-        format_duration(turn.total_ms),
+        if turn.active && turn.total_ms == 0 {
+            "running".to_owned()
+        } else {
+            format_duration(turn.total_ms)
+        },
     ];
     if turn.parallel_batches > 0 {
         let word = if turn.parallel_batches == 1 {
@@ -1963,9 +1970,10 @@ mod tests {
         let mut panel = SidePanel::default();
         panel.observe_width(150);
         panel.show(PanelMode::LiveWork);
+        panel.focus();
         panel.scroll.set(5);
 
-        assert_eq!(panel.activate(PanelAction::OpenTimeline), OverlayKey::Moved);
+        assert_eq!(panel.key(KeyCode::Char('t'), &state), OverlayKey::Moved);
         assert!(panel.timeline_active());
         assert_eq!(panel.scroll.get(), 0);
 

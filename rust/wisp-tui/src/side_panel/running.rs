@@ -1,22 +1,16 @@
-//! The Running section: active and recently finished background processes and
+//! The on-demand task list: active and recently finished background processes and
 //! subagents, each with its state, elapsed time, and latest output line.
 
 use super::*;
 use crate::script_card::{NestedHost, ScriptCallState};
 use crate::tool_cards::{ProcessDisplayState, ToolStatus};
 
-/// Active items the unfocused panel lists before the rest are counted.
-pub(super) const MAX_RUNNING_ROWS: usize = 5;
-/// Finished items the unfocused panel lists so completed work never evicts active work.
-pub(super) const MAX_FINISHED_ROWS: usize = 3;
 /// Recent nested calls shown under a running subagent.
 const MAX_SUBAGENT_NESTED_CALLS: usize = 2;
 
-/// The `Running` section's lines, its actionable rows, and the line span of an
+/// The task list's lines, its actionable rows, and the line span of an
 /// open background-process peek.
 pub(super) struct RunningRows {
-    pub(super) active: bool,
-    pub(super) open: bool,
     pub(super) lines: Vec<Line<'static>>,
     pub(super) actions: Vec<(usize, PanelAction)>,
     pub(super) peek: Option<(usize, usize)>,
@@ -39,30 +33,24 @@ struct SubagentRow<'a> {
     latest_line: Option<String>,
 }
 
-/// `Running`: active subagents and background processes with elapsed time, nested
+/// Active subagents and background processes with elapsed time, nested
 /// call previews, and live output peek, followed by finished items with their final
 /// state (`done`, `stopped`, etc.). Nothing when neither exists.
 pub(super) fn running_lines(
     state: &UiState,
     panel: &SidePanel,
-    shown_active: usize,
-    shown_finished: usize,
     peek_lines: u16,
     width: usize,
     palette: Palette,
 ) -> Option<RunningRows> {
-    let subagents = collect_subagents(state);
+    if !panel.show_processes {
+        return None;
+    }
     let running_processes = state.background_processes.running();
     let finished_processes = state.background_processes.finished();
 
-    let running_subagents: Vec<_> = subagents
-        .iter()
-        .filter(|item| !item.status.terminal())
-        .collect();
-    let finished_subagents: Vec<_> = subagents
-        .iter()
-        .filter(|item| item.status.terminal())
-        .collect();
+    let (finished_subagents, running_subagents): (Vec<_>, Vec<_>) =
+        subagent_rows(state).partition(|item| item.status.terminal());
 
     let total_running = running_subagents.len() + running_processes.len();
     let total_finished = finished_subagents.len() + finished_processes.len();
@@ -74,7 +62,6 @@ pub(super) fn running_lines(
     let command_icon = Style::default()
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
-    let quiet = panel.quiet_dock();
     let failures = finished_processes
         .iter()
         .filter(|p| {
@@ -89,19 +76,15 @@ pub(super) fn running_lines(
             .filter(|s| !matches!(s.status, ToolStatus::Done | ToolStatus::Cancelled))
             .count();
     let count = match (total_running, total_finished) {
-        (0, done) if failures > 0 => format!("{done} ended · {failures} failed"),
-        (running, _) if quiet && failures > 0 => format!("{running} active · {failures} failed"),
+        (0, done) if failures > 0 => format!("{done} total · {failures} failed"),
+        (running, _) if failures > 0 => format!("{running} active · {failures} failed"),
         (running, 0) => format!("{running} active"),
         (0, done) => format!("{done} ended"),
         (running, done) => format!("{running} active · {done} done"),
     };
     let heading = spread(
         vec![Span::styled(
-            if total_running == 0 {
-                "Finished"
-            } else {
-                "Running"
-            },
+            "Background tasks",
             Style::default()
                 .fg(if total_running == 0 {
                     palette.muted
@@ -114,24 +97,13 @@ pub(super) fn running_lines(
         width,
     );
     let mut rows = RunningRows {
-        active: total_running > 0,
-        open: panel.is_open(
-            Section::Running,
-            total_running > 0 || panel.overlay_open() || panel.peek.is_some(),
-        ),
         lines: vec![heading],
         actions: Vec::new(),
         peek: None,
         peek_confirming: false,
     };
-    if !rows.open {
-        return Some(rows);
-    }
     let lines = &mut rows.lines;
     let actions = &mut rows.actions;
-    let mut active_listed = 0usize;
-    let mut finished_listed = 0usize;
-
     // Running background processes first, numbered as `/ps` and `/kill` number them,
     // so `focus_background()` lands on the first background process.
     let peek_open = |process_id: &str| panel.peek.as_deref() == Some(process_id);
@@ -147,10 +119,6 @@ pub(super) fn running_lines(
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         });
     for (index, process) in running_processes.iter().enumerate() {
-        if active_listed >= shown_active {
-            break;
-        }
-        active_listed += 1;
         let elapsed = process
             .started_at_ms
             .and_then(|started| u64::try_from(now_ms.checked_sub(started)?).ok())
@@ -206,7 +174,7 @@ pub(super) fn running_lines(
                 palette,
             ));
             rows.peek = Some((first, lines.len() - 1));
-        } else if !quiet && let Some(latest) = process_latest_line(state, &process.process_id) {
+        } else if let Some(latest) = process_latest_line(state, &process.process_id) {
             lines.push(Line::styled(
                 format!("  {}", ui::clip_columns(&latest, width.saturating_sub(2))),
                 muted,
@@ -216,10 +184,6 @@ pub(super) fn running_lines(
 
     // Running subagents.
     for subagent in running_subagents {
-        if active_listed >= shown_active {
-            break;
-        }
-        active_listed += 1;
         let call_summary = (subagent.total_calls > 0).then(|| {
             let noun = if subagent.total_calls == 1 {
                 "call"
@@ -258,9 +222,6 @@ pub(super) fn running_lines(
             vec![Span::styled(state_label, muted)],
             width,
         ));
-        if quiet {
-            continue;
-        }
         if !subagent.recent_calls.is_empty() {
             for call in &subagent.recent_calls {
                 let (mark, mark_color, text_color) = match call.state {
@@ -295,23 +256,8 @@ pub(super) fn running_lines(
         }
     }
 
-    // In the unfocused Low dock, keep old output and process history behind /ps.
-    if quiet && rows.active {
-        if total_running > active_listed {
-            lines.push(Line::styled(
-                format!("+{} active · /ps", total_running - active_listed),
-                muted,
-            ));
-        }
-        return Some(rows);
-    }
-
     // Finished subagents from the current/latest turn.
     for subagent in finished_subagents {
-        if finished_listed >= shown_finished {
-            break;
-        }
-        finished_listed += 1;
         let (mark, color, state_word) = match subagent.status {
             ToolStatus::Done => ("✓ ", palette.success, "done"),
             ToolStatus::Cancelled => ("■ ", palette.muted, "stopped"),
@@ -337,19 +283,7 @@ pub(super) fn running_lines(
     }
 
     // Finished background processes held by the backend.
-    // Keep the watched process visible after a clean exit. Other clean exits
-    // contribute only to the dock’s count until the user focuses the panel.
-    let finished_rows = finished_processes
-        .iter()
-        .filter(|process| {
-            quiet
-                || panel.overlay_open()
-                || peek_open(&process.process_id)
-                || process.state != ProcessDisplayState::Completed
-        })
-        .take(shown_finished.saturating_sub(finished_listed));
-    for process in finished_rows {
-        finished_listed += 1;
+    for process in finished_processes {
         let (mark, color, label) = match process.state {
             ProcessDisplayState::Completed => ("✓ ", palette.success, "done".to_owned()),
             ProcessDisplayState::Cancelled => ("■ ", palette.muted, peek::outcome(process)),
@@ -384,87 +318,77 @@ pub(super) fn running_lines(
         }
     }
 
-    let unlisted = total_running.saturating_sub(active_listed)
-        + total_finished.saturating_sub(finished_listed);
-    if unlisted > 0 {
-        let suffix = if !running_processes.is_empty() || !finished_processes.is_empty() {
-            format!("+{unlisted} more · /ps")
-        } else {
-            format!("+{unlisted} more")
-        };
-        lines.push(Line::styled(suffix, muted));
-    }
     Some(rows)
+}
+
+pub(crate) fn has_subagents(state: &UiState) -> bool {
+    subagent_rows(state).next().is_some()
 }
 
 /// Collect running subagents from anywhere in the transcript, plus finished
 /// subagents from the latest turn.
-fn collect_subagents(state: &UiState) -> Vec<SubagentRow<'_>> {
+fn subagent_rows(state: &UiState) -> impl Iterator<Item = SubagentRow<'_>> {
     let entries = state.transcript.entries();
     let latest_turn_start = entries
         .iter()
         .rposition(|entry| entry.role == TranscriptRole::User)
         .unwrap_or(0);
-    let mut rows = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let Some(card) = entry.tool_card() else {
-            continue;
-        };
-        let Some(script) = card.script.as_deref() else {
-            continue;
-        };
-        if script.host != NestedHost::Subagent {
-            continue;
-        }
-        if card.status.terminal() && index < latest_turn_start {
-            continue;
-        }
-        let subject = sanitize_for_terminal(&script.subject());
-        let elapsed = if card.status.terminal() {
-            card.duration_ms
-                .map(|ms| crate::tool_cards::format_duration(u64::from(ms)))
-        } else {
-            entry.running_elapsed().map(duration)
-        };
-        let total_calls = script
-            .calls
-            .len()
-            .saturating_add(usize::try_from(script.omitted).unwrap_or(usize::MAX));
-        let recent_calls = if !card.status.terminal() {
-            let start = script.calls.len().saturating_sub(MAX_SUBAGENT_NESTED_CALLS);
-            script.calls[start..]
-                .iter()
-                .map(|call| NestedCallPreview {
-                    state: call.state,
-                    action: strip_leading_marker(&sanitize_for_terminal(
-                        &crate::transcript_view::script_call_action(card, call),
-                    )),
-                    duration: call
-                        .duration_ms
-                        .map(|ms| crate::tool_cards::format_duration(u64::from(ms))),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let latest_line = if !card.status.terminal() && recent_calls.is_empty() {
-            card.live_line()
-                .map(sanitize_for_terminal)
-                .filter(|line| !line.trim().is_empty())
-        } else {
-            None
-        };
-        rows.push(SubagentRow {
-            call_id: &card.call_id,
-            subject,
-            status: card.status,
-            elapsed,
-            total_calls,
-            recent_calls,
-            latest_line,
-        });
-    }
-    rows
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, entry)| {
+            let card = entry.tool_card()?;
+            let script = card.script.as_deref()?;
+            if script.host != NestedHost::Subagent
+                || (card.status.terminal() && index < latest_turn_start)
+            {
+                return None;
+            }
+            let subject = sanitize_for_terminal(&script.subject());
+            let elapsed = if card.status.terminal() {
+                card.duration_ms
+                    .map(|ms| crate::tool_cards::format_duration(u64::from(ms)))
+            } else {
+                entry.running_elapsed().map(duration)
+            };
+            let total_calls = script
+                .calls
+                .len()
+                .saturating_add(usize::try_from(script.omitted).unwrap_or(usize::MAX));
+            let recent_calls = if !card.status.terminal() {
+                let start = script.calls.len().saturating_sub(MAX_SUBAGENT_NESTED_CALLS);
+                script.calls[start..]
+                    .iter()
+                    .map(|call| NestedCallPreview {
+                        state: call.state,
+                        action: strip_leading_marker(&sanitize_for_terminal(
+                            &crate::transcript_view::script_call_action(card, call),
+                        )),
+                        duration: call
+                            .duration_ms
+                            .map(|ms| crate::tool_cards::format_duration(u64::from(ms))),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let latest_line = if !card.status.terminal() && recent_calls.is_empty() {
+                card.live_line()
+                    .map(sanitize_for_terminal)
+                    .filter(|line| !line.trim().is_empty())
+            } else {
+                None
+            };
+            Some(SubagentRow {
+                call_id: &card.call_id,
+                subject,
+                status: card.status,
+                elapsed,
+                total_calls,
+                recent_calls,
+                latest_line,
+            })
+        })
 }
 
 fn strip_leading_marker(text: &str) -> String {
