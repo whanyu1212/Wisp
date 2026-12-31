@@ -2175,6 +2175,12 @@ def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() 
             "res = await lookup(table='a')\nres.get('id')",
             "This value is text (`str`), not a dict.",
         ),
+        (
+            "rows: list[dict[str, dict[str, str] | None]] = []\n"
+            "filtered = [r for r in rows if r['owner'] is not None]\n"
+            "[r['owner']['handle'] for r in filtered]",
+            "This value can be `None`; narrow with `is not None` before indexing",
+        ),
     ],
     ids=[
         "shadow-tool-name",
@@ -2185,6 +2191,7 @@ def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() 
         "missing-json",
         "missing-re",
         "str-dict-get",
+        "subscript-none",
     ],
 )
 def test_monty_targeted_type_hints(code: str, expected_hint: str) -> None:

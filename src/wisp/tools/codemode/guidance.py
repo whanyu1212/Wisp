@@ -18,8 +18,8 @@ State
 When a second script needs selected IDs, use a task-specific key. In the first
 script use await store(key, ids). In the next use ids = await load(key) with
 the same key. Verify against the original rows before discarding them.
-Values are copied strict JSON. Use await delete(key) to remove a key. Keys must be
-nonempty strings up to 128 UTF-8 bytes. Limits are 128 keys, 32 nested containers,
+Values are copied JSON (plain tuples become lists). Use await delete(key) to remove a key.
+Keys must be nonempty strings up to 128 UTF-8 bytes. Limits are 128 keys, 32 nested containers,
 64 KiB per value and 256 KiB total in compact UTF-8 JSON. Invalid keys and JSON
 still raise with try_store. Failure, timeout and cancellation discard staged writes.
 Saved state survives compaction and resuming the same branch after restart. Try

@@ -443,6 +443,13 @@ _TEXT_NOT_DICT_HINT = (
     "use the named async tool function for structured results, or `json.loads(...)` only "
     "when the tool documents JSON."
 )
+_NONE_SUBSCRIPT_ERROR = (
+    "error[not-subscriptable]: Cannot subscript object of type `None` with no `__getitem__` method"
+)
+_NONE_SUBSCRIPT_HINT = (
+    "This value can be `None`; narrow with `is not None` before indexing "
+    "(filtering into a list earlier does not narrow its element type in later loops)."
+)
 _ASSIGN_TO_FUNCTION = re.compile(r"is not assignable to `def ([A-Za-z_][A-Za-z0-9_]*)\(")
 _UNRESOLVED_MODULE = re.compile(
     r"^error\[(?:unresolved-import|import-not-found)\]: Cannot resolve imported module `([^`]+)`$"
@@ -501,6 +508,8 @@ def _type_error_hint(first: str, functions: Collection[str]) -> str | None:
     if match := _STR_ATTR_ERROR.match(first):
         if match.group(1) in _TEXT_DICT_ATTRS:
             return _TEXT_NOT_DICT_HINT
+    if first == _NONE_SUBSCRIPT_ERROR:
+        return _NONE_SUBSCRIPT_HINT
     return None
 
 

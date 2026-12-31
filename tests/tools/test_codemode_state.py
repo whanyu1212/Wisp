@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import anyio
 import pytest
@@ -133,8 +134,23 @@ def test_interruption_discards_writes(ending: str) -> None:
     assert state.snapshot() == {"existing": 1, "next": True}
 
 
+class _Row(NamedTuple):
+    incident_id: str
+    service: str
+
+
 @pytest.mark.parametrize(
-    "value", [(), {1: "bad"}, float("nan"), float("inf"), {"nested": [float("-inf")]}, object()]
+    "value",
+    [
+        _Row("INC-1", "api"),
+        {(1, 2): "bad"},
+        {1, 2},
+        {1: "bad"},
+        float("nan"),
+        float("inf"),
+        {"nested": [float("-inf")]},
+        object(),
+    ],
 )
 def test_rejects_non_json(value: object) -> None:
     async def run() -> None:
@@ -146,12 +162,66 @@ def test_rejects_non_json(value: object) -> None:
     anyio.run(run)
 
 
-@pytest.mark.parametrize("value", ["(1, 2)", "{1: 'bad'}", "float('nan')", "float('inf')"])
+@pytest.mark.parametrize("value", ["{1: 'bad'}", "{1, 2}", "float('nan')", "float('inf')"])
 def test_monty_rejects_non_json(value: str) -> None:
     state = ScriptState()
     with pytest.raises(ToolError, match="JSON"):
         _run(_tool(state), f"await store('x', {value})")
     assert state.snapshot() == {}
+
+
+def test_coerces_tuples_to_json_lists() -> None:
+    nested_item = {"tags": ["a"]}
+    state = ScriptState({"initial": ((), ("x", 1))})
+    assert state.snapshot() == {"initial": [[], ["x", 1]]}
+
+    async def run() -> None:
+        transaction = state.transaction()
+        await transaction.store("rows", (("INC-1", nested_item),))
+        nested_item["tags"].append("mutated")
+        loaded = await transaction.load("rows")
+        assert loaded == [["INC-1", {"tags": ["a"]}]]
+        assert isinstance(loaded, list) and isinstance(loaded[0], list)
+        assert await transaction.try_store("pair", (1, (2, 3)))
+        assert not await transaction.try_store("too_big", ("é" * 32768,))
+        transaction.commit()
+
+    anyio.run(run)
+    assert state.snapshot()["pair"] == [1, [2, 3]]
+    assert "too_big" not in state.snapshot()
+
+
+def test_monty_stores_tuple_rows_as_lists() -> None:
+    state = ScriptState()
+    result = _run(
+        _tool(state),
+        "rows = sorted([('INC-111', 'ledger-core', 'omar'), ('INC-104', 'checkout-api', 'nina')])\n"
+        "await store('rows', rows)\n"
+        "loaded = await load('rows')\n"
+        "[type(loaded).__name__, type(loaded[0]).__name__, loaded]",
+    )
+    assert json.loads(result.text.splitlines()[0]) == [
+        "list",
+        "list",
+        [["INC-104", "checkout-api", "nina"], ["INC-111", "ledger-core", "omar"]],
+    ]
+    assert state.snapshot() == {
+        "rows": [["INC-104", "checkout-api", "nina"], ["INC-111", "ledger-core", "omar"]]
+    }
+
+
+def test_enforces_depth_limit_for_tuples() -> None:
+    async def run() -> None:
+        nested: object = None
+        for _ in range(32):
+            nested = (nested,)
+        transaction = ScriptState().transaction()
+        await transaction.store("allowed", nested)
+        with pytest.raises(ValueError, match="32 containers"):
+            await transaction.store("deep", (nested,))
+        transaction.commit()
+
+    anyio.run(run)
 
 
 def test_boundaries_copy_values() -> None:
