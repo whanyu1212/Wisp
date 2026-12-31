@@ -166,6 +166,25 @@ def test_offers_discovery_instead_of_mcp_tools(tmp_path: Path) -> None:
     assert "Drop a table" not in system and "db (2 tools)" in system
 
 
+def test_discovery_readers_are_parallel_safe(tmp_path: Path) -> None:
+    tools = _Tools()
+    registry = tools.registry()
+    session = CodingSession(
+        provider=ScriptedProvider([]),
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=registry,
+        tool_context=ToolContext(cwd=tmp_path),
+        mcp_tool_exposure="on_demand",
+        codemode=False,
+    )
+
+    session._apply_mcp_exposure(registry.specs(), registry)  # noqa: SLF001
+
+    assert registry.execution_metadata_for(MCP_SEARCH).parallel_safe is True
+    assert registry.execution_metadata_for(MCP_DESCRIBE).parallel_safe is True
+    assert registry.execution_metadata_for(MCP_CALL).parallel_safe is False
+
+
 def _sized_catalog(tokens: int) -> _Tools:
     """Tools whose two MCP schemas come to exactly ``tokens`` estimated tokens."""
 

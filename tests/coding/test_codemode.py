@@ -723,9 +723,10 @@ def test_incomplete_through_mcp_call(tmp_path: Path) -> None:
     """A result reached through `mcp_call` gets the same budget and marker as one by name."""
 
     tools = _Tools()
+    tools.query.name = "mcp__db__read-rows"
     tools.query.reply = "q" * 5_000_000
     code = (
-        "text = await mcp_call(name='mcp__db__query', arguments={'table': 'a'})\n"
+        "text = await mcp_call(name='mcp__db__read-rows', arguments={'table': 'a'})\n"
         f"[len(text.encode()) > 100_000, text.endswith('{INCOMPLETE_MARKER}')]"
     )
 
@@ -1003,10 +1004,11 @@ def test_refused_call_is_a_settled_error(tmp_path: Path) -> None:
     """A call a script may not make comes back as an error value, recorded and never run."""
 
     tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
     code = (
         "outcomes = await gather_settled(\n"
         "    mcp__db__query(table='a'),\n"
-        "    mcp_call(name='mcp__db__drop', arguments={'table': 'users'}),\n"
+        "    mcp_call(name='mcp__db__drop-rows', arguments={'table': 'users'}),\n"
         ")\n"
         "[isinstance(outcome, RuntimeError) for outcome in outcomes]"
     )
@@ -1018,7 +1020,7 @@ def test_refused_call_is_a_settled_error(tmp_path: Path) -> None:
     assert (tools.query.calls, tools.drop.calls) == ([{"table": "a"}], [])
     refused = [call for call in _ended(events).nested_calls if call.is_error]
     assert [(call.target, call.failure_code) for call in refused] == [
-        ("mcp__db__drop", "approval_denied")
+        ("mcp__db__drop-rows", "approval_denied")
     ]
 
 
@@ -1444,7 +1446,7 @@ def _ended(events: Sequence[WispEvent]) -> ToolExecutionEnded:
 _AUDITED = (
     "import asyncio\n"
     "await asyncio.gather(mcp__db__query(table='a'), mcp__db__query(table='b'))\n"
-    "try:\n    await mcp_call(name='mcp__db__drop', arguments={'table': 'c'})\n"
+    "try:\n    await mcp_call(name='mcp__db__drop-rows', arguments={'table': 'c'})\n"
     "except RuntimeError:\n    pass"
 )
 
@@ -1453,6 +1455,7 @@ def test_script_calls_recorded(tmp_path: Path) -> None:
     """Every call a script made is on its result and in the session, refusals too."""
 
     tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
 
     events, provider = _run(tmp_path, tools, [_script(_AUDITED)], exposure="on_demand")
 
@@ -1462,8 +1465,8 @@ def test_script_calls_recorded(tmp_path: Path) -> None:
         ("mcp__db__query", None, {"table": "b"}, False, None),
         (
             "mcp_call",
-            "mcp__db__drop",
-            {"name": "mcp__db__drop", "arguments": {"table": "c"}},
+            "mcp__db__drop-rows",
+            {"name": "mcp__db__drop-rows", "arguments": {"table": "c"}},
             True,
             "approval_denied",
         ),
@@ -1487,10 +1490,10 @@ def test_live_events_bracket_calls(tmp_path: Path) -> None:
     """Each call starts and ends live, inside its script's own start and end."""
 
     timeline: list[WispEvent] = []
+    tools = _Tools()
+    tools.drop.name = "mcp__db__drop-rows"
 
-    events, _ = _run(
-        tmp_path, _Tools(), [_script(_AUDITED)], exposure="on_demand", timeline=timeline
-    )
+    events, _ = _run(tmp_path, tools, [_script(_AUDITED)], exposure="on_demand", timeline=timeline)
 
     position = {id(event): index for index, event in enumerate(timeline)}
     (script_start,) = [
@@ -2348,12 +2351,15 @@ def test_script_proxy_points_to_the_named_function(
     assert "mcp_call accepts only mcp__db__drop-rows." in brief
 
 
-def test_proxy_recovery_hint_in_result_variant(tmp_path: Path) -> None:
+@pytest.mark.parametrize("exposure", ["direct", "on_demand"])
+def test_proxy_recovery_hint_in_result_variant(tmp_path: Path, exposure: McpToolExposure) -> None:
     tools = _Tools()
     tools.drop.name = "mcp__db__drop-rows"
     code = """r = await result__mcp_call(name="mcp__db__query", arguments={"table":"users"})
 [r["ok"], r["retryable"], r["recovery_hint"]]"""
-    events, _ = _run(tmp_path, tools, [_script(code)], presentation="codemode_only")
+    events, _ = _run(
+        tmp_path, tools, [_script(code)], presentation="codemode_only", exposure=exposure
+    )
     ok, retryable, hint = json.loads(_result(events).output.splitlines()[0])
     assert not ok and retryable and "await mcp__db__query(" in hint
     assert "users" not in hint
@@ -2393,9 +2399,68 @@ def test_proxy_hint_grants_no_approval(tmp_path: Path) -> None:
     assert not tools.drop.calls
 
 
+@pytest.mark.parametrize("with_fallback", [True, False], ids=["mixed", "all-direct"])
+def test_on_demand_script_proxy_points_to_named_function(
+    tmp_path: Path, with_fallback: bool
+) -> None:
+    tools = _Tools()
+    if with_fallback:
+        tools.drop.name = "mcp__db__drop-rows"
+    tools.query.structured = {"count": 42}
+    tools.query.output_schema = {"type": "object", "properties": {"count": {"type": "integer"}}}
+    events, _ = _run(
+        tmp_path,
+        tools,
+        [
+            _script("await mcp_call(name='mcp__db__query', arguments={'table':'first'})"),
+            _script("data = await mcp__db__query(table='second')\ndata['count']"),
+        ],
+        exposure="on_demand",
+    )
+
+    refused, corrected = (event for event in events if isinstance(event, ToolResultReady))
+    assert refused.is_error and "await mcp__db__query(" in refused.output
+    (child,) = refused.nested_calls
+    assert (child.is_error, child.target, child.failure_code) == (
+        True,
+        None,
+        "invalid_arguments",
+    )
+    assert not corrected.is_error and corrected.output.startswith("42")
+    assert tools.query.calls == [{"table": "second"}]
+    assert not tools.drop.calls
+
+
+def test_on_demand_direct_mcp_call_still_runs_named_tool(tmp_path: Path) -> None:
+    tools = _Tools()
+    events, _ = _run(
+        tmp_path,
+        tools,
+        [
+            tool_call_stream(
+                ToolCall(
+                    call_id="call-proxy",
+                    name=MCP_CALL,
+                    arguments={"name": "mcp__db__query", "arguments": {"table": "users"}},
+                )
+            )
+        ],
+        exposure="on_demand",
+    )
+
+    (called,) = (event for event in events if isinstance(event, ToolResultReady))
+    assert (called.is_error, called.target, called.output) == (
+        False,
+        "mcp__db__query",
+        "mcp__db__query:users",
+    )
+    assert tools.query.calls == [{"table": "users"}]
+
+
 def test_result_variant_preserves_proxy_denial(tmp_path: Path) -> None:
     tools = _Tools()
-    code = """r=await result__mcp_call(name="mcp__db__drop", arguments={"table":"users"})
+    tools.drop.name = "mcp__db__drop-rows"
+    code = """r=await result__mcp_call(name="mcp__db__drop-rows", arguments={"table":"users"})
 [r["ok"],r["failure_code"],r["value"]]"""
     events, _ = _run(tmp_path, tools, [_script(code)], exposure="on_demand")
     assert _result(events).output.startswith('[false, "approval_denied", null]')

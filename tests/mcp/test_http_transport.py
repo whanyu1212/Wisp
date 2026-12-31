@@ -503,3 +503,59 @@ def test_retry_starts_fresh_after_failed_discovery(monkeypatch: MonkeyPatch, fau
 
     anyio.run(scenario)
     assert attempts == closed == 2
+
+
+def test_concurrent_read_only_http_calls_overlap(monkeypatch: MonkeyPatch) -> None:
+    both_entered = anyio.Event()
+    in_flight = 0
+    max_in_flight = 0
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal in_flight, max_in_flight
+        if request.method == "POST":
+            message = json.loads(request.content)
+            if message.get("method") == "tools/call":
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    if in_flight == 2:
+                        both_entered.set()
+                    with anyio.fail_after(2):
+                        await both_entered.wait()
+                    value = message["params"]["arguments"]["value"]
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "application/json"},
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {"content": [{"type": "text", "text": f"reply:{value}"}]},
+                        },
+                    )
+                finally:
+                    in_flight -= 1
+        return _reply(request)
+
+    _mock_http(monkeypatch, handle)
+    server = _server().model_copy(update={"tool_safety": (("echo", "read"),)})
+
+    async def scenario() -> tuple[str, str]:
+        runtime = await build_runtime(mcp_servers=(server,))
+        try:
+            tool = runtime.tools.get("mcp__fixture__echo")
+            assert runtime.tools.execution_metadata_for(tool.name).parallel_safe is True
+            context = ToolContext(cwd=Path("."))
+            results: list[str] = ["", ""]
+
+            async def invoke(index: int, value: str) -> None:
+                results[index] = (await tool.run({"value": value}, context)).text
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(invoke, 0, "first")
+                group.start_soon(invoke, 1, "second")
+            return results[0], results[1]
+        finally:
+            await runtime.aclose()
+
+    assert anyio.run(scenario) == ("reply:first", "reply:second")
+    assert max_in_flight == 2
