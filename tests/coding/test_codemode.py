@@ -2199,7 +2199,6 @@ def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() 
 @pytest.mark.parametrize(
     ("code", "expected_hint"),
     [
-        ("lookup = ['a', 'b']", "`lookup` is a pre-bound tool function; do not assign to it"),
         ("import lookup", "`lookup` is already a pre-bound async function; do not import it"),
         ("from functions import lookup", "There is no `tools` or `functions` module"),
         ("from tools import lookup", "There is no `tools` or `functions` module"),
@@ -2218,7 +2217,6 @@ def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() 
         ),
     ],
     ids=[
-        "shadow-tool-name",
         "import-bound-tool",
         "import-functions",
         "import-tools",
@@ -2235,6 +2233,21 @@ def test_monty_targeted_type_hints(code: str, expected_hint: str) -> None:
     message = str(failure.value)
     assert "Codemode hint:" in message
     assert expected_hint in message
+
+
+def test_monty_shadow_tool_assignment_hint() -> None:
+    from wisp.tools.codemode.sandbox import _type_error_message
+
+    bound_error = (
+        "error[invalid-assignment]: Object of type `list[str]` is not assignable to "
+        "`def lookup(*, table: str) -> str`\n --> main.py:1:1"
+    )
+    hinted = _type_error_message(bound_error, functions=("lookup",))
+    assert "Codemode hint:" in hinted
+    assert "`lookup` is a pre-bound tool function; do not assign to it" in hinted
+
+    unmatched = _type_error_message(bound_error, functions=("other",))
+    assert "Codemode hint:" not in unmatched
 
 
 def test_monty_runtime_str_dict_and_list_dunder_hints() -> None:
