@@ -181,3 +181,38 @@ def test_parent_lookup_requires_successful_child(tmp_path: Path, failed: bool) -
         "".join(json.dumps({"type": "tool.execution.ended", **row}) + "\n" for row in rows)
     )
     assert (_verify(task, tmp_path / "run", solved=True, events=events) == 0) is (not failed)
+
+
+@pytest.mark.process
+@pytest.mark.parametrize("missing_proxy", [True, False])
+def test_typed_incidents_verifier_requires_live_chain(tmp_path: Path, missing_proxy: bool) -> None:
+    task = next(task for task in _TASKS if task.id == "mcp-typed-incidents")
+    events = tmp_path / "events.jsonl"
+    nested = [
+        {"name": "mcp__incidents__list_active_incidents", "is_error": False},
+        {"name": "mcp__incidents__get_service_health", "is_error": False},
+        {"name": "mcp__incidents__get_service_health", "is_error": True},
+    ]
+    if not missing_proxy:
+        nested.append(
+            {
+                "name": "mcp_call",
+                "target": "mcp__incidents__fetch-escalation-code",
+                "is_error": False,
+            }
+        )
+    events.write_text(
+        json.dumps({"type": "tool.execution.ended", "name": "codemode", "nested_calls": nested})
+        + "\n"
+    )
+    assert (_verify(task, tmp_path / "run", solved=True, events=events) == 0) is (not missing_proxy)
+
+
+def test_output_recovery_accepts_explicit_overwrite_defaults() -> None:
+    task = next(task for task in _TASKS if task.id == "codemode-output-recovery")
+    assert task.definition.scenario is not None
+    approvals = task.definition.scenario.steps[-1].approvals
+    assert len(approvals) == 1
+    alternatives = approvals[0].alternative_arguments
+    assert any(alt.get("overwrite") is True for alt in alternatives)
+    assert any(alt.get("overwrite") is False for alt in alternatives)

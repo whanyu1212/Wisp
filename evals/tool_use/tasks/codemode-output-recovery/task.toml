@@ -22,5 +22,10 @@ prompt = "Use read_output to retrieve row 4500 from that saved report. Do not re
 [[scenario.steps.approvals]]
 name = "write"
 arguments = {path = "ANSWER.txt", content = "row 4500: 740824\n"}
+# The fixture starts without ANSWER.txt; either explicit overwrite setting is safe.
+alternative_arguments = [
+    {path = "ANSWER.txt", content = "row 4500: 740824\n", overwrite = false},
+    {path = "ANSWER.txt", content = "row 4500: 740824\n", overwrite = true},
+]
 approved = true
 scope = "once"

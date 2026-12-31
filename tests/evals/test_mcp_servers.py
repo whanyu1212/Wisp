@@ -144,3 +144,46 @@ def test_structured_results_through_wisp(tmp_path: Path) -> None:
     assert text.structured == {"result": text.text}
     assert isinstance(structured.structured, dict)
     assert {"name": "e2e-safari", "conclusion": "failure"} in structured.structured["check_runs"]
+
+
+def test_incidents_catalog_emits_defs_and_anyof_typed_stubs() -> None:
+    import ast
+
+    from evals.tool_use.servers.serve import build_server
+    from wisp.tools.codemode.result_types import STUB_IMPORTS, result_type
+
+    catalog = CATALOGS["incidents"]
+    assert len(catalog.tool_names) == len(set(catalog.tool_names)) == 52
+    assert "fetch-escalation-code" in catalog.tool_names
+
+    tools = {tool.name: tool for tool in catalog.tools}
+    assert tools["get_service_health"].structured is not None
+    for failing in ("legacy-proxy", "telemetry-ingestor"):
+        reply = tools["get_service_health"].structured.reply({"service": failing})
+        assert reply.value is None and "Transient" in reply.text
+    for degraded in ("checkout-api", "ledger-core", "payments-router"):
+        reply = tools["get_service_health"].structured.reply({"service": degraded})
+        assert reply.value is not None and reply.value["degraded"] is True
+
+    server = build_server("incidents", structured=True)
+    listed = anyio.run(server.list_tools)
+    by_name = {item.name: item for item in listed}
+    inc_schema = by_name["list_active_incidents"].output_schema
+    assert isinstance(inc_schema, dict)
+    assert "$defs" in inc_schema
+    # Confirm FastMCP/Pydantic emitted anyOf nullable $defs references.
+    inc_defs = inc_schema["$defs"]
+    assert isinstance(inc_defs, dict)
+    assert any(
+        isinstance(defn, dict)
+        and isinstance(defn.get("properties"), dict)
+        and "anyOf" in defn["properties"].get("owner", {})
+        for defn in inc_defs.values()
+    )
+
+    returns = result_type("list_active_incidents", inc_schema, taken=frozenset())
+    assert returns is not None
+    stub_text = STUB_IMPORTS + "\n".join(returns.declarations)
+    assert "| None" in stub_text
+    assert "Any" not in "\n".join(returns.declarations)
+    ast.parse(stub_text + f"\nasync def list_active_incidents() -> {returns.annotation}: ...\n")

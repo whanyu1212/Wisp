@@ -15,6 +15,7 @@ import hashlib
 from collections.abc import Callable, Mapping
 
 from evals.tool_use.servers.devhub import DEVHUB
+from evals.tool_use.servers.incidents import INCIDENTS
 from evals.tool_use.servers.model import Arguments, Catalog, CatalogTool, Parameter
 from evals.tool_use.servers.tracker import TRACKER
 
@@ -315,6 +316,7 @@ CATALOGS: Mapping[str, Catalog] = {
     "inventory": INVENTORY,
     **{f"inventory-{size}": _inventory(size - 2) for size in INVENTORY_SWEEP_SIZES},
     "devhub": DEVHUB,
+    "incidents": INCIDENTS,
     "tracker": TRACKER,
     "billing": _billing("billing", LIVE_TOTAL, "Live production billing system."),
     "billing-legacy": _billing(
