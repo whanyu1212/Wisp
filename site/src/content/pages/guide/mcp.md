@@ -284,7 +284,7 @@ and presentation via `/codemode` in the TUI, user-only settings (`codemode`,
 Keyword searches with `tool_search` can include `details` for the first three matches
 on each page. These include the input and output schemas, script return type and
 usage guidance. Read `required_args` and `optional_args` for declared parameter names.
-An empty list means none. For null or omitted lists, inspect the raw input schema. Wisp omits details larger than 1 KiB or
+An empty list means none. For null or omitted lists, inspect the raw input schema. Wisp omits details larger than 4 KiB or
 those that would displace a result. An empty query lists summaries only. Use
 `tool_describe` for missing details. Once you know the fields, chain dependent
 reads in one script and return only what you need.
@@ -396,7 +396,8 @@ print([name for name, count in items.items() if count == 0])
 await delete("inventory")
 ```
 
-Keep large responses local and save only IDs, counts or short summaries. For optional state,
+Keep large responses local and save only IDs, counts or short summaries. Plain Python tuples are
+stored as JSON lists (`await load(key)` returns a `list`). For optional state,
 `await try_store(key, value)` returns `True` when staged. It returns `False` without changing
 any staged value if the write would exceed 64 KiB per value, 256 KiB total or 128 keys.
 Reduce the local result and try again without repeating the tool call. Invalid keys, malformed
@@ -422,8 +423,9 @@ overflow replay for codemode so side effects are not repeated).
 - **Isolated sandbox, normal policy:** Scripts run in a separate `monty` process with no direct
   filesystem, network, environment, or third-party package access. Every child tool call goes
   through Wisp's normal policy, protected paths, plan mode, and per-call approval prompt (child
-  approvals serialize; approving codemode grants nothing to children; scripts cannot invoke
-  `codemode` or `spawn_agent`).
+  approvals serialize, interactive approvals pause the script wall-clock deadline, allow rules
+  granted earlier in a script apply to subsequent queued calls in the same script, approving
+  codemode grants nothing to children, and scripts cannot invoke `codemode` or `spawn_agent`).
 - **Full audit trail & recoverable output:** Every child call (including refused or interrupted
   calls) is saved in `nested_calls` and shown inside the TUI's script card. Oversized script output
   is saved to the shared process-local `read_output` store so the model can page through it without

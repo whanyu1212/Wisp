@@ -40,6 +40,50 @@ against the pinned [SWE-bench Pro V2 release](https://github.com/scaleapi/SWE-be
 Because this is a selected eight-task sample run once per cell, the report treats the tool-round
 deltas as preliminary guidance evidence rather than a full-suite benchmark claim.
 
+## Tool-call hardening and Code Mode hill climbing
+
+Beyond open-ended repository pilots, Wisp hardens its built-in shell, file, MCP, and Code Mode
+boundaries against concrete failure traces and pins each step with offline regressions and
+committed live baselines; see the
+[December 31, 2026 tool-hardening and Code Mode report](https://github.com/whanyu1212/Wisp/blob/main/evals/tool_use/reports/2026-12-31-tool-hardening-and-codemode.md).
+
+- **Offline reliability corpora:**
+  [`tests/tools/shell/test_reliability_corpus.py`](https://github.com/whanyu1212/Wisp/blob/main/tests/tools/shell/test_reliability_corpus.py)
+  replays sanitized shell failures to verify exit classification (`empty_searches`,
+  `environment_exits`, `transport_exits`, `verification_exits`, and `unclassified_exits`), timeout
+  attribution, and pipeline failure detection without executing live commands. Companion offline
+  suites under [`tests/tools/`](https://github.com/whanyu1212/Wisp/tree/main/tests/tools) and
+  [`tests/coding/`](https://github.com/whanyu1212/Wisp/tree/main/tests/coding) verify MCP
+  argument-error tracking, Code Mode `$defs`/`anyOf`/`tool_search` `TypedDict` stubs, parallel
+  read-only fan-out, paused approval deadlines, allow-rule reuse, and transactional JSON state.
+- **Pinned Code Mode progression (`v0.26.1` → `v0.26.2`):** Across the six synthetic MCP
+  orchestration tasks (including the 52-tool `mcp-typed-incidents` catalog with FastMCP/Pydantic
+  nullable `$defs` + `anyOf` models, partial health-check failures, and hyphenated `mcp_call`
+  routing) on `openai-codex::gpt-6.3-astra` (`effort=high`, `on_demand`, `structured`, 3 reps per
+  task):
+  - **`codemode_only`:** Mean calls fell from **5.5** on the 5-task PR A+B baseline
+    ([`2026-12-31-codemode-pr-ab-codemode-only.json`](https://github.com/whanyu1212/Wisp/blob/main/evals/tool_use/baselines/2026-12-31-codemode-pr-ab-codemode-only.json))
+    to **4.1** at PR D+E+F
+    ([`2026-12-31-codemode-pr-def-codemode-only.json`](https://github.com/whanyu1212/Wisp/blob/main/evals/tool_use/baselines/2026-12-31-codemode-pr-def-codemode-only.json))
+    and **3.8** on `v0.26.2`
+    ([`2026-12-31-codemode-v0-26-2-codemode-only.json`](https://github.com/whanyu1212/Wisp/blob/main/evals/tool_use/baselines/2026-12-31-codemode-v0-26-2-codemode-only.json)),
+    with statistically significant call drops on 4 of 5 shared tasks and mean tokens falling from
+    **34,798** to **27,047**.
+  - **`direct_and_codemode`:** Mean calls fell from **8.7** (PR A+B) to **7.7** on `v0.26.2`
+    ([`2026-12-31-codemode-v0-26-2-direct-and-codemode.json`](https://github.com/whanyu1212/Wisp/blob/main/evals/tool_use/baselines/2026-12-31-codemode-v0-26-2-direct-and-codemode.json)),
+    with **0/20** failed scripts and **0** tool errors across all 18 runs.
+  - **Pass rate and argument discipline:** **36/36** `v0.26.2` runs passed (100% pass^1 and
+    pass^3) with **0** MCP argument errors across 452 attempts, and trace-driven fixes (`#1384`,
+    `#1385`) eliminated the tuple state `ValueError`, `tool_search` `KeyError`, and
+    `None`-subscript failures seen at PR D+E+F.
+
+Run the offline shell reliability and Code Mode suites locally (no credentials required):
+
+```bash
+uv run pytest tests/tools/shell/test_reliability_corpus.py
+uv run pytest tests/tools/test_codemode_state.py tests/tools/test_codemode_discovery.py tests/tools/test_codemode_result_types.py tests/coding/test_codemode.py tests/coding/test_tool_discovery.py
+```
+
 ## Interruption and fault-injection invariants
 
 Offline runtime correctness is checked independently of live model quality. In
