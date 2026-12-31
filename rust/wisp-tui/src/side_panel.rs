@@ -1,4 +1,4 @@
-//! The side panel: live work (plan, running subagents and background processes,
+//! The side panel: live work (on-demand subagents and background processes,
 //! approvals, queue, context, and foldable inventories), beside
 //! the transcript on a wide terminal or over it as an overlay opened with Ctrl+P.
 //!
@@ -16,7 +16,6 @@ use crate::reducer::UiState;
 use crate::reducer::git_diff::{GitDiff, GitDiffSnapshot};
 use crate::theme::Palette;
 use crate::transcript::TranscriptRole;
-use crate::transcript_view::Verbosity;
 use crate::ui::{self, sanitize_for_terminal};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use ratatui::Frame;
@@ -123,7 +122,6 @@ struct SlideTransition {
 /// Where the panel is and whether the reducer knows it is on screen.
 #[derive(Debug, Default)]
 pub(crate) struct SidePanel {
-    verbosity: Verbosity,
     /// Active view shown inside the panel.
     mode: PanelMode,
     /// Hidden with Ctrl+P on a terminal wide enough to dock it.
@@ -159,8 +157,6 @@ pub(crate) struct SidePanel {
     /// Active docked slide-out or slide-in transition.
     slide: Option<SlideTransition>,
     files: Option<FileSummary>,
-    /// Spinner and run time shared with the transcript's status row.
-    pub(crate) activity: Activity,
     /// The overlay's keyboard focus, when it has moved off the first row it can act
     /// on. Clamped to what the panel shows, since queues drain and files refresh.
     cursor: Option<Cursor>,
@@ -169,31 +165,22 @@ pub(crate) struct SidePanel {
     scroll: Cell<usize>,
     /// Reveal a new approval once, without fighting subsequent user scrolling.
     shown_approval: RefCell<Option<String>>,
-    /// The process shown under Running. The dock follows the first active process;
-    /// the focused panel follows the selection.
+    /// The process selected for output in the temporary task list.
     peek: Option<String>,
     /// Whether `x` asked to stop the peeked process and waits for `y`.
     confirm_stop: bool,
     output_view: peek::OutputView,
-    /// Return keyboard focus to the composer after a click expanded the dock.
-    output_from_dock: bool,
     /// Whether the next paint scrolls the peek that just opened into view.
     reveal_peek: Cell<bool>,
     /// Only explicit choices override the adaptive defaults.
     sections: std::collections::BTreeMap<String, bool>,
     changed_section: Option<(&'static str, bool)>,
     reveal_section: Cell<Option<Section>>,
-    /// `/ps` temporarily opens Running even when the user normally keeps it folded.
+    /// The task list is visible only on explicit request.
     show_processes: bool,
     /// Whether focus moved to the background processes since the reducer was last
     /// asked to read them.
     processes_wanted: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Activity {
-    pub spinner: &'static str,
-    pub elapsed: Option<Duration>,
 }
 
 #[derive(Clone, Debug)]
@@ -228,7 +215,6 @@ pub(crate) enum Disclosure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PanelAction {
     ToggleExpand,
-    OpenTimeline,
     Toggle(Disclosure),
     Open(Target),
 }
@@ -251,15 +237,13 @@ pub(crate) enum Section {
     /// The `[Expand]` / `[Restore]` row in Files and the timeline.
     Controls,
     Header,
-    Current,
+    Failure,
     Queue,
     Running,
     Context,
     Performance,
     Checks,
     ChangedFiles,
-    Timeline,
-    Plan,
     Mcp,
     Skills,
     Plugins,
@@ -268,19 +252,19 @@ pub(crate) enum Section {
 impl Section {
     fn key(self) -> &'static str {
         match self {
-            Self::Current => "current_turn",
             Self::Performance => "performance",
-            Self::Running => "running",
             Self::Checks => "checks",
             Self::ChangedFiles => "changed_files",
-            Self::Plan => "plan",
+
             Self::Queue => "queue",
-            Self::Timeline => "recent_turns",
+
             Self::Context => "context",
             Self::Mcp => "mcp",
             Self::Skills => "skills",
             Self::Plugins => "plugins",
-            Self::Header | Self::Controls => unreachable!("fixed rows cannot fold"),
+            Self::Running | Self::Failure | Self::Header | Self::Controls => {
+                unreachable!("fixed rows cannot fold")
+            }
         }
     }
 }
@@ -356,18 +340,17 @@ impl SidePanel {
     }
 
     fn is_open(&self, section: Section, default: bool) -> bool {
-        (section == Section::Running && self.show_processes)
-            || self.sections.get(section.key()).copied().unwrap_or(default)
+        self.sections.get(section.key()).copied().unwrap_or(default)
     }
 
     fn set_open(&mut self, section: Section, open: bool) {
-        // In the dock the watched process is independent of other sections.
-        // A focused peek, however, owns the keyboard cursor.
-        if self.overlay || section == Section::Running {
-            self.close_peek();
-        }
+        self.close_peek();
         if section == Section::Running {
-            self.show_processes = false;
+            // Folding the temporary list dismisses it without saving a preference.
+            self.show_processes = open;
+            self.cursor = None;
+            self.scroll.set(0);
+            return;
         }
         self.sections.insert(section.key().into(), open);
         self.changed_section = Some((section.key(), open));
@@ -547,17 +530,6 @@ impl SidePanel {
         std::mem::take(&mut self.processes_wanted)
     }
 
-    pub(crate) fn set_verbosity(&mut self, verbosity: Verbosity) {
-        self.verbosity = verbosity;
-        if self.quiet_dock() {
-            self.close_peek();
-        }
-    }
-
-    fn quiet_dock(&self) -> bool {
-        self.verbosity == Verbosity::Low && !self.overlay
-    }
-
     /// The peek to give the reducer, which reads its output, when the two differ. A
     /// peek whose process the panel no longer lists closes first. The reducer's own
     /// peek is the comparison, since a transcript rebuild closes it there alone.
@@ -572,29 +544,9 @@ impl SidePanel {
                     .finished()
                     .iter()
                     .any(|process| process.process_id == *process_id);
-            let closing_slide = self
-                .slide
-                .is_some_and(|slide| slide.direction == SlideDirection::Closing);
-            if !listed
-                || self.quiet_dock()
-                || (!self.visible() && !closing_slide)
-                || self.mode != PanelMode::LiveWork
-                || self.timeline_active()
-            {
+            if !listed || !self.show_processes {
                 self.close_peek();
             }
-        }
-        // Low only fetches output on demand. More detailed modes follow the first command.
-        if !self.quiet_dock()
-            && self.docked()
-            && !self.overlay
-            && self.mode == PanelMode::LiveWork
-            && !self.timeline_active()
-            && self.is_open(Section::Running, true)
-            && let Some(first) = state.background_processes.running().first()
-            && self.peek.as_ref() != Some(&first.process_id)
-        {
-            self.peek = Some(first.process_id.clone());
         }
         let reading = state
             .background_processes
@@ -604,7 +556,6 @@ impl SidePanel {
     }
 
     fn close_peek(&mut self) {
-        self.restore_output();
         self.output_view = peek::OutputView::default();
         self.peek = None;
         self.confirm_stop = false;
@@ -642,7 +593,7 @@ impl SidePanel {
         let open = self.peek.as_ref() == Some(process_id);
         match key {
             KeyCode::Char('x') if running => {
-                self.reveal_peek.set(!open);
+                self.reveal_peek.set(true);
                 self.peek = Some(process_id.clone());
                 self.confirm_stop = true;
                 Some(OverlayKey::Moved)
@@ -682,6 +633,9 @@ impl SidePanel {
             return !self.files_view.borrow().filter_active()
                 && matches!(key.code, KeyCode::Enter | KeyCode::Char('e'));
         }
+        if self.timeline_active() && key.code == KeyCode::Char('g') {
+            return true;
+        }
         key.code == KeyCode::Enter
             && !(self.mode == PanelMode::Shortcuts && self.shortcuts.borrow().filtering())
     }
@@ -706,7 +660,7 @@ impl SidePanel {
     pub(crate) fn key(&mut self, key: KeyCode, state: &UiState) -> OverlayKey {
         if self.output_view.expanded() {
             if matches!(key, KeyCode::Esc | KeyCode::Char('f')) {
-                self.restore_output();
+                self.output_view.restore();
                 return OverlayKey::Moved;
             }
             return self.output_view.key(key);
@@ -917,14 +871,6 @@ impl SidePanel {
                 self.toggle_expanded();
                 OverlayKey::Moved
             }
-            PanelAction::OpenTimeline => {
-                self.timeline_open = true;
-                self.overlay = true;
-                self.scroll.set(0);
-                self.close_peek();
-                self.show_processes = false;
-                OverlayKey::Moved
-            }
             PanelAction::Open(target) => OverlayKey::Open(target),
             PanelAction::Toggle(Disclosure::Section { section, open }) => {
                 self.set_open(section, !open);
@@ -956,13 +902,6 @@ impl SidePanel {
             && row < area.bottom()
     }
 
-    fn restore_output(&mut self) {
-        self.output_view.restore();
-        if std::mem::take(&mut self.output_from_dock) {
-            self.overlay = false;
-        }
-    }
-
     pub(crate) fn click(&mut self, column: u16, row: u16) -> OverlayKey {
         if !self.contains(column, row) {
             return OverlayKey::Ignored;
@@ -983,9 +922,8 @@ impl SidePanel {
             .is_some_and(|rect| rect.contains((column, row).into()))
         {
             if self.output_view.expanded() {
-                self.restore_output();
+                self.output_view.restore();
             } else {
-                self.output_from_dock = !self.overlay;
                 self.overlay = true;
                 self.output_view.expand();
             }
@@ -1514,8 +1452,7 @@ pub(crate) fn render(
 /// divider line (showing a subtle left edge on hover and a primary edge while dragged);
 /// an overlay is boxed so it reads as lying over the transcript.
 ///
-/// A pending decision precedes the current turn and processes. Unfinished plans
-/// and changes come before history and diagnostics.
+/// Pending decisions and actionable failures precede workspace details.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_panel(
     frame: &mut Frame<'_>,
@@ -1722,6 +1659,7 @@ fn render_panel_with_surface(
     }
 
     let docked = force_docked_surface || (panel.docked() && !panel.expanded());
+    let inner = render_codemode_footer(frame, inner, state, panel, docked, palette);
     let footer_height = usize::from(inner.height > 1);
     let body_rect = Rect {
         height: inner.height.saturating_sub(footer_height as u16),
@@ -1739,23 +1677,20 @@ fn render_panel_with_surface(
     // Use the same two columns for each disclosure marker and its body indent.
     let width = body_width.saturating_sub(2);
     let mut rows = PanelRows::new(palette);
-    let recent = timeline::recent_turns(state, reading::MAX_RECENT_TURNS);
-    // A new prompt joins the timeline only after its first response or tool call.
-    let current = state.run_progress.map(|run| {
-        recent
-            .1
-            .first()
-            .filter(|turn| turn.entry_id == run.prompt)
-            .map_or(recent.0 + 1, |turn| turn.turn_number)
-    });
-    // A decision always comes first and cannot be folded away.
-    if let Some(approval) = approval_lines(state, current, width, palette) {
-        for line in approval {
-            rows.push(line, None);
-        }
+    if let Some(approval) = approval_lines(state, width, palette) {
+        rows.lines.extend(approval);
         rows.last_open = true;
-    } else {
-        current_turn_rows(&mut rows, state, panel, current, width, palette);
+    } else if let Some((name, target)) =
+        reading::latest_failure(state, panel.is_open(Section::Checks, true))
+    {
+        let error = Style::default().fg(palette.error);
+        let failure = spread(
+            vec![Span::styled("✗ ", error), Span::raw(name)],
+            vec![Span::styled("Failed", error)],
+            body_width,
+        );
+        rows.section(Section::Failure, vec![failure]);
+        rows.action(0, PanelAction::Open(target));
     }
     let (header, branch_row) = header_lines(state, bindings, docked, width, palette);
     if !header.is_empty() {
@@ -1765,42 +1700,18 @@ fn render_panel_with_surface(
         }
     }
 
-    // With focus, as `/ps` and the background strip open it, every running/finished
-    // item is listed so each can be selected; the docked panel bounds each bucket.
-    let (shown_active, shown_finished) = if panel.overlay_open() {
-        (usize::MAX, usize::MAX)
-    } else {
-        (running::MAX_RUNNING_ROWS, running::MAX_FINISHED_ROWS)
-    };
-    let running_rows = |peek_lines| {
-        running::running_lines(
-            state,
-            panel,
-            shown_active,
-            shown_finished,
-            peek_lines,
-            width,
-            palette,
-        )
-    };
+    let running_rows =
+        |peek_lines| running::running_lines(state, panel, peek_lines, width, palette);
     let mut running = running_rows(peek::MIN_PEEK_LINES);
-    let running_open = running.as_ref().is_some_and(|r| r.open);
-    let idle = state.pending_approval.is_none()
-        && !ui::run_in_status_line(state)
-        && !running.as_ref().is_some_and(|items| items.active);
     let reserved = rows.lines.len()
         + usize::from(rows.last_open)
-        + running
-            .as_ref()
-            .map_or(0, |items| items.lines.len() + usize::from(running_open));
+        + running.as_ref().map_or(0, |items| items.lines.len() + 1);
     let workspace = workspace_rows(
         state,
         panel,
         bindings,
         width,
         palette,
-        idle,
-        recent,
         body_height.saturating_sub(reserved),
     );
 
@@ -1823,7 +1734,7 @@ fn render_panel_with_surface(
     let mut peek_span = None;
     let mut peek_confirming = false;
     if let Some(running) = running
-        && rows.disclosure(Section::Running, running.lines, running_open)
+        && rows.disclosure(Section::Running, running.lines, true)
     {
         let start = rows.current.unwrap().0;
         peek_span = running
@@ -1866,6 +1777,12 @@ fn render_panel_with_surface(
             offset = 0;
         }
     }
+    if peek_confirming && let Some((command, _)) = peek_span {
+        offset = offset
+            .min(command)
+            .max((command + 2).saturating_sub(body_height))
+            .min(max_scroll);
+    }
     panel.scroll.set(offset);
     *panel.painted.borrow_mut() = Painted {
         surface: area,
@@ -1882,7 +1799,6 @@ fn render_panel_with_surface(
                     ..row_rect
                 },
                 row_rect.y + y as u16,
-                panel.overlay_open(),
             ))
         }),
         total: rows.lines.len(),
@@ -1960,111 +1876,19 @@ fn render_panel_with_surface(
     }
 }
 
-/// Keep the same turn numbering as the timeline, including steers within a run.
-/// At idle, Recent turns already supplies the compact summary and jump target.
-fn current_turn_rows(
-    rows: &mut PanelRows,
-    state: &UiState,
-    panel: &SidePanel,
-    current: Option<usize>,
-    width: usize,
-    palette: Palette,
-) {
-    let muted = Style::default().fg(palette.muted);
-    let running = ui::run_in_status_line(state);
-    let failure = reading::latest_failure(state, panel.is_open(Section::Checks, true));
-    if !running && failure.is_none() {
-        return;
-    }
-    let number = current
-        .map(|n| vec![Span::styled(format!("#{n}"), muted)])
-        .unwrap_or_default();
-    let title = if running { "Current turn" } else { "Last turn" };
-    let open = panel.is_open(Section::Current, true);
-    let summary = if failure.is_some() && !open {
-        vec![Span::styled("Failed", Style::default().fg(palette.error))]
-    } else {
-        number
-    };
-    let header = spread(vec![heading(title, palette)], summary, width);
-    if !rows.disclosure(Section::Current, vec![header], open) {
-        return;
-    }
-    if let Some((name, target)) = failure {
-        let error = Style::default().fg(palette.error);
-        rows.push(
-            spread(
-                vec![Span::styled("✗ ", error), Span::raw(name)],
-                vec![Span::styled("Failed", error)],
-                width,
-            ),
-            Some(PanelAction::Open(target)),
-        );
-    }
-    if !running {
-        return;
-    }
-    let activity = panel.activity;
-    let (label, target) = if let Some((_, card)) = ui::active_tool(state) {
-        let action = sanitize_for_terminal(&card.action_label());
-        let detail = first_line(&card.display_arguments());
-        (
-            if card.name == "spawn_agent" {
-                action
-            } else {
-                format!("{action} {detail}")
-            },
-            Some(PanelAction::Open(Target::ToolCall(card.call_id.clone()))),
-        )
-    } else {
-        (ui::activity_phase(state), None)
-    };
-    let elapsed = activity
-        .elapsed
-        .map(|elapsed| vec![Span::styled(duration(elapsed), muted)])
-        .unwrap_or_default();
-    rows.push(
-        spread(
-            vec![
-                Span::styled(
-                    format!("{} ", activity.spinner),
-                    Style::default().fg(palette.accent),
-                ),
-                Span::styled(label, Style::default().fg(palette.foreground)),
-            ],
-            elapsed,
-            width,
-        ),
-        target,
-    );
-}
-
-/// Session sections below Running, in reading and keyboard order.
-#[allow(clippy::too_many_arguments)]
+/// Session sections in reading and keyboard order.
 fn workspace_rows(
     state: &UiState,
     panel: &SidePanel,
     bindings: &Bindings,
     width: usize,
     palette: Palette,
-    idle: bool,
-    recent: (usize, Vec<timeline::TurnDigest>),
     height: usize,
 ) -> PanelRows {
     let mut workspace = PanelRows::new(palette);
-    if let Some(plan) = plan::extract(state) {
-        let open = panel.is_open(Section::Plan, plan.done_count() < plan.total());
-        let first_step = workspace.lines.len() + usize::from(workspace.last_open) + 1;
-        let visible_steps = height.saturating_sub(first_step);
-        workspace.disclosure(
-            Section::Plan,
-            plan::plan_lines(&plan, width, visible_steps, palette),
-            open,
-        );
-    }
     checks::rows(&mut workspace, state, panel, width, palette);
     let room = height.saturating_sub(workspace.lines.len());
-    // Prefer extra path rows when there is still room for history and diagnostics.
+    // Prefer extra path rows when there is still room for diagnostics.
     let file_rows = if room >= 2 * reading::MAX_CHANGED_FILE_ROWS + 10 {
         2 * reading::MAX_CHANGED_FILE_ROWS
     } else {
@@ -2091,13 +1915,6 @@ fn workspace_rows(
             workspace.action(index, PanelAction::Open(Target::Queue));
         }
     }
-    reading::recent_turns_rows(
-        &mut workspace,
-        recent,
-        panel.is_open(Section::Timeline, idle),
-        width,
-        palette,
-    );
     reading::context_line(&mut workspace, state, panel, width, palette);
     inventory::inventory_section(&mut workspace, state, panel, width, palette);
 
@@ -2219,7 +2036,6 @@ fn header_lines(
         }
         overlay_lines
     };
-    lines.extend(codemode_line(state, width, palette));
     let mut branch_row = None;
     if let Some(branch) = state
         .context
@@ -2241,37 +2057,75 @@ fn header_lines(
     (lines, branch_row)
 }
 
-/// Whether the next prompt offers codemode, and which setting decides it. The
-/// automatic setting has no row while it leaves codemode off, which is the usual case
-/// when no MCP tool is one a script may call.
-fn codemode_line(state: &UiState, width: usize, palette: Palette) -> Option<Line<'static>> {
+/// Reserve the tabs' left margin for codemode. Floating panels and longer
+/// warnings use a separate footer row so the full warning stays readable.
+fn render_codemode_footer(
+    frame: &mut Frame<'_>,
+    mut inner: Rect,
+    state: &UiState,
+    panel: &SidePanel,
+    docked: bool,
+    palette: Palette,
+) -> Rect {
+    let tabs = crate::top_bar::tabs_area(frame.area(), panel);
+    let room = if docked {
+        tabs.x.saturating_sub(inner.x + 1).min(inner.width)
+    } else {
+        inner.width
+    };
+    let Some(line) = codemode_line(state, usize::from(room), usize::from(inner.width), palette)
+    else {
+        return inner;
+    };
+    if !docked || line.width() > usize::from(room) {
+        if inner.height <= 2 {
+            return inner;
+        }
+        inner.height -= 1;
+    }
+    let footer = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+    frame.render_widget(Paragraph::new(line), footer);
+    inner
+}
+
+/// Show the effective state before the configured setting. A warning always
+/// needs its explanation, even if it cannot share the tab row.
+fn codemode_line(
+    state: &UiState,
+    room: usize,
+    width: usize,
+    palette: Palette,
+) -> Option<Line<'static>> {
     let snapshot = state.codemode.snapshot.as_deref()?;
     let setting = crate::discovery_view::codemode_label(snapshot.setting);
-    let (text, color) = if snapshot.presentation == CodemodePresentation::CodemodeOnly {
-        if snapshot.effective_presentation == CodemodePresentation::CodemodeOnly {
-            (format!("codemode only · {setting}"), palette.muted)
-        } else {
-            (
-                "codemode only · using direct tools".to_owned(),
-                palette.warning,
-            )
+    let warning = |full: &str, compact: &str| {
+        let text = if full.width() <= width { full } else { compact };
+        Some(Line::styled(text.to_owned(), palette.warning))
+    };
+    let label = if snapshot.presentation == CodemodePresentation::CodemodeOnly {
+        if snapshot.effective_presentation != CodemodePresentation::CodemodeOnly {
+            return warning("codemode only · using direct tools", "using direct tools");
         }
+        "codemode only"
     } else if !snapshot.available && snapshot.setting == CodemodeSetting::Always {
-        (
-            format!("codemode {setting} · runtime unavailable"),
-            palette.warning,
-        )
+        return warning(
+            "codemode always · runtime unavailable",
+            "codemode unavailable",
+        );
     } else if snapshot.offered {
-        (format!("codemode on · {setting}"), palette.muted)
+        "codemode on"
     } else if snapshot.setting == CodemodeSetting::Automatic {
         return None;
     } else {
-        (format!("codemode off · {setting}"), palette.muted)
+        "codemode off"
     };
-    Some(Line::styled(
-        ui::clip_columns(&text, width),
-        Style::default().fg(color),
-    ))
+    let full = format!("{label} · {setting}");
+    let text = if full.width() <= room {
+        full
+    } else {
+        label.to_owned()
+    };
+    Some(Line::styled(text, palette.muted))
 }
 
 /// Where the active path sits in the session tree: `from turn 4 · 2
@@ -2400,12 +2254,7 @@ fn queue_lines(
 /// `Needs approval`: the call waiting on the user, how long it has waited, and what
 /// the permission mode means for it. A call missing from the transcript is named by
 /// its tool alone.
-fn approval_lines(
-    state: &UiState,
-    current: Option<usize>,
-    width: usize,
-    palette: Palette,
-) -> Option<Vec<Line<'static>>> {
+fn approval_lines(state: &UiState, width: usize, palette: Palette) -> Option<Vec<Line<'static>>> {
     let pending = state.pending_approval.as_ref()?;
     let muted = Style::default().fg(palette.muted);
     let entry = state
@@ -2459,16 +2308,15 @@ fn approval_lines(
         tool.push_span(detail);
         lines.push(tool);
     }
-    let mut paused = vec![sanitize_for_terminal(&pending.safety)];
-    paused.push(if let Some(turn) = current {
-        format!("turn #{turn} paused")
+    let paused = if let Some(turn) = timeline::approval_turn(state) {
+        format!(
+            "{} · turn #{turn} paused",
+            sanitize_for_terminal(&pending.safety)
+        )
     } else {
-        "run paused".to_owned()
-    });
-    lines.push(Line::styled(
-        ui::clip_columns(&paused.join(" · "), width),
-        muted,
-    ));
+        format!("{} · run paused", sanitize_for_terminal(&pending.safety))
+    };
+    lines.push(Line::styled(ui::clip_columns(&paused, width), muted));
     if let Some(mode) = permission_mode(state) {
         let note = if pending.grants_allowed {
             format!("permissions {mode}")
@@ -2519,9 +2367,9 @@ mod files;
 mod inventory;
 mod peek;
 mod perf;
-mod plan;
 mod reading;
 mod running;
+pub(crate) use running::has_subagents;
 mod shortcuts;
 mod terminal_output;
 mod timeline;
@@ -2878,21 +2726,23 @@ mod tests {
             .transcript
             .complete_message(3, "- [x] Inspect\n- [ ] Verify".into());
         let text = panel_text(&screen(&state, &mut panel, 180), 180);
-        let order = [
-            "Current turn",
-            "Plan",
-            "Changed files",
-            "Recent turns",
-            "Context",
-        ];
-        for pair in order.windows(2) {
-            assert!(row_of(&text, pair[0]) < row_of(&text, pair[1]), "{text}");
-        }
-        assert!(text.contains("#3") && !text.contains("────"), "{text}");
+        assert!(
+            row_of(&text, "Changed files") < row_of(&text, "Context"),
+            "{text}"
+        );
         assert_eq!(panel.current_docked_width(), 40);
-        assert!(text.contains(" Recent turns"));
         let idle = panel_text(&screen(&session(), &mut panel, 180), 180);
-        assert!(!idle.contains("Current turn") && idle.contains(" Recent turns"));
+        for view in [text, idle] {
+            for removed in [
+                "Current turn",
+                "Last turn",
+                "Plan",
+                "Recent turns",
+                "Background tasks",
+            ] {
+                assert!(!view.contains(removed), "{view}");
+            }
+        }
     }
 
     #[test]
@@ -2907,7 +2757,6 @@ mod tests {
             "M lib.rs",
             "      src",
             "? notes.md",
-            " Recent turns",
             " MCP",
         ] {
             assert!(panel.contains(expected), "{expected}\n{panel}");
@@ -2992,7 +2841,7 @@ mod tests {
         for text in [&docked, &focused] {
             for absent in [
                 "Plan",
-                "Running",
+                "Background tasks",
                 "Queue",
                 "Needs attention",
                 "Context",
@@ -3009,7 +2858,7 @@ mod tests {
     }
 
     #[test]
-    fn short_panel_shows_next_step() {
+    fn short_panel_leaves_checklists_in_the_transcript() {
         let mut state = running();
         state.transcript.complete_message(
             2,
@@ -3019,12 +2868,15 @@ mod tests {
             &screen_of_height(&state, &mut SidePanel::default(), 200, 13),
             200,
         );
-        assert!(text.contains("8 of 9"), "{text}");
-        assert!(text.contains("○ Verify tests"), "{text}");
+        assert!(!text.contains("8 of 9"), "{text}");
+        assert!(
+            !text.contains("○ Verify tests") && text.contains("Changed files"),
+            "{text}"
+        );
     }
 
     #[test]
-    fn running_leads_with_plan_and_running_items() {
+    fn task_details_are_on_demand_and_keep_subagent_navigation() {
         let mut state = running();
         state.transcript.complete_message(
             2,
@@ -3064,37 +2916,34 @@ mod tests {
         );
 
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        let focused = overlay_text(&state);
-        assert!(!docked.contains("Reading side_panel.rs"));
-        assert!(focused.contains("Reading side_panel.rs"));
-        for panel in [&docked, &focused] {
-            for expected in [
-                "Running",
-                "1  cargo watch -x test",
-                " audit side panel tests",
-                "1 call",
+        for panel in [docked, overlay_text(&state)] {
+            for removed in [
+                "Reading side_panel.rs",
+                "audit side panel tests",
+                "cargo watch",
                 "Plan",
-                "2 of 3",
-                "○ Verify tests",
+                "Background tasks",
             ] {
-                assert!(panel.contains(expected), "{expected}\n{panel}");
+                assert!(!panel.contains(removed), "{panel}");
             }
-            assert!(
-                row_of(panel, "Running") < row_of(panel, "Changed files"),
-                "{panel}"
-            );
-            assert!(
-                row_of(panel, "Plan") < row_of(panel, "Changed files"),
-                "{panel}"
-            );
-            assert!(row_of(panel, "Plan") < row_of(panel, "Context"), "{panel}");
         }
+        let focused = task_text(&state);
+        for expected in [
+            "Reading side_panel.rs",
+            "1  cargo watch -x test",
+            " audit side panel tests",
+            "1 call",
+        ] {
+            assert!(focused.contains(expected), "{expected}\n{focused}");
+        }
+        assert!(row_of(&focused, "Background tasks") < row_of(&focused, "Changed files"));
 
-        // The first child in Running is the background process;
+        // The task list opens on the first background process;
         // Down moves to the subagent and Enter opens its transcript card.
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Running);
-        panel.key(KeyCode::Down, &state);
+        panel.focus_background();
+        paint_overlay(&state, &panel);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Running);
         panel.key(KeyCode::Down, &state);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
@@ -3118,17 +2967,13 @@ mod tests {
             }))
             .unwrap(),
         );
-        let mut folded = SidePanel::default();
-        folded.set_open(Section::Current, false);
-        let text = panel_text(&screen(&state, &mut folded, 200), 200);
+        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
         assert!(
-            text.lines()
-                .any(|line| line.contains("turn") && line.contains("Failed")),
+            text.contains("Failed") && !text.contains("Current turn"),
             "{text}"
         );
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Current);
-        panel.key(KeyCode::Down, &state);
+        focus_section(&mut panel, &state, Section::Failure);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::ToolCall("push-1".into()))
@@ -3137,7 +2982,7 @@ mod tests {
         paint_overlay(&state, &panel);
         assert!(
             !panel
-                .targets(Section::Current, &state)
+                .targets(Section::Failure, &state)
                 .contains(&PanelAction::Open(Target::ToolCall("push-1".into())))
         );
     }
@@ -3517,6 +3362,53 @@ mod tests {
     }
 
     #[test]
+    fn codemode_uses_the_tab_margin_and_keeps_warnings_readable() {
+        let mut state = session();
+        state.codemode.snapshot = Some(Arc::new(wisp_protocol::events::CodemodeState {
+            setting: CodemodeSetting::Automatic,
+            presentation: Default::default(),
+            effective_presentation: Default::default(),
+            available: true,
+            offered: true,
+            env_setting: None,
+            mcp_tools: 1,
+            scriptable_mcp_tools: 1,
+        }));
+        for (width, expected) in [(None, "codemode on"), (Some(56), "codemode on · automatic")] {
+            let mut panel = SidePanel::with_preferences(width, Default::default());
+            let rows = screen(&state, &mut panel, 200);
+            assert!(
+                rows.last().unwrap().trim_end().ends_with(expected),
+                "{rows:?}"
+            );
+            assert_eq!(rows.join("\n").matches("codemode").count(), 1);
+        }
+        assert!(overlay_text(&state).contains("codemode on · automatic"));
+        let snapshot = Arc::make_mut(state.codemode.snapshot.as_mut().unwrap());
+        snapshot.setting = CodemodeSetting::Always;
+        snapshot.available = false;
+        let rows = screen(&state, &mut SidePanel::default(), 200);
+        assert!(
+            rows[rows.len() - 2].contains("codemode always · runtime unavailable"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            codemode_line(&state, 24, 24, Palette::default())
+                .unwrap()
+                .to_string(),
+            "codemode unavailable"
+        );
+        Arc::make_mut(state.codemode.snapshot.as_mut().unwrap()).presentation =
+            CodemodePresentation::CodemodeOnly;
+        assert_eq!(
+            codemode_line(&state, 24, 24, Palette::default())
+                .unwrap()
+                .to_string(),
+            "using direct tools"
+        );
+    }
+
+    #[test]
     fn presentation_row_shows_fallback() {
         use wisp_protocol::events::CodemodeState;
         for (effective, expected) in [
@@ -3540,7 +3432,7 @@ mod tests {
                 mcp_tools: 0,
                 scriptable_mcp_tools: 0,
             }));
-            let line = codemode_line(&state, 44, Palette::default()).unwrap();
+            let line = codemode_line(&state, 44, 44, Palette::default()).unwrap();
             assert_eq!(
                 line.spans
                     .iter()
@@ -3583,7 +3475,7 @@ mod tests {
         ];
         for (setting, available, offered, expected) in cases {
             let mut state = UiState::unconfigured();
-            assert!(codemode_line(&state, 44, Palette::default()).is_none());
+            assert!(codemode_line(&state, 44, 44, Palette::default()).is_none());
             state.codemode.snapshot = Some(Arc::new(CodemodeState {
                 setting,
                 presentation: Default::default(),
@@ -3594,7 +3486,7 @@ mod tests {
                 mcp_tools: 0,
                 scriptable_mcp_tools: 0,
             }));
-            let text = codemode_line(&state, 44, Palette::default()).map(|line| {
+            let text = codemode_line(&state, 44, 44, Palette::default()).map(|line| {
                 line.spans
                     .iter()
                     .map(|span| span.content.as_ref())
@@ -3672,7 +3564,8 @@ mod tests {
             assert!(warns(&screen(&state, &mut panel, 200)), "{mode:?}");
         }
         panel.show(PanelMode::LiveWork);
-        let short = screen_of_height(&state, &mut panel, 200, 10);
+        panel.set_open(Section::Context, true);
+        let short = screen_of_height(&state, &mut panel, 200, 8);
         assert!(!panel_text(&short, 200).contains("Disconnected"));
         assert!(warns(&short));
         state.mcp.error = Some("refresh failed".into());
@@ -4188,16 +4081,8 @@ mod tests {
     }
 
     #[test]
-    fn current_turn_does_not_reuse_the_previous_number_while_waiting() {
-        let panel = panel_text(
-            &screen(&awaiting_first_response(), &mut SidePanel::default(), 200),
-            200,
-        );
-        let current = panel
-            .lines()
-            .find(|row| row.contains("Current turn"))
-            .unwrap();
-        assert!(current.contains("#3"), "{panel}");
+    fn approval_counts_prompts_before_the_first_tool() {
+        assert_eq!(timeline::approval_turn(&awaiting_first_response()), Some(3));
     }
 
     #[test]
@@ -4213,15 +4098,13 @@ mod tests {
     }
 
     #[test]
-    fn current_turn_matches_the_status_line() {
+    fn active_tool_only_appears_in_status_line() {
         let rows = screen(&running(), &mut SidePanel::default(), 200);
         let panel = panel_text(&rows, 200);
         assert!(
-            panel.contains("Current turn") && panel.contains("#3"),
+            !panel.contains("Current turn") && !panel.contains("Bash git push"),
             "{panel}"
         );
-        assert!(panel.contains("Bash git push"), "{panel}");
-        assert!(!panel.contains("turn 6"), "{panel}");
         assert!(
             rows.iter()
                 .any(|row| row.contains("⠋ Bash git push -u origin fix/timeouts")),
@@ -4256,7 +4139,9 @@ mod tests {
 
         let panel = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
 
-        assert!(panel.contains("Running"), "{panel}");
+        assert!(!panel.contains("npm run dev"), "{panel}");
+        let panel = task_text(&state);
+        assert!(panel.contains("Background tasks"), "{panel}");
         assert!(panel.contains("1  npm run dev"), "{panel}");
         assert!(panel.contains("2  gh pr checks 1 --watch"), "{panel}");
         assert!(
@@ -4266,14 +4151,15 @@ mod tests {
 
         // Enter on a row opens its peek.
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Running);
-        panel.key(KeyCode::Down, &state);
+        panel.focus_background();
+        paint_overlay(&state, &panel);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Running);
         assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
         assert_eq!(panel.peek.as_deref(), Some("server"));
     }
 
     #[test]
-    fn docked_lists_only_failed_exits() {
+    fn exits_stay_available_in_the_task_list() {
         let mut state = session();
         for (process_id, exit_code) in [("lint", 0), ("tests", 1)] {
             backend(
@@ -4288,33 +4174,14 @@ mod tests {
             );
         }
 
-        // Docked, the clean exit is only counted.
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(docked.contains("Finished"), "{docked}");
-        assert!(!docked.contains("Running"), "{docked}");
-        assert!(docked.contains("2 ended"), "{docked}");
-        assert!(docked.contains("✗ make tests"), "{docked}");
+        assert!(
+            !docked.contains("Finished") && !docked.contains("Background tasks"),
+            "{docked}"
+        );
         assert!(!docked.contains("make lint"), "{docked}");
-        assert!(docked.contains("2 ended · 1 failed"), "{docked}");
-        assert!(!docked.contains("+1 more · /ps"));
-
-        // A previously watched successful command keeps its final output while
-        // the composer owns focus, even when another section opens.
-        let mut panel = SidePanel {
-            verbosity: Verbosity::Medium,
-            peek: Some("lint".into()),
-            ..Default::default()
-        };
-        let visible = panel_text(&screen(&state, &mut panel, 200), 200);
-        assert!(visible.contains("✓ make lint"), "{visible}");
-        panel.set_open(Section::Context, true);
-        let visible = panel_text(&screen(&state, &mut panel, 200), 200);
-        assert!(visible.contains("✓ make lint"), "{visible}");
-        panel.set_open(Section::Running, false);
-        assert!(panel.peek.is_none());
-
-        // Opened over the conversation, as `/ps` opens it, both are listed cleanly.
-        let focused = overlay_text(&state);
+        let focused = task_text(&state);
+        assert!(focused.contains("2 total · 1 failed"), "{focused}");
         assert!(focused.contains("✓ make lint"), "{focused}");
         assert!(focused.contains("done"), "{focused}");
         assert!(!focused.contains("[done]"), "{focused}");
@@ -4325,7 +4192,7 @@ mod tests {
     #[test]
     fn idle_panel_has_no_background() {
         let panel = panel_text(&screen(&session(), &mut SidePanel::default(), 200), 200);
-        assert!(!panel.contains("Running"), "{panel}");
+        assert!(!panel.contains("Background tasks"), "{panel}");
     }
 
     #[test]
@@ -4381,7 +4248,6 @@ mod tests {
     fn approval_leads_with_decision() {
         let state = approving();
         let mut view = SidePanel::default();
-        view.set_open(Section::Current, false);
         view.set_open(Section::Queue, true);
         let panel = panel_text(&screen(&state, &mut view, 200), 200);
         for expected in [
@@ -4412,9 +4278,20 @@ mod tests {
     }
 
     fn overlay_text(state: &UiState) -> String {
+        overlay_with_tasks(state, false)
+    }
+
+    fn task_text(state: &UiState) -> String {
+        overlay_with_tasks(state, true)
+    }
+
+    fn overlay_with_tasks(state: &UiState, tasks: bool) -> String {
         let mut panel = SidePanel::default();
         panel.observe_width(140);
         panel.toggle();
+        if tasks {
+            panel.focus_background();
+        }
         panel.sync_files(&state.git_diff);
         let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
         terminal
@@ -4505,8 +4382,7 @@ mod tests {
         };
         queue(&mut state, &["steer"], &["later"]);
         let mut panel = overlay(&state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
-        panel.key(KeyCode::Tab, &state);
+        assert_eq!(panel.focused(&state).unwrap().section, Section::Header);
         assert_eq!(
             panel.key(KeyCode::Enter, &state),
             OverlayKey::Open(Target::Tree)
@@ -4514,17 +4390,13 @@ mod tests {
         for section in [
             Section::ChangedFiles,
             Section::Queue,
-            Section::Timeline,
             Section::Context,
             Section::Mcp,
-            Section::Current,
             Section::Header,
         ] {
             panel.key(KeyCode::Tab, &state);
             assert_eq!(panel.focused(&state).unwrap().section, section);
         }
-        panel.key(KeyCode::BackTab, &state);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
         panel.key(KeyCode::BackTab, &state);
         assert_eq!(panel.focused(&state).unwrap().section, Section::Mcp);
         panel.key(KeyCode::BackTab, &state);
@@ -4554,11 +4426,11 @@ mod tests {
             .unwrap(),
         );
 
-        // The docked panel shows five and points at /ps for the rest.
         let docked = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(docked.contains("5  job 5"), "{docked}");
-        assert!(!docked.contains("job 6"), "{docked}");
-        assert!(docked.contains("+3 active · /ps"), "{docked}");
+        assert!(
+            !docked.contains("job 1") && !docked.contains("job 6"),
+            "{docked}"
+        );
 
         // Focused, every process is listed and the last one can be selected.
         let mut panel = SidePanel::default();
@@ -4592,8 +4464,7 @@ mod tests {
         );
         let mut panel = SidePanel::default();
         panel.observe_width(200);
-        panel.set_open(Section::Running, false);
-        assert_eq!(panel.take_section_change(), Some(("running", false)));
+        panel.sections.insert("running".into(), false);
         assert_eq!(panel.peek_change(&state), None);
         assert!(!panel_text(&screen(&state, &mut panel, 200), 200).contains(""));
         let snapshot = Arc::make_mut(state.mcp.snapshot.as_mut().unwrap());
@@ -4603,8 +4474,8 @@ mod tests {
         let dock = panel_text(&screen_of_height(&state, &mut panel, 200, 12), 200);
         assert!(
             !dock.contains("Needs attention")
-                && dock.contains("Current turn")
-                && dock.contains("Running"),
+                && !dock.contains("Current turn")
+                && !dock.contains("Background tasks"),
             "{dock}"
         );
         let tall = panel_text(&screen(&state, &mut panel, 200), 200);
@@ -4619,7 +4490,7 @@ mod tests {
         assert_eq!(panel.peek.as_deref(), Some("server"));
         panel.close_overlay();
         assert_eq!(panel.peek_change(&state), None);
-        assert!(!panel.is_open(Section::Running, true));
+        assert_eq!(panel.sections.get("running"), Some(&false));
         assert_eq!(panel.take_section_change(), None);
     }
 
@@ -4631,8 +4502,6 @@ mod tests {
         focus_section(&mut panel, &state, Section::Queue);
         queue(&mut state, &[], &[]);
         paint_overlay(&state, &panel);
-        assert_eq!(panel.focused(&state).unwrap().section, Section::Current);
-        panel.key(KeyCode::Tab, &state);
         assert_eq!(
             panel.focused(&state).unwrap().section,
             Section::ChangedFiles
@@ -4992,46 +4861,19 @@ mod tests {
     }
 
     #[test]
-    fn recent_turns_list_newest_first_with_jump_and_timeline_targets() {
-        let mut state = session();
-        let second_prompt = state
-            .transcript
-            .entries()
-            .iter()
-            .rfind(|entry| entry.role == TranscriptRole::User)
-            .unwrap()
-            .id;
-        state.transcript.append_prompt("third \x1b[31mturn".into());
-        let _ = state.transcript.start_message(3);
-        let _ = state.transcript.complete_message(3, "Done.".into());
-
-        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(
-            text.lines()
-                .any(|line| line.contains("Recent turns") && line.ends_with('3')),
-            "{text}"
-        );
-        assert!(text.contains("t timeline"), "{text}");
-        assert!(!text.contains('\x1b'), "{text}");
-        assert!(
-            row_of(&text, "#3 third") < row_of(&text, "#2 add a read timeout"),
-            "{text}"
-        );
-
+    fn timeline_is_available_without_a_turn_list() {
+        let state = session();
         let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Timeline);
-        panel.key(KeyCode::End, &state);
-        assert_eq!(panel.key(KeyCode::Enter, &state), OverlayKey::Moved);
+        assert!(!overlay_text(&state).contains("Recent turns"));
+        assert_eq!(panel.key(KeyCode::Char('t'), &state), OverlayKey::Moved);
         assert!(panel.timeline_active());
-
-        let mut panel = overlay(&state);
-        focus_section(&mut panel, &state, Section::Timeline);
-        panel.key(KeyCode::Down, &state);
-        panel.key(KeyCode::Down, &state);
-        assert_eq!(
-            panel.key(KeyCode::Enter, &state),
-            OverlayKey::Open(Target::Turn(second_prompt))
-        );
+        paint_overlay(&state, &panel);
+        assert!(matches!(
+            panel.key(KeyCode::Char('g'), &state),
+            OverlayKey::Open(Target::Turn(_))
+        ));
+        assert_eq!(panel.key(KeyCode::Char('t'), &state), OverlayKey::Moved);
+        assert!(!panel.timeline_active());
     }
 
     #[test]
@@ -5091,20 +4933,21 @@ mod tests {
     }
 
     #[test]
-    fn streaming_plain_text_turn_reports_running_in_turns() {
+    fn streaming_plain_text_turn_stays_in_the_timeline() {
         let mut state = UiState::new("fake".into(), None, None);
         state.transcript.append_prompt("streaming question".into());
         let _ = state.transcript.start_message(1);
         let _ = state.transcript.append_message_delta(1, "partial answer");
 
-        let text = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
+        let mut panel = SidePanel::default();
+        panel.observe_width(200);
+        panel.focus();
+        panel.key(KeyCode::Char('t'), &state);
+        let text = screen(&state, &mut panel, 200).join("\n");
         assert!(
-            text.lines()
-                .any(|line| line.contains("Recent turns") && line.ends_with('1')),
+            text.contains("TURN #1") && text.contains("running"),
             "{text}"
         );
-        assert!(text.contains("#1 streaming question"), "{text}");
-        assert!(text.contains("running"), "{text}");
     }
 
     #[test]
@@ -5162,7 +5005,9 @@ mod tests {
 
         let mut panel = SidePanel::default();
         panel.observe_width(200);
-        panel.set_verbosity(Verbosity::Medium);
+        panel.focus_background();
+        screen(&state, &mut panel, 200);
+        panel.key(KeyCode::Enter, &state);
         panel.peek_change(&state);
         assert_eq!(panel.peek.as_deref(), Some("server"));
         let short = panel_text(&screen_of_height(&state, &mut panel, 200, 16), 200);
@@ -5175,7 +5020,7 @@ mod tests {
             .count();
         assert_eq!(short_count, usize::from(peek::MIN_PEEK_LINES), "{short}");
         assert_eq!(tall_count, usize::from(peek::MAX_PEEK_LINES), "{tall}");
-        assert!(tall.contains("↗ Expand output"), "{tall}");
+        assert!(tall.contains("f expand · x stop · Enter card"), "{tall}");
         // Recessed peek well uses palette.background instead of palette.surface.
         assert_eq!(
             row_background(&panel, &state, 200, "output-row-17"),
@@ -5232,7 +5077,8 @@ mod tests {
         ));
 
         let active = panel_text(&screen(&state, &mut SidePanel::default(), 200), 200);
-        assert!(active.contains("2 calls"), "{active}");
+        assert!(!active.contains("2 calls"), "{active}");
+        assert!(task_text(&state).contains("2 calls"));
         assert!(!active.contains("Read a.rs"), "{active}");
         assert!(
             !active.contains("Searching text for “PEEK_LINES”"),
@@ -5274,6 +5120,7 @@ mod tests {
         let palette = Palette::default();
         let mut panel = SidePanel::default();
         panel.observe_width(200);
+        panel.focus_background();
         let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
         terminal
             .draw(|frame| {

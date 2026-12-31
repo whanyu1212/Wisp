@@ -1,5 +1,5 @@
 //! Live workspace dashboard sections for the `Session` side-panel tab:
-//! turn failures, context breakdown, changed files, and recent turns.
+//! turn failures, context breakdown, and changed files.
 
 use super::*;
 use crate::context_split::compact_tokens_upper;
@@ -8,7 +8,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use wisp_protocol::events::ContextSource;
 
 pub(super) const MAX_CHANGED_FILE_ROWS: usize = 5;
-pub(super) const MAX_RECENT_TURNS: usize = 4;
 
 /// Keep a failed tool visible until the next tool or prompt supersedes it.
 pub(super) fn latest_failure(state: &UiState, checks_open: bool) -> Option<(String, Target)> {
@@ -382,73 +381,6 @@ fn changed_file(
         let directory = clip_path_tail(parent, width.saturating_sub(2));
         rows.continuation(Line::styled(format!("  {directory}"), palette.muted));
     }
-}
-
-/// Newest turns from the session with tool/duration stats, clicking to jump directly to a
-/// turn or open the swimlane waterfall via `t timeline`. Hidden when no turns have run yet.
-pub(super) fn recent_turns_rows(
-    rows: &mut PanelRows,
-    recent: (usize, Vec<timeline::TurnDigest>),
-    open: bool,
-    width: usize,
-    palette: Palette,
-) {
-    let (total, turns) = recent;
-    if turns.is_empty() {
-        return;
-    }
-    let muted = Style::default().fg(palette.muted);
-    let header = spread(
-        vec![heading("Recent turns", palette)],
-        vec![Span::styled(total.to_string(), muted)],
-        width,
-    );
-    if !rows.disclosure(Section::Timeline, vec![header], open) {
-        return;
-    }
-    for (index, turn) in turns.into_iter().enumerate() {
-        let (marker, marker_color) = if turn.active {
-            ("● ", palette.warning)
-        } else if index == 0 {
-            ("● ", palette.accent)
-        } else {
-            ("  ", palette.muted)
-        };
-        let stats_text = format_turn_stats(&turn);
-        let right = if stats_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![Span::styled(stats_text, muted)]
-        };
-        let left = vec![
-            Span::styled(marker, Style::default().fg(marker_color)),
-            Span::styled(format!("#{} ", turn.turn_number), muted),
-            Span::styled(turn.prompt, Style::default().fg(palette.foreground)),
-        ];
-        rows.push(
-            spread(left, right, width),
-            Some(PanelAction::Open(Target::Turn(turn.entry_id))),
-        );
-    }
-    rows.push(
-        Line::styled("t timeline", palette.keycap()),
-        Some(PanelAction::OpenTimeline),
-    );
-}
-
-fn format_turn_stats(turn: &timeline::TurnDigest) -> String {
-    let mut parts = Vec::new();
-    if turn.subagents > 0 {
-        parts.push(format!("{} sub", turn.subagents));
-    } else if turn.tool_calls > 0 {
-        parts.push(format!("{}t", turn.tool_calls));
-    }
-    if turn.total_ms > 0 {
-        parts.push(format_duration(turn.total_ms));
-    } else if turn.active && parts.is_empty() {
-        parts.push("running".to_owned());
-    }
-    parts.join(" · ")
 }
 
 /// Sanitize and tail-clip `path` to at most `max_cols` display columns, preserving the

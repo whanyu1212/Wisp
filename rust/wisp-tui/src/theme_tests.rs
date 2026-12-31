@@ -1861,10 +1861,23 @@ async fn session_folds_survive_restart() {
             .transcript
             .append_prompt("Inspect settings".into());
         app.state.transcript.complete_message(1, "Done".into());
+        app.state.git_diff.snapshot = Some(std::sync::Arc::new(
+            crate::reducer::git_diff::GitDiffSnapshot {
+                generation: 1,
+                head: "demo".into(),
+                truncated: false,
+                files: vec![crate::reducer::git_diff::GitDiffFile {
+                    path: "settings.rs".into(),
+                    status: "modified".into(),
+                    after: "changed".into(),
+                    ..Default::default()
+                }],
+            },
+        ));
         app
     };
     let mut app = fresh();
-    assert!(text(&draw(&mut app, 180, 32)).contains(" Recent turns"));
+    assert!(text(&draw(&mut app, 180, 32)).contains(" Changed files"));
     app.handle_input(key(KeyCode::F(8)), &writer, 8192)
         .await
         .unwrap();
@@ -1874,11 +1887,11 @@ async fn session_folds_survive_restart() {
         .unwrap();
     let mut restored = fresh();
     let screen = text(&draw(&mut restored, 180, 32));
-    assert!(screen.contains(" Recent turns"));
-    assert!(!screen.contains("#1 Inspect settings"));
+    assert!(screen.contains(" Changed files"));
+    assert!(!screen.contains("settings.rs"));
     assert_eq!(
         home.document()["side_panel_sections"],
-        json!({"recent_turns": false})
+        json!({"changed_files": false})
     );
 }
 

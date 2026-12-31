@@ -130,19 +130,20 @@ Files and the timeline grow from `44` to `76` columns as space allows. Drag the 
 set a width for all views, or double-click it to restore automatic sizing. Narrower terminals
 open the panel as a `44`-column overlay.
 
-- **`Session`** shows pending approvals first, followed by the current activity, running
-  processes, unfinished plan, checks and changed files. Select a filename or its directory to open
+- **`Session`** shows pending approvals first, followed by checks and changed files.
+  Select a failed tool to inspect its transcript card. Select a filename or its directory to open
   the diff. A partial snapshot is marked, and line totals appear only when all counts are known.
-  Recent turns open when work finishes. The Context gauge shows token usage. Expand Context
+  The Context gauge shows token usage. Expand Context
   for a breakdown, or Performance for speed and cache data. Queue, MCP, Skills and Plugins
   expand independently. Loading, connection failures and warnings appear in the relevant
   section. Expand MCP for individual server states. Empty sections disappear.
   Click a heading or press `Enter` to fold or unfold it. `↑` / `↓` move between rows,
   `Tab` / `Shift+Tab` jump between sections and `←` / `→` fold or unfold the current section.
-  Wisp remembers your choices in `~/.wisp/tui.json`. `/ps` temporarily reveals background
-  processes even if you folded Running. `Ctrl+T` opens `/tree`. Press `t` (or
+  Wisp remembers your choices in `~/.wisp/tui.json`. The codemode indicator sits beside the
+  tabs when it fits. Open `/codemode` to inspect the full setting. `Ctrl+T` opens `/tree`. Press `t` (or
   expand with `f`) to open the **parallel turn and subagent swimlane waterfall timeline**, showing
   wall-clock Gantt spans for parallel tool batches, nested subagent calls, and codemode scripts.
+  Use `<` and `>` to change turns. Press `g` or click the heading to jump to that turn in the transcript.
 - **Checks** in Session tracks recognized test, lint, type-check and build commands for the
   latest turn. Select a row to open its command and retained output. When a failed command
   runs again in the same working directory, each attempt stays selectable. Only a confirmed
@@ -177,13 +178,14 @@ Output renders inline with a `local · Alt+S to attach` footer—your local runs
 the model automatically. Press `Alt+S` to attach that command's output as a `[! …]` chip on your
 next prompt (or press `Alt+S` again, or `Backspace` on an empty draft, to detach it).
 
-When the agent runs a long command in the background (`Ctrl+B` moves a running command to the
-background), it appears in the `Session` side panel (and a compact strip below the composer when the
-panel is hidden). In Low, the dock shows one row per visible running command or subagent.
-When work ends, **Finished** folds by default and shows a failure count if needed. In Medium
-and High, the dock follows the first running command’s output. At any level, open `/ps`
-(or press `↓` from an empty composer), select a process and press `Enter` to see its output.
-Click **Expand output** or press `f` in the focused peek for a read-only view of the retained output.
+Press `Ctrl+B` to move a running command to the background. While background commands run,
+Wisp shows their count below the composer when there is room, even with the panel docked.
+The current turn's activity stays above the composer. Click the count or press `↓` from an
+empty composer to open **Background tasks**. You can also use `/ps` to inspect running or
+recently ended commands and subagents. Press `Esc` to return to your draft.
+
+Select a subagent to jump to its transcript card. Select a command and press `Enter` to see
+its output. Click **f expand** or press `f` for a read-only view of the retained output.
 Use `↑` / `↓` or Page Up / Page Down to scroll, `End` to follow new output, and `Esc` to return.
 In the compact peek, `Enter` jumps to the transcript card and `x` then `y` stops the process.
 

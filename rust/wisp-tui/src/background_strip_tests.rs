@@ -119,8 +119,8 @@ fn strip_sits_under_composer() {
     let mut ui = two_running("");
     let buffer = draw(&mut ui, NARROW, HEIGHT);
     let (y, row) = strip_row(&buffer).expect("strip painted");
-    assert!(row.contains("● 2 background · npm run dev"), "{row}");
-    assert!(row.contains(", cargo watch -x test"), "{row}");
+    assert!(row.contains("● 2 background"), "{row}");
+    assert!(!row.contains("npm") && !row.contains("cargo"), "{row}");
     assert!(row.contains("↓ open"), "{row}");
     // Command text is untrusted: the escape sequence is neutralized.
     assert!(!row.contains('\u{1b}') && !row.contains('\u{7}'), "{row:?}");
@@ -129,17 +129,21 @@ fn strip_sits_under_composer() {
 }
 
 #[test]
-fn docked_panel_replaces_strip() {
+fn docked_session_keeps_only_the_count() {
     let mut ui = two_running("");
+    ui.state.view_status = ViewStatus::Running;
     let buffer = draw(&mut ui, DOCKED, HEIGHT);
-    assert_eq!(strip_row(&buffer), None, "{:#?}", rows(&buffer));
-    // The panel beside the conversation lists the same processes.
-    let rows = rows(&buffer);
+    let (y, row) = strip_row(&buffer).expect("strip below docked composer");
+    assert_eq!(y, HEIGHT - 2);
+    assert!(row.contains("↓ open"), "{row}");
+    let text = rows(&buffer).join("\n");
+    assert_eq!(text.matches("Working…").count(), 1, "{text}");
     assert!(
-        rows.iter()
-            .any(|row| row.contains("2  cargo watch -x test")),
-        "{rows:#?}"
+        !text.contains("cargo watch") && !text.contains("npm run dev"),
+        "{text}"
     );
+    list_processes(&mut ui, &[]);
+    assert!(strip_row(&draw(&mut ui, DOCKED, HEIGHT)).is_none());
 }
 
 #[test]
@@ -172,12 +176,12 @@ fn strip_hidden_without_processes() {
 }
 
 #[test]
-fn strip_clips_long_commands() {
+fn strip_never_shows_command_text() {
     let long = "x".repeat(300);
     let mut ui = ui_with("", &[("server", &long), ("tests", "cargo test")]);
     let buffer = draw(&mut ui, 60, HEIGHT);
     let (_, row) = strip_row(&buffer).expect("strip painted");
-    assert!(row.contains('…'), "{row}");
+    assert!(!row.contains("xxx") && !row.contains("cargo test"), "{row}");
     assert!(row.trim_end().ends_with("↓ open"), "{row}");
 }
 
@@ -242,20 +246,29 @@ async fn down_with_draft_edits() {
 
 #[tokio::test]
 async fn click_focuses_and_esc_keeps_draft() {
-    let mut ui = two_running("keep me");
-    let buffer = draw(&mut ui, NARROW, HEIGHT);
-    let (y, _) = strip_row(&buffer).expect("strip painted");
-    let click = Input::Mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: 4,
-        row: y,
-        modifiers: KeyModifiers::NONE,
-    });
-    press(&mut ui, click, NARROW).await;
-    assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
-    press(&mut ui, key(KeyCode::Esc), NARROW).await;
-    assert_eq!(ui.active_overlay(), None);
-    assert_eq!(ui.editor.text(), "keep me");
+    for width in [NARROW, DOCKED] {
+        let mut ui = two_running("keep me");
+        let buffer = draw(&mut ui, width, HEIGHT);
+        let (y, _) = strip_row(&buffer).expect("strip painted");
+        let click = Input::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        });
+        press(&mut ui, click, width).await;
+        assert_eq!(ui.active_overlay(), Some(OverlayKind::SidePanel));
+        let open = rows(&draw(&mut ui, width, HEIGHT)).join("\n");
+        assert!(
+            open.contains("Background tasks") && open.contains("cargo watch"),
+            "{open}"
+        );
+        press(&mut ui, key(KeyCode::Esc), width).await;
+        assert_eq!(ui.active_overlay(), None);
+        assert_eq!(ui.editor.text(), "keep me");
+        let closed = rows(&draw(&mut ui, width, HEIGHT)).join("\n");
+        assert!(!closed.contains("Background tasks") && closed.contains("2 background"));
+    }
 }
 
 #[tokio::test]
@@ -274,6 +287,30 @@ async fn ps_focuses_or_reports_none() {
         idle.notice.as_deref(),
         Some("No background processes are running.")
     );
+}
+
+#[tokio::test]
+async fn ps_can_inspect_a_subagent_without_a_background_command() {
+    let mut ui = ui_with("/ps", &[]);
+    ui.state
+        .transcript
+        .observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "review".into(),
+            name: "spawn_agent".into(),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+            arguments: serde_json::json!({"task": "review tests"}),
+        });
+    draw(&mut ui, DOCKED, HEIGHT);
+    press(&mut ui, key(KeyCode::Enter), DOCKED).await;
+    let open = rows(&draw(&mut ui, DOCKED, HEIGHT)).join("\n");
+    assert!(
+        open.contains("Background tasks") && open.contains("review tests"),
+        "{open}"
+    );
+    press(&mut ui, key(KeyCode::Enter), DOCKED).await;
+    assert_eq!(ui.active_overlay(), None);
+    let card = ui.state.transcript.tool_entry_for_call("review").unwrap();
+    assert!(ui.transcript_row_cache.fold().is_expanded(card));
 }
 
 #[tokio::test]
