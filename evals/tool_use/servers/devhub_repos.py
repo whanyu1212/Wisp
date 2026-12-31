@@ -275,7 +275,16 @@ def issues_reply(issues: Sequence[IssueRecord]) -> Reply:
 
 
 def issue_reply(issue: IssueRecord, opened_by: str) -> Reply:
-    """Format a DevHub issue record for a detail lookup."""
+    """Format a DevHub issue record for a detail lookup.
+
+    Args:
+        issue (IssueRecord): The record returned by the repository lookup.
+        opened_by (str): The login of the issue author.
+
+    Returns:
+        Reply: Text and structured details for the same issue, including its author.
+    """
+
     return _issue_detail(_issue_value(issue), opened_by)
 
 
