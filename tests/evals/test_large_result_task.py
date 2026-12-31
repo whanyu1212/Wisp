@@ -15,7 +15,37 @@ from evals.tool_use.task_definitions import select_tasks
 
 _TASK = select_tasks(ids=["mcp-large-result-filter"])[0]
 _TOOL = next(tool for tool in CATALOGS["devhub"].tools if tool.name == "list_issues")
+_DETAIL = next(tool for tool in CATALOGS["devhub"].tools if tool.name == "get_issue")
 _ARGS: dict[str, object] = {"owner": audit.OWNER, "repo": audit.REPO}
+
+
+def test_every_listed_issue_has_matching_detail() -> None:
+    assert _TOOL.structured is not None
+    assert _DETAIL.structured is not None
+    page = _TOOL.structured.reply({**_ARGS, "state": "all", "per_page": 100})
+    assert page.value is not None
+    issues = page.value["issues"]
+    assert isinstance(issues, list)
+    assert {issue["number"] for issue in issues} == set(range(3001, 3061))
+    for issue in issues:
+        args = {**_ARGS, "issue_number": issue["number"]}
+        detail = _DETAIL.structured.reply(args)
+        assert detail.value is not None, issue["number"]
+        author = detail.value["opened_by"]
+        assert isinstance(author, str) and author
+        assert detail.value == {**issue, "opened_by": author}
+        assert detail.text == _DETAIL.respond(args)
+        assert issue["title"] in detail.text
+
+
+@pytest.mark.parametrize(
+    ("repo", "number"), [(audit.REPO, 3000), (audit.REPO, 3061), ("api", 3003)]
+)
+def test_unknown_audit_issue_still_fails(repo: str, number: int) -> None:
+    assert _DETAIL.structured is not None
+    reply = _DETAIL.structured.reply({**_ARGS, "repo": repo, "issue_number": number})
+    assert reply.value is None
+    assert "not found" in reply.text
 
 
 def test_late_evidence_survives() -> None:
