@@ -2087,8 +2087,12 @@ def test_monty_import_recovery_keeps_the_module_and_explains_the_boundary() -> N
     with pytest.raises(ToolError) as failure:
         _run_tool(_tool(), "import requests")
     message = str(failure.value)
-    assert "error[unresolved-import]" in message and "requests" in message
-    assert "exposed tools" in message
+    assert message.splitlines()[0] in {
+        f"Script failed (type): error[{code}]: Cannot resolve imported module `requests`"
+        for code in ("unresolved-import", "import-not-found")
+    }
+    assert "main.py:1:8" in message
+    assert "Use exposed tools for external access." in message
 
 
 def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() -> None:
