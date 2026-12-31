@@ -76,6 +76,7 @@ from wisp.tools.command_review import (
     command_review_objection,
 )
 from wisp.tools.context import ToolContext
+from wisp.tools.discovery import unknown_tool_hint
 from wisp.tools.files.operations import EditTool, ReadTool
 from wisp.tools.policy import ToolPolicy
 from wisp.tools.progress import OutputProgress, ToolProgress
@@ -1615,15 +1616,28 @@ class ConfiguredToolExecutor:
                     ),
                 )
             registered = self._registry is not None and name in self._registry.names()
+            if registered:
+                recovery_hint = None
+            else:
+                allowed = [item.name for item in catalog.entries if self._policy.allows(item.tool)]
+                ranked = [
+                    item.name
+                    for item in catalog.search(name, limit=len(catalog.entries))
+                    if self._policy.allows(item.tool)
+                ][:3]
+                recovery_hint = unknown_tool_hint(
+                    name,
+                    allowed,
+                    ranked,
+                    fallback="Look up the exact tool name in the current catalog.",
+                )
             return _failure_outcome(
                 f"{name} is not an MCP tool available to {MCP_CALL} in this run"
                 if registered
                 else f"No MCP tool named {name} is available in this run",
                 failure_code="policy_denied" if registered else "unknown_tool",
                 retryable=not registered,
-                recovery_hint=None
-                if registered
-                else "Look up the exact tool name in the current catalog.",
+                recovery_hint=recovery_hint,
             )
         tool_arguments = arguments.get("arguments")
         problem = check_proxied_arguments(entry, tool_arguments)

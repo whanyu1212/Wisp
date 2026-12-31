@@ -2161,6 +2161,57 @@ def test_monty_recovery_ignores_unrelated_errors_with_builtin_names_in_source() 
     assert "Codemode hint" not in message
 
 
+@pytest.mark.parametrize(
+    ("code", "expected_hint"),
+    [
+        ("lookup = ['a', 'b']", "`lookup` is a pre-bound tool function; do not assign to it"),
+        ("import lookup", "`lookup` is already a pre-bound async function; do not import it"),
+        ("from functions import lookup", "There is no `tools` or `functions` module"),
+        ("from tools import lookup", "There is no `tools` or `functions` module"),
+        ("await asyncio.gather(lookup(table='a'))", "Add `import asyncio` at the top"),
+        ("json.loads('{}')", "Add `import json` at the top"),
+        ("re.findall('a', 'aa')", "Add `import re` at the top"),
+        (
+            "res = await lookup(table='a')\nres.get('id')",
+            "This value is text (`str`), not a dict.",
+        ),
+    ],
+    ids=[
+        "shadow-tool-name",
+        "import-bound-tool",
+        "import-functions",
+        "import-tools",
+        "missing-asyncio",
+        "missing-json",
+        "missing-re",
+        "str-dict-get",
+    ],
+)
+def test_monty_targeted_type_hints(code: str, expected_hint: str) -> None:
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(tools=[_Tool("lookup")]), code)
+    message = str(failure.value)
+    assert "Codemode hint:" in message
+    assert expected_hint in message
+
+
+def test_monty_runtime_str_dict_and_list_dunder_hints() -> None:
+    with pytest.raises(ToolError) as str_err:
+        _run_tool(
+            _tool(),
+            "await store('k', 'plain')\nval = await load('k')\nval.get('id')",
+        )
+    assert "This value is text (`str`), not a dict." in str(str_err.value)
+
+    with pytest.raises(ToolError) as dunder_err:
+        _run_tool(_tool(), "[1, 2].__len__()")
+    assert "Use len(value) instead of value.__len__()." in str(dunder_err.value)
+
+    with pytest.raises(ToolError) as local_fn:
+        _run_tool(_tool(), "def local_fn() -> int:\n    return 1\nlocal_fn = 'x'")
+    assert "pre-bound tool function" not in str(local_fn.value)
+
+
 def test_monty_guide_examples_run_in_the_checked_worker() -> None:
     code = """import asyncio
 import collections

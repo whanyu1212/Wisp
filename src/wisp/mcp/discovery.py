@@ -28,7 +28,7 @@ from wisp.tools.base import (
 from wisp.tools.codemode.result_types import script_receives
 from wisp.tools.codemode.tool import callable_by_name
 from wisp.tools.context import ToolContext
-from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
+from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary, unknown_tool_hint
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.truncation import truncate_text
 
@@ -297,11 +297,22 @@ class McpDescribeTool:
         name = arguments.get("name")
         entry = self._catalog.get(name) if isinstance(name, str) else None
         if entry is None:
+            fallback = f"Find the tool's name with {MCP_SEARCH}."
+            hint = (
+                unknown_tool_hint(
+                    name,
+                    [item.name for item in self._catalog.entries],
+                    [item.name for item in self._catalog.search(name, limit=3)],
+                    fallback=fallback,
+                )
+                if isinstance(name, str)
+                else fallback
+            )
             raise ToolError(
                 f"No MCP tool named {name!r} is available in this run",
                 failure_code="unknown_tool",
                 retryable=True,
-                recovery_hint=f"Find the tool's name with {MCP_SEARCH}.",
+                recovery_hint=hint,
             )
         lines = [
             f"{entry.name} (server {entry.server}"

@@ -6,7 +6,6 @@ executes catalog tools; it only reports their schemas and invocation contracts.
 
 from __future__ import annotations
 
-import difflib
 import json
 import re
 from collections.abc import Mapping
@@ -19,7 +18,7 @@ from wisp.tools.codemode.calls import CODEMODE
 from wisp.tools.codemode.guidance import SCRIPT_GUIDE
 from wisp.tools.codemode.result_types import ScriptReturn, script_return
 from wisp.tools.context import ToolContext
-from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
+from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary, unknown_tool_hint
 from wisp.tools.result import ToolArgumentError, ToolError, ToolResult
 
 TOOL_SEARCH = "tool_search"
@@ -537,24 +536,13 @@ class ToolDescribeTool:
 def _unknown_tool_hint(catalog: ToolCatalog, name: str) -> str:
     """Suggest close permitted catalog names when ``tool_describe`` misses."""
 
-    fallback = "Find the callable name with tool_search."
-    if not name.strip() or not catalog.entries:
-        return fallback
-    folded_to_name: dict[str, str] = {}
-    for entry in catalog.entries:
-        folded_to_name.setdefault(entry.name.casefold(), entry.name)
-    close = [
-        folded_to_name[match]
-        for match in difflib.get_close_matches(
-            name.casefold(), list(folded_to_name), n=_MAX_SUGGESTIONS, cutoff=0.5
-        )
-    ]
-    ranked = [entry.name for entry in catalog.search(name)[:_MAX_SUGGESTIONS]]
-    suggestions = list(dict.fromkeys((*close, *ranked)))[:_MAX_SUGGESTIONS]
-    if not suggestions:
-        return fallback
-    hint = f"Did you mean: {', '.join(suggestions)}? Or find the callable name with tool_search."
-    return hint if len(hint) <= 500 else fallback
+    return unknown_tool_hint(
+        name,
+        [entry.name for entry in catalog.entries],
+        [entry.name for entry in catalog.search(name)[:_MAX_SUGGESTIONS]],
+        fallback="Find the callable name with tool_search.",
+        limit=_MAX_SUGGESTIONS,
+    )
 
 
 def _missing_path(prefix: str, node: object, *, in_properties: bool) -> ToolError:
