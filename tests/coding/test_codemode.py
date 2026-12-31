@@ -1704,14 +1704,16 @@ def test_script_reads_structured_fields(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "code",
+    ("code", "expected_keys"),
     [
-        "(await mcp__db__query(table='o'))['total']",
-        "(await mcp__db__query(table='o'))['lines'][0]['qty']",
+        ("(await mcp__db__query(table='o'))['total']", ("id", "lines")),
+        ("(await mcp__db__query(table='o'))['lines'][0]['qty']", ("sku",)),
     ],
     ids=["top-level", "nested"],
 )
-def test_unknown_field_fails_type_check(tmp_path: Path, code: str) -> None:
+def test_unknown_field_fails_type_check(
+    tmp_path: Path, code: str, expected_keys: tuple[str, ...]
+) -> None:
     tools = _structured_tools({"id": 7, "lines": []})
 
     events, _ = _run(tmp_path, tools, [_script(code)])
@@ -1719,7 +1721,27 @@ def test_unknown_field_fails_type_check(tmp_path: Path, code: str) -> None:
     result = _result(events)
     assert result.is_error and "Script failed (type)" in result.output
     assert "invalid-key" in result.output
+    assert "Codemode hint: Available keys for" in result.output
+    for key in expected_keys:
+        assert key in result.output
     assert tools.query.calls == []
+
+
+def test_unknown_field_on_local_typed_dict_has_no_stub_hint(tmp_path: Path) -> None:
+    tools = _structured_tools({"id": 7, "lines": []})
+    code = (
+        "from typing import TypedDict\n"
+        "class LocalRow(TypedDict):\n"
+        "    id: int\n"
+        "row: LocalRow = {'id': 1}\n"
+        "row['missing']"
+    )
+
+    events, _ = _run(tmp_path, tools, [_script(code)])
+
+    result = _result(events)
+    assert result.is_error and "invalid-key" in result.output
+    assert "Codemode hint:" not in result.output
 
 
 def test_direct_call_still_reads_text(tmp_path: Path) -> None:

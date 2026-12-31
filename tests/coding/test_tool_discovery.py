@@ -569,3 +569,75 @@ def test_search_to_call_without_describe(tmp_path: Path) -> None:
     assert not called.is_error and tools.lookup.calls == [{"table": "current"}]
     prompt = " ".join(m.content for m in provider.calls[0].messages)
     assert "reuse" in prompt.lower() and "details" in prompt
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_keys"),
+    [
+        (
+            "hits = await tool_search(query='lookup')\n[t['description'] for t in hits['tools']]",
+            ("summary", "details"),
+        ),
+        (
+            "hits = await tool_search(query='lookup')\n"
+            "[t['details']['summary'] for t in hits['tools'] if 'details' in t]",
+            ("description", "required_args"),
+        ),
+    ],
+    ids=["top-level-description", "details-summary"],
+)
+def test_tool_search_unknown_key_fails_preflight_with_hint(
+    tmp_path: Path, code: str, expected_keys: tuple[str, ...]
+) -> None:
+    tools = _Tools()
+    provider = ScriptedProvider([_script(code), _done()])
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode=True,
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("inspect search keys")]
+
+    (result,) = _results(anyio.run(run))
+    assert result.is_error
+    assert "Script failed (type)" in result.output
+    assert "invalid-key" in result.output
+    assert "Codemode hint: Available keys for" in result.output
+    for key in expected_keys:
+        assert key in result.output
+    assert "No tool calls." in result.output
+    assert tools.lookup.calls == []
+
+
+def test_tool_search_valid_optional_keys_run_in_script(tmp_path: Path) -> None:
+    tools = _Tools()
+    provider = ScriptedProvider(
+        [
+            _script(
+                "hits = await tool_search(query='lookup')\n"
+                "rows = [(t['name'], t['summary'], t.get('summary', ''), "
+                "t['details']['description'] if 'details' in t else '') "
+                "for t in hits['tools']]\n"
+                "print(rows)"
+            ),
+            _done(),
+        ]
+    )
+    agent = CodingSession(
+        provider=provider,
+        sessions=JsonlSessionStore(tmp_path / "sessions"),
+        tool_registry=tools.registry(),
+        tool_context=ToolContext(cwd=tmp_path),
+        codemode=True,
+    )
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in agent.run("read summary and details")]
+
+    (result,) = _results(anyio.run(run))
+    assert not result.is_error
+    assert "lookup" in result.output

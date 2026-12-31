@@ -799,3 +799,63 @@ def test_huge_output_over_16kib_still_exposes_argument_names(tmp_path: Path) -> 
     assert "details" not in hit
     assert hit["required_args"] == ["owner"]
     assert hit["optional_args"] == ["page"]
+
+
+def test_search_output_schema_matches_all_emitted_shapes(tmp_path: Path) -> None:
+    """Every key emitted across search response variants matches ToolSearchTool.output_schema."""
+    big_output = {
+        "type": "object",
+        "properties": {
+            f"field_{i}": {"type": "string", "description": "x" * 100} for i in range(50)
+        },
+    }
+    catalog = ToolCatalog(
+        (
+            DiscoveryEntry(
+                CatalogTool(
+                    "mcp__devhub__detailed",
+                    description="Long summary " + "x" * 300,
+                    output_schema={"type": "object", "properties": {"id": {"type": "integer"}}},
+                ),
+                "mcp:devhub",
+            ),
+            DiscoveryEntry(
+                CatalogTool(
+                    "mcp__devhub__huge",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"owner": {"type": "string"}, "page": {"type": "integer"}},
+                        "required": ["owner"],
+                    },
+                    output_schema=big_output,
+                ),
+                "mcp:devhub",
+            ),
+            DiscoveryEntry(CatalogTool("read", description="Read a file."), "builtin"),
+        )
+    )
+    search = ToolSearchTool(catalog)
+    item_schema = search.output_schema["properties"]["tools"]["items"]
+    assert isinstance(item_schema, dict)
+    item_props = set(item_schema["properties"])
+    item_required = set(item_schema["required"])
+    details_schema = item_schema["properties"]["details"]
+    details_props = set(details_schema["properties"])
+    details_required = set(details_schema["required"])
+
+    seen_item_keys: set[str] = set()
+    for query in ("", "detailed", "huge", "read"):
+        payload = _payload(search, {"query": query}, _context(tmp_path))
+        for hit in payload["tools"]:
+            assert item_required <= hit.keys() <= item_props
+            seen_item_keys.update(hit.keys())
+            if "details" in hit:
+                assert details_required <= hit["details"].keys() <= details_props
+    assert {
+        "summary",
+        "summary_omitted_chars",
+        "details",
+        "script_receives",
+        "required_args",
+        "optional_args",
+    } <= seen_item_keys

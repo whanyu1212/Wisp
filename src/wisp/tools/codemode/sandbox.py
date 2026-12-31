@@ -11,6 +11,7 @@ each call as its own task, which would otherwise outlive the script.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import math
@@ -325,7 +326,7 @@ async def run_script(
         return ScriptRun(
             printed="",
             failure="type",
-            error=_type_error_message(exc.display(), functions=functions),
+            error=_type_error_message(exc.display(), functions=functions, stubs=stubs),
         )
     except MontyError as exc:
         reached = _reached_limit(str(exc), limits)
@@ -457,15 +458,56 @@ _UNRESOLVED_MODULE = re.compile(
 _STR_ATTR_ERROR = re.compile(
     r"^error\[unresolved-attribute\]: Object of type `str` has no attribute `([^`]+)`$"
 )
+_UNKNOWN_TYPED_DICT_KEY = re.compile(
+    r"^error\[invalid-key\]: Unknown key .+ for TypedDict `([A-Za-z_][A-Za-z0-9_]*)`$"
+)
+_MAX_STUB_LINE_CHARS = 8_192
+_MAX_HINT_KEYS = 16
+_MAX_HINT_KEY_CHARS = 40
 _RUNTIME_STR_ATTR_ERROR = re.compile(r"^AttributeError: 'str' object has no attribute '([^']+)'$")
 
 
-def _type_error_hint(first: str, functions: Collection[str]) -> str | None:
+def _typed_dict_keys(stubs: str, name: str) -> tuple[tuple[str, ...], bool]:
+    """Extract declared keys for a generated `TypedDict` stub line.
+
+    Args:
+        stubs (str): Stub declarations passed to Monty's type checker.
+        name (str): Exact `TypedDict` identifier reported in the diagnostic.
+
+    Returns:
+        tuple[tuple[str, ...], bool]: Printable bounded key names and whether
+        additional keys were omitted.
+    """
+    prefix = f"{name} = TypedDict({name!r}, {{"
+    line = next((row for row in stubs.splitlines() if row.startswith(prefix)), None)
+    if line is None or len(line) > _MAX_STUB_LINE_CHARS:
+        return (), False
+    try:
+        tree = ast.parse(line, mode="exec")
+    except SyntaxError:
+        return (), False
+    match tree.body:
+        case [ast.Assign(value=ast.Call(args=[_, ast.Dict(keys=key_nodes)]))]:
+            pass
+        case _:
+            return (), False
+    all_keys = [
+        node.value
+        for node in key_nodes
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    printable = [k for k in all_keys if k.isprintable() and len(k) <= _MAX_HINT_KEY_CHARS]
+    shown = tuple(printable[:_MAX_HINT_KEYS])
+    return shown, len(shown) < len(all_keys)
+
+
+def _type_error_hint(first: str, functions: Collection[str], stubs: str = "") -> str | None:
     """Match high-precision Monty type diagnostics to an actionable hint.
 
     Args:
         first (str): Leading diagnostic line from Monty's type checker.
         functions (Collection[str]): Names of pre-bound async functions in this script.
+        stubs (str): Stub declarations passed to Monty's type checker.
 
     Returns:
         str | None: A targeted recovery hint, or None when no rule applies.
@@ -510,21 +552,28 @@ def _type_error_hint(first: str, functions: Collection[str]) -> str | None:
             return _TEXT_NOT_DICT_HINT
     if first == _NONE_SUBSCRIPT_ERROR:
         return _NONE_SUBSCRIPT_HINT
+    if stubs and (match := _UNKNOWN_TYPED_DICT_KEY.match(first)):
+        typed_dict = match.group(1)
+        keys, truncated = _typed_dict_keys(stubs, typed_dict)
+        if keys:
+            suffix = ", ..." if truncated else ""
+            return f"Available keys for `{typed_dict}`: {', '.join(keys)}{suffix}."
     return None
 
 
-def _type_error_message(error: str, *, functions: Collection[str] = ()) -> str:
+def _type_error_message(error: str, *, functions: Collection[str] = (), stubs: str = "") -> str:
     """Offer a checked alternative for the leading diagnostic, ignoring source excerpts.
 
     Args:
         error (str): Monty's rendered type diagnostics.
         functions (Collection[str]): Names of pre-bound async functions in this script.
+        stubs (str): Stub declarations passed to Monty's type checker.
 
     Returns:
         str: The diagnostics with a hint after the first line when recognized.
     """
     first, separator, remaining = error.partition("\n")
-    hint = _type_error_hint(first, functions)
+    hint = _type_error_hint(first, functions, stubs)
     if not hint:
         return error
     return f"{first}\nCodemode hint: {hint}{separator}{remaining}"
