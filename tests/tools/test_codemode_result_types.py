@@ -241,3 +241,320 @@ def test_array_preview_defers_wrapped_references() -> None:
     schema = _wrapped({"type": "array", "$ref": "#/definitions/value"})
     returns = result_type("t", schema, taken=frozenset())
     assert returns is not None and not returns.preview
+
+
+def test_wrapped_list_resolves_nested_defs() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Owner": {
+                "type": "object",
+                "properties": {"login": {"type": "string"}},
+                "required": ["login"],
+            },
+            "Issue": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "owner": {"$ref": "#/$defs/Owner"},
+                },
+                "required": ["id"],
+            },
+        },
+        **_wrapped({"type": "array", "items": {"$ref": "#/$defs/Issue"}}),
+    }
+
+    returns = result_type("issues", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.kind == "unwrapped"
+    assert returns.annotation == "list[issues_result]"
+    assert returns.summary == "list[issues_result]"
+    assert returns.preview == "data[:3]"
+    assert returns.item_keys == ("id",)
+    assert returns.declarations == (
+        "issues_result = TypedDict('issues_result', "
+        "{'id': int, 'owner': NotRequired[issues_result_1]})",
+        "issues_result_1 = TypedDict('issues_result_1', {'login': str})",
+    )
+
+
+def test_shared_defs_are_deduplicated() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "User": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            }
+        },
+        "type": "object",
+        "properties": {f"u{index}": {"$ref": "#/$defs/User"} for index in range(40)},
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert len(returns.declarations) == 2
+    assert all(
+        f"'u{index}': NotRequired[t_result_1]" in returns.declarations[0] for index in range(40)
+    )
+
+
+def test_cyclic_and_long_def_chains_terminate() -> None:
+    chain = {f"R{i}": {"$ref": f"#/$defs/R{i + 1}"} for i in range(15)}
+    chain["R15"] = {"type": "string"}
+    schema: dict[str, object] = {
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "next": {"$ref": "#/$defs/Node"},
+                },
+                "required": ["name"],
+            },
+            "LoopA": {"$ref": "#/$defs/LoopB"},
+            "LoopB": {"$ref": "#/$defs/LoopA"},
+            **chain,
+        },
+        "type": "object",
+        "properties": {
+            "node": {"$ref": "#/$defs/Node"},
+            "loop": {"$ref": "#/$defs/LoopA"},
+            "chain": {"$ref": "#/$defs/R0"},
+        },
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert "'loop': NotRequired[Any]" in returns.declarations[0]
+    assert "'chain': NotRequired[Any]" in returns.declarations[0]
+    assert "'next': NotRequired[Any]" in returns.declarations[1]
+
+
+def test_deep_truncated_ref_does_not_poison_shallow_use() -> None:
+    deep: dict[str, object] = {"$ref": "#/$defs/Leaf"}
+    for _ in range(5):
+        deep = {"type": "object", "properties": {"n": deep}}
+    schema: dict[str, object] = {
+        "$defs": {
+            "Leaf": {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}},
+                "required": ["ok"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "deep": deep,
+            "shallow": {"$ref": "#/$defs/Leaf"},
+        },
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert "'shallow': NotRequired[t_result_" in returns.declarations[0]
+    assert any("'n': NotRequired[Any]" in decl for decl in returns.declarations)
+    assert any("{'ok': bool}" in decl for decl in returns.declarations)
+
+
+@pytest.mark.parametrize(
+    ("field", "expected", "nested_decl"),
+    [
+        (
+            {"$id": "urn:nested", "type": "array", "items": {"$ref": "#/$defs/Item"}},
+            "list[Any]",
+            None,
+        ),
+        (
+            {"id": "urn:draft4", "type": "array", "items": {"$ref": "#/$defs/Item"}},
+            "list[Any]",
+            None,
+        ),
+        (
+            {"$ref": "#/$defs/Anchored"},
+            "t_result_2",
+            "t_result_2 = TypedDict('t_result_2', {'item': NotRequired[Any]})",
+        ),
+        ({"$ref": "#/$defs/AnchoredRef"}, "Any", None),
+        (
+            {
+                "$ref": "https://example.org/Item",
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+            },
+            "Any",
+            None,
+        ),
+    ],
+    ids=[
+        "nested-dollar-id",
+        "nested-id",
+        "def-with-id",
+        "def-ref-with-id",
+        "external-ref-siblings",
+    ],
+)
+def test_id_scoped_and_non_local_refs_stay_any(
+    field: dict[str, object], expected: str, nested_decl: str | None
+) -> None:
+    schema: dict[str, object] = {
+        "$id": "urn:root",
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            },
+            "Anchored": {
+                "$id": "urn:inner",
+                "type": "object",
+                "properties": {"item": {"$ref": "#/$defs/Item"}},
+            },
+            "AnchoredRef": {"$id": "urn:inner-ref", "$ref": "#/$defs/Item"},
+        },
+        "type": "object",
+        "properties": {"ok": {"$ref": "#/$defs/Item"}, "scoped": field},
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert f"'scoped': NotRequired[{expected}]" in returns.declarations[0]
+    assert "'ok': NotRequired[t_result_1]" in returns.declarations[0]
+    if nested_decl is not None:
+        assert nested_decl in returns.declarations
+
+
+def test_monty_type_checks_defs_result() -> None:
+    import anyio
+
+    from wisp.tools.codemode.sandbox import ScriptLimits, run_script
+
+    pytest.importorskip("pydantic_monty")
+    schema: dict[str, object] = {
+        "$defs": {
+            "Owner": {
+                "type": "object",
+                "properties": {"login": {"type": "string"}},
+                "required": ["login"],
+            },
+            "Issue": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "owner": {"$ref": "#/$defs/Owner"},
+                },
+                "required": ["id", "owner"],
+            },
+        },
+        **_wrapped({"type": "array", "items": {"$ref": "#/$defs/Issue"}}),
+    }
+    returns = result_type("issues", schema, taken=frozenset())
+    assert returns is not None
+    stubs = (
+        STUB_IMPORTS
+        + "\n".join(returns.declarations)
+        + f"\nasync def issues() -> {returns.annotation}: ...\n"
+    )
+
+    async def fake_issues() -> list[dict[str, object]]:
+        return [{"id": 7, "owner": {"login": "ada"}}]
+
+    async def run(code: str):
+        return await run_script(
+            code, functions={"issues": fake_issues}, stubs=stubs, limits=ScriptLimits()
+        )
+
+    ok = anyio.run(run, 'rows = await issues()\nrows[0]["owner"]["login"]')
+    assert ok.failure is None and ok.value == "ada"
+
+    bad = anyio.run(run, 'rows = await issues()\nrows[0]["missing"]')
+    assert bad.failure == "type"
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        (
+            {"$ref": "#/$defs/Base", "description": "doc", "title": "Base", "default": {}},
+            "t_result_1",
+        ),
+        ({"$ref": "#/$defs/Base", "additionalProperties": True}, "Any"),
+        ({"$ref": "#/$defs/Base", "properties": {"extra": {"type": "string"}}}, "Any"),
+        ({"$ref": "#/$defs/Base", "type": ["object", "null"]}, "Any"),
+    ],
+    ids=["metadata-siblings", "additional-properties", "properties-sibling", "nullable-type"],
+)
+def test_ref_siblings_allow_metadata_only(field: dict[str, object], expected: str) -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Base": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            }
+        },
+        "type": "object",
+        "properties": {"value": field},
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert f"'value': NotRequired[{expected}]" in returns.declarations[0]
+
+
+def test_root_ref_with_properties_keeps_any_and_generic_summary() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Base": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            }
+        },
+        "$ref": "#/$defs/Base",
+        "properties": {"extra": {"type": "string"}},
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.annotation == "Any"
+    assert returns.declarations == ()
+    assert returns.summary == "a dict"
+
+
+def test_repeated_self_cyclic_defs_are_deduplicated() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "next": {"$ref": "#/$defs/Node"},
+                },
+                "required": ["id"],
+            },
+            "Other": {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}},
+                "required": ["ok"],
+            },
+        },
+        "type": "object",
+        "properties": {
+            **{f"n{i}": {"$ref": "#/$defs/Node"} for i in range(35)},
+            "other": {"$ref": "#/$defs/Other"},
+        },
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert len(returns.declarations) == 3
+    assert "'other': NotRequired[t_result_2]" in returns.declarations[0]
+    assert returns.declarations[2] == "t_result_2 = TypedDict('t_result_2', {'ok': bool})"

@@ -520,6 +520,436 @@ def test_confirmations_remain_per_call() -> None:
     assert len(tools.lookup.calls) == 2
 
 
+def test_queued_child_reuses_command_prefix_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command prefix grant from child 1 auto-approves queued child 2 without prompting."""
+    from dataclasses import dataclass, field
+
+    from wisp.tools.base import ToolArguments, ToolInputSchema
+    from wisp.tools.codemode.tool import CodemodeTool
+    from wisp.tools.result import ToolResult
+
+    @dataclass
+    class _FakeBash:
+        name: str = "bash"
+        safety: str = "command"
+        description: str = "Run a shell command."
+        input_schema: ToolInputSchema = field(
+            default_factory=lambda: {
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            }
+        )
+        calls: list[str] = field(default_factory=list)
+
+        async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
+            command = str(arguments["command"])
+            self.calls.append(command)
+            return ToolResult(text=f"ok: {command}")
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr("wisp.rpc.host.save_command_allow_rule", lambda _proj, prefix: (prefix,))
+    bash = _FakeBash()
+    policy = RpcToolApprovalPolicy(
+        ToolApprovalPolicy.approve_tool_names({"codemode"}), project_path=project
+    )
+    timeline: list[WispEvent] = []
+    registry = ToolRegistry()
+    registry.register(bash)
+    executors: list[ConfiguredToolExecutor] = []
+    counter = 0
+    both_entered = anyio.Event()
+
+    async def call_child(name: str, arguments: dict[str, object]) -> object:
+        nonlocal counter
+        counter += 1
+        call_id = f"child-{counter}"
+        if counter == 2:
+            both_entered.set()
+        return await executors[0].run_codemode(
+            ToolCall(call_id=call_id, name=name, arguments=arguments)
+        )
+
+    registry.register(CodemodeTool([bash], call_child))
+
+    async def live(event: WispEvent) -> None:
+        timeline.append(event)
+        if isinstance(event, ToolApprovalRequested):
+            # Ensure the sibling has entered Python and is queued on the lock before resolving.
+            with anyio.fail_after(5):
+                await both_entered.wait()
+            await anyio.wait_all_tasks_blocked()
+            assert policy.resolve_approval(
+                call_id=event.call_id, approved=True, scope="command_prefix_project"
+            )
+
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=project),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=policy,
+        progress_sink=live,
+    )
+    executors.append(executor)
+
+    async def run() -> object:
+        events = [
+            event
+            async for event in executor.execute(
+                ToolCall(
+                    call_id="script-1",
+                    name="codemode",
+                    arguments={
+                        "code": (
+                            "import asyncio\n"
+                            "await asyncio.gather("
+                            'bash(command="cargo test --lib"), '
+                            'bash(command="cargo test --doc"))'
+                        )
+                    },
+                )
+            )
+        ]
+        return events[-1]
+
+    ended = anyio.run(run)
+    requested = [event for event in timeline if isinstance(event, ToolApprovalRequested)]
+    resolved = [event for event in timeline if isinstance(event, ToolApprovalResolved)]
+    assert len(requested) == 1
+    assert len(resolved) == 2
+    assert resolved[0].source is None and resolved[0].approved
+    assert resolved[1].source == "auto"
+    assert resolved[1].rule_id == "command_allow_rule_v1"
+    assert resolved[1].approved
+    assert sorted(bash.calls) == ["cargo test --doc", "cargo test --lib"]
+    assert not ended.is_error
+    auto_nested = [call for call in ended.nested_calls if call.auto_approved]
+    assert len(auto_nested) == 1
+    assert auto_nested[0].call_id == resolved[1].call_id
+    assert auto_nested[0].approval_note and "cargo test" in auto_nested[0].approval_note
+
+
+def test_queued_child_reuses_workspace_edit_atomic_writes(tmp_path: Path) -> None:
+    """A workspace_edit_v1 decision inside the lock propagates atomic_writes_only."""
+    from dataclasses import dataclass, field
+
+    from wisp.tools.base import ToolArguments, ToolInputSchema
+    from wisp.tools.result import ToolResult
+
+    @dataclass
+    class _SpyWrite:
+        name: str = "write"
+        safety: str = "mutating"
+        description: str = "Write a file."
+        input_schema: ToolInputSchema = field(
+            default_factory=lambda: {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            }
+        )
+        atomic_flags: dict[str, bool] = field(default_factory=dict)
+
+        async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
+            self.atomic_flags[str(arguments["path"])] = context.atomic_writes_only
+            return ToolResult(text="wrote")
+
+    class _ModeFlipPolicy(RpcToolApprovalPolicy):
+        async def evaluate_call(self, tool: Tool, *, arguments: object, context: ToolContext):
+            from wisp.tools.approval import ToolApprovalDecision
+
+            if self.mode == "auto" and tool.name == "write":
+                return ToolApprovalDecision(
+                    approved=True,
+                    reason="Auto-approved: workspace edit",
+                    rule_id="workspace_edit_v1",
+                )
+            return None
+
+    tool = _SpyWrite()
+    policy = _ModeFlipPolicy(ToolApprovalPolicy.require_approval())
+    timeline: list[WispEvent] = []
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    async def live(event: WispEvent) -> None:
+        timeline.append(event)
+        if isinstance(event, ToolApprovalRequested):
+            await anyio.wait_all_tasks_blocked()
+            policy.mode = "auto"
+            assert policy.resolve_approval(call_id=event.call_id, approved=True, scope="once")
+
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=policy,
+        progress_sink=live,
+    )
+
+    async def run() -> None:
+        async with anyio.create_task_group() as group:
+            group.start_soon(
+                executor.run_codemode,
+                ToolCall(call_id="c1", name="write", arguments={"path": "a.txt", "content": "1"}),
+            )
+            group.start_soon(
+                executor.run_codemode,
+                ToolCall(call_id="c2", name="write", arguments={"path": "b.txt", "content": "2"}),
+            )
+
+    anyio.run(run)
+    requested = [event for event in timeline if isinstance(event, ToolApprovalRequested)]
+    resolved = [event for event in timeline if isinstance(event, ToolApprovalResolved)]
+    assert len(requested) == 1
+    assert len(resolved) == 2
+    assert resolved[1].source == "auto" and resolved[1].rule_id == "workspace_edit_v1"
+    assert tool.atomic_flags == {"a.txt": False, "b.txt": True}
+
+
+def test_queued_child_keeps_confirm_every_call() -> None:
+    """Re-evaluation inside the approval lock never bypasses confirm_every_call."""
+    from wisp.tools.approval import ToolApprovalDecision
+
+    class _AlwaysAllowAfterFirst(RpcToolApprovalPolicy):
+        granted: bool = False
+
+        async def evaluate_call(self, tool: Tool, *, arguments: object, context: ToolContext):
+            if self.granted:
+                return ToolApprovalDecision(
+                    approved=True, reason="rule", rule_id="command_allow_rule_v1"
+                )
+            return None
+
+    tools = _Tools()
+    tools.lookup.confirm_every_call = True
+    policy = _AlwaysAllowAfterFirst(ToolApprovalPolicy.approve_all())
+    policy.register_confirmation("lookup", lambda _name, _arguments: None)
+    requested: list[ToolApprovalRequested] = []
+
+    async def live(event: WispEvent) -> None:
+        if isinstance(event, ToolApprovalRequested):
+            requested.append(event)
+            await anyio.wait_all_tasks_blocked()
+            policy.granted = True
+            policy.resolve_approval(call_id=event.call_id, approved=True, scope="once")
+
+    executor = ConfiguredToolExecutor(
+        registry=tools.registry(),
+        context=ToolContext(cwd=Path.cwd()),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=policy,
+        progress_sink=live,
+    )
+
+    async def run() -> None:
+        async with anyio.create_task_group() as group:
+            group.start_soon(
+                executor.run_codemode,
+                ToolCall(call_id="c1", name="lookup", arguments={"table": "a"}),
+            )
+            group.start_soon(
+                executor.run_codemode,
+                ToolCall(call_id="c2", name="lookup", arguments={"table": "b"}),
+            )
+
+    anyio.run(run)
+    assert len(requested) == 2
+    assert len(tools.lookup.calls) == 2
+
+
+def _make_timed_script_executor(
+    tools: _Tools,
+    *,
+    policy: RpcToolApprovalPolicy,
+    wall_seconds: float,
+    live,
+) -> ConfiguredToolExecutor:
+    from wisp.tools.codemode.sandbox import ScriptLimits
+    from wisp.tools.codemode.tool import CodemodeTool
+
+    registry = tools.registry()
+    executors: list[ConfiguredToolExecutor] = []
+    counter = 0
+
+    async def call_child(name: str, arguments: dict[str, object]) -> object:
+        nonlocal counter
+        counter += 1
+        return await executors[0].run_codemode(
+            ToolCall(call_id=f"child-{counter}", name=name, arguments=arguments)
+        )
+
+    registry.register(
+        CodemodeTool(
+            [tools.query, tools.lookup], call_child, limits=ScriptLimits(wall_seconds=wall_seconds)
+        )
+    )
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=Path.cwd()),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=policy,
+        progress_sink=live,
+    )
+    executors.append(executor)
+    return executor
+
+
+def test_approval_wait_paused_from_wall_timeout() -> None:
+    """Waiting for human approval past wall_seconds does not time out the script."""
+    pytest.importorskip("pydantic_monty")
+    tools = _Tools()
+    policy = _policy()
+
+    async def run() -> object:
+        requested = anyio.Event()
+        call_id = ""
+
+        async def live(event: WispEvent) -> None:
+            nonlocal call_id
+            if isinstance(event, ToolApprovalRequested):
+                call_id = event.call_id
+                requested.set()
+
+        executor = _make_timed_script_executor(tools, policy=policy, wall_seconds=0.6, live=live)
+
+        async def approve_later() -> None:
+            await requested.wait()
+            await anyio.sleep(0.9)
+            assert policy.resolve_approval(call_id=call_id, approved=True)
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                group.start_soon(approve_later)
+                try:
+                    events = [
+                        event
+                        async for event in executor.execute(
+                            ToolCall(
+                                call_id="script-pause",
+                                name="codemode",
+                                arguments={"code": 'await lookup(table="a")'},
+                            )
+                        )
+                    ]
+                finally:
+                    group.cancel_scope.cancel()
+        return events[-1]
+
+    ended = anyio.run(run)
+    assert not ended.is_error
+    assert tools.lookup.calls == [{"table": "a"}]
+
+
+def test_non_approval_time_still_bounded() -> None:
+    """Pre-approval and post-approval execution share the wall_seconds budget."""
+    pytest.importorskip("pydantic_monty")
+    from tests.coding.test_codemode import _Tool
+
+    tools = _Tools(query=_Tool("query", delay=0.35), lookup=_Tool("lookup", delay=0.45))
+    policy = _policy()
+
+    async def run() -> object:
+        requested = anyio.Event()
+        call_id = ""
+
+        async def live(event: WispEvent) -> None:
+            nonlocal call_id
+            if isinstance(event, ToolApprovalRequested):
+                call_id = event.call_id
+                requested.set()
+
+        executor = _make_timed_script_executor(tools, policy=policy, wall_seconds=0.6, live=live)
+
+        async def approve_later() -> None:
+            await requested.wait()
+            await anyio.sleep(0.9)
+            assert policy.resolve_approval(call_id=call_id, approved=True)
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                group.start_soon(approve_later)
+                try:
+                    events = [
+                        event
+                        async for event in executor.execute(
+                            ToolCall(
+                                call_id="script-budget",
+                                name="codemode",
+                                arguments={
+                                    "code": 'await query(table="q")\nawait lookup(table="a")'
+                                },
+                            )
+                        )
+                    ]
+                finally:
+                    group.cancel_scope.cancel()
+        return events[-1]
+
+    ended = anyio.run(run)
+    assert ended.is_error and "timeout" in ended.output
+
+
+def test_outer_cancel_during_paused_approval() -> None:
+    """Cancelling the caller interrupts a paused approval and clears the prompt."""
+    pytest.importorskip("pydantic_monty")
+    tools = _Tools()
+    policy = _policy()
+    timeline: list[WispEvent] = []
+
+    async def run() -> None:
+        requested = anyio.Event()
+        call_id = ""
+
+        async def live(event: WispEvent) -> None:
+            nonlocal call_id
+            timeline.append(event)
+            if isinstance(event, ToolApprovalRequested):
+                call_id = event.call_id
+                requested.set()
+
+        executor = _make_timed_script_executor(tools, policy=policy, wall_seconds=0.6, live=live)
+
+        with anyio.fail_after(10):
+            with anyio.CancelScope() as outer:
+
+                async def cancel_later() -> None:
+                    await requested.wait()
+                    # Wait past wall_seconds to confirm the approval pause is active.
+                    await anyio.sleep(0.9)
+                    assert policy.has_pending_approval(call_id=call_id)
+                    outer.cancel()
+
+                async with anyio.create_task_group() as group:
+                    group.start_soon(cancel_later)
+                    try:
+                        async for _ in executor.execute(
+                            ToolCall(
+                                call_id="script-cancel",
+                                name="codemode",
+                                arguments={"code": 'await lookup(table="a")'},
+                            )
+                        ):
+                            pass
+                    finally:
+                        group.cancel_scope.cancel()
+
+        assert outer.cancel_called
+        assert not policy.has_pending_approval(call_id=call_id)
+        assert not policy.resolve_approval(call_id=call_id, approved=True)
+
+    anyio.run(run)
+    assert not tools.lookup.calls
+    resolved = [event for event in timeline if isinstance(event, ToolApprovalResolved)]
+    assert len(resolved) == 1 and not resolved[0].approved
+
+
 def test_script_failure_clears_approval(tmp_path: Path) -> None:
     """A sibling failure clears the pending approval while the model run continues."""
 
