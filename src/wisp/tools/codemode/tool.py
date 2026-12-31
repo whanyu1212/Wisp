@@ -38,8 +38,8 @@ _JSON_TYPES = {
     "integer": "int",
     "number": "float",
     "boolean": "bool",
-    "array": "list[object]",
-    "object": "dict[str, object]",
+    "null": "None",
+    "array": "list[Any]",
 }
 
 _HELPER_NAMES = frozenset(
@@ -306,11 +306,17 @@ class CodemodeTool:
         taken = _HELPER_NAMES | frozenset(tool.name for tool in (*tools, *discoverable))
         self._prefix = _result_prefix(taken)
         taken = taken | frozenset(self._prefix + name for name in taken)
+        mapping_type = _stub_alias("Mapping", taken)
+        taken = taken | {mapping_type}
         listed = tuple(
-            signature for tool in tools if (signature := _signature(tool, taken)) is not None
+            signature
+            for tool in tools
+            if (signature := _signature(tool, taken, mapping_type=mapping_type)) is not None
         )
         found = tuple(
-            signature for tool in discoverable if (signature := _signature(tool, taken)) is not None
+            signature
+            for tool in discoverable
+            if (signature := _signature(tool, taken, mapping_type=mapping_type)) is not None
         )
         self._signatures = (*listed, *found)
         self._results = {
@@ -339,7 +345,12 @@ class CodemodeTool:
         ]
         for signature in self._signatures:
             declarations.extend(signature.declarations(self._prefix))
-        self._stubs = STUB_IMPORTS + _STATE_STUBS + "\n".join(declarations) + "\n"
+        mapping_import = (
+            "from collections.abc import Mapping\n"
+            if mapping_type == "Mapping"
+            else f"from collections.abc import Mapping as {mapping_type}\n"
+        )
+        self._stubs = mapping_import + STUB_IMPORTS + _STATE_STUBS + "\n".join(declarations) + "\n"
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -509,7 +520,18 @@ def callable_by_name(tool: ScriptableTool) -> bool:
     return _signature(tool, frozenset()) is not None
 
 
-def _signature(tool: ScriptableTool, taken: frozenset[str]) -> _Signature | None:
+def _stub_alias(name: str, taken: frozenset[str]) -> str:
+    """Return ``name`` or a leading-underscore alias absent from ``taken``."""
+
+    alias = name
+    while alias in taken:
+        alias = f"_{alias}"
+    return alias
+
+
+def _signature(
+    tool: ScriptableTool, taken: frozenset[str], *, mapping_type: str = "Mapping"
+) -> _Signature | None:
     """Declare ``tool`` as a keyword-only async Python function, or None if it can't be.
 
     A tool with an output schema returns its structured result, typed from that
@@ -531,11 +553,19 @@ def _signature(tool: ScriptableTool, taken: frozenset[str]) -> _Signature | None
     parameters: list[str] = []
     # Required parameters first, so the declaration is valid Python.
     for name in sorted(properties, key=lambda name: name not in required_names):
-        parameter = _parameter(name, properties[name], required=name in required_names)
+        parameter = _parameter(
+            name, properties[name], required=name in required_names, mapping_type=mapping_type
+        )
         if parameter is None:
             return None
         parameters.append(parameter)
-    listed = f"*, {', '.join(parameters)}" if parameters else ""
+    if _accepts_extra_arguments(tool.input_schema):
+        extra_name = "kwargs"
+        while extra_name in properties:
+            extra_name = f"_{extra_name}"
+        parameters.append(f"**{extra_name}: Any")
+    has_named = any(not parameter.startswith("**") for parameter in parameters)
+    listed = f"*, {', '.join(parameters)}" if has_named else ", ".join(parameters)
     output_schema = getattr(tool, "output_schema", None)
     returns = result_type(
         tool.name, output_schema if isinstance(output_schema, Mapping) else None, taken=taken
@@ -581,14 +611,57 @@ def _structured(result: NestedCallResult, returns: ResultType) -> tuple[object, 
     return value, None
 
 
-def _parameter(name: object, schema: object, *, required: bool) -> str | None:
+def _accepts_extra_arguments(schema: ToolInputSchema) -> bool:
+    """Report whether an input schema explicitly admits undeclared keyword arguments."""
+
+    patterns = schema.get("patternProperties")
+    extra = schema.get("additionalProperties")
+    return (
+        (isinstance(patterns, Mapping) and bool(patterns))
+        or extra is True
+        or isinstance(extra, Mapping)
+    )
+
+
+def _json_type_annotation(name: object, *, mapping_type: str) -> str:
+    if name == "object":
+        return f"{mapping_type}[str, Any]"
+    return _JSON_TYPES.get(name, "object") if isinstance(name, str) else "object"
+
+
+def _parameter_type(schema: object, *, mapping_type: str = "Mapping") -> str:
+    """Map one JSON Schema property to a Python stub annotation."""
+
+    if not isinstance(schema, Mapping):
+        return "object"
+    json_type = schema.get("type")
+    if isinstance(json_type, str):
+        kind = _json_type_annotation(json_type, mapping_type=mapping_type)
+    elif isinstance(json_type, list) and json_type:
+        members = [_json_type_annotation(member, mapping_type=mapping_type) for member in json_type]
+        if "object" in members:
+            return "object"
+        kind = " | ".join(dict.fromkeys(members))
+    else:
+        return "object"
+    if (
+        schema.get("nullable") is True
+        and kind not in ("object", "None")
+        and "None" not in kind.split(" | ")
+    ):
+        kind = f"{kind} | None"
+    return kind
+
+
+def _parameter(
+    name: object, schema: object, *, required: bool, mapping_type: str = "Mapping"
+) -> str | None:
     """One keyword parameter's declaration, or None when ``name`` is not an identifier."""
 
     if not isinstance(name, str) or not _is_identifier(name):
         return None
-    json_type = schema.get("type") if isinstance(schema, Mapping) else None
-    kind = _JSON_TYPES.get(json_type, "object") if isinstance(json_type, str) else "object"
-    return f"{name}: {kind}" if required else f"{name}: {kind} | None = None"
+    kind = _parameter_type(schema, mapping_type=mapping_type)
+    return f"{name}: {kind}" if required else f"{name}: {kind} = ..."
 
 
 def _is_identifier(name: str) -> bool:

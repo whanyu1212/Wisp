@@ -2509,3 +2509,283 @@ def test_bad_schema_pointer_explains_text_result_in_script(tmp_path: Path) -> No
     assert result.is_error and "no output schema" in result.output
     assert result.nested_calls[0].failure_code == "invalid_arguments"
     assert not tools.query.calls
+
+
+def test_typed_container_variables_pass() -> None:
+    seen: list[tuple[str, dict[str, object]]] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        seen.append((name, dict(arguments)))
+        return NestedCallResult(text="ok", value={"id": "HY-1", "title": "Fix"})
+
+    input_schema: ToolInputSchema = {
+        "type": "object",
+        "properties": {
+            "query_filter": {"type": "object"},
+            "ids": {"type": "array", "items": {"type": "string"}},
+            "edits": {"type": "array", "items": {"type": "object"}},
+        },
+        "required": ["query_filter"],
+    }
+    output_schema: dict[str, object] = {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "title": {"type": "string"}},
+        "required": ["id", "title"],
+    }
+    tool = _tool(
+        record,
+        tools=[_Tool("search", input_schema=input_schema, output_schema=output_schema)],
+    )
+    code = (
+        'flt = {"status": {"$not": "Done"}}\n'
+        'ids = ["a", "b"]\n'
+        'edits = [{"old_text": "x", "new_text": "y"}]\n'
+        "row = await search(query_filter=flt, ids=ids, edits=edits)\n"
+        "await search(query_filter=row)\n"
+        'row["id"]'
+    )
+    result = _run_tool(tool, code)
+    assert result.text.splitlines()[0] == "HY-1"
+    assert seen == [
+        (
+            "search",
+            {
+                "query_filter": {"status": {"$not": "Done"}},
+                "ids": ["a", "b"],
+                "edits": [{"old_text": "x", "new_text": "y"}],
+            },
+        ),
+        ("search", {"query_filter": {"id": "HY-1", "title": "Fix"}}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'await search(query_filter={}, ids="not-a-list")',
+        'await search(query_filter=["not-a-dict"])',
+    ],
+    ids=["str-for-array", "list-for-object"],
+)
+def test_wrong_container_kind_rejected(code: str) -> None:
+    calls: list[str] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ok")
+
+    input_schema: ToolInputSchema = {
+        "type": "object",
+        "properties": {
+            "query_filter": {"type": "object"},
+            "ids": {"type": "array"},
+        },
+        "required": ["query_filter"],
+    }
+    tool = _tool(record, tools=[_Tool("search", input_schema=input_schema)])
+    with pytest.raises(ToolError, match=r"Script failed \(type\)"):
+        _run_tool(tool, code)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("prop_schema", "code", "should_pass"),
+    [
+        ({"type": "integer"}, "await probe()", True),
+        ({"type": "integer"}, "await probe(value=None)", False),
+        ({"type": "string"}, "await probe(value=None)", False),
+        ({"type": "object"}, "await probe(value=None)", False),
+        ({"type": "array"}, "await probe(value=None)", False),
+        ({"type": ["integer", "null"]}, "await probe(value=None)", True),
+        ({"type": ["integer", "null"]}, "await probe(value=3)", True),
+        ({"type": ["object", "null"]}, "await probe(value=None)", True),
+        ({"type": ["array", "null"]}, "await probe(value=None)", True),
+        ({"type": "null"}, "await probe(value=None)", True),
+        ({"type": "string", "nullable": True}, "await probe(value=None)", True),
+        ({"type": ["string", "null"], "nullable": True}, "await probe(value=None)", True),
+        ({"type": ["string", "integer"]}, "await probe(value=None)", False),
+        ({"type": ["string", "integer"]}, "await probe(value=3)", True),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "await probe(value=None)", True),
+        ({}, "await probe(value=None)", True),
+    ],
+    ids=[
+        "omitted-optional",
+        "non-nullable-int-none",
+        "non-nullable-str-none",
+        "non-nullable-obj-none",
+        "non-nullable-arr-none",
+        "union-null-int-none",
+        "union-null-int-value",
+        "union-null-obj-none",
+        "union-null-arr-none",
+        "explicit-null",
+        "openapi-nullable-none",
+        "duplicate-null-union-nullable",
+        "union-non-null-none",
+        "union-non-null-value",
+        "anyof-null-none",
+        "untyped-schema-none",
+    ],
+)
+def test_optional_none_matches_nullability(
+    prop_schema: dict[str, object], code: str, should_pass: bool
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        seen.append(dict(arguments))
+        return NestedCallResult(text="ok")
+
+    schema: ToolInputSchema = {"type": "object", "properties": {"value": prop_schema}}
+    tool = _tool(record, tools=[_Tool("probe", input_schema=schema)])
+    if should_pass:
+        assert _run_tool(tool, code).text.splitlines()[0] == "ok"
+        assert len(seen) == 1
+    else:
+        with pytest.raises(ToolError, match=r"Script failed \(type\)"):
+            _run_tool(tool, code)
+        assert seen == []
+
+
+def test_discovery_rejects_none_before_running(tmp_path: Path) -> None:
+    tools = _Tools()
+    events, _ = _run(tmp_path, tools, [_script("await tool_search(query='db', limit=None)")])
+    result = _result(events)
+    assert result.is_error and "Script failed (type)" in result.output
+    assert result.nested_calls == ()
+
+
+@pytest.mark.parametrize(
+    ("schema", "code", "expected"),
+    [
+        (
+            {
+                "type": "object",
+                "properties": {"a": {"type": "string"}},
+                "additionalProperties": True,
+            },
+            'await extra(a="x", b=1)',
+            {"a": "x", "b": 1},
+        ),
+        (
+            {
+                "type": "object",
+                "properties": {"a": {"type": "string"}},
+                "additionalProperties": {"type": "string"},
+            },
+            'await extra(a="x", b="y")',
+            {"a": "x", "b": "y"},
+        ),
+        (
+            {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": True,
+            },
+            'await extra(dynamic="ok")',
+            {"dynamic": "ok"},
+        ),
+        (
+            {
+                "type": "object",
+                "properties": {"a": {"type": "string"}},
+                "patternProperties": {"^x_": {"type": "integer"}},
+            },
+            'await extra(a="x", x_count=2)',
+            {"a": "x", "x_count": 2},
+        ),
+        (
+            {
+                "type": "object",
+                "properties": {"kwargs": {"type": "string"}},
+                "additionalProperties": True,
+            },
+            'await extra(kwargs="k", other=True)',
+            {"kwargs": "k", "other": True},
+        ),
+    ],
+    ids=[
+        "additional-true",
+        "additional-schema",
+        "empty-open-object",
+        "pattern-properties",
+        "kwargs-name-collision",
+    ],
+)
+def test_open_input_schema_accepts_extra_args(
+    schema: ToolInputSchema, code: str, expected: dict[str, object]
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        seen.append(dict(arguments))
+        return NestedCallResult(text="ok")
+
+    tool = _tool(record, tools=[_Tool("extra", input_schema=schema)])
+    assert _run_tool(tool, code).text.splitlines()[0] == "ok"
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False},
+        {
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "additionalProperties": False,
+            "patternProperties": {},
+        },
+        {
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "patternProperties": None,
+        },
+    ],
+    ids=["additional-false", "empty-pattern-properties", "null-pattern-properties"],
+)
+def test_closed_input_schema_rejects_extra_args(schema: ToolInputSchema) -> None:
+    calls: list[str] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ok")
+
+    tool = _tool(record, tools=[_Tool("closed", input_schema=schema)])
+    with pytest.raises(ToolError, match=r"Script failed \(type\)"):
+        _run_tool(tool, 'await closed(a="x", typo=1)')
+    assert calls == []
+
+
+def test_mapping_tool_name_does_not_shadow_stub_import() -> None:
+    calls: list[str] = []
+
+    async def record(name: str, arguments: Mapping[str, object]) -> NestedCallResult:
+        calls.append(name)
+        return NestedCallResult(text="ok")
+
+    obj_schema: ToolInputSchema = {"type": "object", "properties": {"obj": {"type": "object"}}}
+    tool = _tool(
+        record,
+        tools=[
+            _Tool("other", input_schema=obj_schema),
+            _Tool("Mapping", input_schema={"type": "object", "properties": {}}),
+        ],
+    )
+    assert _run_tool(tool, 'd = {"a": "b"}\nawait other(obj=d)').text.splitlines()[0] == "ok"
+    with pytest.raises(ToolError, match=r"Script failed \(type\)"):
+        _run_tool(tool, 'await other(obj="not-a-dict")')
+    assert calls == ["other"]
+
+
+def test_generator_preflight_skips_worker_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pydantic_monty
+
+    def fail_startup(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Monty worker should not start when generator preflight rejects")
+
+    monkeypatch.setattr(pydantic_monty, "AsyncMonty", fail_startup)
+    with pytest.raises(ToolError) as failure:
+        _run_tool(_tool(), "next(x for x in [1])")
+    assert "Script failed (type)" in str(failure.value)
+    assert "generator-not-iterator" in str(failure.value)
