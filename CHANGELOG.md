@@ -10,7 +10,33 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.25.0 — Unreleased
+## 0.26.0 — Unreleased
+
+- **Code Mode setup.** Wisp installs Monty by default on macOS arm64 and Linux
+  x86_64 with CPython 3.11–3.15. Run `wisp mcp check-codemode` to verify the
+  worker. Starting with 0.26.0, `wisp update` preserves the `codemode` extra.
+  To keep the extra when upgrading from 0.25.0, install
+  `wisp-ai[codemode]==0.26.0` explicitly.
+- **Tool discovery.** Search results show required arguments and how to call
+  each tool. Scripts get guidance on nested fields, filter operators, return
+  shapes and reusing results. Wisp flags unsupported `next(generator)` calls
+  before running tools.
+- **Script recovery.** Inspect individual tool outcomes with `result__` helpers.
+  Use `try_store` for optional state when a value may exceed the quota.
+  Shell diagnostics distinguish failed checks from setup problems and empty searches.
+- **Terminal.** Wisp renders common LaTeX in replies. The live rail ends beside
+  the current activity. Session and Files tabs sit below the panel, and warnings
+  appear in the section that needs attention.
+- **Trusted macOS projects.** Set `trusted_permission_mode` to `"auto_commands"`
+  in user settings to opt in. Ask remains the default. Explicit project choices
+  take precedence and sandbox consent is still required.
+- **Compatibility.** Upgrade clients and backend together. The live RPC schema
+  and saved session formats are unchanged from 0.25.0.
+
+<!-- Keeps links to the pre-release "0.25.0 — Unreleased" heading working. -->
+<a id="0250--unreleased"></a>
+
+## 0.25.0 — 2026-12-30
 
 - **Terminal workspace.** A thin rail follows work in progress and clears when
   `✦ Wisp` finishes the reply. The Session panel puts approvals and active work

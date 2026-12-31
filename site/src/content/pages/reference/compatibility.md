@@ -184,6 +184,21 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.26.0 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.0`.
+The live RPC schema is unchanged. Session entries remain at version 6 and event envelopes
+at version 1. Existing 0.25.0 sessions need no migration.
+
+The 0.25.0 updater installs the base package. To keep an explicit Code Mode extra,
+use `uv tool install --force --python 3.12 'wisp-ai[codemode]==0.26.0'` with your
+current Python version in place of 3.12. The 0.26.0 updater preserves the extra.
+
+The `available` field in Code Mode state now reflects both the Monty client and its
+worker. Run `wisp mcp check-codemode` after upgrading to verify local execution.
+See the [MCP guide](../guide/mcp.md) and the
+[0.26.0 release checklist](../maintainers/releases/0.26.0-release.md).
+
 ## Wisp 0.25.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.25.0`.
