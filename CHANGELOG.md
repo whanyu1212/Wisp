@@ -10,7 +10,22 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.26.0 — Unreleased
+## 0.26.1 — Unreleased
+
+- **Session panel.** Working appears once in the conversation. Session no longer
+  repeats the current turn, plan, recent turns or task list. Code Mode status
+  sits beside the tabs when space allows. Press `t` in Session to open the
+  timeline, choose a turn with `<` or `>`, then press `g` to jump to it.
+- **Background commands.** A count below the composer shows how many commands
+  are running. Click it or press ↓ with an empty draft to inspect output.
+  Use `/ps` to review recently ended commands and subagents.
+- **Compatibility.** Upgrade clients and backend together. The live RPC schema
+  and saved session formats are unchanged from 0.26.0.
+
+<!-- Keeps links to the pre-release "0.26.0 — Unreleased" heading working. -->
+<a id="0260--unreleased"></a>
+
+## 0.26.0 — 2026-12-31
 
 - **Code Mode setup.** Wisp installs Monty by default on macOS arm64 and Linux
   x86_64 with CPython 3.11–3.15. Run `wisp mcp check-codemode` to verify the

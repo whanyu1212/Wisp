@@ -184,6 +184,16 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.26.1 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.1`.
+The live RPC schema, session entry version 6 and event envelope version 1 are unchanged.
+Existing 0.26.0 sessions and settings need no migration.
+
+The [Session panel](../guide/tui.md) now shows background command details on demand.
+Open `/ps` to inspect tasks or press `t` in Session to browse the timeline.
+See the [0.26.1 release checklist](../maintainers/releases/0.26.1-release.md).
+
 ## Wisp 0.26.0 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.0`.
