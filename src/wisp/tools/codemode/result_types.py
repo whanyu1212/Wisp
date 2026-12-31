@@ -27,6 +27,22 @@ _MAX_DICTS = 32
 _MAX_LISTED_FIELDS = 12
 _MAX_LISTED_FIELD_CHARS = 40
 
+# Metadata keywords that may sit beside `$ref` without altering the allowed type.
+_REF_METADATA_KEYS = frozenset(
+    {
+        "$ref",
+        "description",
+        "title",
+        "default",
+        "examples",
+        "$comment",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+    }
+)
+_ROOT_REF_METADATA_KEYS = _REF_METADATA_KEYS | {"$defs", "$id", "id", "$schema"}
+
 _SCALARS: dict[str, str] = {
     "string": "str",
     "integer": "int",
@@ -83,7 +99,9 @@ def result_type(
 
     if schema is None:
         return None
-    builder = _Builder(f"{tool_name}_result", taken)
+    raw_defs = schema.get("$defs")
+    definitions = raw_defs if isinstance(raw_defs, Mapping) else {}
+    builder = _Builder(f"{tool_name}_result", taken, definitions=definitions)
     wrapped = _wrapped_value(schema)
     if wrapped is not None:
         if wrapped.get("type") == "string":
@@ -98,7 +116,9 @@ def result_type(
             preview="data[:3]" if array else "",
             item_keys=_item_keys(schema, wrapped) if array else (),
         )
-    annotation = builder.annotation({**schema, "type": "object"}, depth=0)
+    annotation = builder.annotation(
+        schema if "$ref" in schema else {**schema, "type": "object"}, depth=0, is_root=True
+    )
     fields = [
         name
         for name in _properties(schema)
@@ -111,7 +131,7 @@ def result_type(
         kind="dict",
         annotation=annotation,
         declarations=tuple(builder.declarations),
-        summary=f"a dict: {listed}{more}" if fields else "a dict",
+        summary=f"a dict: {listed}{more}" if fields and "$ref" not in schema else "a dict",
         preview=f'data["{field}"][:3]' if field else "",
         item_keys=_item_keys(schema, _properties(schema)[field]) if field else (),
     )
@@ -137,21 +157,25 @@ def _array_field(schema: Mapping[str, object], fields: list[str]) -> str:
     return ""
 
 
+def _local_def_name(ref: object) -> str | None:
+    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+        return None
+    name = ref.removeprefix("#/$defs/")
+    return name if name.isidentifier() else None
+
+
 def _local_item_definition(
     schema: Mapping[str, object], array: Mapping[str, object], item: Mapping[str, object]
 ) -> object:
     """Follow only a single plain #/$defs/Name reference in the root resource."""
-    ref = item["$ref"]
     definitions = schema.get("$defs")
     if not isinstance(definitions, Mapping):
         return None
     # A nested resource can change the root of a local pointer (draft-04 uses id).
     if any("$id" in node or "id" in node for node in (array, item)):
         return None
-    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
-        return None
-    name = ref.removeprefix("#/$defs/")
-    return definitions.get(name) if name.isidentifier() else None
+    name = _local_def_name(item["$ref"])
+    return definitions.get(name) if name is not None else None
 
 
 def _item_keys(schema: Mapping[str, object], array: object) -> tuple[str, ...]:
@@ -272,25 +296,82 @@ def _short(annotation: str) -> str:
 class _Builder:
     """Translates one tool's schema into an annotation and `TypedDict` declarations."""
 
-    def __init__(self, base: str, taken: Set[str]) -> None:
+    def __init__(self, base: str, taken: Set[str], *, definitions: Mapping[str, object]) -> None:
         self._base = base
         self._taken = taken
+        self._definitions = definitions
+        self._active_refs: list[str] = []
+        self._active_cycles: list[set[str]] = []
+        self._ref_annotations: dict[str, str] = {}
+        self._truncations = 0
         self.declarations: list[str] = []
 
-    def annotation(self, schema: object, *, depth: int) -> str:
+    def annotation(
+        self,
+        schema: object,
+        *,
+        depth: int,
+        is_root: bool = False,
+        root_scope: bool = True,
+    ) -> str:
         """The Python type for ``schema``; `Any` where it cannot say more."""
 
-        if not isinstance(schema, Mapping) or depth > _MAX_DEPTH:
+        if not isinstance(schema, Mapping):
             return "Any"
+        if depth > _MAX_DEPTH:
+            self._truncations += 1
+            return "Any"
+        # A nested resource re-anchors local JSON pointers (draft-04 uses `id`).
+        if not is_root and ("$id" in schema or "id" in schema):
+            root_scope = False
+        if "$ref" in schema:
+            allowed = _ROOT_REF_METADATA_KEYS if is_root else _REF_METADATA_KEYS
+            # Refuse constraint siblings rather than narrowing the stub past what they allow.
+            if not allowed.issuperset(schema):
+                return "Any"
+            return self._resolve_ref(schema["$ref"], depth=depth, root_scope=root_scope)
         kinds = schema.get("type")
         if isinstance(kinds, list):
-            members = [self._kind(kind, schema, depth) for kind in kinds]
+            members = [self._kind(kind, schema, depth, root_scope=root_scope) for kind in kinds]
             return "Any" if "Any" in members or not members else " | ".join(dict.fromkeys(members))
         # Without a `type`, a schema with `properties` still accepts any value, so it
         # promises nothing a script could rely on.
-        return self._kind(kinds, schema, depth)
+        return self._kind(kinds, schema, depth, root_scope=root_scope)
 
-    def _kind(self, kind: object, schema: Mapping[str, object], depth: int) -> str:
+    def _resolve_ref(self, ref: object, *, depth: int, root_scope: bool) -> str:
+        if not root_scope:
+            return "Any"
+        name = _local_def_name(ref)
+        if name is None:
+            return "Any"
+        cached = self._ref_annotations.get(name)
+        if cached is not None:
+            return cached
+        if name in self._active_refs:
+            self._active_cycles[-1].add(name)
+            return "Any"
+        target = self._definitions.get(name)
+        if target is None:
+            return "Any"
+        before = self._truncations
+        self._active_refs.append(name)
+        self._active_cycles.append(set())
+        try:
+            resolved = self.annotation(target, depth=depth + 1, root_scope=True)
+        finally:
+            cycles = self._active_cycles.pop()
+            self._active_refs.pop()
+        # A self-cycle is closed within `name`, so it can still be deduplicated.
+        cycles.discard(name)
+        if self._active_cycles:
+            self._active_cycles[-1].update(cycles)
+        if self._truncations == before and not cycles:
+            self._ref_annotations[name] = resolved
+        return resolved
+
+    def _kind(
+        self, kind: object, schema: Mapping[str, object], depth: int, *, root_scope: bool
+    ) -> str:
         if not isinstance(kind, str):
             return "Any"
         if kind in _SCALARS:
@@ -299,19 +380,23 @@ class _Builder:
             # Positional items (`prefixItems`, or a draft-4 list) differ per index.
             if "prefixItems" in schema or isinstance(schema.get("items"), list):
                 return "list[Any]"
-            return f"list[{self.annotation(schema.get('items'), depth=depth + 1)}]"
+            items = self.annotation(schema.get("items"), depth=depth + 1, root_scope=root_scope)
+            return f"list[{items}]"
         if kind == "object":
-            return self._dict(schema, depth)
+            return self._dict(schema, depth, root_scope=root_scope)
         return "Any"
 
-    def _dict(self, schema: Mapping[str, object], depth: int) -> str:
+    def _dict(self, schema: Mapping[str, object], depth: int, *, root_scope: bool) -> str:
         properties = _properties(schema)
         # A schema that explicitly admits other keys cannot be a closed `TypedDict`
         # without rejecting keys a valid result may carry.
         admits_other_keys = "patternProperties" in schema or schema.get(
             "additionalProperties", False
         ) not in (False, None)
-        if not properties or admits_other_keys or len(self.declarations) >= _MAX_DICTS:
+        if not properties or admits_other_keys:
+            return "dict[str, Any]"
+        if len(self.declarations) >= _MAX_DICTS:
+            self._truncations += 1
             return "dict[str, Any]"
         name = self._name()
         # Reserved before the fields are translated, so nested dicts number after it.
@@ -328,7 +413,7 @@ class _Builder:
         for key, value in properties.items():
             if not isinstance(key, str):
                 continue
-            field = self.annotation(value, depth=depth + 1)
+            field = self.annotation(value, depth=depth + 1, root_scope=root_scope)
             if key not in required_names:
                 field = f"NotRequired[{field}]"
             # `repr` quotes the key, so no key can change the declaration's code.

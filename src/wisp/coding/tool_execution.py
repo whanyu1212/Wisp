@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -69,6 +69,7 @@ from wisp.tool_types import ToolFailureCode
 from wisp.tools.approval import ToolApprovalPolicy, confirms_every_call
 from wisp.tools.base import ArgumentCheckedTool, Tool
 from wisp.tools.codemode.calls import CODEMODE, NestedCallResult, ResultLimits
+from wisp.tools.codemode.sandbox import pause_script_deadline
 from wisp.tools.command_review import (
     MAX_REVIEW_COMMAND_CHARS,
     CommandReviewer,
@@ -788,6 +789,8 @@ class ConfiguredToolExecutor:
         tool: Tool,
         target: str | None,
         review: ToolApprovalReviewed | None,
+        *,
+        pause_deadline: bool = False,
     ) -> AsyncGenerator[ToolApprovalRequested | ToolApprovalResolved, None]:
         """Prepare, publish and settle one approval, cancelling abandoned requests."""
 
@@ -813,9 +816,10 @@ class ConfiguredToolExecutor:
                     and self._context.command_sandbox is None
                 ),
             )
-            decision = await self._approval_policy.await_approval(
-                tool, call_id=tool_call.call_id, arguments=arguments
-            )
+            with pause_script_deadline() if pause_deadline else nullcontext():
+                decision = await self._approval_policy.await_approval(
+                    tool, call_id=tool_call.call_id, arguments=arguments
+                )
             resolved = True
             yield ToolApprovalResolved(
                 call_id=tool_call.call_id,
@@ -830,6 +834,37 @@ class ConfiguredToolExecutor:
                     call_id=tool_call.call_id, reason="Agent run cancelled"
                 )
 
+    async def _evaluate_policy_call(
+        self,
+        tool_call: ToolCall,
+        tool: Tool,
+        arguments: Mapping[str, object],
+        target: str | None,
+    ) -> _ApprovalEvaluation | None:
+        """Evaluate saved command allow rules and edit-only Auto for one exact call."""
+
+        decision = await self._approval_policy.evaluate_call(
+            tool, arguments=arguments, context=self._context
+        )
+        if decision is None:
+            return None
+        rule_id: Literal["workspace_edit_v1", "command_allow_rule_v1"] = (
+            "command_allow_rule_v1"
+            if decision.rule_id == "command_allow_rule_v1"
+            else "workspace_edit_v1"
+        )
+        return _ApprovalEvaluation(
+            resolution=ToolApprovalResolved(
+                call_id=tool_call.call_id,
+                name=tool_call.name,
+                target=target,
+                approved=decision.approved,
+                reason=decision.reason,
+                source="auto",
+                rule_id=rule_id,
+            )
+        )
+
     async def _automatic_approval(
         self,
         tool_call: ToolCall,
@@ -841,26 +876,9 @@ class ConfiguredToolExecutor:
     ) -> _ApprovalEvaluation:
         """Evaluate one exact call; an assessment alone is never an execution grant."""
 
-        decision = await self._approval_policy.evaluate_call(
-            tool, arguments=arguments, context=self._context
-        )
-        if decision is not None:
-            rule_id: Literal["workspace_edit_v1", "command_allow_rule_v1"] = (
-                "command_allow_rule_v1"
-                if decision.rule_id == "command_allow_rule_v1"
-                else "workspace_edit_v1"
-            )
-            return _ApprovalEvaluation(
-                resolution=ToolApprovalResolved(
-                    call_id=tool_call.call_id,
-                    name=tool_call.name,
-                    target=target,
-                    approved=decision.approved,
-                    reason=decision.reason,
-                    source="auto",
-                    rule_id=rule_id,
-                )
-            )
+        evaluated = await self._evaluate_policy_call(tool_call, tool, arguments, target)
+        if evaluated is not None:
+            return evaluated
         if (
             not review_commands
             or self._approval_policy.mode != "auto_commands"
@@ -1330,9 +1348,11 @@ class ConfiguredToolExecutor:
                         )
                 else:
                     async with self._nested_approval_lock:
-                        denied = await self._approve_codemode_call(
-                            tool_call, tool, target, automatic.review
+                        denied, reevaluated = await self._approve_codemode_call(
+                            tool_call, tool, arguments, target, automatic.review
                         )
+                    if reevaluated is not None:
+                        automatic = reevaluated
                     if denied is not None:
                         return replace(denied, approval_note=automatic.note)
             name = target or tool_call.name
@@ -1424,35 +1444,67 @@ class ConfiguredToolExecutor:
         self,
         tool_call: ToolCall,
         tool: Tool,
+        arguments: Mapping[str, object],
         target: str | None,
         review: ToolApprovalReviewed | None,
-    ) -> _ToolRunOutcome | None:
+    ) -> tuple[_ToolRunOutcome | None, _ApprovalEvaluation | None]:
         """Deliver a child's approval reliably; clear it when its script is interrupted."""
 
         if self._approval_policy.approves(tool):
-            return None
+            return None, None
         if self._progress_sink is None:
-            return _failure_outcome(
-                f"{tool.name} needs approval; no live approval channel is available. "
-                "Call it directly instead.",
-                failure_code="approval_denied",
+            return (
+                _failure_outcome(
+                    f"{tool.name} needs approval; no live approval channel is available. "
+                    "Call it directly instead.",
+                    failure_code="approval_denied",
+                ),
+                None,
             )
         log = _SCRIPT_CALLS.get()
         if log is not None and log.closed:
-            return _failure_outcome("The script has ended", failure_code="approval_denied")
+            return _failure_outcome("The script has ended", failure_code="approval_denied"), None
         with anyio.CancelScope() as scope:
             finished = anyio.Event()
             if log is not None:
                 log.approvals[scope] = finished
             try:
-                return await self._request_codemode_approval(
+                # Re-check policy after acquiring the lock so a rule saved by an
+                # earlier queued child auto-approves this call without prompting again.
+                if not confirms_every_call(tool):
+                    reevaluated = await self._evaluate_policy_call(
+                        tool_call, tool, arguments, target
+                    )
+                    if reevaluated is not None and reevaluated.resolution is not None:
+                        if log is not None and log.closed:
+                            return (
+                                _failure_outcome(log.ended_first, failure_code="approval_denied"),
+                                None,
+                            )
+                        resolution = reevaluated.resolution
+                        await self._progress_sink(resolution)
+                        if not resolution.approved:
+                            return (
+                                _failure_outcome(
+                                    resolution.reason or "Auto approval denied",
+                                    failure_code="approval_denied",
+                                ),
+                                reevaluated,
+                            )
+                        if log is not None:
+                            log.mark_approval(
+                                tool_call.call_id, auto_approved=True, note=reevaluated.note
+                            )
+                        return None, reevaluated
+                denied = await self._request_codemode_approval(
                     tool_call, tool, target, review, self._progress_sink
                 )
+                return denied, None
             finally:
                 finished.set()
                 if log is not None:
                     log.approvals.pop(scope, None)
-        return _failure_outcome("The script has ended", failure_code="approval_denied")
+        return _failure_outcome("The script has ended", failure_code="approval_denied"), None
 
     async def _request_codemode_approval(
         self,
@@ -1467,7 +1519,7 @@ class ConfiguredToolExecutor:
         settled = False
         try:
             async with aclosing(
-                self._approval_events(tool_call, tool, target, review)
+                self._approval_events(tool_call, tool, target, review, pause_deadline=True)
             ) as approvals:
                 async for event in approvals:
                     # Approval delivery is required, unlike best-effort progress.

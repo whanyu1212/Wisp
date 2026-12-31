@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import site
 import sys
 import sysconfig
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -38,7 +41,9 @@ class ScriptLimits:
     """The bounds a script runs under.
 
     Attributes:
-        wall_seconds (float): The whole run, tool calls included.
+        wall_seconds (float): Shared script wall-clock limit, paused while an
+            interactive human approval prompt is open (including any sibling host
+            calls running concurrently during that wait).
         compute_seconds (float): The script's own computing, not counting the time
             it waits for tool calls.
         memory_bytes (int): The script's heap.
@@ -164,6 +169,64 @@ async def _generator_preflight(code: str) -> ScriptRun | None:
     )
 
 
+class _ScriptDeadline:
+    """Ref-counted pause for a script's wall-clock cancel scope."""
+
+    def __init__(self, scope: anyio.CancelScope) -> None:
+        self._scope = scope
+        self._paused = 0
+        self._remaining = 0.0
+        self._closed = False
+
+    @contextmanager
+    def pause(self) -> Iterator[None]:
+        """Suspend the wall-clock deadline while awaiting interactive human approval."""
+
+        if self._closed or self._scope.cancel_called:
+            yield
+            return
+        if self._paused == 0:
+            remaining = self._scope.deadline - anyio.current_time()
+            if remaining <= 0:
+                yield
+                return
+            self._remaining = remaining
+            self._scope.deadline = math.inf
+        self._paused += 1
+        try:
+            yield
+        finally:
+            self._paused -= 1
+            if self._paused == 0 and not self._closed and not self._scope.cancel_called:
+                self._scope.deadline = anyio.current_time() + self._remaining
+
+    def close(self) -> None:
+        """Stop late tasks from mutating an exited cancel scope."""
+
+        self._closed = True
+
+
+_SCRIPT_DEADLINE: ContextVar[_ScriptDeadline | None] = ContextVar(
+    "wisp_script_deadline", default=None
+)
+
+
+@contextmanager
+def pause_script_deadline() -> Iterator[None]:
+    """Pause the enclosing script's shared wall-clock deadline while awaiting approval.
+
+    Suspends the active `CancelScope` deadline for the entire script until all
+    overlapping pauses exit, leaving outer cancellation immediately effective.
+    """
+
+    deadline = _SCRIPT_DEADLINE.get()
+    if deadline is None:
+        yield
+        return
+    with deadline.pause():
+        yield
+
+
 async def run_script(
     code: str,
     *,
@@ -221,28 +284,35 @@ async def run_script(
         max_suspensions=limits.max_calls,
     )
     try:
-        with anyio.fail_after(limits.wall_seconds):
-            if "next" not in functions:
-                if failure := await _generator_preflight(code):
-                    return failure
-            async with AsyncMonty(binary_path=worker) as pool:
-                async with pool.checkout(
-                    limits=resource_limits, type_check=True, type_check_stubs=stubs
-                ) as session:
-                    if helpers:
-                        try:
-                            await session.feed_run(helpers)
-                        except (MontySyntaxError, MontyTypingError, MontyRuntimeError) as exc:
-                            # Only the helpers' own code failing. A worker that
-                            # crashed or was refused is reported like any other run.
-                            return ScriptRun(printed="", failure="internal", error=str(exc))
-                    value = await session.feed_run(
-                        code,
-                        external_lookup={
-                            name: calls.guarded(function) for name, function in functions.items()
-                        },
-                        print_callback=printed,
-                    )
+        with anyio.fail_after(limits.wall_seconds) as scope:
+            deadline = _ScriptDeadline(scope)
+            token = _SCRIPT_DEADLINE.set(deadline)
+            try:
+                if "next" not in functions:
+                    if failure := await _generator_preflight(code):
+                        return failure
+                async with AsyncMonty(binary_path=worker) as pool:
+                    async with pool.checkout(
+                        limits=resource_limits, type_check=True, type_check_stubs=stubs
+                    ) as session:
+                        if helpers:
+                            try:
+                                await session.feed_run(helpers)
+                            except (MontySyntaxError, MontyTypingError, MontyRuntimeError) as exc:
+                                # Only the helpers' own code failing. A worker that
+                                # crashed or was refused is reported like any other run.
+                                return ScriptRun(printed="", failure="internal", error=str(exc))
+                        value = await session.feed_run(
+                            code,
+                            external_lookup={
+                                name: calls.guarded(function)
+                                for name, function in functions.items()
+                            },
+                            print_callback=printed,
+                        )
+            finally:
+                deadline.close()
+                _SCRIPT_DEADLINE.reset(token)
     except TimeoutError:
         return ScriptRun(
             printed=printed.output,
