@@ -558,3 +558,257 @@ def test_repeated_self_cyclic_defs_are_deduplicated() -> None:
     assert len(returns.declarations) == 3
     assert "'other': NotRequired[t_result_2]" in returns.declarations[0]
     assert returns.declarations[2] == "t_result_2 = TypedDict('t_result_2', {'ok': bool})"
+
+
+def test_anyof_nullable_scalar_and_ref_fields() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Owner": {
+                "type": "object",
+                "properties": {"login": {"type": "string"}},
+                "required": ["login"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "title": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Title"},
+            "owner": {"anyOf": [{"$ref": "#/$defs/Owner"}, {"type": "null"}]},
+            "score": {"type": "integer", "nullable": True},
+            "mixed": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+            "constrained": {"anyOf": [{"type": "string"}, {"type": "null"}], "minLength": 1},
+            "wide": {"anyOf": [{"type": "string"} for _ in range(9)]},
+        },
+        "required": ["title", "owner"],
+    }
+
+    returns = result_type("issue", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.declarations == (
+        "issue_result = TypedDict('issue_result', {"
+        "'title': str | None, "
+        "'owner': issue_result_1 | None, "
+        "'score': NotRequired[int | None], "
+        "'mixed': NotRequired[str | int], "
+        "'constrained': NotRequired[Any], "
+        "'wide': NotRequired[Any]})",
+        "issue_result_1 = TypedDict('issue_result_1', {'login': str})",
+    )
+
+
+def test_draft7_definitions_namespace_is_resolved_and_isolated() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "properties": {"from_defs": {"type": "string"}},
+                "required": ["from_defs"],
+            }
+        },
+        "definitions": {
+            "Item": {
+                "type": "object",
+                "properties": {"from_definitions": {"type": "integer"}},
+                "required": ["from_definitions"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "a": {"$ref": "#/$defs/Item"},
+            "b": {"$ref": "#/definitions/Item"},
+            "rows": {"type": "array", "items": {"$ref": "#/definitions/Item"}},
+        },
+        "required": ["a", "b", "rows"],
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.item_keys == ("from_definitions",)
+    assert returns.declarations == (
+        "t_result = TypedDict('t_result', "
+        "{'a': t_result_1, 'b': t_result_2, 'rows': list[t_result_2]})",
+        "t_result_1 = TypedDict('t_result_1', {'from_defs': str})",
+        "t_result_2 = TypedDict('t_result_2', {'from_definitions': int})",
+    )
+
+
+def test_monty_type_checks_anyof_nullable_ref() -> None:
+    import anyio
+
+    from wisp.tools.codemode.sandbox import ScriptLimits, run_script
+
+    pytest.importorskip("pydantic_monty")
+    schema: dict[str, object] = {
+        "$defs": {
+            "Owner": {
+                "type": "object",
+                "properties": {"login": {"type": "string"}},
+                "required": ["login"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "owner": {"anyOf": [{"$ref": "#/$defs/Owner"}, {"type": "null"}]},
+        },
+        "required": ["owner"],
+    }
+    returns = result_type("get_issue", schema, taken=frozenset())
+    assert returns is not None
+    stubs = (
+        STUB_IMPORTS
+        + "\n".join(returns.declarations)
+        + f"\nasync def get_issue() -> {returns.annotation}: ...\n"
+    )
+
+    async def fake_get_issue() -> dict[str, object]:
+        return {"owner": {"login": "ada"}}
+
+    async def run(code: str):
+        return await run_script(
+            code, functions={"get_issue": fake_get_issue}, stubs=stubs, limits=ScriptLimits()
+        )
+
+    ok = anyio.run(
+        run,
+        'issue = await get_issue()\nowner = issue["owner"]\n'
+        'owner["login"] if owner is not None else ""',
+    )
+    assert ok.failure is None and ok.value == "ada"
+
+    bad = anyio.run(
+        run,
+        'issue = await get_issue()\nowner = issue["owner"]\n'
+        'owner["missing"] if owner is not None else ""',
+    )
+    assert bad.failure == "type"
+
+
+def test_nullable_wrapped_and_array_previews() -> None:
+    wrapped_str = result_type(
+        "t", _wrapped({"type": "string", "nullable": True}), taken=frozenset()
+    )
+    assert wrapped_str is not None
+    assert (wrapped_str.kind, wrapped_str.annotation) == ("unwrapped", "str | None")
+
+    wrapped_arr = result_type(
+        "t",
+        _wrapped({"type": "array", "nullable": True, "items": {"type": "string"}}),
+        taken=frozenset(),
+    )
+    assert wrapped_arr is not None
+    assert wrapped_arr.annotation == "list[str] | None"
+    assert wrapped_arr.preview == ""
+
+    dict_arr = result_type(
+        "t",
+        {
+            "type": "object",
+            "properties": {
+                "rows": {
+                    "type": "array",
+                    "nullable": True,
+                    "items": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}},
+                        "required": ["id"],
+                    },
+                }
+            },
+            "required": ["rows"],
+        },
+        taken=frozenset(),
+    )
+    assert dict_arr is not None
+    assert dict_arr.preview == ""
+    assert dict_arr.item_keys == ()
+
+
+def test_anyof_rollback_flattening_and_id_scope() -> None:
+    schema: dict[str, object] = {
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "dead": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                        "required": ["a"],
+                    },
+                    {},
+                ]
+            },
+            "flat": {"anyOf": [{"type": "string", "nullable": True}, {"type": "null"}]},
+            "scoped": {
+                "$id": "urn:nested",
+                "anyOf": [{"$ref": "#/$defs/Item"}, {"type": "null"}],
+            },
+        },
+        "required": ["dead", "flat", "scoped"],
+    }
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.declarations == (
+        "t_result = TypedDict('t_result', {'dead': Any, 'flat': str | None, 'scoped': Any})",
+    )
+
+
+def test_anyof_preserves_nested_bracketed_unions() -> None:
+    schema = _wrapped(
+        {
+            "anyOf": [
+                {"type": "array", "items": {"type": ["string", "null"]}},
+                {"type": "array", "items": {"type": ["integer", "null"]}},
+            ]
+        }
+    )
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.annotation == "list[str | None] | list[int | None]"
+    ast.parse(STUB_IMPORTS + f"async def t() -> {returns.annotation}: ...\n")
+
+
+@pytest.mark.parametrize("with_type", [False, True], ids=["no-root-type", "root-type-object"])
+def test_root_anyof_object_union_preserves_typed_dicts(with_type: bool) -> None:
+    schema: dict[str, object] = {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}, "value": {"type": "integer"}},
+                "required": ["ok", "value"],
+            },
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}},
+                "required": ["ok", "error"],
+            },
+        ]
+    }
+    if with_type:
+        schema["type"] = "object"
+
+    returns = result_type("t", schema, taken=frozenset())
+
+    assert returns is not None
+    assert returns.kind == "dict"
+    assert returns.annotation == "t_result | t_result_1"
+    assert returns.declarations == (
+        "t_result = TypedDict('t_result', {'ok': bool, 'value': int})",
+        "t_result_1 = TypedDict('t_result_1', {'ok': bool, 'error': str})",
+    )
+    ast.parse(
+        STUB_IMPORTS
+        + "\n".join(returns.declarations)
+        + f"\nasync def t() -> {returns.annotation}: ...\n"
+    )

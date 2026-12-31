@@ -2559,6 +2559,66 @@ class CodingSession:
             and bool(codemode.discovery_tools)
         )
 
+    @staticmethod
+    def _codemode_only_builtin_summary(codemode: CodemodeTool, registry: ToolRegistry) -> str:
+        """List compact signatures for permitted non-MCP tools in codemode-only runs."""
+
+        skip = set(CODEMODE_DISCOVERY_NAMES) | {MCP_CALL, MCP_SEARCH, MCP_DESCRIBE}
+        prefix = "Built-in script functions in this run: "
+        items: list[str] = []
+        used_chars = len(prefix) + 1
+        truncated = False
+        for name in codemode.tool_names:
+            if name in skip:
+                continue
+            try:
+                tool = registry.get(name)
+            except UnknownToolError:
+                continue
+            if isinstance(tool, McpCatalogTool):
+                continue
+            if type(tool) is BashTool:
+                tool = tool.script_view()
+            schema = tool.input_schema
+            props = schema.get("properties") if isinstance(schema, Mapping) else None
+            req_raw = schema.get("required") if isinstance(schema, Mapping) else None
+            admits_extra = isinstance(schema, Mapping) and (
+                schema.get("additionalProperties") is True
+                or isinstance(schema.get("additionalProperties"), Mapping)
+                or (
+                    isinstance(schema.get("patternProperties"), Mapping)
+                    and bool(schema.get("patternProperties"))
+                )
+            )
+            if (
+                isinstance(schema, Mapping)
+                and schema.get("type") == "object"
+                and isinstance(props, Mapping)
+            ):
+                req_set = (
+                    {k for k in req_raw if isinstance(k, str)}
+                    if isinstance(req_raw, list)
+                    else set()
+                )
+                ordered = [k for k in props if isinstance(k, str) and k in req_set] + [
+                    k for k in props if isinstance(k, str) and k not in req_set
+                ]
+                shown = [k if k in req_set else f"{k}?" for k in ordered[:5]]
+                if len(ordered) > 5 or admits_extra:
+                    shown.append("...")
+                entry = f"{name}({', '.join(shown)})"
+            else:
+                entry = f"{name}(...)"
+            if len(items) >= 12 or used_chars + len(entry) + (2 if items else 0) > 590:
+                truncated = True
+                continue
+            used_chars += len(entry) + (2 if items else 0)
+            items.append(entry)
+        if not items:
+            return ""
+        suffix = ", ..." if truncated else ""
+        return f"{prefix}{', '.join(items)}{suffix}."
+
     def codemode_presentation_in_use(self) -> CodemodePresentation:
         """Report the next run's presentation, including unavailable discovery fallback."""
 
@@ -4000,11 +4060,16 @@ class CodingSession:
         effective_names = {tool.name for tool in effective_tools}
         callable_names = set(effective_names)
         codemode_only = False
+        builtin_summary = ""
         if effective_registry is not None and CODEMODE in effective_names:
             script_tool = effective_registry.get(CODEMODE)
             if isinstance(script_tool, CodemodeTool):
                 callable_names.update(script_tool.tool_names)
                 codemode_only = self._uses_codemode_only(script_tool)
+                if codemode_only:
+                    builtin_summary = self._codemode_only_builtin_summary(
+                        script_tool, effective_registry
+                    )
         skill_index = (
             build_skill_index(self.skill_catalog)
             if effective_registry is not None
@@ -4020,12 +4085,15 @@ class CodingSession:
             PromptPart(
                 "system_prompt",
                 "codemode presentation",
-                "Tool presentation is codemode-only. Reuse known tools and tool_search details, "
-                "including each tool's guidelines. Use tool_describe for missing details. "
-                "Call tools inside codemode scripts. Direct tool calls and subagent "
-                "delegation are not offered. "
-                "Tools that cannot be scripted are unavailable in this presentation. "
-                "Scripts return text or structured data, not images."
+                (
+                    "Tool presentation is codemode-only. Reuse known tools and tool_search "
+                    "details, including each tool's guidelines. Use tool_describe for missing "
+                    "details. Call tools inside codemode scripts. Direct tool calls and subagent "
+                    "delegation are not offered. "
+                    "Tools that cannot be scripted are unavailable in this presentation. "
+                    "Scripts return text or structured data, not images."
+                    + (f" {builtin_summary}" if builtin_summary else "")
+                )
                 if codemode_only
                 else "",
             ),
