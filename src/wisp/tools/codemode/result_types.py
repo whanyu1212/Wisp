@@ -20,7 +20,7 @@ STUB_IMPORTS = "from typing import Any, NotRequired, TypedDict\n"
 
 # How deep a schema is followed, and how many dicts one tool may declare, before
 # the rest is typed `Any`. They keep a hostile schema from bloating the stubs.
-_MAX_DEPTH = 6
+_MAX_DEPTH = 10
 _MAX_DICTS = 32
 _MAX_UNION_MEMBERS = 8
 # The most top-level fields the codemode description names for one tool, and the

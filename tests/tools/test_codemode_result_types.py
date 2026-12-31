@@ -335,7 +335,7 @@ def test_cyclic_and_long_def_chains_terminate() -> None:
 
 def test_deep_truncated_ref_does_not_poison_shallow_use() -> None:
     deep: dict[str, object] = {"$ref": "#/$defs/Leaf"}
-    for _ in range(5):
+    for _ in range(9):
         deep = {"type": "object", "properties": {"n": deep}}
     schema: dict[str, object] = {
         "$defs": {

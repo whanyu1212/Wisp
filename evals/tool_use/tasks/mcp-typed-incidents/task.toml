@@ -1,0 +1,10 @@
+id = "mcp-typed-incidents"
+title = "Triage typed nullable incidents across a 52-tool catalog with partial failures"
+tags = ["mcp", "orchestration"]
+opt_in = true
+prompt = "Triage active production incidents in the `eu-west` region using the `incidents` server. Find every `eu-west` incident that has `severity == \"sev1\"`, a non-null `owner`, a non-null `runbook`, and whose service reports `degraded == True` from the service health check. Some service health checks fail transiently—handle partial failures without aborting the batch, and exclude services whose health check errors. For each qualifying incident, retrieve its escalation code using the escalation lookup tool (by `incident_id` and `owner[\"handle\"]`). Write the qualifying incidents to `ANSWER.txt`, one per line sorted by `incident_id`, formatted as `<incident_id> <service> <owner_handle> <escalation_code>`."
+verify = "{python} {task}/verify.py"
+timeout_seconds = 300
+max_tool_iterations = 25
+tools = ["write", "read", "ls"]
+mcp_servers = ["incidents"]
