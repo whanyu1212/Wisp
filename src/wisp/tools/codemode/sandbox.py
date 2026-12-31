@@ -366,7 +366,12 @@ def _type_error_message(error: str) -> str:
     suffix = "` used when not defined"
     if first.startswith(prefix) and first.endswith(suffix):
         hint = _BUILTIN_HINTS.get(first.removeprefix(prefix).removesuffix(suffix))
-    elif first.startswith("error[unresolved-import]: Cannot resolve imported module "):
+    elif first.startswith(
+        (
+            "error[unresolved-import]: Cannot resolve imported module ",
+            "error[import-not-found]: Cannot resolve imported module ",
+        )
+    ):
         hint = (
             "Check the module name. Only a subset of the standard library is available. "
             "Use exposed tools for external access."
