@@ -19,7 +19,7 @@ import re
 import site
 import sys
 import sysconfig
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -322,7 +322,11 @@ async def run_script(
     except MontySyntaxError as exc:
         return ScriptRun(printed="", failure="syntax", error=str(exc))
     except MontyTypingError as exc:
-        return ScriptRun(printed="", failure="type", error=_type_error_message(exc.display()))
+        return ScriptRun(
+            printed="",
+            failure="type",
+            error=_type_error_message(exc.display(), functions=functions),
+        )
     except MontyError as exc:
         reached = _reached_limit(str(exc), limits)
         if reached is not None:
@@ -420,34 +424,98 @@ _BUILTIN_HINTS = {
     "vars": "Use documented fields directly. For a dict, inspect list(row.keys()).",
     "dir": "Use documented fields directly. For a dict, inspect list(row.keys()).",
 }
+_STDLIB_IMPORT_MODULES = frozenset(
+    {
+        "asyncio",
+        "collections",
+        "datetime",
+        "functools",
+        "itertools",
+        "json",
+        "math",
+        "re",
+        "typing",
+    }
+)
+_TEXT_DICT_ATTRS = frozenset({"get", "keys", "items", "values"})
+_TEXT_NOT_DICT_HINT = (
+    "This value is text (`str`), not a dict. Check `script_receives` from discovery; "
+    "use the named async tool function for structured results, or `json.loads(...)` only "
+    "when the tool documents JSON."
+)
+_ASSIGN_TO_FUNCTION = re.compile(r"is not assignable to `def ([A-Za-z_][A-Za-z0-9_]*)\(")
+_UNRESOLVED_MODULE = re.compile(
+    r"^error\[(?:unresolved-import|import-not-found)\]: Cannot resolve imported module `([^`]+)`$"
+)
+_STR_ATTR_ERROR = re.compile(
+    r"^error\[unresolved-attribute\]: Object of type `str` has no attribute `([^`]+)`$"
+)
+_RUNTIME_STR_ATTR_ERROR = re.compile(r"^AttributeError: 'str' object has no attribute '([^']+)'$")
 
 
-def _type_error_message(error: str) -> str:
+def _type_error_hint(first: str, functions: Collection[str]) -> str | None:
+    """Match high-precision Monty type diagnostics to an actionable hint.
+
+    Args:
+        first (str): Leading diagnostic line from Monty's type checker.
+        functions (Collection[str]): Names of pre-bound async functions in this script.
+
+    Returns:
+        str | None: A targeted recovery hint, or None when no rule applies.
+    """
+
+    prefix = "error[unresolved-reference]: Name `"
+    suffix = "` used when not defined"
+    if first.startswith(prefix) and first.endswith(suffix):
+        name = first.removeprefix(prefix).removesuffix(suffix)
+        if name in _BUILTIN_HINTS:
+            return _BUILTIN_HINTS[name]
+        if name in _STDLIB_IMPORT_MODULES:
+            return f"Add `import {name}` at the top of the script."
+        return None
+    if match := _UNRESOLVED_MODULE.match(first):
+        module = match.group(1)
+        if module in functions:
+            return (
+                f"`{module}` is already a pre-bound async function; do not import it. "
+                f"Call `await {module}(...)` directly."
+            )
+        if module.split(".", 1)[0] in {"functions", "tools"}:
+            return (
+                "There is no `tools` or `functions` module. Exposed tools are pre-bound globals; "
+                "call `await <tool_name>(...)` directly without importing."
+            )
+        return (
+            "Check the module name. Only a subset of the standard library is available. "
+            "Use exposed tools for external access."
+        )
+    if first.startswith("error[invalid-assignment]: "):
+        if match := _ASSIGN_TO_FUNCTION.search(first):
+            target = match.group(1)
+            if target in functions:
+                return (
+                    f"`{target}` is a pre-bound tool function; do not assign to it. "
+                    "Choose a different variable name."
+                )
+        return None
+    if match := _STR_ATTR_ERROR.match(first):
+        if match.group(1) in _TEXT_DICT_ATTRS:
+            return _TEXT_NOT_DICT_HINT
+    return None
+
+
+def _type_error_message(error: str, *, functions: Collection[str] = ()) -> str:
     """Offer a checked alternative for the leading diagnostic, ignoring source excerpts.
 
     Args:
         error (str): Monty's rendered type diagnostics.
+        functions (Collection[str]): Names of pre-bound async functions in this script.
 
     Returns:
         str: The diagnostics with a hint after the first line when recognized.
     """
     first, separator, remaining = error.partition("\n")
-    prefix = "error[unresolved-reference]: Name `"
-    suffix = "` used when not defined"
-    if first.startswith(prefix) and first.endswith(suffix):
-        hint = _BUILTIN_HINTS.get(first.removeprefix(prefix).removesuffix(suffix))
-    elif first.startswith(
-        (
-            "error[unresolved-import]: Cannot resolve imported module ",
-            "error[import-not-found]: Cannot resolve imported module ",
-        )
-    ):
-        hint = (
-            "Check the module name. Only a subset of the standard library is available. "
-            "Use exposed tools for external access."
-        )
-    else:
-        return error
+    hint = _type_error_hint(first, functions)
     if not hint:
         return error
     return f"{first}\nCodemode hint: {hint}{separator}{remaining}"
@@ -463,6 +531,11 @@ def _runtime_error_message(error: str) -> str:
         )
     if "TypeError: 'list' object is not an iterator" in error:
         return f"{error} {_GENERATOR_HINT}"
+    if match := _RUNTIME_STR_ATTR_ERROR.match(error):
+        if match.group(1) in _TEXT_DICT_ATTRS:
+            return f"{error} {_TEXT_NOT_DICT_HINT}"
+    if error == "AttributeError: 'list' object has no attribute '__len__'":
+        return f"{error} Use len(value) instead of value.__len__()."
     return error
 
 

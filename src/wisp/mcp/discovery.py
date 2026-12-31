@@ -28,7 +28,7 @@ from wisp.tools.base import (
 from wisp.tools.codemode.result_types import script_receives
 from wisp.tools.codemode.tool import callable_by_name
 from wisp.tools.context import ToolContext
-from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary
+from wisp.tools.discovery import ToolQuery, schema_guidance, tool_summary, unknown_tool_hint
 from wisp.tools.result import ToolError, ToolResult
 from wisp.tools.truncation import truncate_text
 
@@ -290,18 +290,35 @@ class McpDescribeTool:
     }
     safety: ToolSafety = "read"
 
-    def __init__(self, catalog: McpCatalog) -> None:
+    def __init__(
+        self, catalog: McpCatalog, *, allowed: Callable[[Tool], bool] | None = None
+    ) -> None:
         self._catalog = catalog
+        self._allowed = allowed
 
     async def run(self, arguments: ToolArguments, context: ToolContext) -> ToolResult:
         name = arguments.get("name")
         entry = self._catalog.get(name) if isinstance(name, str) else None
         if entry is None:
+            fallback = f"Find the tool's name with {MCP_SEARCH}."
+            if isinstance(name, str):
+                allow = self._allowed
+                permitted_names = [
+                    item.name for item in self._catalog.entries if allow is None or allow(item.tool)
+                ]
+                ranked = [
+                    item.name
+                    for item in self._catalog.search(name, limit=len(self._catalog.entries))
+                    if allow is None or allow(item.tool)
+                ][:3]
+                hint = unknown_tool_hint(name, permitted_names, ranked, fallback=fallback)
+            else:
+                hint = fallback
             raise ToolError(
                 f"No MCP tool named {name!r} is available in this run",
                 failure_code="unknown_tool",
                 retryable=True,
-                recovery_hint=f"Find the tool's name with {MCP_SEARCH}.",
+                recovery_hint=hint,
             )
         lines = [
             f"{entry.name} (server {entry.server}"
@@ -359,10 +376,21 @@ class McpCallTool:
         )
 
 
-def discovery_tools(catalog: McpCatalog) -> tuple[Tool, ...]:
-    """The three tools bound to ``catalog``, in their offered order."""
+def discovery_tools(
+    catalog: McpCatalog, *, allowed: Callable[[Tool], bool] | None = None
+) -> tuple[Tool, ...]:
+    """Return the three discovery tools bound to ``catalog``, in their offered order.
 
-    return (McpSearchTool(catalog), McpDescribeTool(catalog), McpCallTool())
+    Args:
+        catalog (McpCatalog): Run-scoped MCP tool catalog.
+        allowed (Callable[[Tool], bool] | None): Optional policy predicate used to
+            filter unknown-tool suggestions from ``mcp_describe``.
+
+    Returns:
+        tuple[Tool, ...]: ``(mcp_search, mcp_describe, mcp_call)``.
+    """
+
+    return (McpSearchTool(catalog), McpDescribeTool(catalog, allowed=allowed), McpCallTool())
 
 
 DISCOVERY_PROMPT = ToolPromptMetadata(

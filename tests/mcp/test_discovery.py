@@ -348,3 +348,91 @@ def test_describe_preserves_read_only_output_schema(tmp_path: Path) -> None:
     text = anyio.run(reader.run, {"name": tool.name}, ToolContext(cwd=tmp_path)).text
     assert "receives a dict: count" in text
     assert "no output schema" not in text
+
+
+def test_mcp_describe_and_mcp_call_suggest_close_catalog_names(tmp_path: Path) -> None:
+    from wisp.coding.tool_execution import ConfiguredToolExecutor
+    from wisp.mcp.discovery import MCP_CALL
+    from wisp.providers.events import ToolCall
+    from wisp.runtime.registry import ToolRegistry
+    from wisp.tools.approval import ToolApprovalPolicy
+    from wisp.tools.policy import ToolPolicy
+
+    tools = [
+        _Tool("get_issues", "Get issues.", server_name="db"),
+        _Tool("get_prs", "Get PRs.", server_name="db"),
+        _Tool("get_branches", "Get branches.", server_name="db"),
+        _Tool("get_commits", "Get commits.", server_name="db"),
+    ]
+    catalog = McpCatalog.from_tools(tools)
+    describe = McpDescribeTool(catalog)
+    with pytest.raises(ToolError) as exc:
+        anyio.run(describe.run, {"name": "mcp__db__get_comits"}, ToolContext(cwd=tmp_path))
+    assert exc.value.failure_code == "unknown_tool"
+    assert exc.value.recovery_hint and "mcp__db__get_commits" in exc.value.recovery_hint
+
+    restricted_policy = ToolPolicy.allow_tool_names({"mcp__db__get_issues"})
+    restricted_describe = McpDescribeTool(catalog, allowed=restricted_policy.allows)
+    with pytest.raises(ToolError) as denied_desc:
+        anyio.run(
+            restricted_describe.run, {"name": "mcp__db__get_comits"}, ToolContext(cwd=tmp_path)
+        )
+    assert denied_desc.value.recovery_hint is not None
+    assert "mcp__db__get_issues" in denied_desc.value.recovery_hint
+    assert "mcp__db__get_commits" not in denied_desc.value.recovery_hint
+
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register(tool)
+    executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=ToolPolicy.allow_all_tools(),
+        approval_policy=ToolApprovalPolicy.approve_all(),
+        mcp_catalog=catalog,
+    )
+
+    async def call_typo() -> object:
+        events = [
+            event
+            async for event in executor.execute(
+                ToolCall(
+                    call_id="c1",
+                    name=MCP_CALL,
+                    arguments={"name": "mcp__db__get_comits", "arguments": {}},
+                )
+            )
+        ]
+        return events[-1]
+
+    ended = anyio.run(call_typo)
+    assert ended.is_error and ended.failure_code == "unknown_tool"
+    assert ended.recovery_hint and "mcp__db__get_commits" in ended.recovery_hint
+
+    # Policy-denied tools in the catalog must never be suggested by mcp_call.
+    restricted_executor = ConfiguredToolExecutor(
+        registry=registry,
+        context=ToolContext(cwd=tmp_path),
+        policy=restricted_policy,
+        approval_policy=ToolApprovalPolicy.approve_all(),
+        mcp_catalog=catalog,
+    )
+
+    async def call_denied_typo() -> object:
+        events = [
+            event
+            async for event in restricted_executor.execute(
+                ToolCall(
+                    call_id="c2",
+                    name=MCP_CALL,
+                    arguments={"name": "mcp__db__get_comits", "arguments": {}},
+                )
+            )
+        ]
+        return events[-1]
+
+    restricted = anyio.run(call_denied_typo)
+    assert restricted.is_error and restricted.failure_code == "unknown_tool"
+    assert restricted.recovery_hint is not None
+    assert "mcp__db__get_issues" in restricted.recovery_hint
+    assert "mcp__db__get_commits" not in restricted.recovery_hint

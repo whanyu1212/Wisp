@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from wisp.mcp.validation import McpSchemaMemory
@@ -32,6 +33,73 @@ def tool_summary(description: str) -> str:
     """Return the first nonblank line after the MCP adapter prefix."""
 
     return (_body(description).splitlines() or [""])[0].strip()
+
+
+def suggest_tool_names(
+    query: str,
+    names: Sequence[str],
+    ranked: Sequence[str] = (),
+    *,
+    limit: int = 3,
+) -> tuple[str, ...]:
+    """Return close tool names from an already-permitted catalog.
+
+    Prefers case-folded string-similarity matches (catching typos even when many
+    tools share a server/verb prefix), then fills remaining slots from ``ranked``.
+
+    Args:
+        query (str): Missing or mistyped tool name provided by the caller.
+        names (Sequence[str]): Permitted tool names eligible to suggest.
+        ranked (Sequence[str]): Optional secondary ranked matches constrained to ``names``.
+        limit (int): Maximum number of suggestions to return.
+
+    Returns:
+        tuple[str, ...]: Up to ``limit`` deduplicated permitted tool names.
+    """
+
+    if not query.strip() or not names or limit <= 0:
+        return ()
+    folded_to_name: dict[str, str] = {}
+    for candidate in names:
+        folded_to_name.setdefault(candidate.casefold(), candidate)
+    allowed = set(names)
+    close = [
+        folded_to_name[match]
+        for match in difflib.get_close_matches(
+            query.casefold(), list(folded_to_name), n=limit, cutoff=0.5
+        )
+    ]
+    filtered_ranked = [candidate for candidate in ranked if candidate in allowed][:limit]
+    return tuple(dict.fromkeys((*close, *filtered_ranked)))[:limit]
+
+
+def unknown_tool_hint(
+    query: str,
+    names: Sequence[str],
+    ranked: Sequence[str] = (),
+    *,
+    fallback: str,
+    limit: int = 3,
+) -> str:
+    """Format a bounded ``Did you mean`` recovery hint or ``fallback``.
+
+    Args:
+        query (str): Missing or mistyped tool name provided by the caller.
+        names (Sequence[str]): Permitted tool names eligible to suggest.
+        ranked (Sequence[str]): Optional secondary ranked matches constrained to ``names``.
+        fallback (str): Default hint appended after suggestions or used alone when
+            no close suggestions fit within the 500-character bound.
+        limit (int): Maximum number of suggestions to include.
+
+    Returns:
+        str: Recovery hint of at most 500 characters.
+    """
+
+    suggestions = suggest_tool_names(query, names, ranked, limit=limit)
+    if not suggestions:
+        return fallback
+    hint = f"Did you mean: {', '.join(suggestions)}? {fallback}"
+    return hint if len(hint) <= 500 else fallback
 
 
 class ToolQuery:
