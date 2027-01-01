@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -24,6 +23,15 @@ from typing import TYPE_CHECKING
 
 from wisp.tools.files.paths import matches_protected_pattern
 from wisp.tools.result import ToolError
+from wisp.tools.shell.command_syntax import (
+    ParsedShellCommand,
+    ShellSyntaxRejection,
+    is_read_only_git,
+    is_read_only_inspection,
+    is_read_only_ruff,
+    parse_shell_pipelines,
+    unwrap_python_runner,
+)
 from wisp.trust.scope import is_broad_root, is_within_directory
 
 if TYPE_CHECKING:
@@ -257,32 +265,32 @@ def active_seatbelt() -> SeatbeltLaunch | None:
     return _ACTIVE.get()
 
 
-def _sandbox_tokens(command: str) -> list[str]:
+def _parse_sandbox_command(command: str) -> ParsedShellCommand | None:
     try:
-        return shlex.split(command)
-    except ValueError:
-        return []
+        return parse_shell_pipelines(command)
+    except ShellSyntaxRejection:
+        return None
 
 
-def _sandbox_python_test(tokens: list[str]) -> bool:
+def _sandbox_python_test(tokens: tuple[str, ...]) -> bool:
     if not tokens:
         return False
     if tokens[0] in {"python", "python3"}:
-        return tokens[1:3] in (["-m", "pytest"], ["-m", "unittest"])
+        return tokens[1:3] in (("-m", "pytest"), ("-m", "unittest"))
     return tokens[0] == "pytest"
 
 
-def _read_only_check(tokens: list[str]) -> bool:
+def _read_only_check(tokens: tuple[str, ...]) -> bool:
     """Match complete check invocations shared by sandbox preparation and approval."""
-    if tokens == ["ruff", "check", "."]:
+    if tokens == ("ruff", "check", "."):
         return True
-    if tokens[:2] == ["cargo", "fmt"]:
-        return tokens[2:] in (["--check"], ["--all", "--check"])
-    if tokens[:2] != ["cargo", "clippy"]:
+    if tokens[:2] == ("cargo", "fmt"):
+        return tokens[2:] in (("--check",), ("--all", "--check"))
+    if tokens[:2] != ("cargo", "clippy"):
         return False
     # Clippy forwards everything after -- to rustc. Permit just the lint setting.
     flags = tokens[2:]
-    if flags[-3:] == ["--", "-D", "warnings"]:
+    if flags[-3:] == ("--", "-D", "warnings"):
         flags = flags[:-3]
     return set(flags) <= {"--offline", "--workspace", "--all-targets", "--all-features"}
 
@@ -294,23 +302,24 @@ def sandbox_development_command(
     command = arguments.get("command")
     if not isinstance(command, str):
         return False
-    tokens = _sandbox_tokens(command)
-    if not tokens:
+    parsed = _parse_sandbox_command(command)
+    if parsed is None or parsed.single_tokens is None:
         return False
+    tokens = parsed.single_tokens
     if read_only_workspace and _read_only_check(tokens):
         return True
-    if tokens[:2] == ["uv", "run"]:
-        if tokens[2:3] != ["--no-sync"]:
+    if tokens[:2] == ("uv", "run"):
+        if tokens[2:3] != ("--no-sync",):
             return False
         return _sandbox_python_test(tokens[3:])
     if _sandbox_python_test(tokens):
         return True
     if tokens[0] == "cargo":
-        return tokens[1:2] in (["test"], ["check"], ["build"])
+        return tokens[1:2] in (("test",), ("check",), ("build",))
     if tokens[0] == "npm":
-        return tokens[1:2] == ["test"] or tokens[1:3] in (
-            ["run", "test"],
-            ["run", "build"],
+        return tokens[1:2] == ("test",) or tokens[1:3] in (
+            ("run", "test"),
+            ("run", "build"),
         )
     return False
 
@@ -325,27 +334,59 @@ def _has_ancestor_cargo_lock(cwd: Path, workspace: Path) -> bool:
         current = current.parent
 
 
-def _sandbox_workspace_profile(tokens: list[str], cwd: Path, workspace: Path) -> tuple[bool, bool]:
+def _stage_workspace_profile(
+    tokens: tuple[str, ...], cwd: Path, workspace: Path
+) -> tuple[bool, bool]:
+    python_runner = unwrap_python_runner(tokens)
+    if python_runner is not None:
+        runner, runner_tokens = python_runner
+        if runner in ("pytest", "unittest", "mypy", "ty", "pyright"):
+            return True, False
+        if runner == "ruff":
+            return is_read_only_ruff(runner_tokens), False
+        return False, False
+    check = _read_only_check(tokens)
+    if tokens[:2] == ("cargo", "test") or (check and tokens[:2] == ("cargo", "clippy")):
+        if _has_ancestor_cargo_lock(cwd, workspace):
+            return True, True
+        return False, False
+    if check or tokens[:2] == ("npm", "test") or tokens[:3] == ("npm", "run", "test"):
+        return True, False
+    if is_read_only_git(tokens) or is_read_only_inspection(tokens):
+        return True, False
+    return False, False
+
+
+def _sandbox_workspace_profile(
+    parsed: ParsedShellCommand | None, cwd: Path, workspace: Path
+) -> tuple[bool, bool]:
     """Return ``(read_only_workspace, needs_cargo_target)`` for a sandboxed command.
 
     Cargo tests and supported Clippy checks share a scratch target when a lockfile
     exists. Without one Cargo needs to write Cargo.lock, so Clippy stays on the
-    reviewed path. Tests and other checks can write fixtures and caches in scratch.
+    reviewed path. Tests, read-only linters/typecheckers, and read-only inspection
+    pipelines run with a read-only workspace while keeping caches and fixtures in scratch.
     """
-    if tokens[:2] == ["uv", "run"]:
-        if tokens[2:3] != ["--no-sync"]:
-            return False, False
-        return _sandbox_python_test(tokens[3:]), False
-    if _sandbox_python_test(tokens):
-        return True, False
-    check = _read_only_check(tokens)
-    if tokens[:2] == ["cargo", "test"] or (check and tokens[:2] == ["cargo", "clippy"]):
-        if _has_ancestor_cargo_lock(cwd, workspace):
-            return True, True
+    if parsed is None:
         return False, False
-    if check or tokens[:2] == ["npm", "test"] or tokens[:3] == ["npm", "run", "test"]:
-        return True, False
-    return False, False
+    stages = parsed.iter_stages()
+    if not stages:
+        return False, False
+    profiles = [_stage_workspace_profile(stage, cwd, workspace) for stage in stages]
+    read_only = all(stage_ro for stage_ro, _ in profiles)
+    needs_cargo_target = read_only and any(stage_cargo for _, stage_cargo in profiles)
+    return read_only, needs_cargo_target
+
+
+def _command_runners(parsed: ParsedShellCommand | None) -> frozenset[str]:
+    if parsed is None:
+        return frozenset()
+    runners: set[str] = set()
+    for stage in parsed.iter_stages():
+        python_runner = unwrap_python_runner(stage)
+        if python_runner is not None:
+            runners.add(python_runner[0])
+    return frozenset(runners)
 
 
 def _has_control_chars(text: str) -> bool:
@@ -468,8 +509,8 @@ def prepare_seatbelt(
     roots = (workspace, scratch)
     for root in roots:
         _validate_root(root)
-    tokens = _sandbox_tokens(command)
-    read_only_workspace, needs_cargo_target = _sandbox_workspace_profile(tokens, cwd, workspace)
+    parsed = _parse_sandbox_command(command)
+    read_only_workspace, needs_cargo_target = _sandbox_workspace_profile(parsed, cwd, workspace)
     external_read_command = None
     if external_read is not None:
         interpreter = _resolve_safely(
@@ -516,8 +557,11 @@ def prepare_seatbelt(
             cargo_target=cargo_target,
             read_only_workspace=read_only_workspace,
         )
-        if read_only_workspace and tokens[:1] == ["ruff"]:
+        runners = _command_runners(parsed)
+        if read_only_workspace and "ruff" in runners:
             environment["RUFF_CACHE_DIR"] = str(run_dir / "ruff-cache")
+        if read_only_workspace and "mypy" in runners:
+            environment["MYPY_CACHE_DIR"] = str(run_dir / "mypy-cache")
         if external_read_command is not None:
             # Only trusted system programs may run while the input is readable,
             # including the shell wrapper's job recorder before it starts Python.
@@ -757,7 +801,11 @@ def _runtime_access(
         "npm",
         "ruff",
         "mypy",
+        "ty",
+        "pyright",
         "go",
+        "rg",
+        "jq",
     ):
         executable = shutil.which(name)
         if executable is None:

@@ -296,6 +296,25 @@ def test_rpc_reports_saved_permissions_only_after_success(
         ("npm run test -- --watch=false", "npm run test"),
         ("git status -s", "git status"),
         ("pytest -k 'foo bar'", "pytest"),
+        ("gh pr view 42 --json state", "gh pr view"),
+        ("gh pr checks 42 --watch", "gh pr checks"),
+        ("gh pr view 42 --jq '.statusCheckRollup[] | .name'", "gh pr view"),
+        ("gh run view 12345 --log-failed", "gh run view"),
+        ("gh auth status", "gh auth status"),
+        ("gh secret list", "gh secret list"),
+        ("gh api 'repos/a/b?state=open&per_page=10'", "gh api"),
+        ("gh status", "gh status"),
+        # Two-level gh groups never suggest an overly broad prefix like `gh pr` or `gh auth`.
+        ("gh pr", None),
+        ("gh auth", None),
+        ("gh secret", None),
+        ("gh pr --help", None),
+        # Quoted space-bearing tokens must never split into extra prefix words.
+        ("gh pr 'view 42'", None),
+        ("cargo 'test --workspace'", None),
+        ("uv run 'pytest tests'", None),
+        ("gh pr view 42 && rm -rf /", None),
+        ('gh pr view 42 --jq "$(id)"', None),
         # Disallowed or compound commands never yield a saveable prefix.
         ("cargo test && rm -rf /", None),
         ("cargo test || true", None),
@@ -370,6 +389,21 @@ def test_suggest_command_prefix_is_conservative(command: str, expected: str | No
         "uv run",
         "uv run -q",
         "uv run ./foo",
+        "gh pr",
+        "gh run",
+        "gh issue",
+        "gh repo",
+        "gh release",
+        "gh workflow",
+        "gh auth",
+        "gh secret",
+        "gh alias",
+        "gh config",
+        "gh extension",
+        "gh variable",
+        "gh codespace",
+        "gh pr --help",
+        "gh pr a/b",
     ],
 )
 def test_validate_command_prefix_rejects_invalid_and_unsafe_rules(invalid_rule: str) -> None:
@@ -419,6 +453,15 @@ def test_command_allow_rule_matches_simple_invocations_and_persists_per_project(
     assert not permissions.command_matches_allow_rule("cargo", "cargo test")
     assert permissions.command_matches_allow_rule("cargo  test   -p 'wisp tui'", "cargo test")
     assert permissions.command_matches_allow_rule("uv run pytest -q", "uv run pytest")
+    assert permissions.command_matches_allow_rule(
+        "gh pr view 42 --jq '.jobs[] | .name'", "gh pr view"
+    )
+    assert not permissions.command_matches_allow_rule("gh pr merge 42", "gh pr view")
+    assert not permissions.command_matches_allow_rule(
+        "gh pr view 42 --jq '.name' && id", "gh pr view"
+    )
+    assert not permissions.command_matches_allow_rule('gh pr view 42 --jq "$(id)"', "gh pr view")
+    assert not permissions.command_matches_allow_rule("gh pr view 42 --jq 'a\nb'", "gh pr view")
 
     assert permissions.save_command_allow_rule(project, "cargo test") == ("cargo test",)
     assert permissions.save_command_allow_rule(project, "uv run pytest") == (

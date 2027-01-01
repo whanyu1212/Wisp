@@ -98,10 +98,11 @@ WEB_SEARCH_UNAVAILABLE_GUIDANCE = """Web search is turned on in Wisp's settings,
 provider has no built-in web search, so you cannot search the web. If a task needs information you
 do not have, say so rather than guessing."""
 
-_AUTO_COMMANDS = """In Auto commands, prefer equivalent sandboxed checks. Honor exact user
-or project commands, flags, targets and working directories. For uv, add `--no-sync` only if the
-environment is already synced. For checks needing no shared shell state, prefer
-{checks}. When using separate calls,
+_AUTO_COMMANDS = """In Auto commands, prefer equivalent sandboxed checks and built-in read, grep,
+find, and ls tools over shell one-liners such as `python -c`. Honor exact user or project commands,
+flags, targets and working directories. For uv, add `--no-sync` only if the environment is
+already synced. For checks needing no shared shell state, prefer {checks}. Keep network commands
+such as `gh` as single unchained calls so saved prefix rules apply. When using separate calls,
 wait for exit code 0 before requesting the next check.
 Never retry outside the sandbox on your own."""
 AUTO_COMMANDS_GUIDANCE = _AUTO_COMMANDS.format(

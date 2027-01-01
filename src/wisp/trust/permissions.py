@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
 import stat
 import tempfile
 import unicodedata
@@ -30,9 +29,10 @@ MAX_COMMAND_PREFIX_TOKENS = 4
 _MAX_MATCH_COMMAND_CHARS = 4_000
 _PREFERENCE_FILE_MAX_BYTES = 16_384
 
-# Refuse shell composition, redirection, expansion, comments, escapes, and control characters
-# even inside quotes so a prefix grant can never approve a compound or dynamic shell command.
+# Refuse unquoted shell composition, redirection, expansion, comments, escapes, and control
+# characters so a prefix grant can never approve a compound or dynamic shell command.
 _DISALLOWED_SHELL_CHARS = frozenset("|;&<>`$()\\\n\r#")
+_DOUBLE_QUOTED_DISALLOWED_CHARS = frozenset("$`\\")
 _BIDI_CATEGORIES = frozenset({"RLO", "LRO", "RLE", "LRE", "PDF", "RLI", "LRI", "FSI", "PDI"})
 # POSIX shell reserved words and shell builtins that alter control flow, environment, or
 # command execution rather than running a standalone tool directly.
@@ -168,6 +168,11 @@ _SUBCOMMAND_TOOLS = frozenset(
         "yarn",
     }
 )
+# Single-verb `gh` subcommands that are complete at two tokens (`gh api`, `gh status`).
+# All other `gh` subcommands are resource groups (`gh pr`, `gh auth`, `gh secret`, ...)
+# and must include the action token (`gh pr view`, `gh auth status`) so a saved prefix
+# never grants unrelated mutations such as `gh pr merge` or `gh secret delete`.
+_GH_SINGLE_LEVEL_SUBCOMMANDS = frozenset({"api", "browse", "status", "version"})
 
 
 def permissions_directory() -> Path:
@@ -354,12 +359,64 @@ def _write_preference_record(
             Path(temporary).unlink(missing_ok=True)
 
 
+def _tokenize_simple_shell_command(command: str) -> tuple[str, ...] | None:
+    """Split one unchained POSIX command while permitting literal single-quoted arguments.
+
+    Control characters (``Cc``) and bidi overrides are rejected everywhere. Unquoted shell
+    metacharacters and active double-quoted expansions (``$``, backticks, backslashes) fail
+    closed. Single-quoted strings are literal under POSIX ``/bin/sh`` and allow arguments
+    such as ``--jq '.jobs[] | .name'`` without enabling pipes or chaining.
+    """
+    if any(
+        unicodedata.category(ch) == "Cc" or unicodedata.bidirectional(ch) in _BIDI_CATEGORIES
+        for ch in command
+    ):
+        return None
+    tokens: list[str] = []
+    current: list[str] = []
+    in_token = False
+    quote: str | None = None
+    for ch in command:
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                current.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = None
+            elif ch in _DOUBLE_QUOTED_DISALLOWED_CHARS:
+                return None
+            else:
+                current.append(ch)
+        elif ch in ("'", '"'):
+            quote = ch
+            in_token = True
+        elif ch == " ":
+            if in_token:
+                tokens.append("".join(current))
+                current.clear()
+                in_token = False
+        elif ch in _DISALLOWED_SHELL_CHARS:
+            return None
+        else:
+            in_token = True
+            current.append(ch)
+    if quote is not None:
+        return None
+    if in_token:
+        tokens.append("".join(current))
+    return tuple(tokens) if tokens else None
+
+
 def parse_simple_command(command: str) -> tuple[str, ...] | None:
     """Split a simple POSIX shell command into argv tokens, failing closed on shell syntax.
 
     Refuses pipelines, chaining, redirections, subshells, variable expansion, comments,
     backslash escapes, control/bidi characters, leading env-var assignments, and unclosed
-    quotes so prefix rules only ever match a single direct command invocation.
+    quotes so prefix rules only ever match a single direct command invocation. Literal
+    single-quoted strings (for example ``--jq '.jobs[] | .name'``) are permitted because
+    POSIX ``/bin/sh`` does not interpret operators or expansions inside single quotes.
 
     Args:
         command (str): Raw shell command string.
@@ -371,17 +428,7 @@ def parse_simple_command(command: str) -> tuple[str, ...] | None:
 
     if not command or not command.strip() or len(command) > _MAX_MATCH_COMMAND_CHARS:
         return None
-    if any(
-        ch in _DISALLOWED_SHELL_CHARS
-        or unicodedata.category(ch) == "Cc"
-        or unicodedata.bidirectional(ch) in _BIDI_CATEGORIES
-        for ch in command
-    ):
-        return None
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        return None
+    tokens = _tokenize_simple_shell_command(command)
     if not tokens:
         return None
     executable = tokens[0]
@@ -397,7 +444,7 @@ def parse_simple_command(command: str) -> tuple[str, ...] | None:
         or base_name in _SHELL_RESERVED_WORDS
     ):
         return None
-    return tuple(tokens)
+    return tokens
 
 
 def _is_safe_prefix_token(token: str) -> bool:
@@ -452,6 +499,9 @@ def validate_command_prefix(prefix: str) -> tuple[str, ...] | None:
         if base_name in {"uv", "npm", "pnpm", "yarn"} and tokens[1] == "run":
             if len(tokens) < 3 or tokens[2].startswith("-") or "/" in tokens[2]:
                 return None
+        elif base_name == "gh" and tokens[1] not in _GH_SINGLE_LEVEL_SUBCOMMANDS:
+            if len(tokens) < 3 or tokens[2].startswith("-") or "/" in tokens[2]:
+                return None
     if len(" ".join(tokens)) > MAX_COMMAND_PREFIX_CHARS:
         return None
     return tokens
@@ -483,12 +533,18 @@ def suggest_command_prefix(command: str) -> str | None:
         candidate = tokens[:3]
     elif base_name in {"uv", "npm", "pnpm", "yarn"} and len(tokens) >= 3 and tokens[1] == "run":
         candidate = tokens[:3]
+    elif base_name == "gh" and len(tokens) >= 2 and tokens[1] not in _GH_SINGLE_LEVEL_SUBCOMMANDS:
+        if len(tokens) < 3:
+            return None
+        candidate = tokens[:3]
     elif base_name in _SUBCOMMAND_TOOLS:
         if len(tokens) < 2:
             return None
         candidate = tokens[:2]
     else:
         candidate = tokens[:1]
+    if not all(_is_safe_prefix_token(token) for token in candidate):
+        return None
     validated = validate_command_prefix(" ".join(candidate))
     return " ".join(validated) if validated is not None else None
 

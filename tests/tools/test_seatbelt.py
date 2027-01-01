@@ -82,6 +82,11 @@ def test_checks_require_read_only_workspace(command: str) -> None:
         "cargo clippy --offline -- -D warnings --emit link",
         "cargo clippy --config build.rustc=other",
         "cargo gc test",
+        # Chained and piped commands never skip model review onto the fast path.
+        "pytest && ruff check .",
+        "pytest | tail -n 20",
+        "cargo fmt --check && cargo build",
+        "ruff check . | head -n 20",
     ],
 )
 def test_other_forms_keep_model_review(command: str) -> None:
@@ -1479,5 +1484,108 @@ def test_nested_cargo_subcrate_detects_ancestor_lockfile(macos: None, context: T
     try:
         assert launch.read_only_workspace is True
         assert "CARGO_TARGET_DIR" in dict(launch.environment)
+    finally:
+        launch.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_read_only"),
+    [
+        ("git status -sb", True),
+        ("git log -n 5 --oneline | head -n 3", True),
+        ("ty check src", True),
+        ("uv run --no-sync ty check src", True),
+        ("ruff check src && uv run --no-sync ty check src", True),
+        ("pytest -q | tail -n 20", True),
+        ("ruff format --check .", True),
+        ("mypy src", True),
+        ("ruff format .", False),
+        ("ruff check --fix .", False),
+        ("cargo fmt --check && cargo build", False),
+        ("npm run build && npm test", False),
+    ],
+)
+def test_workspace_profile_matches_read_only_chains_and_pipes(
+    macos: None, context: ToolContext, command: str, expected_read_only: bool
+) -> None:
+    launch = prepare_seatbelt({"command": command}, context)
+    try:
+        assert launch.read_only_workspace is expected_read_only
+        env = dict(launch.environment)
+        if expected_read_only and "ruff " in command:
+            assert "RUFF_CACHE_DIR" in env
+        if expected_read_only and "mypy " in command:
+            assert "MYPY_CACHE_DIR" in env
+    finally:
+        launch.cleanup()
+
+
+@pytest.mark.process
+def test_read_only_pipeline_runs_with_read_only_workspace(
+    macos: None, context: ToolContext
+) -> None:
+    (context.cwd / "note.txt").write_text("alpha\nbeta\ngamma\n")
+    (context.cwd / ".env").write_text("SECRET=1\n")
+    command = "cat note.txt | head -n 2"
+    launch = prepare_seatbelt({"command": command}, context)
+    assert launch.read_only_workspace is True
+
+    async def run() -> tuple[int, str, str]:
+        with activate_seatbelt(launch):
+            result = await _run_shell(command, cwd=context.cwd, timeout=10, max_output_bytes=2000)
+        return result.exit_code, result.stdout, result.stderr
+
+    code, stdout, stderr = asyncio.run(run())
+    assert code == 0, stderr
+    assert stdout.strip().splitlines() == ["alpha", "beta"]
+
+    # Confirm the same read-only Seatbelt profile blocks protected reads and workspace writes.
+    blocked = prepare_seatbelt({"command": command}, context)
+    try:
+        read_secret = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", blocked.profile, "/bin/cat", str(context.cwd / ".env")],
+            cwd=context.cwd,
+            capture_output=True,
+            timeout=5,
+        )
+        write_workspace = subprocess.run(
+            [
+                "/usr/bin/sandbox-exec",
+                "-p",
+                blocked.profile,
+                "/usr/bin/touch",
+                str(context.cwd / "mutated.txt"),
+            ],
+            cwd=context.cwd,
+            capture_output=True,
+            timeout=5,
+        )
+        assert read_secret.returncode != 0
+        assert write_workspace.returncode != 0
+        assert not (context.cwd / "mutated.txt").exists()
+    finally:
+        blocked.cleanup()
+
+
+@pytest.mark.parametrize("tool_name", ["ty", "pyright", "rg", "jq"])
+def test_runtime_access_discovers_separately_installed_tools(
+    macos: None,
+    context: ToolContext,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+) -> None:
+    tool_bin = (tmp_path / f"custom-{tool_name}-bin").resolve()
+    tool_bin.mkdir()
+    binary = tool_bin / tool_name
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tool_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    launch = prepare_seatbelt({"command": "git status"}, context)
+    try:
+        env_path = dict(launch.environment)["PATH"].split(os.pathsep)
+        assert str(tool_bin) in env_path
+        assert str(tool_bin) in launch.profile
     finally:
         launch.cleanup()
