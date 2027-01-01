@@ -4,7 +4,7 @@ mod action_label;
 pub use action_label::{ActionKind, ActionLabel, Verb};
 mod command;
 pub use command::CommandSummary;
-use command::command_summary;
+use command::{command_summary, command_supersedes};
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -531,6 +531,54 @@ impl ToolCardSnapshot {
         self.shell_note == Some("no matches")
     }
 
+    /// Whether this card is a routine non-zero exit from a verification check
+    /// (type checker, linter, test runner, or verification batch) rather than a
+    /// tool crash, missing binary, signal kill, or environment/shell error.
+    pub fn is_check_finding(&self) -> bool {
+        self.status == ToolStatus::Error
+            && self.failure_code.is_none()
+            && self.command_exited_nonzero
+            && matches!(self.shell_note, None | Some("verification"))
+            && !matches!(self.exit_code, Some(126 | 127) | Some(128..))
+            && matches!(self.action_kind(), ActionKind::Test | ActionKind::Check)
+    }
+
+    /// Whether this foreground verification check covers at least the same runner,
+    /// working directory (including per-command `cwd`), and target scope as `previous`,
+    /// after `previous` finished.
+    pub fn supersedes_check(&self, previous: &Self) -> bool {
+        if self.display_base != previous.display_base {
+            return false;
+        }
+        if let Some(finished) = previous.finished_before
+            && finished > self.call_sequence
+        {
+            return false;
+        }
+        let (Some(curr_offset), Some(prev_offset)) = (self.command_offset, previous.command_offset)
+        else {
+            return false;
+        };
+        if self.action_arguments.get(..curr_offset) != previous.action_arguments.get(..prev_offset)
+        {
+            return false;
+        }
+        let (Some(curr_cmd), Some(prev_cmd)) =
+            (self.foreground_command(), previous.foreground_command())
+        else {
+            return false;
+        };
+        match (self.command_summary, previous.command_summary) {
+            (Some(current), Some(earlier)) => {
+                matches!(current.kind, ActionKind::Test | ActionKind::Check)
+                    && matches!(earlier.kind, ActionKind::Test | ActionKind::Check)
+                    && current.shares_check_family(earlier)
+                    && (curr_cmd == prev_cmd || command_supersedes(curr_cmd, prev_cmd))
+            }
+            _ => false,
+        }
+    }
+
     /// Only a recognized command with a confirmed zero exit can pass.
     pub fn check_outcome(&self) -> Option<crate::transcript::CheckOutcome> {
         use crate::transcript::CheckOutcome;
@@ -573,9 +621,14 @@ impl ToolCardSnapshot {
         self.action_arguments.get(self.command_offset?..)
     }
 
+    /// Whether this tool call immediately followed `previous` in live/history sequence order.
+    pub fn immediately_follows(&self, previous: &Self) -> bool {
+        self.call_sequence.checked_sub(1) == Some(previous.call_sequence)
+    }
+
     /// Whether consecutive tool calls ran the same command in the same directory.
     pub fn repeats_command(&self, previous: &Self) -> bool {
-        self.call_sequence.checked_sub(1) == Some(previous.call_sequence)
+        self.immediately_follows(previous)
             && self.display_base == previous.display_base
             && self.command_offset == previous.command_offset
             && self.action_arguments == previous.action_arguments
@@ -4200,5 +4253,94 @@ mod tests {
             ToolStatus::Requested,
         );
         assert_eq!(wrapped_non_string.loaded_skill, None);
+    }
+
+    #[test]
+    fn ty_check_venv_and_uv_no_sync_classify_and_supersede_by_scope() {
+        let card_for = |command: &str, exit: i64| {
+            let mut card = ToolCardSnapshot::requested(
+                &ToolCallInput {
+                    call_id: command.into(),
+                    name: "bash".into(),
+                    arguments: serde_json::json!({"command": command}),
+                    detail_source: ToolDetailSource::None,
+                },
+                ToolStatus::Running,
+            );
+            let mut res = result(&format!("Command exited with code {exit}"));
+            res.call_id = command.into();
+            res.name = "bash".into();
+            res.exit_code = Some(exit);
+            res.output_has_exit_status = true;
+            card.apply_result(&res);
+            card
+        };
+
+        let ty_data = card_for(".venv/bin/ty check src/quantrl_lab/data", 1);
+        let ty_src = card_for("uv run --no-sync ty check src", 0);
+        let ty_exit_zero = card_for("ty check --exit-zero src", 0);
+        let pytest_data = card_for("uv run --no-sync pytest tests/data", 1);
+        let pytest_all = card_for("pytest", 0);
+        let cargo_a = card_for("cargo test a", 1);
+        let cargo_b = card_for("cargo test b", 0);
+        let script_fail = card_for("python run.py", 1);
+
+        assert_eq!(ty_data.action_kind(), ActionKind::Check);
+        assert!(ty_data.is_check_finding());
+        assert_eq!(ty_src.action_kind(), ActionKind::Check);
+        assert!(ty_exit_zero.command_summary.is_none());
+        assert_eq!(pytest_data.action_kind(), ActionKind::Test);
+        assert!(pytest_data.is_check_finding());
+        assert!(!script_fail.is_check_finding());
+
+        assert!(ty_src.supersedes_check(&ty_data));
+        assert!(!ty_data.supersedes_check(&ty_src));
+        assert!(pytest_all.supersedes_check(&pytest_data));
+        assert!(!cargo_b.supersedes_check(&cargo_a));
+        assert!(!pytest_all.supersedes_check(&ty_data));
+
+        // Filtered or subsetted runs never supersede broader runs.
+        let pytest_filtered = card_for("pytest -k test_ok tests/data", 0);
+        let ruff_src = card_for("ruff check src", 1);
+        let ruff_ignore = card_for("ruff check --ignore F401 src", 0);
+        let fmt_all = card_for("cargo fmt --all --check", 1);
+        let fmt_local = card_for("cargo fmt --check", 0);
+        assert!(!pytest_filtered.supersedes_check(&pytest_data));
+        assert!(!ruff_ignore.supersedes_check(&ruff_src));
+        assert!(!fmt_local.supersedes_check(&fmt_all));
+
+        // Per-command cwd mismatch never supersedes.
+        let card_in_cwd = |command: &str, cwd: &str, exit: i64| {
+            let mut card = ToolCardSnapshot::requested(
+                &ToolCallInput {
+                    call_id: format!("{cwd}:{command}"),
+                    name: "bash".into(),
+                    arguments: serde_json::json!({"command": command, "cwd": cwd}),
+                    detail_source: ToolDetailSource::None,
+                },
+                ToolStatus::Running,
+            );
+            let mut res = result(&format!("Command exited with code {exit}"));
+            res.call_id = format!("{cwd}:{command}");
+            res.name = "bash".into();
+            res.exit_code = Some(exit);
+            res.output_has_exit_status = true;
+            card.apply_result(&res);
+            card
+        };
+        let pkg_a = card_in_cwd("ty check src/data", "pkg_a", 1);
+        let pkg_b = card_in_cwd("ty check src", "pkg_b", 0);
+        let pkg_a_pass = card_in_cwd("ty check src", "pkg_a", 0);
+        assert!(!pkg_b.supersedes_check(&pkg_a));
+        assert!(pkg_a_pass.supersedes_check(&pkg_a));
+
+        // Crashes, missing binaries, and shell/environment errors stay real failures.
+        let missing_bin = card_for("ty check src", 127);
+        let oom_kill = card_for("pytest", 137);
+        let mut env_err = card_for("pytest", 1);
+        env_err.shell_note = Some("environment");
+        assert!(!missing_bin.is_check_finding());
+        assert!(!oom_kill.is_check_finding());
+        assert!(!env_err.is_check_finding());
     }
 }

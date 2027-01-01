@@ -228,7 +228,7 @@ def test_approval_keys(
         )
         tui.send(b"check\r")
         _wait_for(tui, "3  Deny" if prefix else "2  Deny")
-        assert screen_shows(tui.output, "Outside sandbox")
+        assert screen_shows(tui.output, "Unsandboxed")
         assert screen_shows(tui.output, "cwd: rust/wisp-tui")
         assert screen_shows(tui.output, "Auto commands: Seatbelt containment unavailable.")
         if prefix:

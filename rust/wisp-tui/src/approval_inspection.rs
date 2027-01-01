@@ -100,7 +100,7 @@ impl Inspection {
             _ if pending.name == "bash" => {
                 view.title = "Shell command";
                 if pending.outside_sandbox {
-                    view.note("Outside sandbox");
+                    view.note("Unsandboxed");
                 }
                 if let Some(cwd) = rest.remove("cwd") {
                     view.note(format!("cwd: {cwd}"));

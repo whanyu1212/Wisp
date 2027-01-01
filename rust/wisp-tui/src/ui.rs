@@ -2590,9 +2590,17 @@ fn action_span_style(
             muted
         }
         InlineStyle::ToolArgument | InlineStyle::ToolPath | InlineStyle::ToolCommand
+            if mark == ActionMark::CheckSuperseded =>
+        {
+            muted
+        }
+        InlineStyle::ToolArgument | InlineStyle::ToolPath | InlineStyle::ToolCommand
             if matches!(mark, ActionMark::Approval | ActionMark::Failed) =>
         {
             markdown_span_style(base, span, palette).add_modifier(Modifier::BOLD)
+        }
+        InlineStyle::Normal if mark == ActionMark::CheckFailed => {
+            base.patch(palette.action_marker(family, mark))
         }
         InlineStyle::Normal
             if matches!(
@@ -4220,7 +4228,7 @@ fn approval_panel(state: &UiState, width: usize, palette: Palette) -> DecisionPa
     let (title, detail) = approval_preview(pending, &name, width, palette);
     let (title, tag) = if pending.outside_sandbox {
         if width >= 31 {
-            (title, "Outside sandbox".into())
+            (title, "Unsandboxed".into())
         } else {
             ("Run bash?".into(), "No sandbox".into())
         }
@@ -8212,7 +8220,7 @@ mod tests {
                 call_id: "b1".into(),
                 name: "bash".into(),
                 detail_source: crate::tool_detail::ToolDetailSource::None,
-                arguments: json!({"command": "cargo test"}),
+                arguments: json!({"command": "python run.py"}),
             });
         let mut failed = tool_result("b1", "Command exited with code 1");
         failed.name = "bash".into();
@@ -9892,9 +9900,9 @@ mod tests {
             let terminal = draw_tool_cards(&state, width, &mut cache);
             let screen = terminal.backend();
             for (text, fg) in [
-                ("✗ Ran", palette.error),
-                ("exit 1", palette.error),
-                ("error: expected 200", palette.error),
+                ("◦ Ran", palette.warning),
+                ("exit 1", palette.warning),
+                ("error: expected 200", palette.muted),
                 ("✓ Ran cargo test", palette.success),
             ] {
                 assert_eq!(
@@ -9928,7 +9936,7 @@ mod tests {
         let lines = screen.lines().collect::<Vec<_>>();
         let action = lines
             .iter()
-            .position(|line| line.contains("✗ Ran cargo clippy"))
+            .position(|line| line.contains("◦ Ran cargo clippy"))
             .unwrap_or_else(|| panic!("{screen}"));
         assert!(lines[action + 1].contains("   └ error: foo"), "{screen}");
         assert!(lines[action + 2].contains("     + 1 more line"), "{screen}");

@@ -300,6 +300,7 @@ impl TranscriptRowCache {
             content_len: 0,
             markdown_presentation_identity: None,
             group_signature: None,
+            check_context: super::CheckContext::Normal,
         })
     }
 

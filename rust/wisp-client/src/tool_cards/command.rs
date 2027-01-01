@@ -29,6 +29,10 @@ pub struct CommandSummary {
 }
 
 impl CommandSummary {
+    pub fn shares_check_family(self, other: Self) -> bool {
+        self.labels & other.labels != 0
+    }
+
     pub(super) fn label(self) -> String {
         use Label::*;
         [
@@ -53,6 +57,177 @@ impl CommandSummary {
         .collect::<Vec<_>>()
         .join(" · ")
     }
+}
+
+/// Return whether a later verification command `current` covers at least the
+/// same check runner and target scope as `earlier` (so a pass on `current`
+/// genuinely resolves `earlier`). Disjoint targets (e.g. `cargo test a` vs
+/// `cargo test b`) or narrowed/filtered runs (e.g. `-k`, `--ignore`, `--select`,
+/// `--doc`, or `--all` vs single-crate `cargo fmt`) return `false`.
+pub(super) fn command_supersedes(current: &str, earlier: &str) -> bool {
+    let (Some(curr_runner), Some(prev_runner)) = (
+        single_check_invocation(current),
+        single_check_invocation(earlier),
+    ) else {
+        return false;
+    };
+    if curr_runner.runner != prev_runner.runner {
+        return false;
+    }
+    if curr_runner.has_narrowing_flag {
+        return false;
+    }
+    if prev_runner.has_workspace_wide_flag && !curr_runner.has_workspace_wide_flag {
+        return false;
+    }
+    if curr_runner.targets.is_empty() {
+        return true;
+    }
+    if prev_runner.targets.is_empty() {
+        return false;
+    }
+    prev_runner.targets.iter().all(|prev_target| {
+        curr_runner
+            .targets
+            .iter()
+            .any(|curr_target| scope_covers(curr_target, prev_target))
+    })
+}
+
+struct CheckInvocation<'a> {
+    runner: &'static str,
+    targets: Vec<&'a str>,
+    has_narrowing_flag: bool,
+    has_workspace_wide_flag: bool,
+}
+
+fn scope_covers(broader: &str, narrower: &str) -> bool {
+    let broader = broader.trim_start_matches("./").trim_end_matches('/');
+    let narrower = narrower.trim_start_matches("./").trim_end_matches('/');
+    if broader == "." || broader == narrower {
+        return true;
+    }
+    narrower
+        .strip_prefix(broader)
+        .is_some_and(|rest| rest.starts_with('/') || rest.starts_with("::"))
+}
+
+fn single_check_invocation(command: &str) -> Option<CheckInvocation<'_>> {
+    if command.ends_with('…')
+        || command.contains([
+            ';', '|', '&', '`', '$', '\n', '\r', '>', '<', '\'', '"', '\\', '#', '(', ')',
+        ])
+    {
+        return None;
+    }
+    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
+    let words = strip_uv_prefix(&words);
+    let first = normalize_venv_tool(words.first()?);
+    let rest = &words[1..];
+    let (runner, args): (&'static str, &[&str]) = match (first, rest) {
+        ("ty", ["check", tail @ ..]) => ("ty_check", tail),
+        ("ruff", ["check", tail @ ..]) => ("ruff_check", tail),
+        ("ruff", ["format", tail @ ..])
+            if tail.contains(&"--check") || tail.contains(&"--diff") =>
+        {
+            ("ruff_format_check", tail)
+        }
+        ("mypy", tail) => ("mypy", tail),
+        ("pytest", tail) => ("pytest", tail),
+        ("cargo", ["test", tail @ ..]) => ("cargo_test", tail),
+        ("cargo", ["clippy", tail @ ..]) => ("cargo_clippy", tail),
+        ("cargo", ["check", tail @ ..]) => ("cargo_check", tail),
+        ("cargo", ["fmt", tail @ ..]) if tail.contains(&"--check") => ("cargo_fmt_check", tail),
+        ("npm", ["test", tail @ ..]) => ("npm_test", tail),
+        ("npm", ["run", "check", tail @ ..]) => ("npm_check", tail),
+        _ => return None,
+    };
+    let mut targets = Vec::new();
+    let mut has_narrowing_flag = false;
+    let mut has_workspace_wide_flag = false;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if *arg == "--" {
+            // Extra runner arguments after `--` (e.g. `-- --skip foo` or `-D warnings`)
+            // can change check semantics; treat as narrowing so only exact repeats match.
+            has_narrowing_flag = true;
+            break;
+        }
+        if matches!(
+            *arg,
+            "--all" | "--workspace" | "--all-targets" | "--all-features"
+        ) {
+            has_workspace_wide_flag = true;
+            continue;
+        }
+        if matches!(
+            *arg,
+            "--output-format" | "--tb" | "-W" | "--color" | "--maxfail"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if matches!(
+            *arg,
+            "-q" | "-qq"
+                | "-v"
+                | "-vv"
+                | "-s"
+                | "-x"
+                | "--quiet"
+                | "--verbose"
+                | "--disable-warnings"
+                | "--no-header"
+                | "--offline"
+                | "--locked"
+                | "--frozen"
+                | "--check"
+                | "--diff"
+        ) || arg.starts_with("--output-format=")
+            || arg.starts_with("--tb=")
+            || arg.starts_with("--color=")
+            || arg.starts_with("-r")
+        {
+            continue;
+        }
+        if arg.starts_with('-') {
+            // Fail closed on any filter, exclusion, target-selection, or unknown flag
+            // (`-k`, `-m`, `--ignore`, `--select`, `--lf`, `--doc`, `-p`, etc.).
+            has_narrowing_flag = true;
+            continue;
+        }
+        targets.push(*arg);
+    }
+    Some(CheckInvocation {
+        runner,
+        targets,
+        has_narrowing_flag,
+        has_workspace_wide_flag,
+    })
+}
+
+fn strip_uv_prefix<'a, 'b>(words: &'b [&'a str]) -> &'b [&'a str] {
+    let Some(mut rest) = words.strip_prefix(&["uv", "run"]) else {
+        return words;
+    };
+    while let Some((first, tail)) = rest.split_first() {
+        if matches!(*first, "--no-sync" | "--offline" | "--frozen" | "--locked") {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+fn normalize_venv_tool(word: &str) -> &str {
+    word.strip_prefix(".venv/bin/")
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .unwrap_or(word)
 }
 
 pub(super) fn command_summary(input: &ToolCallInput) -> Option<CommandSummary> {
@@ -81,7 +256,19 @@ pub(super) fn summarize_command(command: &str) -> Option<CommandSummary> {
         if matches!(words.as_slice(), ["cd", _]) {
             continue;
         }
-        let words = words.strip_prefix(&["uv", "run"]).unwrap_or(&words);
+        let words = strip_uv_prefix(&words);
+        let first = words.first().map(|word| normalize_venv_tool(word));
+        let owned_words: Vec<&str>;
+        let words = match (first, words.first()) {
+            (Some(norm), Some(orig)) if norm != *orig => {
+                let mut rebuilt = Vec::with_capacity(words.len());
+                rebuilt.push(norm);
+                rebuilt.extend_from_slice(&words[1..]);
+                owned_words = rebuilt;
+                owned_words.as_slice()
+            }
+            _ => words,
+        };
         let (label, kind) = classify(words)?;
         let summary = summary.get_or_insert(CommandSummary { labels: 0, kind });
         summary.labels |= 1 << label as u8;
@@ -168,6 +355,7 @@ fn classify(words: &[&str]) -> Option<(Label, ActionKind)> {
             (PythonFixes, Format)
         }
         ["ruff", "check", ..] | ["mypy", ..] => (PythonChecks, Check),
+        ["ty", "check", ..] if !options.contains(&"--exit-zero") => (PythonChecks, Check),
         ["ruff", "format", ..] if options.contains(&"--check") || options.contains(&"--diff") => {
             (PythonChecks, Check)
         }

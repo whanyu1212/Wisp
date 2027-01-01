@@ -245,7 +245,7 @@ impl Palette {
     /// Use the same family across verb tenses. A check and an ordinary command
     /// can both say `Ran`, but only one describes verification.
     pub fn action_verb(self, family: ActionFamily, mark: ActionMark) -> Style {
-        let quiet = mark == ActionMark::Cancelled
+        let quiet = matches!(mark, ActionMark::Cancelled | ActionMark::CheckSuperseded)
             || (mark == ActionMark::Done
                 && matches!(
                     family,
@@ -260,8 +260,8 @@ impl Palette {
         }
         let color = match mark {
             ActionMark::Failed => self.error,
-            ActionMark::Approval => self.warning,
-            ActionMark::Cancelled => self.muted,
+            ActionMark::Approval | ActionMark::CheckFailed => self.warning,
+            ActionMark::Cancelled | ActionMark::CheckSuperseded => self.muted,
             _ => match family {
                 ActionFamily::Exploration => mix(self.secondary, self.muted, 0.4),
                 ActionFamily::Change => self.heading_2,
@@ -278,9 +278,9 @@ impl Palette {
     pub fn action_marker(self, family: ActionFamily, mark: ActionMark) -> Style {
         let color = match mark {
             ActionMark::Done if family == ActionFamily::Change => self.heading_2,
-            ActionMark::Done | ActionMark::Cancelled => self.muted,
+            ActionMark::Done | ActionMark::Cancelled | ActionMark::CheckSuperseded => self.muted,
             ActionMark::Verified => self.success,
-            ActionMark::Approval | ActionMark::Denied => self.warning,
+            ActionMark::Approval | ActionMark::Denied | ActionMark::CheckFailed => self.warning,
             ActionMark::Running => self.primary,
             ActionMark::Failed => self.error,
         };

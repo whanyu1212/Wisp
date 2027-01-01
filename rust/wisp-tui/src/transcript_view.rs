@@ -715,6 +715,21 @@ struct RowKey {
     fold_generation: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(super) enum CheckContext {
+    /// Not a verification check, or the latest unresolved check finding in this turn.
+    #[default]
+    Normal,
+    /// An earlier failing check superseded by a newer failing check of the same family.
+    Superseded,
+    /// An earlier failing check resolved by a later passing check without intervening edits.
+    Resolved,
+    /// An earlier failing check resolved by a later passing check after intervening edits.
+    ResolvedAfterEdit,
+    /// A passing check that resolved `N` earlier failing checks in this turn.
+    ResolvedEarlier(usize),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CachedRow {
     pub row: TranscriptRow,
@@ -724,6 +739,8 @@ pub(crate) struct CachedRow {
     markdown_presentation_identity: Option<u64>,
     /// What a collapsed MCP group row showed when it was built; see `McpGroupHeader`.
     group_signature: Option<u64>,
+    /// Same-turn check resolution state when the row was built.
+    check_context: CheckContext,
 }
 
 struct ProjectedRow {
@@ -1710,6 +1727,7 @@ impl TranscriptRowCache {
         projected.row.group_gutter = group_gutter;
         let group_signature =
             header.and_then(|group| card_group_signature(transcript, entry, group, verbosity));
+        let check_ctx = check_context(transcript, entry);
         Some(CachedRow {
             row: projected.row,
             next: projected.next,
@@ -1721,6 +1739,7 @@ impl TranscriptRowCache {
             content_len: entry.display_content().len(),
             markdown_presentation_identity,
             group_signature,
+            check_context: check_ctx,
         })
     }
 
@@ -2038,7 +2057,7 @@ impl TranscriptRowCache {
         } else {
             self.fold.expand_hint()
         };
-        let kind = group.kind(entry, verbosity)?;
+        let kind = group.kind(transcript, entry, verbosity)?;
         if kind == CardGroupKey::Work {
             let mut row = TranscriptRow::plain(
                 anchor,
@@ -2076,21 +2095,48 @@ impl TranscriptRowCache {
                 CardGroupKey::Work => unreachable!("activity has its own header"),
                 CardGroupKey::Retry => {
                     let retries = members.len() - 1;
-                    let noun = if retries == 1 { "retry" } else { "retries" };
-                    let outcome = if mark == ActionMark::Verified {
-                        "Passed"
+                    let passed = members
+                        .last()
+                        .copied()
+                        .and_then(|id| transcript.entry(id)?.tool_card())?;
+                    let exact_repeat = members.windows(2).all(|pair| {
+                        let Some(left) = transcript.entry(pair[0]).and_then(|e| e.tool_card())
+                        else {
+                            return false;
+                        };
+                        let Some(right) = transcript.entry(pair[1]).and_then(|e| e.tool_card())
+                        else {
+                            return false;
+                        };
+                        right.repeats_command(left)
+                    });
+                    let command = passed.action_line_arguments();
+                    if exact_repeat {
+                        let noun = if retries == 1 { "retry" } else { "retries" };
+                        let outcome = if mark == ActionMark::Verified {
+                            "Passed"
+                        } else {
+                            "Exit 0"
+                        };
+                        let label = format!("{outcome} after {retries} {noun} ·");
+                        if mark == ActionMark::Verified
+                            && marker.width() + label.width() + ACTION_GAP.width() + command.width()
+                                > width
+                        {
+                            format!("{retries} {noun} ·")
+                        } else {
+                            label
+                        }
                     } else {
-                        "Exit 0"
-                    };
-                    let label = format!("{outcome} after {retries} {noun} ·");
-                    let command = entry.tool_card()?.action_line_arguments();
-                    if mark == ActionMark::Verified
-                        && marker.width() + label.width() + ACTION_GAP.width() + command.width()
+                        let noun = if retries == 1 { "check" } else { "checks" };
+                        let label = format!("Passed · {retries} earlier {noun} resolved ·");
+                        if marker.width() + label.width() + ACTION_GAP.width() + command.width()
                             > width
-                    {
-                        format!("{retries} {noun} ·")
-                    } else {
-                        label
+                        {
+                            format!("{retries} {noun} resolved ·")
+                        } else {
+                            label
+                        }
                     }
                 }
                 CardGroupKey::Mcp(_, _) => unreachable!("MCP has its own header"),
@@ -2351,22 +2397,48 @@ impl TranscriptRowCache {
         match section {
             CardSection::Action => {
                 let expanded = self.fold.is_card_expanded(entry);
+                let in_retry_group = is_in_retry_group(transcript, &self.fold, entry);
+                let check_ctx = check_context(transcript, entry);
+                let quiet_check = is_quiet_check_with(in_retry_group, check_ctx);
                 let diff = retained_diff(entry);
                 let folded_diff = !expanded && !projection.inline_detail && diff.is_some();
                 let next = if expanded || projection.inline_detail {
                     card_position_after_action(entry, &projection)
                         .or_else(|| self.after_entry_body(transcript, entry))
-                } else if projection.error_peek.is_some() {
+                } else if projection.error_peek.is_some() && !quiet_check {
                     Some(card_anchor(entry.id, CardSection::ErrorPeek))
                 } else {
                     self.after_entry_body(transcript, entry)
                 };
-                let style = CardRowStyle {
+                let action_tone = if quiet_check {
+                    TranscriptRowTone::Action(
+                        ActionFamily::Verification,
+                        ActionMark::CheckSuperseded,
+                    )
+                } else {
+                    projection.action_tone
+                };
+                let resolved_suffix = match check_ctx {
+                    CheckContext::ResolvedEarlier(count) if !in_retry_group => {
+                        let noun = if count == 1 { "check" } else { "checks" };
+                        Some(format!(" · {count} earlier {noun} resolved"))
+                    }
+                    _ => None,
+                };
+                let full_action = resolved_suffix.as_deref().map_or_else(
+                    || Cow::Borrowed(projection.action.as_str()),
+                    |suffix| Cow::Owned(format!("{}{suffix}", projection.action)),
+                );
+                let mut style = CardRowStyle {
                     marker_end: projection.action_marker_end,
                     label_end: projection.action_label_end,
                     argument_start: projection.action_argument_start,
                     argument_style: projection.action_argument_style,
-                    suffix_start: projection.action_suffix_start,
+                    suffix_start: if resolved_suffix.is_some() {
+                        projection.action_suffix_start.min(projection.action.len())
+                    } else {
+                        projection.action_suffix_start
+                    },
                     approval_tag_start: projection.approval_tag_start,
                     emphasis: &[],
                     syntax: &projection.action_syntax,
@@ -2417,7 +2489,7 @@ impl TranscriptRowCache {
                         self.fold.collapse_hint()
                     } else if (!projection.inline_detail
                         && card_position_after_action(entry, &projection).is_some())
-                        || self.action_columns(&projection.action) > text_width
+                        || self.action_columns(&full_action) > text_width
                     {
                         self.fold.expand_hint()
                     } else {
@@ -2427,7 +2499,7 @@ impl TranscriptRowCache {
                         && entry.tool_card().is_some_and(|card| card.name == "bash")
                         && hint != FoldHint::None
                         && self
-                            .action_columns(&projection.action)
+                            .action_columns(&full_action)
                             .saturating_add(hint.width())
                             > text_width
                     {
@@ -2463,14 +2535,22 @@ impl TranscriptRowCache {
                 } else {
                     None
                 };
-                let action = compact.as_deref().unwrap_or(&projection.action);
+                let action_text = match (compact.as_deref(), resolved_suffix.as_deref()) {
+                    (Some(base), Some(suffix)) => {
+                        style.suffix_start = style.suffix_start.min(base.len());
+                        Cow::Owned(format!("{base}{suffix}"))
+                    }
+                    (Some(base), None) => Cow::Borrowed(base),
+                    (None, _) => full_action,
+                };
+                let action = action_text.as_ref();
                 let truncated = if absolute_offset == 0 && !expanded {
                     self.build_truncated_action_row(
                         entry,
                         anchor,
                         action,
                         row_width,
-                        projection.action_tone,
+                        action_tone,
                         style,
                         next,
                     )
@@ -2487,7 +2567,7 @@ impl TranscriptRowCache {
                         absolute_offset,
                         row_width,
                         TranscriptRowKind::CardAction,
-                        projection.action_tone,
+                        action_tone,
                         style,
                         next,
                     )
@@ -2695,7 +2775,18 @@ impl TranscriptRowCache {
                 self.after_entry_body(transcript, entry)
             };
             if index == 0 {
-                (line, RowGutter::Connector, TranscriptRowTone::Error, next)
+                let first_tone = if matches!(
+                    projection.action_tone,
+                    TranscriptRowTone::Action(
+                        _,
+                        ActionMark::CheckFailed | ActionMark::CheckSuperseded
+                    )
+                ) {
+                    TranscriptRowTone::Muted
+                } else {
+                    TranscriptRowTone::Error
+                };
+                (line, RowGutter::Connector, first_tone, next)
             } else {
                 (line, RowGutter::Indent, TranscriptRowTone::Muted, next)
             }
@@ -5466,7 +5557,7 @@ fn group_counts(
         CardGroupKey::Tool(name, _) if name == "bash" => format!("{} commands", members.len()),
         CardGroupKey::Process => format!("{} commands", members.len()),
         CardGroupKey::Retry => cards()
-            .next()
+            .next_back()
             .expect("retry has a command")
             .action_line_arguments(),
         CardGroupKey::Tool(name, _) if matches!(name.as_str(), "edit" | "write") => {
@@ -5494,7 +5585,7 @@ fn card_group_signature(
     use std::hash::{Hash, Hasher};
     let members = group.members;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let key = group.kind(entry, verbosity)?;
+    let key = group.kind(transcript, entry, verbosity)?;
     match key {
         CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
             group_action(transcript, &key, members)?.hash(&mut hasher);
@@ -5510,7 +5601,17 @@ fn card_group_signature(
         CardGroupKey::Work => {
             ActivityCounts::collect(transcript, members).hash(&mut hasher);
         }
-        CardGroupKey::Retry => members.len().hash(&mut hasher),
+        CardGroupKey::Retry => {
+            members.len().hash(&mut hasher);
+            if let Some(last) = members
+                .last()
+                .copied()
+                .and_then(|id| transcript.entry(id)?.tool_card())
+            {
+                ActionMark::for_card(last).hash(&mut hasher);
+                last.action_line_arguments().hash(&mut hasher);
+            }
+        }
         CardGroupKey::Mcp(_, _) => {
             McpGroupHeader::new(transcript, members, false)?
                 .signature()
@@ -5677,7 +5778,9 @@ fn card_header_cache_valid(
     cached: &CachedRow,
     groups: Option<&CardGroups>,
 ) -> bool {
-    if cached.entry_revision != entry.revision() {
+    if cached.entry_revision != entry.revision()
+        || cached.check_context != check_context(transcript, entry)
+    {
         return false;
     }
     match cached.row.kind {
@@ -7186,7 +7289,7 @@ fn stacks_flush(
             .get(&entry.id)
             .is_some_and(|items| !items.is_empty())
         || entry.tool_card().is_some_and(|card| {
-            ErrorPeek::source(card).is_some()
+            (ErrorPeek::source(card).is_some() && !is_quiet_check(transcript, fold, entry))
                 || (verbosity != Verbosity::Low
                     && matches!(
                         &card.structured_detail,
@@ -7320,8 +7423,128 @@ fn is_exploration(entry: &TranscriptEntry) -> bool {
         .is_some_and(|card| matches!(card.name.as_str(), "read" | "grep" | "find" | "ls"))
 }
 
+/// Whether `entry` begins a new visible turn boundary when scanning checks.
+fn starts_new_turn(entry: &TranscriptEntry) -> bool {
+    entry.role == TranscriptRole::User
+        || (entry.role == TranscriptRole::Assistant && !entry.display_content().trim().is_empty())
+}
+
+fn is_in_retry_group(transcript: &Transcript, fold: &FoldState, entry: &TranscriptEntry) -> bool {
+    CardGroups::for_entry(transcript, entry.id, fold).is_some_and(|groups| {
+        let outer = groups.outer();
+        outer
+            .members
+            .first()
+            .copied()
+            .and_then(|id| transcript.entry(id))
+            .and_then(|first| outer.kind(transcript, first, fold.verbosity()))
+            == Some(CardGroupKey::Retry)
+    })
+}
+
+fn is_quiet_check_with(in_retry_group: bool, check_ctx: CheckContext) -> bool {
+    !in_retry_group
+        && matches!(
+            check_ctx,
+            CheckContext::Superseded | CheckContext::Resolved | CheckContext::ResolvedAfterEdit
+        )
+}
+
+fn is_quiet_check(transcript: &Transcript, fold: &FoldState, entry: &TranscriptEntry) -> bool {
+    is_quiet_check_with(
+        is_in_retry_group(transcript, fold, entry),
+        check_context(transcript, entry),
+    )
+}
+
+/// Same-turn check resolution context for a verification card.
+fn check_context(transcript: &Transcript, entry: &TranscriptEntry) -> CheckContext {
+    let Some(card) = entry.tool_card() else {
+        return CheckContext::Normal;
+    };
+    if card.is_check_finding() {
+        // A run summary is attached to the last entry of its turn, so nothing after
+        // it can supersede or resolve this check.
+        if entry.run_summary().is_some() {
+            return CheckContext::Normal;
+        }
+        let mut superseded = false;
+        let mut saw_change = false;
+        let mut cursor = transcript.entry_after(entry.id);
+        while let Some(later) = cursor {
+            if starts_new_turn(later) {
+                break;
+            }
+            if let Some(other) = later.tool_card() {
+                if ActionFamily::from(other.action_kind()) == ActionFamily::Change {
+                    saw_change = true;
+                }
+                if other.supersedes_check(card) {
+                    if other.status == ToolStatus::Done
+                        && other.exit_code == Some(0)
+                        && !other.masked_exit()
+                    {
+                        return if saw_change {
+                            CheckContext::ResolvedAfterEdit
+                        } else {
+                            CheckContext::Resolved
+                        };
+                    }
+                    if other.is_check_finding() {
+                        superseded = true;
+                    }
+                }
+            }
+            if later.run_summary().is_some() {
+                break;
+            }
+            cursor = transcript.entry_after(later.id);
+        }
+        return if superseded {
+            CheckContext::Superseded
+        } else {
+            CheckContext::Normal
+        };
+    }
+    if ActionMark::for_card(card) == ActionMark::Verified {
+        let mut resolved = 0usize;
+        let mut intervening_passes: Vec<&crate::tool_cards::ToolCardSnapshot> = Vec::new();
+        let mut cursor = transcript.entry_before(entry.id);
+        while let Some(earlier) = cursor {
+            if starts_new_turn(earlier) || earlier.run_summary().is_some() {
+                break;
+            }
+            if let Some(other) = earlier.tool_card() {
+                if other.status == ToolStatus::Done
+                    && other.exit_code == Some(0)
+                    && !other.masked_exit()
+                    && ActionMark::for_card(other) == ActionMark::Verified
+                {
+                    intervening_passes.push(other);
+                } else if other.is_check_finding()
+                    && card.supersedes_check(other)
+                    && !intervening_passes
+                        .iter()
+                        .any(|pass| pass.supersedes_check(other))
+                {
+                    resolved += 1;
+                }
+            }
+            cursor = transcript.entry_before(earlier.id);
+        }
+        if resolved > 0 {
+            return CheckContext::ResolvedEarlier(resolved);
+        }
+    }
+    CheckContext::Normal
+}
+
 /// The specialized group a card can join.
-fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardGroupKey> {
+fn card_group_key(
+    transcript: &Transcript,
+    entry: &TranscriptEntry,
+    verbosity: Verbosity,
+) -> Option<CardGroupKey> {
     if let Some(process) = entry.process_card() {
         if process.display_state != ProcessDisplayState::Completed
             || process.exit_code != Some(0)
@@ -7345,6 +7568,11 @@ fn card_group_key(entry: &TranscriptEntry, verbosity: Verbosity) -> Option<CardG
             return Some(CardGroupKey::Work);
         }
         if groups::failed_command(card) {
+            if card.is_check_finding()
+                && check_context(transcript, entry) == CheckContext::ResolvedAfterEdit
+            {
+                return Some(CardGroupKey::Work);
+            }
             return Some(CardGroupKey::Retry);
         }
         if card.status != ToolStatus::Done {
@@ -7408,7 +7636,7 @@ fn card_run_for(
         {
             return Some(CardGroupKey::Retry);
         }
-        card_group_key(entry, verbosity)
+        card_group_key(transcript, entry, verbosity)
     };
     let mut start = transcript.entry(entry_id)?;
     let key = key_at(start)?;
@@ -13445,7 +13673,7 @@ mod tests {
         let first = command_exit(&mut transcript, "a", "cargo test", 101);
         command_exit(&mut transcript, "b", "cargo test", 101);
         let failures = walked_rows(&transcript, &mut cache);
-        assert_eq!(failures.iter().filter(|s| s.starts_with('✗')).count(), 2);
+        assert_eq!(failures.iter().filter(|s| s.starts_with('◦')).count(), 2);
         tool_only_reply(&mut transcript, 1);
         command_exit(&mut transcript, "c", "cargo test", 0);
         finished_read(&mut transcript, "log");
@@ -13456,12 +13684,12 @@ mod tests {
         );
         cache.fold_mut().expand_group(first);
         let rows = walked_rows(&transcript, &mut cache);
-        assert_eq!(rows.iter().filter(|s| s.starts_with('✗')).count(), 2);
+        assert_eq!(rows.iter().filter(|s| s.starts_with('◦')).count(), 2);
         assert!(rows.iter().any(|s| s.starts_with("✓ Ran cargo test")));
         for verbosity in [Verbosity::Medium, Verbosity::High] {
             cache.fold_mut().set_verbosity(verbosity);
             let rows = walked_rows(&transcript, &mut cache);
-            assert_eq!(rows.iter().filter(|s| s.starts_with('✗')).count(), 2);
+            assert_eq!(rows.iter().filter(|s| s.starts_with('◦')).count(), 2);
         }
     }
 
@@ -13478,7 +13706,11 @@ mod tests {
             command_exit(&mut transcript, "a", before, 1);
             command_exit(&mut transcript, "b", after, 0);
             let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
-            assert!(rows[0].starts_with('✗'), "{rows:?}");
+            assert!(
+                rows[0].starts_with('✗') || rows[0].starts_with('◦'),
+                "{rows:?}"
+            );
+            assert!(!rows[0].starts_with('✓'), "{rows:?}");
         }
     }
 
@@ -13507,7 +13739,7 @@ mod tests {
             assert!(!groups::retry_follows(&entries[0], &entries[1]));
             if second.is_some() {
                 for mode in [Verbosity::Low, Verbosity::Medium] {
-                    assert!(card_group_key(&entries[1], mode).is_none());
+                    assert!(card_group_key(&t, &entries[1], mode).is_none());
                 }
             }
         }
@@ -13629,7 +13861,7 @@ mod tests {
         command_exit(&mut transcript, "pass", "cargo test", 0);
         let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
         assert!(
-            rows.iter().any(|line| line.starts_with("✗ Ran cargo test")),
+            rows.iter().any(|line| line.starts_with("◦ Ran cargo test")),
             "{rows:?}"
         );
     }
@@ -13645,7 +13877,7 @@ mod tests {
         command_exit(&mut transcript, "d", "cargo test", 0);
         let rows = walked_rows(&transcript, &mut TranscriptRowCache::default());
         assert_eq!(
-            rows.iter().filter(|s| s.starts_with('✗')).count(),
+            rows.iter().filter(|s| s.starts_with('◦')).count(),
             2,
             "{rows:?}"
         );
@@ -13653,6 +13885,122 @@ mod tests {
             rows.iter().filter(|s| s.starts_with('✓')).count(),
             2,
             "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn scoped_checks_fold_when_wider_check_passes_and_keep_real_errors_red() {
+        let mut transcript = Transcript::default();
+        let mut cache = TranscriptRowCache::default();
+        command_exit(&mut transcript, "c1", "ty check src/data", 1);
+        command_exit(&mut transcript, "c2", "ty check src", 0);
+        let rows = walked_rows(&transcript, &mut cache);
+        assert_eq!(rows, ["✓ Passed · 1 earlier check resolved · ty check src"]);
+
+        let fail_with_diag = |t: &mut Transcript, id: &str, cmd: &str, diag: &str| {
+            let entry_id = t.observe_tool_call(crate::tool_cards::ToolCallInput {
+                call_id: id.into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({"command": cmd}),
+                detail_source: crate::tool_detail::ToolDetailSource::None,
+            });
+            let mut res = tool_result(id, &format!("Command exited with code 1\n{diag}"));
+            res.name = "bash".into();
+            res.exit_code = Some(1);
+            res.output_has_exit_status = true;
+            t.observe_tool_result(res);
+            entry_id
+        };
+
+        // Edit-check-fix cycle in the same turn dims superseded failures and folds once green.
+        let mut cycle = Transcript::default();
+        let mut cycle_cache = TranscriptRowCache::default();
+        let first_fail = fail_with_diag(
+            &mut cycle,
+            "f1",
+            "ty check src/data",
+            "provider.py:97: error[no-matching-overload]",
+        );
+        cycle.observe_tool_call(crate::tool_cards::ToolCallInput {
+            call_id: "e1".into(),
+            name: "edit".into(),
+            arguments: serde_json::json!({
+                "path": "src/data/provider.py",
+                "edits": [{"oldText": "a", "newText": "b"}]
+            }),
+            detail_source: crate::tool_detail::ToolDetailSource::None,
+        });
+        let mut edit_done = tool_result("e1", "ok");
+        edit_done.name = "edit".into();
+        cycle.observe_tool_result(edit_done);
+        let second_fail = fail_with_diag(
+            &mut cycle,
+            "f2",
+            "ty check src/data",
+            "provider.py:87: error[no-matching-overload]",
+        );
+
+        // Before the passing run: first failure is superseded (dimmed, no peek), second is active.
+        let first_rows = card_rows(&cycle, &mut cycle_cache, first_fail, 100);
+        assert_eq!(first_rows.len(), 1);
+        assert_eq!(
+            first_rows[0].tone,
+            TranscriptRowTone::Action(ActionFamily::Verification, ActionMark::CheckSuperseded)
+        );
+        let second_rows = card_rows(&cycle, &mut cycle_cache, second_fail, 100);
+        assert_eq!(second_rows.len(), 2, "active check should show muted peek");
+        assert_eq!(
+            second_rows[0].tone,
+            TranscriptRowTone::Action(ActionFamily::Verification, ActionMark::CheckFailed)
+        );
+        assert_eq!(second_rows[1].tone, TranscriptRowTone::Muted);
+
+        // Once the wider check passes, earlier checks fold into Low Activity and annotate in Medium.
+        let passed = command_exit(&mut cycle, "p1", "ty check src", 0);
+        let low_rows = walked_rows(&cycle, &mut cycle_cache);
+        assert!(
+            low_rows
+                .iter()
+                .all(|row| !row.starts_with('✗') && !row.starts_with('◦')),
+            "{low_rows:?}"
+        );
+        cycle_cache.fold_mut().set_verbosity(Verbosity::Medium);
+        let medium_passed = card_rows(&cycle, &mut cycle_cache, passed, 120);
+        assert!(
+            medium_passed[0]
+                .plain_text()
+                .contains("2 earlier checks resolved"),
+            "{:?}",
+            medium_passed[0].plain_text()
+        );
+        // Non-check command failures still keep Failed (`✗`) tone and Error peek.
+        let real_fail = fail_with_diag(&mut cycle, "bad", "python run.py", "RuntimeError: boom");
+        let bad_rows = card_rows(&cycle, &mut cycle_cache, real_fail, 100);
+        assert_eq!(
+            bad_rows[0].tone,
+            TranscriptRowTone::Action(ActionFamily::Execution, ActionMark::Failed)
+        );
+        assert_eq!(bad_rows[1].tone, TranscriptRowTone::Error);
+
+        // Undercount check: narrower pass between failure and matching pass does not hide count.
+        let mut nested = Transcript::default();
+        command_exit(&mut nested, "u1", "ty check src/data", 1);
+        command_exit(&mut nested, "u2", "ty check src/data/sub", 0);
+        let u3 = command_exit(&mut nested, "u3", "ty check src/data", 0);
+        assert_eq!(
+            check_context(&nested, nested.entry(u3).unwrap()),
+            CheckContext::ResolvedEarlier(1)
+        );
+
+        // Double-count check: an already-resolved failure is not recounted by a later pass.
+        let mut double = Transcript::default();
+        command_exit(&mut double, "d1", "ty check src/data", 1);
+        command_exit(&mut double, "d2", "ty check src", 0);
+        command_exit(&mut double, "d3", "ty check src/data", 1);
+        let d4 = command_exit(&mut double, "d4", "ty check src/data", 0);
+        assert_eq!(
+            check_context(&double, double.entry(d4).unwrap()),
+            CheckContext::ResolvedEarlier(1)
         );
     }
 
