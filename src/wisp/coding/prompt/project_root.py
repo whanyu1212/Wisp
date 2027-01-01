@@ -33,19 +33,20 @@ PROJECT_FILE_CANDIDATES = (
 PROJECT_CONTEXT_FILE_CANDIDATES = ("AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 
 
-def resolve_project_context_root(cwd: Path) -> Path:
-    """Resolve the project root used for trust and instruction discovery.
+def find_project_context_root(cwd: Path) -> Path | None:
+    """Find the Git or marker-based project root containing ``cwd``, if any.
 
     The Git work-tree root wins; otherwise the nearest folder holding a project
     file, then the nearest holding an instruction file. The search never settles
     on the home folder or a folder above it: a Git repository or marker file
-    there is ignored, so the result is a folder below it, or ``cwd`` itself.
+    there is ignored.
 
     Args:
         cwd (Path): Directory from which to search for a Git or project root.
 
     Returns:
-        Path: The discovered root, falling back to the resolved working directory.
+        Path | None: The discovered project root, or None when no Git repository
+            or project/instruction marker exists below a broad root.
     """
 
     resolved_cwd = cwd.resolve(strict=False)
@@ -66,7 +67,23 @@ def resolve_project_context_root(cwd: Path) -> Path:
     for candidate in candidates:
         if any((candidate / name).exists() for name in PROJECT_CONTEXT_FILE_CANDIDATES):
             return candidate
-    return resolved_cwd
+    return None
+
+
+def resolve_project_context_root(cwd: Path) -> Path:
+    """Resolve the project root used for trust and instruction discovery.
+
+    Uses :func:`find_project_context_root`, falling back to the resolved working
+    directory when no Git repository or project marker is found.
+
+    Args:
+        cwd (Path): Directory from which to search for a Git or project root.
+
+    Returns:
+        Path: The discovered root, falling back to the resolved working directory.
+    """
+
+    return find_project_context_root(cwd) or cwd.resolve(strict=False)
 
 
 def _folders_below_broad_root(cwd: Path) -> tuple[Path, ...]:

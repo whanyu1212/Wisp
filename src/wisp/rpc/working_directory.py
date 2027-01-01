@@ -1,9 +1,10 @@
-"""Move the RPC session's working directory, switching projects when it leaves one.
+"""Move the RPC session's working directory, switching projects when leaving one.
 
-A folder inside the current project root only moves the tools. A folder outside it
-belongs to another project, so the move reruns what startup does for that project:
-its configuration, trust, permission mode, and skills replace the old project's, and
-an undecided project asks for trust at the next prompt, as at startup.
+A folder inside a real project root only moves the tools. Leaving a broad folder
+such as home, entering a detected project beneath a plain container folder, or
+moving outside the current project root reruns what startup does for the target
+project: its configuration, trust, permission mode, and skills replace the old
+project's, and an undecided project asks for trust at the next prompt, as at startup.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Protocol
 import anyio
 
 from wisp.coding import CodingSession
-from wisp.coding.prompt import resolve_project_context_root
+from wisp.coding.prompt import find_project_context_root
 from wisp.coding.session import DirectoryChangeError
 from wisp.events import (
     ErrorEvent,
@@ -35,6 +36,7 @@ from wisp.runtime.api import WispRuntime
 from wisp.sessions.errors import SessionError
 from wisp.sessions.jsonl import JsonlSession
 from wisp.trust.records import is_trusted, trust_override_from_env
+from wisp.trust.scope import is_broad_root
 
 _logger = logging.getLogger(__name__)
 
@@ -120,13 +122,15 @@ class RpcWorkingDirectory:
         record_in: JsonlSession | None,
         reserve_protected_paths: Callable[[tuple[str, ...]], None] | None = None,
     ) -> DirectoryMove:
-        """Work from ``folder``, entering its project if it lies outside this one.
+        """Work from ``folder``, entering its project when leaving this one.
 
         The move is saved in ``record_in`` before anything changes, so a failed
-        save leaves the session where it was. A folder outside the project root
-        enters the project that contains it, keeping in-session choices such as an
-        explicit model; a folder inside it stays in this project, even when it holds
-        a nested repository of its own.
+        save leaves the session where it was. A folder inside a detected project
+        root—or a markerless subfolder inside a markerless non-broad root—moves
+        only the working directory. Leaving a broad folder such as ``$HOME``,
+        entering a detected project beneath a plain container folder, or moving
+        outside the current project enters the target project while keeping
+        in-session choices such as an explicit model.
 
         Args:
             folder (Path): The existing folder to work from, already resolved.
@@ -145,11 +149,11 @@ class RpcWorkingDirectory:
         """
 
         agent = self._agent
-        if agent.contains(folder):
+        root = await anyio.to_thread.run_sync(_target_project_root, agent, folder)
+        if root is None:
             change = await agent.record_directory_change(record_in, folder)
             agent.move_into(folder)
             return DirectoryMove(change=change)
-        root = await anyio.to_thread.run_sync(resolve_project_context_root, folder)
         leaving = self._trust.decision
         if leaving is not None:
             self._decided[os.path.realpath(self._trust.project_path)] = leaving
@@ -297,6 +301,49 @@ def directory_move_events(
             )
         )
     return tuple(events)
+
+
+def _target_project_root(agent: CodingSession, folder: Path) -> Path | None:
+    """Return the new project root to enter for ``folder``, or None to stay in-project.
+
+    Leaving a broad root (such as ``$HOME``) always switches projects unless the
+    target is the same folder. Inside a real detected project, subfolders stay
+    in that project (avoiding accidental splits on subfolder ``README.md`` files
+    or transient Git timeouts). Inside a markerless non-broad container folder
+    (such as ``~/Study``), descending into a detected project switches into it,
+    while descending into another markerless subfolder stays in place.
+    """
+
+    current = agent.project_context_root
+    if current is not None:
+        if is_broad_root(current):
+            if _same_project_root(current, folder):
+                return None
+        elif agent.contains(folder):
+            if find_project_context_root(current) is not None:
+                return None
+            detected = find_project_context_root(folder)
+            if detected is None or _same_project_root(current, detected):
+                return None
+            return detected
+    detected = find_project_context_root(folder)
+    target = detected or folder.resolve(strict=False)
+    if current is not None and _same_project_root(current, target):
+        return None
+    return target
+
+
+def _same_project_root(current: Path, target: Path) -> bool:
+    """Return whether ``current`` and ``target`` identify the same project folder."""
+
+    try:
+        first = current.stat()
+        second = target.stat()
+    except OSError:
+        return current.resolve(strict=False) == target.resolve(strict=False)
+    if first.st_ino != 0 and second.st_ino != 0:
+        return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+    return current.resolve(strict=False) == target.resolve(strict=False)
 
 
 def _known_decision(root: Path) -> bool | None:

@@ -7,6 +7,7 @@ from .git import GIT_CONTEXT_TIMEOUT_SECONDS
 from .project_root import (
     PROJECT_CONTEXT_FILE_CANDIDATES,
     PROJECT_FILE_CANDIDATES,
+    find_project_context_root,
     resolve_project_context_root,
 )
 from .repository_status import (
@@ -114,6 +115,7 @@ __all__ = [
     "PROJECT_FILE_CANDIDATES",
     "build_project_context",
     "build_untrusted_project_context",
+    "find_project_context_root",
     "read_current_branch",
     "read_repository_status",
     "resolve_project_context_root",
