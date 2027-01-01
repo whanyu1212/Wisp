@@ -19,7 +19,11 @@ from typing import Protocol
 import anyio
 
 from wisp.coding import CodingSession
-from wisp.coding.prompt import find_project_context_root
+from wisp.coding.prompt import (
+    PROJECT_CONTEXT_FILE_CANDIDATES,
+    PROJECT_FILE_CANDIDATES,
+    find_project_context_root,
+)
 from wisp.coding.session import DirectoryChangeError
 from wisp.events import (
     ErrorEvent,
@@ -312,6 +316,14 @@ def _target_project_root(agent: CodingSession, folder: Path) -> Path | None:
     or transient Git timeouts). Inside a markerless non-broad container folder
     (such as ``~/Study``), descending into a detected project switches into it,
     while descending into another markerless subfolder stays in place.
+
+    Args:
+        agent (CodingSession): Session whose current project root is inspected.
+        folder (Path): Resolved destination directory.
+
+    Returns:
+        Path | None: Target project root to switch into, or None when ``folder``
+            stays within the current project root.
     """
 
     current = agent.project_context_root
@@ -320,7 +332,7 @@ def _target_project_root(agent: CodingSession, folder: Path) -> Path | None:
             if _same_project_root(current, folder):
                 return None
         elif agent.contains(folder):
-            if find_project_context_root(current) is not None:
+            if _has_project_marker(current) or find_project_context_root(current) is not None:
                 return None
             detected = find_project_context_root(folder)
             if detected is None or _same_project_root(current, detected):
@@ -333,8 +345,38 @@ def _target_project_root(agent: CodingSession, folder: Path) -> Path | None:
     return target
 
 
+def _has_project_marker(root: Path) -> bool:
+    """Return whether ``root`` directly holds a Git, project, or instruction marker.
+
+    Checks local filesystem entries without spawning ``git`` so a transient
+    ``git rev-parse`` timeout cannot misclassify an active Git root as a
+    markerless container folder.
+
+    Args:
+        root (Path): Directory to inspect.
+
+    Returns:
+        bool: True when ``root`` contains ``.git`` or a known project/context file.
+    """
+
+    return (
+        (root / ".git").exists()
+        or any((root / name).exists() for name in PROJECT_FILE_CANDIDATES)
+        or any((root / name).exists() for name in PROJECT_CONTEXT_FILE_CANDIDATES)
+    )
+
+
 def _same_project_root(current: Path, target: Path) -> bool:
-    """Return whether ``current`` and ``target`` identify the same project folder."""
+    """Return whether ``current`` and ``target`` identify the same project folder.
+
+    Args:
+        current (Path): Current project root path.
+        target (Path): Candidate destination project root path.
+
+    Returns:
+        bool: True when both paths refer to the same directory (using file
+            identity when non-zero inodes are available, otherwise resolved paths).
+    """
 
     try:
         first = current.stat()

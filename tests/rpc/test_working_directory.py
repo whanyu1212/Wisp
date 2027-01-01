@@ -261,13 +261,49 @@ async def test_restore_from_home_enters_recorded_project(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_startup_resume_from_untrusted_container_ignores_container_settings(
-    tmp_path: Path,
+async def test_cd_inside_git_root_stays_in_project_during_git_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import wisp.coding.prompt.project_root as project_root_module
+
+    home = Path.home().resolve()
+    repo = (home / "git-only-repo").resolve()
+    (repo / ".git").mkdir(parents=True)
+    docs = (repo / "docs").resolve()
+    docs.mkdir()
+    (docs / "README.md").write_text("# Docs\n", encoding="utf-8")
+    record_trust(repo, trusted=True)
+    save_permission_mode(repo, "yolo")
+
+    host = await InProcessRpcHost.from_environment(
+        provider="fake",
+        model="",
+        session_dir=tmp_path / "sessions",
+        options=InProcessOptions(cwd=repo, project_context_root=repo),
+    )
+    try:
+        # Simulate a transient `git rev-parse` timeout during `/cd docs`.
+        monkeypatch.setattr(project_root_module, "run_git", lambda *_args, **_kwargs: None)
+
+        events = await _send_and_wait(host, ChangeDirectoryCommand(id="cd-docs", path=str(docs)))
+        assert not any(isinstance(e, RpcPermissionsReported) for e in events)
+        assert host.host.agent.project_context_root == repo
+        assert host.host.agent.tool_context.cwd == docs
+        assert host.host.agent.trusted is True
+        assert host.host.approval_policy.permissions_snapshot().mode == "yolo"
+    finally:
+        await host.close()
+
+
+@pytest.mark.asyncio
+async def test_startup_resume_from_untrusted_container_resolves_restored_project_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import wisp.rpc.host as rpc_host_module
+
     home = Path.home().resolve()
     container = (home / "Study").resolve()
-    (container / ".wisp").mkdir(parents=True)
-    (container / ".wisp" / "settings.json").write_text('{"tui_images": "off"}\n', encoding="utf-8")
+    container.mkdir(parents=True)
     project = _init_project(container / "QuantRL-Lab", trusted=True, mode="yolo")
     sessions = tmp_path / "sessions"
 
@@ -276,6 +312,19 @@ async def test_startup_resume_from_untrusted_container_ignores_container_setting
     await recorded_session.append_event(
         SessionDirectoryChanged(session_id=recorded_session.session_id, cwd=project)
     )
+
+    seen_calls: list[tuple[Path | None, bool]] = []
+    real_resolve_settings = rpc_host_module.resolve_settings
+
+    def recording_resolve_settings(
+        *,
+        project_dir: Path | None = None,
+        trust_project: bool = False,
+    ) -> object:
+        seen_calls.append((project_dir, trust_project))
+        return real_resolve_settings(project_dir=project_dir, trust_project=trust_project)
+
+    monkeypatch.setattr(rpc_host_module, "resolve_settings", recording_resolve_settings)
 
     host = await InProcessRpcHost.from_environment(
         provider="fake",
@@ -286,7 +335,6 @@ async def test_startup_resume_from_untrusted_container_ignores_container_setting
     try:
         assert host.host.agent.project_context_root == project
         assert host.host.agent.trusted is True
-        assert host.host.settings_reloader is not None
-        assert host.host.settings_reloader.startup_tui_images != "off"
+        assert seen_calls == [(project, True)]
     finally:
         await host.close()
