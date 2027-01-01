@@ -184,6 +184,19 @@ migration or containment advice.
 > unaffected. This exception covers only these fields; the normal policy continues to apply to
 > other public APIs.
 
+## Wisp 0.26.3 compatibility
+
+Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.3`.
+The live RPC schema, session entry version 6 and event envelope version 1 are unchanged.
+Existing 0.26.2 sessions and settings need no migration.
+
+`/cd` now switches the active project context root when leaving broad folders or markerless
+container directories, verification check findings render calmly and fold once resolved,
+`auto_commands` supports quote-aware single-quoted literals, bounded `&&` chains, read-only
+inspection pipelines, `ty check`, `pyright`, and expanded read-only inspection under Seatbelt,
+and saved `gh` prefix rules narrow resource groups to three tokens (`gh pr view`). See the
+[0.26.3 release checklist](../maintainers/releases/0.26.3-release.md).
+
 ## Wisp 0.26.2 compatibility
 
 Upgrade the backend, Rust TUI, desktop app and external RPC clients together to `0.26.2`.

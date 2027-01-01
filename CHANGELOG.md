@@ -10,7 +10,37 @@ the `src/wisp/events/` package. Event changes are recorded under the release tha
 The `## Live RPC protocol vN` and `## Schema vN` headings below are historical records from before
 this policy.
 
-## 0.26.2 — Unreleased
+## 0.26.3 — Unreleased
+
+- **Directory switching and project scope.** `/cd` out of broad folders (`$HOME`,
+  `/`, `/tmp`) or markerless container directories into a detected project now
+  switches the active project context root, reloading that project's trust,
+  saved permission mode, command allow rules, and layered settings.
+- **Calm verification check presentation.** Failed verification checks (`pytest`,
+  `ruff`, `mypy`, `ty`, `pyright`, `cargo test`/`clippy`/`check`/`fmt --check`,
+  etc.) render with an amber `◦` marker and a muted diagnostic peek instead of a
+  red error cross, dim when superseded by a later matching or covering check,
+  and fold cleanly into Low Activity / Retry once resolved, while real tool
+  crashes and CLI usage errors remain red `✗`. Approval prompts now label
+  unsandboxed executions `Unsandboxed` rather than `Outside sandbox`.
+- **Auto commands ergonomics and prefix rules.** Command review uses quote-aware
+  POSIX parsing to allow literal single-quoted arguments, bounded `&&` chains of
+  eligible commands, bounded read-only `|` pipelines (read-only `git` or local
+  inspection sources into allowlisted stdout filters; piped checks remain
+  ineligible so failures are never masked without `pipefail`), `ty check`,
+  `pyright`, expanded read-only `git` subcommands, and read-only local
+  inspection utilities inside Seatbelt (`read_only_workspace=True` with isolated
+  Ruff/Mypy caches and `ty`/`pyright`/`rg`/`jq` `PATH` discovery). Saved `gh`
+  command prefixes now narrow resource groups to three tokens (`gh pr view`
+  instead of `gh pr`) and match literal single-quoted arguments such as
+  `--jq '...'`.
+- **Compatibility.** Upgrade clients and backend together. The live RPC schema
+  and saved session formats are unchanged from 0.26.2.
+
+<!-- Keeps links to the pre-release "0.26.2 — Unreleased" heading working. -->
+<a id="0262--unreleased"></a>
+
+## 0.26.2 — 2027-01-01
 
 - **Code Mode schemas and preflight.** Generated parameter stubs now match JSON
   schemas (`nullable`, optional union parameters, and nested `$defs`,
