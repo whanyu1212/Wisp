@@ -506,6 +506,19 @@ impl Verbosity {
     }
 }
 
+type TranscriptFingerprint = (
+    u64,
+    usize,
+    Option<(TranscriptEntryId, u64)>,
+    Option<(TranscriptEntryId, u64)>,
+);
+
+#[derive(Clone, Debug, Default)]
+struct CheckContextCache {
+    fingerprint: Option<TranscriptFingerprint>,
+    contexts: HashMap<TranscriptEntryId, CheckContext>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FoldState {
     /// Keep only the newest retained edit of a live Low turn out of activity groups.
@@ -519,9 +532,34 @@ pub struct FoldState {
     /// keys. It changes the hints' reserved width, so a change rewraps like a fold.
     click_hints: bool,
     generation: u64,
+    /// Per-transcript-generation cache of turn check-resolution states.
+    check_contexts: std::cell::RefCell<CheckContextCache>,
 }
 
 impl FoldState {
+    pub(super) fn check_context(
+        &self,
+        transcript: &Transcript,
+        entry: &TranscriptEntry,
+    ) -> CheckContext {
+        let entries = transcript.entries();
+        let fingerprint: TranscriptFingerprint = (
+            transcript.generation(),
+            entries.len(),
+            entries.first().map(|item| (item.id, item.revision())),
+            entries.last().map(|item| (item.id, item.revision())),
+        );
+        let mut cache = self.check_contexts.borrow_mut();
+        if cache.fingerprint != Some(fingerprint) {
+            cache.contexts = compute_all_check_contexts(transcript);
+            cache.fingerprint = Some(fingerprint);
+        }
+        cache
+            .contexts
+            .get(&entry.id)
+            .copied()
+            .unwrap_or(CheckContext::Normal)
+    }
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -1725,9 +1763,10 @@ impl TranscriptRowCache {
             _ => return None,
         };
         projected.row.group_gutter = group_gutter;
-        let group_signature =
-            header.and_then(|group| card_group_signature(transcript, entry, group, verbosity));
-        let check_ctx = check_context(transcript, entry);
+        let group_signature = header.and_then(|group| {
+            card_group_signature(transcript, &self.fold, entry, group, verbosity)
+        });
+        let check_ctx = self.fold.check_context(transcript, entry);
         Some(CachedRow {
             row: projected.row,
             next: projected.next,
@@ -2057,7 +2096,7 @@ impl TranscriptRowCache {
         } else {
             self.fold.expand_hint()
         };
-        let kind = group.kind(transcript, entry, verbosity)?;
+        let kind = group.kind(transcript, &self.fold, entry, verbosity)?;
         if kind == CardGroupKey::Work {
             let mut row = TranscriptRow::plain(
                 anchor,
@@ -2398,7 +2437,7 @@ impl TranscriptRowCache {
             CardSection::Action => {
                 let expanded = self.fold.is_card_expanded(entry);
                 let in_retry_group = is_in_retry_group(transcript, &self.fold, entry);
-                let check_ctx = check_context(transcript, entry);
+                let check_ctx = self.fold.check_context(transcript, entry);
                 let quiet_check = is_quiet_check_with(in_retry_group, check_ctx);
                 let diff = retained_diff(entry);
                 let folded_diff = !expanded && !projection.inline_detail && diff.is_some();
@@ -5578,6 +5617,7 @@ fn shown_arguments(card: &crate::tool_cards::ToolCardSnapshot) -> Option<&str> {
 /// Identifies the content of a collapsed group independently of its clipped display.
 fn card_group_signature(
     transcript: &Transcript,
+    fold: &FoldState,
     entry: &TranscriptEntry,
     group: groups::CardGroup<'_>,
     verbosity: Verbosity,
@@ -5585,7 +5625,7 @@ fn card_group_signature(
     use std::hash::{Hash, Hasher};
     let members = group.members;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let key = group.kind(transcript, entry, verbosity)?;
+    let key = group.kind(transcript, fold, entry, verbosity)?;
     match key {
         CardGroupKey::Explore | CardGroupKey::Tool(_, _) | CardGroupKey::Process => {
             group_action(transcript, &key, members)?.hash(&mut hasher);
@@ -5779,7 +5819,7 @@ fn card_header_cache_valid(
     groups: Option<&CardGroups>,
 ) -> bool {
     if cached.entry_revision != entry.revision()
-        || cached.check_context != check_context(transcript, entry)
+        || cached.check_context != fold.check_context(transcript, entry)
     {
         return false;
     }
@@ -5806,7 +5846,7 @@ fn card_header_cache_valid(
             }
             cached.group_signature.is_some()
                 && cached.group_signature
-                    == card_group_signature(transcript, entry, group, verbosity)
+                    == card_group_signature(transcript, fold, entry, group, verbosity)
         }
         TranscriptRowKind::CardAction => {
             cached.row.anchor.position != RowPosition::Header
@@ -7437,7 +7477,7 @@ fn is_in_retry_group(transcript: &Transcript, fold: &FoldState, entry: &Transcri
             .first()
             .copied()
             .and_then(|id| transcript.entry(id))
-            .and_then(|first| outer.kind(transcript, first, fold.verbosity()))
+            .and_then(|first| outer.kind(transcript, fold, first, fold.verbosity()))
             == Some(CardGroupKey::Retry)
     })
 }
@@ -7453,95 +7493,131 @@ fn is_quiet_check_with(in_retry_group: bool, check_ctx: CheckContext) -> bool {
 fn is_quiet_check(transcript: &Transcript, fold: &FoldState, entry: &TranscriptEntry) -> bool {
     is_quiet_check_with(
         is_in_retry_group(transcript, fold, entry),
-        check_context(transcript, entry),
+        fold.check_context(transcript, entry),
     )
 }
 
-/// Same-turn check resolution context for a verification card.
-fn check_context(transcript: &Transcript, entry: &TranscriptEntry) -> CheckContext {
-    let Some(card) = entry.tool_card() else {
-        return CheckContext::Normal;
-    };
-    if card.is_check_finding() {
-        // A run summary is attached to the last entry of its turn, so nothing after
-        // it can supersede or resolve this check.
-        if entry.run_summary().is_some() {
-            return CheckContext::Normal;
+fn compute_all_check_contexts(transcript: &Transcript) -> HashMap<TranscriptEntryId, CheckContext> {
+    let entries = transcript.entries();
+    let mut contexts = HashMap::new();
+    let mut start = 0usize;
+    while start < entries.len() {
+        if starts_new_turn(&entries[start]) {
+            start += 1;
+            continue;
         }
-        let mut superseded = false;
-        let mut saw_change = false;
-        let mut cursor = transcript.entry_after(entry.id);
-        while let Some(later) = cursor {
-            if starts_new_turn(later) {
+        let mut end = start;
+        while end < entries.len() {
+            if end > start && starts_new_turn(&entries[end]) {
                 break;
             }
-            if let Some(other) = later.tool_card() {
-                if ActionFamily::from(other.action_kind()) == ActionFamily::Change {
-                    saw_change = true;
-                }
-                if other.supersedes_check(card) {
-                    if other.status == ToolStatus::Done
-                        && other.exit_code == Some(0)
-                        && !other.masked_exit()
-                    {
-                        return if saw_change {
-                            CheckContext::ResolvedAfterEdit
-                        } else {
-                            CheckContext::Resolved
-                        };
-                    }
-                    if other.is_check_finding() {
-                        superseded = true;
-                    }
-                }
-            }
-            if later.run_summary().is_some() {
+            let closes_turn = entries[end].run_summary().is_some();
+            end += 1;
+            if closes_turn {
                 break;
             }
-            cursor = transcript.entry_after(later.id);
         }
-        return if superseded {
-            CheckContext::Superseded
-        } else {
-            CheckContext::Normal
-        };
+        compute_turn_check_contexts(&entries[start..end], &mut contexts);
+        start = end;
     }
-    if ActionMark::for_card(card) == ActionMark::Verified {
-        let mut resolved = 0usize;
-        let mut intervening_passes: Vec<&crate::tool_cards::ToolCardSnapshot> = Vec::new();
-        let mut cursor = transcript.entry_before(entry.id);
-        while let Some(earlier) = cursor {
-            if starts_new_turn(earlier) || earlier.run_summary().is_some() {
-                break;
+    contexts
+}
+
+fn compute_turn_check_contexts(
+    turn: &[TranscriptEntry],
+    contexts: &mut HashMap<TranscriptEntryId, CheckContext>,
+) {
+    struct CheckSlot<'a> {
+        index: usize,
+        id: TranscriptEntryId,
+        card: &'a crate::tool_cards::ToolCardSnapshot,
+        is_pass: bool,
+    }
+    let mut checks = Vec::new();
+    let mut change_indices = Vec::new();
+    for (index, entry) in turn.iter().enumerate() {
+        let Some(card) = entry.tool_card() else {
+            continue;
+        };
+        if ActionFamily::from(card.action_kind()) == ActionFamily::Change {
+            change_indices.push(index);
+        }
+        if card.is_check_finding() {
+            checks.push(CheckSlot {
+                index,
+                id: entry.id,
+                card,
+                is_pass: false,
+            });
+        } else if ActionMark::for_card(card) == ActionMark::Verified {
+            checks.push(CheckSlot {
+                index,
+                id: entry.id,
+                card,
+                is_pass: true,
+            });
+        }
+    }
+    if checks.len() < 2 {
+        return;
+    }
+    for (pos, slot) in checks.iter().enumerate() {
+        if !slot.is_pass {
+            let mut superseded = false;
+            let mut resolved = None;
+            for later in &checks[pos + 1..] {
+                if !later.card.supersedes_check(slot.card) {
+                    continue;
+                }
+                if later.is_pass {
+                    let has_change = change_indices
+                        .iter()
+                        .any(|&idx| idx > slot.index && idx < later.index);
+                    resolved = Some(if has_change {
+                        CheckContext::ResolvedAfterEdit
+                    } else {
+                        CheckContext::Resolved
+                    });
+                    break;
+                }
+                superseded = true;
             }
-            if let Some(other) = earlier.tool_card() {
-                if other.status == ToolStatus::Done
-                    && other.exit_code == Some(0)
-                    && !other.masked_exit()
-                    && ActionMark::for_card(other) == ActionMark::Verified
-                {
-                    intervening_passes.push(other);
-                } else if other.is_check_finding()
-                    && card.supersedes_check(other)
+            if let Some(state) = resolved {
+                contexts.insert(slot.id, state);
+            } else if superseded {
+                contexts.insert(slot.id, CheckContext::Superseded);
+            }
+        } else {
+            let mut resolved_count = 0usize;
+            let mut intervening_passes: Vec<&crate::tool_cards::ToolCardSnapshot> = Vec::new();
+            for earlier in checks[..pos].iter().rev() {
+                if earlier.is_pass {
+                    intervening_passes.push(earlier.card);
+                } else if slot.card.supersedes_check(earlier.card)
                     && !intervening_passes
                         .iter()
-                        .any(|pass| pass.supersedes_check(other))
+                        .any(|pass| pass.supersedes_check(earlier.card))
                 {
-                    resolved += 1;
+                    resolved_count += 1;
                 }
             }
-            cursor = transcript.entry_before(earlier.id);
-        }
-        if resolved > 0 {
-            return CheckContext::ResolvedEarlier(resolved);
+            if resolved_count > 0 {
+                contexts.insert(slot.id, CheckContext::ResolvedEarlier(resolved_count));
+            }
         }
     }
-    CheckContext::Normal
+}
+
+/// Same-turn check resolution context for a verification card.
+#[cfg(test)]
+fn check_context(transcript: &Transcript, entry: &TranscriptEntry) -> CheckContext {
+    FoldState::default().check_context(transcript, entry)
 }
 
 /// The specialized group a card can join.
 fn card_group_key(
     transcript: &Transcript,
+    fold: Option<&FoldState>,
     entry: &TranscriptEntry,
     verbosity: Verbosity,
 ) -> Option<CardGroupKey> {
@@ -7569,7 +7645,9 @@ fn card_group_key(
         }
         if groups::failed_command(card) {
             if card.is_check_finding()
-                && check_context(transcript, entry) == CheckContext::ResolvedAfterEdit
+                && fold.is_some_and(|state| {
+                    state.check_context(transcript, entry) == CheckContext::ResolvedAfterEdit
+                })
             {
                 return Some(CardGroupKey::Work);
             }
@@ -7610,7 +7688,7 @@ pub(crate) fn card_run(
     transcript: &Transcript,
     entry_id: TranscriptEntryId,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
-    card_run_for(transcript, entry_id, Verbosity::Medium, None)
+    card_run_for(transcript, entry_id, Verbosity::Medium, None, None)
 }
 
 /// Walk the same visible neighbours in either direction. A tool-only reply can
@@ -7620,6 +7698,7 @@ fn card_run_for(
     entry_id: TranscriptEntryId,
     verbosity: Verbosity,
     active_edit: Option<TranscriptEntryId>,
+    fold: Option<&FoldState>,
 ) -> Option<(TranscriptEntryId, Vec<TranscriptEntryId>)> {
     // Reserve a successful retry for the preceding failure, even when looking
     // backwards from an Activity group that would otherwise absorb the success.
@@ -7636,7 +7715,7 @@ fn card_run_for(
         {
             return Some(CardGroupKey::Retry);
         }
-        card_group_key(transcript, entry, verbosity)
+        card_group_key(transcript, fold, entry, verbosity)
     };
     let mut start = transcript.entry(entry_id)?;
     let key = key_at(start)?;
@@ -13739,7 +13818,7 @@ mod tests {
             assert!(!groups::retry_follows(&entries[0], &entries[1]));
             if second.is_some() {
                 for mode in [Verbosity::Low, Verbosity::Medium] {
-                    assert!(card_group_key(&t, &entries[1], mode).is_none());
+                    assert!(card_group_key(&t, None, &entries[1], mode).is_none());
                 }
             }
         }

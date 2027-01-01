@@ -533,14 +533,23 @@ impl ToolCardSnapshot {
 
     /// Whether this card is a routine non-zero exit from a verification check
     /// (type checker, linter, test runner, or verification batch) rather than a
-    /// tool crash, missing binary, signal kill, or environment/shell error.
+    /// runner usage/internal error, tool crash, missing binary, signal kill, or shell error.
     pub fn is_check_finding(&self) -> bool {
-        self.status == ToolStatus::Error
-            && self.failure_code.is_none()
-            && self.command_exited_nonzero
-            && matches!(self.shell_note, None | Some("verification"))
-            && !matches!(self.exit_code, Some(126 | 127) | Some(128..))
-            && matches!(self.action_kind(), ActionKind::Test | ActionKind::Check)
+        if self.status != ToolStatus::Error
+            || self.failure_code.is_some()
+            || !self.command_exited_nonzero
+            || !matches!(self.shell_note, None | Some("verification"))
+            || !matches!(self.action_kind(), ActionKind::Test | ActionKind::Check)
+        {
+            return false;
+        }
+        let Some(code) = self.exit_code else {
+            return false;
+        };
+        match self.command_summary {
+            Some(summary) => summary.is_finding_exit(code),
+            None => code == 1,
+        }
     }
 
     /// Whether this foreground verification check covers at least the same runner,
@@ -4280,9 +4289,12 @@ mod tests {
         let ty_src = card_for("uv run --no-sync ty check src", 0);
         let ty_exit_zero = card_for("ty check --exit-zero src", 0);
         let pytest_data = card_for("uv run --no-sync pytest tests/data", 1);
-        let pytest_all = card_for("pytest", 0);
+        let pytest_tests = card_for("pytest tests", 0);
+        let pytest_bare = card_for("pytest", 0);
+        let pytest_extra = card_for("pytest src/test_extra.py", 1);
         let cargo_a = card_for("cargo test a", 1);
         let cargo_b = card_for("cargo test b", 0);
+        let cargo_all = card_for("cargo test", 0);
         let script_fail = card_for("python run.py", 1);
 
         assert_eq!(ty_data.action_kind(), ActionKind::Check);
@@ -4295,19 +4307,39 @@ mod tests {
 
         assert!(ty_src.supersedes_check(&ty_data));
         assert!(!ty_data.supersedes_check(&ty_src));
-        assert!(pytest_all.supersedes_check(&pytest_data));
+        assert!(pytest_tests.supersedes_check(&pytest_data));
+        // Bare `pytest` relies on config defaults (`testpaths`) and must not claim to cover explicit targets.
+        assert!(!pytest_bare.supersedes_check(&pytest_extra));
+        assert!(cargo_all.supersedes_check(&cargo_a));
         assert!(!cargo_b.supersedes_check(&cargo_a));
-        assert!(!pytest_all.supersedes_check(&ty_data));
+        assert!(!pytest_tests.supersedes_check(&ty_data));
 
-        // Filtered or subsetted runs never supersede broader runs.
+        // Filtered, option-mismatched, or subsetted runs never supersede broader runs.
         let pytest_filtered = card_for("pytest -k test_ok tests/data", 0);
         let ruff_src = card_for("ruff check src", 1);
+        let ruff_select_all = card_for("ruff check --select=ALL src", 1);
+        let ruff_plain_pass = card_for("ruff check src", 0);
         let ruff_ignore = card_for("ruff check --ignore F401 src", 0);
         let fmt_all = card_for("cargo fmt --all --check", 1);
         let fmt_local = card_for("cargo fmt --check", 0);
+        let cargo_ws = card_for("cargo test --workspace", 1);
+        let cargo_feats = card_for("cargo test --all-features", 0);
+        let cargo_special = card_for("cargo test --features special", 1);
+        let cargo_ws_feats = card_for("cargo test --workspace --all-features", 0);
         assert!(!pytest_filtered.supersedes_check(&pytest_data));
         assert!(!ruff_ignore.supersedes_check(&ruff_src));
+        assert!(!ruff_plain_pass.supersedes_check(&ruff_select_all));
         assert!(!fmt_local.supersedes_check(&fmt_all));
+        assert!(!cargo_feats.supersedes_check(&cargo_ws));
+        assert!(!cargo_all.supersedes_check(&cargo_special));
+        assert!(cargo_ws_feats.supersedes_check(&cargo_ws));
+
+        // Parent traversal or outside-cwd paths never match broader relative scopes.
+        let pytest_traversal = card_for("pytest tests/../other_tests", 1);
+        let ruff_outside = card_for("ruff check ../other", 1);
+        let ruff_dot = card_for("ruff check .", 0);
+        assert!(!pytest_tests.supersedes_check(&pytest_traversal));
+        assert!(!ruff_dot.supersedes_check(&ruff_outside));
 
         // Per-command cwd mismatch never supersedes.
         let card_in_cwd = |command: &str, cwd: &str, exit: i64| {
@@ -4334,11 +4366,21 @@ mod tests {
         assert!(!pkg_b.supersedes_check(&pkg_a));
         assert!(pkg_a_pass.supersedes_check(&pkg_a));
 
-        // Crashes, missing binaries, and shell/environment errors stay real failures.
+        // Runner usage/internal errors, crashes, missing binaries, and shell errors stay real failures.
+        let pytest_internal = card_for("pytest tests", 3);
+        let pytest_usage = card_for("pytest --bogus", 4);
+        let ty_panic = card_for("ty check src", 101);
+        let ruff_cli_err = card_for("ruff check src", 2);
+        let cargo_test_fail = card_for("cargo test", 101);
         let missing_bin = card_for("ty check src", 127);
         let oom_kill = card_for("pytest", 137);
         let mut env_err = card_for("pytest", 1);
         env_err.shell_note = Some("environment");
+        assert!(!pytest_internal.is_check_finding());
+        assert!(!pytest_usage.is_check_finding());
+        assert!(!ty_panic.is_check_finding());
+        assert!(!ruff_cli_err.is_check_finding());
+        assert!(cargo_test_fail.is_check_finding());
         assert!(!missing_bin.is_check_finding());
         assert!(!oom_kill.is_check_finding());
         assert!(!env_err.is_check_finding());

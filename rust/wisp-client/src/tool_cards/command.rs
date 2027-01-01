@@ -33,6 +33,21 @@ impl CommandSummary {
         self.labels & other.labels != 0
     }
 
+    /// Return whether `exit_code` represents ordinary check/test findings for
+    /// this command rather than a runner usage error, internal error, or crash.
+    pub fn is_finding_exit(self, exit_code: i32) -> bool {
+        use Label::*;
+        if exit_code == 1 {
+            return true;
+        }
+        // Cargo exits 101 on test failures, clippy lints, and compilation checks;
+        // Python/JS runners and `cargo fmt --check` use 1 for findings and other
+        // non-zero codes (e.g. pytest 2/3/4/5, ruff/mypy/ty 2, ty 101) for errors.
+        let cargo_101_mask =
+            (1 << RustTests as u8) | (1 << RustLint as u8) | (1 << RustChecks as u8);
+        exit_code == 101 && self.labels != 0 && (self.labels & !cargo_101_mask) == 0
+    }
+
     pub(super) fn label(self) -> String {
         use Label::*;
         [
@@ -60,10 +75,15 @@ impl CommandSummary {
 }
 
 /// Return whether a later verification command `current` covers at least the
-/// same check runner and target scope as `earlier` (so a pass on `current`
-/// genuinely resolves `earlier`). Disjoint targets (e.g. `cargo test a` vs
-/// `cargo test b`) or narrowed/filtered runs (e.g. `-k`, `--ignore`, `--select`,
-/// `--doc`, or `--all` vs single-crate `cargo fmt`) return `false`.
+/// same check runner, scope flags, and target paths as `earlier` (so a pass on
+/// `current` genuinely resolves `earlier`).
+///
+/// Fails closed whenever either command carries unmodeled flags (such as
+/// `--select`, `--ignore`, `--features`, `-k`, `-m`, `-p`, or `-- ...`), when
+/// independent Cargo scope flags (`--workspace`, `--all-targets`,
+/// `--all-features`) do not cover the earlier run, when a path-based runner
+/// omits targets (since default paths are config-dependent), or when target
+/// paths contain parent traversal (`..`) or absolute prefixes.
 pub(super) fn command_supersedes(current: &str, earlier: &str) -> bool {
     let (Some(curr_runner), Some(prev_runner)) = (
         single_check_invocation(current),
@@ -74,14 +94,19 @@ pub(super) fn command_supersedes(current: &str, earlier: &str) -> bool {
     if curr_runner.runner != prev_runner.runner {
         return false;
     }
-    if curr_runner.has_narrowing_flag {
+    if curr_runner.has_unmodeled_flag || prev_runner.has_unmodeled_flag {
         return false;
     }
-    if prev_runner.has_workspace_wide_flag && !curr_runner.has_workspace_wide_flag {
+    if (prev_runner.workspace_all && !curr_runner.workspace_all)
+        || (prev_runner.all_targets && !curr_runner.all_targets)
+        || (prev_runner.all_features && !curr_runner.all_features)
+    {
         return false;
     }
     if curr_runner.targets.is_empty() {
-        return true;
+        // Only `cargo test` positional args are pure test-name filters rather than
+        // config-dependent default path sets (e.g. pytest `testpaths`).
+        return prev_runner.targets.is_empty() || curr_runner.runner == "cargo_test";
     }
     if prev_runner.targets.is_empty() {
         return false;
@@ -97,11 +122,33 @@ pub(super) fn command_supersedes(current: &str, earlier: &str) -> bool {
 struct CheckInvocation<'a> {
     runner: &'static str,
     targets: Vec<&'a str>,
-    has_narrowing_flag: bool,
-    has_workspace_wide_flag: bool,
+    has_unmodeled_flag: bool,
+    workspace_all: bool,
+    all_targets: bool,
+    all_features: bool,
+}
+
+fn is_safe_relative_scope(raw: &str) -> bool {
+    let path_part = raw.split("::").next().unwrap_or("");
+    if path_part.is_empty() || path_part.starts_with('/') || path_part.contains('\\') {
+        return false;
+    }
+    if path_part == "." {
+        return true;
+    }
+    let trimmed = path_part.trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() {
+        return true;
+    }
+    !trimmed
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
 }
 
 fn scope_covers(broader: &str, narrower: &str) -> bool {
+    if !is_safe_relative_scope(broader) || !is_safe_relative_scope(narrower) {
+        return false;
+    }
     let broader = broader.trim_start_matches("./").trim_end_matches('/');
     let narrower = narrower.trim_start_matches("./").trim_end_matches('/');
     if broader == "." || broader == narrower {
@@ -143,8 +190,10 @@ fn single_check_invocation(command: &str) -> Option<CheckInvocation<'_>> {
         _ => return None,
     };
     let mut targets = Vec::new();
-    let mut has_narrowing_flag = false;
-    let mut has_workspace_wide_flag = false;
+    let mut has_unmodeled_flag = false;
+    let mut workspace_all = false;
+    let mut all_targets = false;
+    let mut all_features = false;
     let mut skip_next = false;
     for arg in args {
         if skip_next {
@@ -153,21 +202,23 @@ fn single_check_invocation(command: &str) -> Option<CheckInvocation<'_>> {
         }
         if *arg == "--" {
             // Extra runner arguments after `--` (e.g. `-- --skip foo` or `-D warnings`)
-            // can change check semantics; treat as narrowing so only exact repeats match.
-            has_narrowing_flag = true;
+            // can change check semantics; only exact repeats may supersede them.
+            has_unmodeled_flag = true;
             break;
         }
-        if matches!(
-            *arg,
-            "--all" | "--workspace" | "--all-targets" | "--all-features"
-        ) {
-            has_workspace_wide_flag = true;
+        if matches!(*arg, "--all" | "--workspace") {
+            workspace_all = true;
             continue;
         }
-        if matches!(
-            *arg,
-            "--output-format" | "--tb" | "-W" | "--color" | "--maxfail"
-        ) {
+        if *arg == "--all-targets" {
+            all_targets = true;
+            continue;
+        }
+        if *arg == "--all-features" {
+            all_features = true;
+            continue;
+        }
+        if matches!(*arg, "--output-format" | "--tb" | "--color" | "--maxfail") {
             skip_next = true;
             continue;
         }
@@ -195,9 +246,9 @@ fn single_check_invocation(command: &str) -> Option<CheckInvocation<'_>> {
             continue;
         }
         if arg.starts_with('-') {
-            // Fail closed on any filter, exclusion, target-selection, or unknown flag
-            // (`-k`, `-m`, `--ignore`, `--select`, `--lf`, `--doc`, `-p`, etc.).
-            has_narrowing_flag = true;
+            // Fail closed on any filter, rule-selection, feature, warning, or unknown flag
+            // (`-k`, `-m`, `-W`, `--features`, `--ignore`, `--select`, `--lf`, `--doc`, `-p`, etc.).
+            has_unmodeled_flag = true;
             continue;
         }
         targets.push(*arg);
@@ -205,8 +256,10 @@ fn single_check_invocation(command: &str) -> Option<CheckInvocation<'_>> {
     Some(CheckInvocation {
         runner,
         targets,
-        has_narrowing_flag,
-        has_workspace_wide_flag,
+        has_unmodeled_flag,
+        workspace_all,
+        all_targets,
+        all_features,
     })
 }
 
