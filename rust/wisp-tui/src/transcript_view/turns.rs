@@ -108,7 +108,7 @@ impl Turn {
         if cards.is_empty()
             || (!has_progress
                 && (reruns == 0
-                    || super::card_run_for(transcript, cards[0], Verbosity::Low, None)
+                    || super::card_run_for(transcript, cards[0], Verbosity::Low, None, None)
                         .is_some_and(|(_, members)| members.len() == cards.len())))
         {
             return None;
@@ -300,6 +300,7 @@ impl TranscriptRowCache {
             content_len: 0,
             markdown_presentation_identity: None,
             group_signature: None,
+            check_context: super::CheckContext::Normal,
         })
     }
 

@@ -28,7 +28,7 @@ impl CardGroups {
         fold: &FoldState,
     ) -> Option<Self> {
         let verbosity = fold.verbosity();
-        let (_, members) = card_run_for(transcript, id, verbosity, fold.active_edit)?;
+        let (_, members) = card_run_for(transcript, id, verbosity, fold.active_edit, Some(fold))?;
         let exploration = if verbosity == Verbosity::Low {
             exploration_range(transcript, &members, id)
         } else {
@@ -214,7 +214,10 @@ pub(super) fn retry_follows(previous: &TranscriptEntry, next: &TranscriptEntry) 
             || second.status == ToolStatus::Done
                 && second.exit_code == Some(0)
                 && !second.masked_exit())
-        && second.repeats_command(first)
+        && (second.repeats_command(first)
+            || (second.immediately_follows(first)
+                && first.is_check_finding()
+                && second.supersedes_check(first)))
 }
 
 impl<'a> CardGroup<'a> {
@@ -232,12 +235,14 @@ impl<'a> CardGroup<'a> {
 
     pub(super) fn kind(
         &self,
+        transcript: &Transcript,
+        fold: &FoldState,
         entry: &TranscriptEntry,
         verbosity: Verbosity,
     ) -> Option<CardGroupKey> {
         match self.target {
             BrowseTarget::Subgroup(_) => Some(CardGroupKey::Explore),
-            _ => card_group_key(entry, verbosity),
+            _ => card_group_key(transcript, Some(fold), entry, verbosity),
         }
     }
 

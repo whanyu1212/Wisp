@@ -35,6 +35,8 @@ pub(crate) enum ActionMark {
     Verified,
     Running,
     Approval,
+    CheckFailed,
+    CheckSuperseded,
     Failed,
     Denied,
     Cancelled,
@@ -63,6 +65,8 @@ impl ActionMark {
             && ActionFamily::from(card.action_kind()) == ActionFamily::Verification
         {
             Self::Verified
+        } else if card.is_check_finding() {
+            Self::CheckFailed
         } else {
             card.status.into()
         }
@@ -75,6 +79,7 @@ impl ActionMark {
             Self::Verified => "✓ ",
             Self::Running => "● ",
             Self::Approval => "? ",
+            Self::CheckFailed | Self::CheckSuperseded => "◦ ",
             Self::Failed => "✗ ",
             Self::Denied | Self::Cancelled => "⊘ ",
         }
@@ -83,12 +88,13 @@ impl ActionMark {
     /// Rank competing outcomes in exploration and completed MCP groups.
     pub(super) fn priority(self) -> u8 {
         match self {
-            Self::Failed => 6,
-            Self::Approval => 5,
+            Self::Failed => 7,
+            Self::Approval => 6,
+            Self::CheckFailed => 5,
             Self::Running => 4,
             Self::Denied => 3,
             Self::Cancelled => 2,
-            Self::Done => 1,
+            Self::Done | Self::CheckSuperseded => 1,
             Self::Verified => 0,
         }
     }

@@ -608,7 +608,7 @@ async fn approval_context_survives_resize() {
         assert!(compact.contains(expected), "{compact}");
     }
     let normal = draw(&mut ui, 90, 24);
-    assert!(normal.contains("Outside sandbox"), "{normal}");
+    assert!(normal.contains("Unsandboxed"), "{normal}");
     assert!(normal.contains("Project rule: other arguments"), "{normal}");
     assert!(normal.contains("Review �[2Jthis change"), "{normal}");
     assert!(
@@ -789,7 +789,7 @@ async fn inspection_preserves_pending_request() {
     for text in [
         "Shell command",
         "Read only",
-        "Outside sandbox",
+        "Unsandboxed",
         "crates/app",
         "$ cargo test",
         "Rows 1–4 of",

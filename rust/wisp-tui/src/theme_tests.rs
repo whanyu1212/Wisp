@@ -644,6 +644,8 @@ fn action_families_keep_contrast() {
         for family in families {
             for mark in [
                 ActionMark::Done,
+                ActionMark::CheckFailed,
+                ActionMark::CheckSuperseded,
                 ActionMark::Failed,
                 ActionMark::Approval,
                 ActionMark::Running,
