@@ -1142,7 +1142,7 @@ class RpcHost:
             reload_settings = await anyio.to_thread.run_sync(
                 partial(
                     resolve_settings,
-                    project_dir=project_context_root,
+                    project_dir=agent.project_context_root or project_context_root,
                     trust_project=agent.trusted,
                 )
             )
