@@ -100,10 +100,11 @@ do not have, say so rather than guessing."""
 
 _AUTO_COMMANDS = """In Auto commands, prefer equivalent sandboxed checks and built-in read, grep,
 find, and ls tools over shell one-liners such as `python -c`. Honor exact user or project commands,
-flags, targets and working directories. For uv, add `--no-sync` only if the environment is already
-synced. For checks needing no shared shell state, prefer {checks}. Keep network commands such as
-`gh` as single unchained calls so saved prefix rules apply. When using separate calls, wait for
-exit code 0 before requesting the next check. Never retry outside the sandbox on your own."""
+flags, targets and working directories. For uv, add `--no-sync` only if the environment is
+already synced. For checks needing no shared shell state, prefer {checks}. Keep network commands
+such as `gh` as single unchained calls so saved prefix rules apply. When using separate calls,
+wait for exit code 0 before requesting the next check.
+Never retry outside the sandbox on your own."""
 AUTO_COMMANDS_GUIDANCE = _AUTO_COMMANDS.format(
     checks="bash operation=verify with stop_on_failure=true or separate calls"
 )

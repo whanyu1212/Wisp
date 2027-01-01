@@ -801,7 +801,11 @@ def _runtime_access(
         "npm",
         "ruff",
         "mypy",
+        "ty",
+        "pyright",
         "go",
+        "rg",
+        "jq",
     ):
         executable = shutil.which(name)
         if executable is None:

@@ -1565,3 +1565,27 @@ def test_read_only_pipeline_runs_with_read_only_workspace(
         assert not (context.cwd / "mutated.txt").exists()
     finally:
         blocked.cleanup()
+
+
+@pytest.mark.parametrize("tool_name", ["ty", "pyright", "rg", "jq"])
+def test_runtime_access_discovers_separately_installed_tools(
+    macos: None,
+    context: ToolContext,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+) -> None:
+    tool_bin = (tmp_path / f"custom-{tool_name}-bin").resolve()
+    tool_bin.mkdir()
+    binary = tool_bin / tool_name
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tool_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    launch = prepare_seatbelt({"command": "git status"}, context)
+    try:
+        env_path = dict(launch.environment)["PATH"].split(os.pathsep)
+        assert str(tool_bin) in env_path
+        assert str(tool_bin) in launch.profile
+    finally:
+        launch.cleanup()

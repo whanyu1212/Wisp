@@ -217,9 +217,15 @@ def command_review_objection(
     if external_read is not None and external_read.command == command:
         return None
     for pipeline in parsed.pipelines:
+        is_piped = len(pipeline) > 1
         for stage_index, stage in enumerate(pipeline):
             objection = _stage_objection(
-                stage, context, cwd, boundary, is_pipe_target=stage_index > 0
+                stage,
+                context,
+                cwd,
+                boundary,
+                is_pipe_target=stage_index > 0,
+                is_pipe_source=is_piped and stage_index == 0,
             )
             if objection is not None:
                 return objection
@@ -233,6 +239,7 @@ def _stage_objection(
     boundary: Path,
     *,
     is_pipe_target: bool,
+    is_pipe_source: bool = False,
 ) -> str | None:
     if not tokens:
         return "An empty command cannot be reviewed."
@@ -249,6 +256,13 @@ def _stage_objection(
             return (
                 "Pipelines may only pass output into supported read-only filters; "
                 "approve it manually."
+            )
+        return None
+    if is_pipe_source:
+        if not (is_read_only_git(tokens) or is_read_only_inspection(tokens)):
+            return (
+                "Piped test, lint, typecheck, and build commands can mask failures without "
+                "pipefail; run them unpiped or approve manually."
             )
         return None
     if not _development_command(tokens):

@@ -75,12 +75,11 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Command review is PO
         "git status -sb && git diff --stat",
         "ruff format --check . && ruff check . && pytest -q",
         "git log -n 20 --oneline | head -n 5",
-        "pytest tests/unit -q | tail -n 30",
         "git diff --stat | wc -l",
         "rg -n 'TODO' src | head -20",
         "cat pyproject.toml | jq -r '.project.name'",
         "git log --oneline | cut -d' ' -f1 | sort | uniq -d",
-        "ruff check src && uv run --no-sync ty check src | head -n 40",
+        "git status -sb && git log -n 20 --oneline | head -n 5",
         "pwd",
     ],
 )
@@ -192,6 +191,11 @@ def test_eligible_commands_still_require_independent_review(tmp_path: Path, comm
         "git diff | python -c 'print(1)'",
         "pytest && git status && git diff && ruff check . && pwd",
         "git log | head -n 50 | grep a | sort | head -n 5",
+        # Piping checks/tests/builds masks non-zero exit codes without pipefail.
+        "pytest tests/unit -q | tail -n 30",
+        "pytest -q | tail -n 20 && ruff check .",
+        "ruff check src && uv run --no-sync ty check src | head -n 40",
+        "cargo test | tail -n 20",
         # Expansions and escapes inside double quotes, or control/bidi inside single quotes.
         'git grep "$(id)"',
         'git grep "`id`"',

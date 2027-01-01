@@ -425,6 +425,7 @@ def test_existing_consent_never_widens_to_commands(
         "cargo fmt --check || cargo build",
         "cargo fmt --check && cargo publish",
         "pytest | tee result.txt",
+        "pytest -q | tail -n 20 && ruff check .",
         "cargo clippy --config other.toml",
         "ruff check .env",
     ],
@@ -449,7 +450,7 @@ def test_deterministic_gate_cannot_be_overridden_by_an_allow_reply(
     [
         "cargo fmt --check && cargo build",
         "ruff check src && uv run --no-sync ty check src",
-        "pytest -q | tail -n 20",
+        "git log -n 20 --oneline | head -n 5",
     ],
 )
 def test_eligible_chains_and_pipes_require_model_review(
