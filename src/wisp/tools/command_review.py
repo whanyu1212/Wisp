@@ -5,8 +5,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import shlex
-import unicodedata
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from functools import cache
@@ -16,6 +14,14 @@ from typing import TYPE_CHECKING, Protocol
 from wisp.tools.context import ToolContext
 from wisp.tools.files.paths import is_protected_path
 from wisp.tools.result import ToolError
+from wisp.tools.shell.command_syntax import (
+    ShellSyntaxRejection,
+    is_read_only_git,
+    is_read_only_inspection,
+    is_read_only_pipe_filter,
+    parse_shell_pipelines,
+    unwrap_python_runner,
+)
 from wisp.tools.shell.external_reads import ExternalCommandRead, is_private_command_path
 from wisp.tools.shell.tool import BashTool
 from wisp.tools.shell.working_directory import command_context
@@ -42,10 +48,7 @@ _REVIEW_ARGUMENTS = frozenset(
         "until",
     }
 )
-# Refuse composition even inside quotes. False negatives cost a prompt, not a grant.
-_SHELL_SYNTAX = frozenset("|;&<>`$\\\n\r#*?[]{}~")
 _CREDENTIAL_OPTION = re.compile(r"password|token|secret|api[-_]?key|credential|authorization", re.I)
-_RUNNERS = frozenset({"pytest", "ruff", "mypy"})
 _SCRIPTS = frozenset(
     {"test", "build", "lint", "check", "typecheck", "format:check", "verify:browser"}
 )
@@ -88,7 +91,26 @@ _SAFE_SHORT_FLAG_CLUSTERS: dict[str, frozenset[str]] = {
     "cargo": frozenset("qv"),
     "ruff": frozenset("qvs"),
     "mypy": frozenset("v"),
+    "ty": frozenset("qv"),
+    "pyright": frozenset("v"),
     "git_status": frozenset("sb"),
+    "git_log": frozenset("p"),
+    "git_grep": frozenset("nEiFwvlhq"),
+    "git_branch": frozenset("arv"),
+    "head": frozenset("qv"),
+    "tail": frozenset("qv"),
+    "wc": frozenset("lwmL"),
+    "cut": frozenset("s"),
+    "sort": frozenset("rnufVhbisMd"),
+    "uniq": frozenset("dDui"),
+    "tr": frozenset("dst"),
+    "grep": frozenset("EFinvlLwxqsh"),
+    "rg": frozenset("nNiFwlvqSs"),
+    "jq": frozenset("resSM"),
+    "ls": frozenset("laAh1RtrSdF"),
+    "cat": frozenset("nbsvet"),
+    "diff": frozenset("uqswbiy"),
+    "file": frozenset("biI"),
 }
 _SAFE_SHORT_VALUE_OPTIONS: dict[str, tuple[re.Pattern[str], ...]] = {
     "pytest": (
@@ -96,6 +118,19 @@ _SAFE_SHORT_VALUE_OPTIONS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"^-n(?:[0-9]+|auto|logical)$"),
     ),
     "cargo": (re.compile(r"^-j[0-9]+$"),),
+    "git_log": (re.compile(r"^-n[0-9]+$"),),
+    "git_grep": (re.compile(r"^-[ABCm][0-9]+$"),),
+    "head": (re.compile(r"^-[0-9]+$"), re.compile(r"^-n[0-9]+$")),
+    "tail": (re.compile(r"^-[0-9]+$"), re.compile(r"^-n\+?[0-9]+$")),
+    "cut": (
+        re.compile(r"^-f[0-9,-]+$"),
+        re.compile(r"^-b[0-9,-]+$"),
+        re.compile(r"^-d[^/]$"),
+    ),
+    "sort": (re.compile(r"^-k[0-9.,a-zA-Z]+$"),),
+    "grep": (re.compile(r"^-[ABCm][0-9]+$"),),
+    "rg": (re.compile(r"^-[ABCm][0-9]+$"),),
+    "diff": (re.compile(r"^-U[0-9]+$"),),
 }
 
 
@@ -164,16 +199,10 @@ def command_review_objection(
         or len(command) > MAX_REVIEW_COMMAND_CHARS
     ):
         return "The command is missing or too large to review completely."
-    if any(char in _SHELL_SYNTAX or unicodedata.category(char) == "Cc" for char in command):
-        return (
-            "Shell composition, expansion, redirection, and control characters need human approval."
-        )
-    if any(
-        unicodedata.bidirectional(char)
-        in {"RLO", "LRO", "RLE", "LRE", "PDF", "RLI", "LRI", "FSI", "PDI"}
-        for char in command
-    ):
-        return "Bidirectional control characters need human approval."
+    try:
+        parsed = parse_shell_pipelines(command)
+    except ShellSyntaxRejection as exc:
+        return str(exc)
     try:
         original_boundary = context.boundary()
         if is_broad_root(original_boundary):
@@ -187,10 +216,24 @@ def command_review_objection(
         return "The working directory could not be resolved; human approval required."
     if external_read is not None and external_read.command == command:
         return None
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        return "The shell quoting is not complete enough to review."
+    for pipeline in parsed.pipelines:
+        for stage_index, stage in enumerate(pipeline):
+            objection = _stage_objection(
+                stage, context, cwd, boundary, is_pipe_target=stage_index > 0
+            )
+            if objection is not None:
+                return objection
+    return None
+
+
+def _stage_objection(
+    tokens: tuple[str, ...],
+    context: ToolContext,
+    cwd: Path,
+    boundary: Path,
+    *,
+    is_pipe_target: bool,
+) -> str | None:
     if not tokens:
         return "An empty command cannot be reviewed."
     if tokens[0] == "git" and any(":" in token for token in tokens[1:]):
@@ -201,6 +244,13 @@ def command_review_objection(
         return "A command path could not be resolved; human approval required."
     if objection is not None:
         return objection
+    if is_pipe_target:
+        if not is_read_only_pipe_filter(tokens):
+            return (
+                "Pipelines may only pass output into supported read-only filters; "
+                "approve it manually."
+            )
+        return None
     if not _development_command(tokens):
         return "This is not a supported routine development command; approve it manually."
     return None
@@ -217,32 +267,45 @@ def _is_sensitive_option(option: str) -> bool:
     )
 
 
-def _python_runner(tokens: list[str]) -> str | None:
-    if not tokens:
-        return None
-    executable, *args = tokens
-    if executable in {"python", "python3"}:
-        if len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "ruff", "mypy", "unittest"}:
-            return args[1]
-        return None
-    return executable if executable in _RUNNERS else None
-
-
-def _effective_runner(tokens: list[str]) -> str | None:
+def _effective_runner(tokens: tuple[str, ...]) -> str | None:
     """Identify the underlying runner for safe short-option checks."""
     if not tokens:
         return None
-    executable, *args = tokens
-    if executable == "uv":
-        if len(args) < 3 or args[:2] != ["run", "--no-sync"]:
-            return None
-        return _python_runner(args[2:])
-    python_runner = _python_runner(tokens)
+    python_runner = unwrap_python_runner(tokens)
     if python_runner is not None:
-        return python_runner
-    if executable == "git" and args[:1] == ["status"]:
-        return "git_status"
-    if executable in {"cargo", "npm", "pnpm", "yarn", "go"}:
+        return python_runner[0]
+    executable, *args = tokens
+    if executable == "git" and args:
+        if args[0] == "status":
+            return "git_status"
+        if args[0] == "log":
+            return "git_log"
+        if args[0] == "grep":
+            return "git_grep"
+        if args[0] == "branch":
+            return "git_branch"
+        return None
+    if executable in {
+        "cargo",
+        "npm",
+        "pnpm",
+        "yarn",
+        "go",
+        "head",
+        "tail",
+        "wc",
+        "cut",
+        "sort",
+        "uniq",
+        "tr",
+        "grep",
+        "rg",
+        "jq",
+        "ls",
+        "cat",
+        "diff",
+        "file",
+    }:
         return executable
     return None
 
@@ -258,7 +321,7 @@ def _is_allowed_combined_short_option(token: str, runner: str | None) -> bool:
 
 
 def _argument_objection(
-    tokens: list[str], context: ToolContext, cwd: Path, boundary: Path
+    tokens: tuple[str, ...], context: ToolContext, cwd: Path, boundary: Path
 ) -> str | None:
     runner = _effective_runner(tokens)
     for token in tokens:
@@ -309,22 +372,12 @@ def _argument_objection(
     return None
 
 
-def _python_command(tokens: list[str]) -> bool:
-    return _python_runner(tokens) is not None
-
-
-def _development_command(tokens: list[str]) -> bool:
-    executable, *args = tokens
-    if executable == "uv":
-        # uv run may otherwise install/build dependencies before the reviewed program,
-        # and must wrap only supported Python runners (never git or nested uv).
-        if len(args) < 3 or args[:2] != ["run", "--no-sync"]:
-            return False
-        return _python_command(args[2:])
-    if _python_command(tokens):
+def _development_command(tokens: tuple[str, ...]) -> bool:
+    if unwrap_python_runner(tokens) is not None:
         return True
-    if executable == "git":
-        return bool(args) and args[0] in {"status", "diff", "log", "show", "ls-files", "rev-parse"}
+    if is_read_only_git(tokens) or is_read_only_inspection(tokens):
+        return True
+    executable, *args = tokens
     if executable == "cargo":
         return bool(args) and args[0] in {"test", "check", "build", "clippy", "fmt"}
     if executable in {"npm", "pnpm", "yarn"}:
@@ -333,4 +386,4 @@ def _development_command(tokens: list[str]) -> bool:
         )
     if executable == "go":
         return bool(args) and args[0] in {"test", "build", "vet"}
-    return executable == "pwd" and not args
+    return False

@@ -421,7 +421,10 @@ def test_existing_consent_never_widens_to_commands(
         "pytest .env",
         "python -c unsafe",
         "cargo gc test",
-        "cargo fmt --check && cargo build",
+        "cargo fmt --check; cargo build",
+        "cargo fmt --check || cargo build",
+        "cargo fmt --check && cargo publish",
+        "pytest | tee result.txt",
         "cargo clippy --config other.toml",
         "ruff check .env",
     ],
@@ -439,6 +442,32 @@ def test_deterministic_gate_cannot_be_overridden_by_an_allow_reply(
     assert isinstance(events[0], ToolApprovalReviewed) and events[0].verdict == "ask"
     assert isinstance(events[1], ToolApprovalRequested)
     assert not provider.calls and not executions
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo fmt --check && cargo build",
+        "ruff check src && uv run --no-sync ty check src",
+        "pytest -q | tail -n 20",
+    ],
+)
+def test_eligible_chains_and_pipes_require_model_review(
+    tmp_path: Path, executions: list[dict[str, object]], command: str
+) -> None:
+    provider = _provider("allow")
+    executor = _executor(tmp_path, provider, ToolApprovalPolicy.auto_commands())
+
+    async def run() -> list[WispEvent]:
+        return [event async for event in executor.execute(_call(command))]
+
+    events = anyio.run(run)
+    assert len(provider.calls) == 1
+    assert any(
+        isinstance(event, ToolApprovalReviewed) and event.verdict == "allow" for event in events
+    )
+    assert not any(isinstance(event, ToolApprovalRequested) for event in events)
+    assert len(executions) == 1
 
 
 class _ReplacedBash(BashTool):
